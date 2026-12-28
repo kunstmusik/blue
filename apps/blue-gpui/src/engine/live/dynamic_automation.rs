@@ -542,7 +542,7 @@ impl Delivery {
             } else {
                 "The lines are saved and heard together on the next Play."
             };
-            desired.notice = Some(format!(
+            desired.event = Some(format!(
                 "Mixer automation at revision {} was deferred. {when}",
                 changes[0].revision
             ));
@@ -661,7 +661,7 @@ impl Delivery {
             } else {
                 "It is saved and is heard on the next Play."
             };
-            desired.notice = Some(format!(
+            desired.event = Some(format!(
                 "{control} automation at revision {revision} was deferred. {when} {error}"
             ));
         } else {

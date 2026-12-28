@@ -361,7 +361,7 @@ impl Stage {
             } else {
                 INSERTION_APPLIED
             };
-            state.notice = Some(notice.into());
+            state.notice = Some(super::super::DeliveryNotice::MixerWaiting(notice.into()));
         }
     }
 

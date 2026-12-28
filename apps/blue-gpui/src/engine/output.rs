@@ -22,10 +22,17 @@ pub(crate) type Log = Arc<Mutex<LogTail>>;
 pub(crate) struct LogPosition {
     bytes: u64,
     notices: u64,
+    // Delivery numbers of the two surviving headers. Zero means absent.
+    output_at: u64,
+    mixer_at: u64,
     lines: u64,
 }
 
 impl LogPosition {
+    pub(crate) fn has_notice_since(self, cleared: Self) -> bool {
+        self.output_at.max(self.mixer_at) > cleared.notices
+    }
+
     pub(crate) fn notice_changed(self, previous: Self) -> bool {
         self.notices != previous.notices
     }
@@ -45,6 +52,28 @@ impl super::Player {
         rx
     }
 
+    pub(crate) fn mixer_warning(&self) -> Option<SharedString> {
+        self.live.as_ref()?;
+        self.messages.mixer_warning.clone()
+    }
+
+    pub(super) fn publish_delivery(&mut self, notice: super::live::DeliveryNotice) {
+        let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        match notice {
+            super::live::DeliveryNotice::Output(text) => {
+                log.notice(text);
+                self.new_notice = true;
+            }
+            super::live::DeliveryNotice::MixerWaiting(text) => log.mixer_waiting(text),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_mixer_warning(&mut self, text: &str) {
+        self.publish_delivery(super::live::DeliveryNotice::MixerWaiting(text.into()));
+        self.refresh_messages();
+    }
+
     pub(crate) fn has_output_notice(&self) -> bool {
         self.messages.header != 0
     }
@@ -60,16 +89,8 @@ impl super::Player {
     ) -> Option<std::ops::Range<usize>> {
         let log = &self.messages;
         let current = log.position;
-        let header = if current.notices == cleared.notices {
-            0
-        } else {
-            log.header
-        };
-        let start = if current.notices == selected.notices {
-            0
-        } else {
-            header
-        };
+        let header = log.visible_header(cleared);
+        let start = log.visible_header(selected).min(header);
         let bytes = log.visible_bytes(cleared);
         let appended = current
             .bytes
@@ -97,11 +118,26 @@ pub(super) struct PublishedLog {
     pub(super) text: SharedString,
     pub(super) position: LogPosition,
     header: usize,
+    newest_header: usize,
+    mixer_warning: Option<SharedString>,
     // Only an invalid UTF-8 stream needs its original byte offsets retained.
     raw: Option<Vec<u8>>,
 }
 
 impl PublishedLog {
+    // The newest header comes first. Clear and Select All are therefore
+    // both cuts between headers, even after one is replaced or withdrawn.
+    fn visible_header(&self, cutoff: LogPosition) -> usize {
+        let position = self.position;
+        if !position.has_notice_since(cutoff) {
+            0
+        } else if position.output_at.min(position.mixer_at) <= cutoff.notices {
+            self.newest_header
+        } else {
+            self.header
+        }
+    }
+
     fn visible_bytes(&self, cleared: LogPosition) -> &[u8] {
         let count = self
             .position
@@ -119,11 +155,7 @@ impl PublishedLog {
         if cleared == LogPosition::default() {
             return self.text.clone();
         }
-        let prefix = if self.position.notices == cleared.notices {
-            ""
-        } else {
-            &self.text[..self.header]
-        };
+        let prefix = &self.text[..self.visible_header(cleared)];
         let tail = String::from_utf8_lossy(self.visible_bytes(cleared));
         format!("{prefix}{tail}").into()
     }
@@ -136,6 +168,7 @@ pub(crate) struct LogTail {
     position: LogPosition,
     bytes: VecDeque<u8>,
     notice: Option<String>,
+    mixer_warning: Option<SharedString>,
     reveal: bool,
     changed: bool,
 }
@@ -152,8 +185,28 @@ impl LogTail {
     // Keep the last delivery result above noisy startup and compiler output.
     pub(super) fn notice(&mut self, notice: String) {
         self.position.notices += 1;
+        self.position.output_at = self.position.notices;
         self.notice = Some(notice);
         self.changed = true;
+    }
+
+    pub(super) fn mixer_waiting(&mut self, text: String) {
+        self.position.notices += 1;
+        self.changed = true;
+        self.position.mixer_at = self.position.notices;
+        self.mixer_warning = Some(text.into());
+    }
+
+    pub(super) fn clear_mixer_warning(&mut self) {
+        if self.mixer_warning.take().is_some() {
+            self.position.mixer_at = 0;
+            self.changed = true;
+            self.position.notices += 1;
+        }
+    }
+
+    pub(super) fn has_mixer_warning(&self) -> bool {
+        self.mixer_warning.is_some()
     }
 
     /// Withdraw the notice in view if it begins with `notice`.
@@ -161,6 +214,7 @@ impl LogTail {
         let shown = (self.notice.as_deref()).is_some_and(|shown| shown.starts_with(notice));
         if shown {
             self.position.notices += 1;
+            self.position.output_at = 0;
             self.notice = None;
             self.changed = true;
         }
@@ -168,7 +222,7 @@ impl LogTail {
     }
 
     pub(super) fn shown(&self) -> Option<&str> {
-        self.notice.as_deref()
+        self.mixer_warning.as_deref().or(self.notice.as_deref())
     }
 
     pub(super) fn evaluation(&mut self, notice: String, failed: bool) {
@@ -191,15 +245,27 @@ impl LogTail {
         let bytes = self.bytes.make_contiguous();
         let text = String::from_utf8_lossy(bytes);
         let raw = matches!(text, std::borrow::Cow::Owned(_)).then(|| bytes.to_vec());
-        let header = self.notice.as_ref().map_or(0, |notice| notice.len() + 2);
-        let text = match &self.notice {
-            Some(notice) => format!("{notice}\n\n{text}").into(),
-            None => text.into(),
+        let notice = self.notice.as_deref();
+        let waiting = self.mixer_warning.as_deref();
+        let (first, second) = if self.position.mixer_at > self.position.output_at {
+            (waiting, notice)
+        } else {
+            (notice, waiting)
+        };
+        let second = second.filter(|line| Some(*line) != first);
+        let newest_header = first.map_or(0, |line| line.len() + 2);
+        let header = newest_header + second.map_or(0, |line| line.len() + 2);
+        let text = match (first, second) {
+            (Some(message), Some(waiting)) => format!("{message}\n\n{waiting}\n\n{text}").into(),
+            (Some(message), None) | (None, Some(message)) => format!("{message}\n\n{text}").into(),
+            (None, None) => text.into(),
         };
         Some(PublishedLog {
             text,
             raw,
             header,
+            newest_header,
+            mixer_warning: self.mixer_warning.clone(),
             position: self.position,
         })
     }
@@ -346,6 +412,111 @@ impl super::Player {
 #[cfg(test)]
 mod notice_tests {
     use super::LogTail;
+
+    #[test]
+    fn placement_waits_do_not_hide_a_concurrent_error_or_follow_a_new_pass() {
+        use crate::engine::{Player, live::DeliveryNotice};
+        let mut player = Player::default();
+        player.publish_delivery(DeliveryNotice::MixerWaiting("Pending".into()));
+        player.refresh_messages();
+        assert_eq!(player.messages(), "Pending\n\n");
+        assert!(!player.new_notice);
+        // Same text, a distinct disposition from the sender.
+        player.publish_delivery(DeliveryNotice::Output("Pending".into()));
+        player.refresh_messages();
+        assert!(player.new_notice);
+        assert_eq!(player.messages(), "Pending\n\n");
+        let old = player.log.clone();
+        player.reset_messages();
+        old.lock().unwrap().mixer_waiting("Late".into());
+        player.refresh_messages();
+        assert!(player.messages().is_empty());
+        assert!(player.messages.mixer_warning.is_none());
+    }
+
+    #[test]
+    fn a_failed_evaluation_and_pending_mixer_status_survive_the_same_poll() {
+        for first in [false, true] {
+            let mut log = LogTail::default();
+            if first {
+                log.evaluation("Evaluation failed".into(), true);
+            }
+            log.mixer_waiting("Placement pending".into());
+            if !first {
+                log.evaluation("Evaluation failed".into(), true);
+            }
+            let messages = log.publish().unwrap();
+            assert_eq!(
+                messages.text.as_str(),
+                if first {
+                    "Placement pending\n\nEvaluation failed\n\n"
+                } else {
+                    "Evaluation failed\n\nPlacement pending\n\n"
+                }
+            );
+            assert!(log.take_reveal());
+            assert_eq!(messages.mixer_warning.as_deref(), Some("Placement pending"));
+            log.clear_mixer_warning();
+            assert_eq!(log.snapshot().unwrap().as_str(), "Evaluation failed\n\n");
+        }
+    }
+
+    #[test]
+    fn clearing_either_header_keeps_it_hidden_when_the_other_changes() {
+        for mixer_first in [true, false] {
+            let mut log = LogTail::default();
+            let post = |log: &mut LogTail, mixer: bool| {
+                if mixer {
+                    log.mixer_waiting("Mixer".into());
+                } else {
+                    log.notice("Error".into());
+                }
+            };
+            post(&mut log, mixer_first);
+            let cleared = log.publish().unwrap().position;
+            post(&mut log, !mixer_first);
+            let expected = if mixer_first {
+                "Error\n\n"
+            } else {
+                "Mixer\n\n"
+            };
+            assert_eq!(log.publish().unwrap().since(cleared), expected);
+            if mixer_first {
+                assert!(log.retract("Error"));
+            } else {
+                log.clear_mixer_warning();
+            }
+            let after = log.publish().unwrap();
+            assert!(after.since(cleared).is_empty());
+            assert!(!after.position.has_notice_since(cleared));
+        }
+    }
+
+    #[test]
+    fn selection_tracks_surviving_headers_and_excludes_repeated_deliveries() {
+        let mut player = crate::engine::Player::default();
+        player.append_test_output(b"old");
+        player.preview_mixer_warning("Pending");
+        let selected = player.messages.position;
+        player.log.lock().unwrap().notice("Error".into());
+        player.append_test_output(b"new");
+        let retained = |player: &crate::engine::Player| {
+            let text = player.messages();
+            let range = player
+                .retained_output(Default::default(), selected, &text)
+                .unwrap();
+            text[range].to_string()
+        };
+        assert_eq!(retained(&player), "Pending\n\nold");
+        assert!(player.log.lock().unwrap().retract("Error"));
+        player.refresh_messages();
+        assert_eq!(retained(&player), "Pending\n\nold");
+        player.preview_mixer_warning("Pending");
+        assert_eq!(retained(&player), "old");
+        player.log.lock().unwrap().clear_mixer_warning();
+        player.refresh_messages();
+        assert_eq!(retained(&player), "old");
+    }
 
     #[test]
     fn a_notice_that_goes_on_to_give_its_reason_is_withdrawn() {

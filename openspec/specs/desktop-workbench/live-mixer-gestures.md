@@ -134,6 +134,8 @@ The [superseding removal proof](../project-editing/evidence.md#phase-305f9-super
 
 [Cut and Remove after two pending moves](../host-execution/evidence.md#phase-305f10-deliver-superseding-mixer-removal) now retire only the removed processor while the survivor stays in Pre. The Cut uses the row menu. Removal, the setup moves and the final correction or deletion use project commands. Pending notices can still hide Mixer until 305h.
 
+[Pending and partial Mixer status](../desktop-workbench/evidence.md#phase-305h-keep-the-mixer-visible) uses the existing Callout row. Typed engine failures retain their separate Output reveal. Clearing Output leaves Mixer status intact.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

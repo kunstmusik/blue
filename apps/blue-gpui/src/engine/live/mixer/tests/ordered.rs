@@ -451,7 +451,11 @@ fn ordered_send_can_close_but_not_reopen_while_an_unsupported_insert_waits() {
         },
     );
     assert!(live.commit(&doc, kind));
-    assert!(queue.take_notice().is_some());
+    let mut player = crate::engine::Player::default();
+    player.publish_delivery(queue.take_delivery().unwrap());
+    assert!(!player.new_notice);
+    let log = &player.log;
+    assert!(log.lock().unwrap().has_mixer_warning());
     assert!(queue.lock().pending.is_empty());
     assert!(doc.live_mixer_routing_update(layout).is_err());
     let rejected = doc.mixer_snapshot().channels[2].post[1].id.clone();
@@ -467,7 +471,7 @@ fn ordered_send_can_close_but_not_reopen_while_an_unsupported_insert_waits() {
     closed.sends[0].enabled = false;
     closed.sends[0].gate = 0.;
     queue
-        .deliver_routing_with(update, &Log::default(), |mut candidate, _| {
+        .deliver_routing_with(update, log, |mut candidate, _| {
             assert!(
                 candidate.send_closure() && candidate.gates_only() && candidate.retain_effect()
             );
@@ -477,6 +481,8 @@ fn ordered_send_can_close_but_not_reopen_while_an_unsupported_insert_waits() {
             gain_receipt(candidate.revision(), u64::from(candidate.revision()))
         })
         .unwrap();
+    // A gate-only receipt leaves the uninstalled Master insert pending.
+    assert!(log.lock().unwrap().has_mixer_warning());
     assert_eq!(queue.lock().audible_graph.as_ref(), Some(&closed));
     assert_eq!(queue.lock().audible_rack.as_ref(), Some(layout.initial()));
     confirmed(&queue, owners.cold_placements());

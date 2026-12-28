@@ -76,7 +76,7 @@ pub(super) fn apply<T: Clone>(
                 desired.preview = None;
                 desired.changed = true;
             }
-            desired.notice = Some(format!(
+            desired.event = Some(format!(
                 "Live Mixer preview was refused. {error} The committed mix continues."
             ));
         }

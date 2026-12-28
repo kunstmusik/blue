@@ -26,6 +26,36 @@ fn superseded_score_remove_correct_playback(cx: &mut TestAppContext) {
     exercise(cx, true, Resolution::RemoveCorrect);
 }
 
+#[gpui::test]
+fn mixer_delivery_keeps_the_chain_available_until_stop(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup_with_xml_focus(cx, &initial_xml(), MASTER_DELAY);
+    let player = super::super::super::start_live_preview_test(cx, &shell, &project);
+    click(&mut view, "mixer-entry-0-post-0");
+    let notice = "Mixer effect removal applied. Other Mixer placements are still waiting.";
+    view.update(|_, cx| {
+        player.update(cx, |player, cx| {
+            player.preview_mixer_warning(notice);
+            assert!(player.messages().contains(notice));
+            assert!(!player.new_notice);
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds("mixer-status").is_some());
+    key(&mut view, "down");
+    assert!(view.debug_bounds("mixer-entry-selected-0-post-1").is_some());
+    view.update(|_, cx| {
+        player.update(cx, |player, cx| {
+            player.stop();
+            assert!(player.messages().contains(notice));
+            assert!(player.mixer_warning().is_none());
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds("mixer-status").is_none());
+}
+
 enum Resolution {
     CutDelete,
     RemoveCorrect,
@@ -122,6 +152,7 @@ fn exercise(cx: &mut TestAppContext, play: bool, resolution: Resolution) {
     });
     let path = dir.path().join("superseded.pcm");
     let playing = play.then(|| Performance::start(&shell, &mut view, &path));
+    assert!(view.debug_bounds("mixer-panel").is_some());
     let receipts = playing
         .as_ref()
         .map(|pass| view.update(|_, cx| pass.player.read(cx).watch_mixer_adoptions()));
@@ -151,6 +182,7 @@ fn exercise(cx: &mut TestAppContext, play: bool, resolution: Resolution) {
     let pending = |view: &mut VisualTestContext| {
         if let Some(pass) = &playing {
             pass.assert_unpublished(view);
+            assert!(view.debug_bounds("mixer-status").is_some());
             assert_eq!(
                 receipts.as_ref().unwrap().try_recv(),
                 Err(std::sync::mpsc::TryRecvError::Empty)
@@ -191,8 +223,6 @@ fn exercise(cx: &mut TestAppContext, play: bool, resolution: Resolution) {
     let moved = waiting.clone();
     let removal = match resolution {
         Resolution::CutDelete => {
-            view.dispatch_action(crate::ShowMixer);
-            view.run_until_parked();
             // The third row may be clipped by the scrollable Post list.
             // Navigate from its first entry and check the actual hit target.
             click(&mut view, "mixer-entry-0-post-0");
@@ -234,6 +264,9 @@ fn exercise(cx: &mut TestAppContext, play: bool, resolution: Resolution) {
             "Mixer effect removal applied. Other Mixer placements are still waiting.",
         ));
     }
+    if play {
+        assert!(view.debug_bounds("mixer-status").is_some());
+    }
     let mut released = waiting.clone();
     let corrected = matches!(resolution, Resolution::RemoveCorrect);
     let (edit, label) = match resolution {
@@ -267,6 +300,7 @@ fn exercise(cx: &mut TestAppContext, play: bool, resolution: Resolution) {
             assert_eq!((revision, audible), (base + 2, 2));
             frames.push(usize::try_from(frame).unwrap());
         }
+        assert!(view.debug_bounds("mixer-status").is_none());
         let (revision, audible, frame) = rx.try_recv().unwrap();
         assert_eq!((revision, audible), (base + 5, frames.len() as u64 + 1));
         assert_eq!(usize::try_from(frame).unwrap(), complete);

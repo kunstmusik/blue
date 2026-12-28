@@ -151,7 +151,12 @@ impl Render for MixerPanel {
                     .child(self.strip(index, channel, state.mixer.enabled, window, &scope, cx))
             });
 
-        let status = self.status.clone().or_else(|| self.move_issue.clone());
+        let status = self
+            .status
+            .clone()
+            .or_else(|| self.move_issue.clone())
+            .map(SharedString::from)
+            .or_else(|| self.mixer_warning.clone());
         let rename_dialog = self.group_rename_dialog(cx);
         panel
             .relative()

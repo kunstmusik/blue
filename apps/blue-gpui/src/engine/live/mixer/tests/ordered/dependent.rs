@@ -283,7 +283,11 @@ fn sequence(outcome: Outcome, correction: bool) {
     if matches!(outcome, Outcome::StoredBefore | Outcome::GapBeforeStored) {
         assert!(!stored(&mut history, &mut live));
     }
-    let waiting = |history: &ProjectHistory, live: &mut Live| {
+    // Simulate a worker completing the correction before the next UI poll.
+    // Keep the first warning visible and the final pasted group unpolled.
+    let unpolled = correction && outcome == Outcome::Applied;
+    let mut player = crate::engine::Player::default();
+    let mut waiting = |history: &ProjectHistory, live: &mut Live| {
         assert!(
             history
                 .document()
@@ -291,7 +295,16 @@ fn sequence(outcome: Outcome, correction: bool) {
                 .is_err()
         );
         assert!(live.commit(history.document(), history.live_change(false).unwrap()));
-        assert!(queue.take_notice().unwrap().contains("next Play"));
+        if !unpolled || history.position().cursor < 3 {
+            let notice = queue.take_delivery().unwrap();
+            assert!(notice.contains("next Play"));
+            player.publish_delivery(notice);
+        } else {
+            assert!(matches!(
+                queue.lock().notice,
+                Some(crate::engine::live::DeliveryNotice::MixerWaiting(_))
+            ));
+        }
         assert!(queue.lock().pending.is_empty());
         assert_eq!(queue.lock().audible_graph.as_ref(), Some(&original));
         if outcome != Outcome::DisabledMover {
@@ -432,6 +445,10 @@ fn sequence(outcome: Outcome, correction: bool) {
         return;
     }
     let mut heard = home.to_vec();
+    let shared_delivery_log = &player.log;
+    if unpolled {
+        assert!(shared_delivery_log.lock().unwrap().has_mixer_warning());
+    }
     let mut attempts = Vec::new();
     for &revision in &revisions {
         let Some(Pending::Routing(update)) = queue.lock().pending.pop_front() else {
@@ -440,7 +457,7 @@ fn sequence(outcome: Outcome, correction: bool) {
         let before = queue.lock().gate_owners.clone().unwrap();
         assert_eq!(before.cold_placements(), heard.as_slice());
         let delivered =
-            queue.deliver_routing_with(update, &Log::default(), |mut candidate, desired| {
+            queue.deliver_routing_with(update, shared_delivery_log, |mut candidate, desired| {
                 let rev = candidate.revision();
                 assert_eq!(desired.load(Ordering::Acquire), rev);
                 let next = candidate.resolve_dynamic(&before, 256, 1024).unwrap();
@@ -557,6 +574,13 @@ fn sequence(outcome: Outcome, correction: bool) {
         Outcome::StoredBefore | Outcome::Applied => {
             assert_eq!(attempts, revisions);
             assert_eq!(queue.take_notice(), None);
+            if unpolled {
+                let output = shared_delivery_log.lock().unwrap();
+                assert!(!output.has_mixer_warning());
+                assert!(output.shown().is_some_and(|line| {
+                    line.starts_with(&format!("Live mixer revision {resolution} ·"))
+                }));
+            }
             confirmed(&queue, &pasted);
             return;
         }

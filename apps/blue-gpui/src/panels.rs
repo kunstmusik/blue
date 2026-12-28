@@ -99,7 +99,7 @@ impl Output {
         let offset = self.scroll.offset();
         let replaced = self.published.0 != published.0;
         self.has_notice = player.has_output_notice()
-            && (published.0 != self.cleared.0 || published.1.notice_changed(self.cleared.1));
+            && (published.0 != self.cleared.0 || published.1.has_notice_since(self.cleared.1));
         // Electron OutputPanel pauses for selection and follows within 40
         // logical pixels. GPUI applies the bottom request after layout.
         let near_end = self.scroll.max_offset().y + offset.y

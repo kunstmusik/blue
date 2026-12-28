@@ -47,6 +47,7 @@ pub(super) struct MixerPanel {
     local_library_copy: Option<super::library_transfer::Transfer>,
     draft: Option<MixerDraft>,
     status: Option<String>,
+    mixer_warning: Option<SharedString>,
     move_issue: Option<String>,
     chains: HashMap<String, [ChainState; 2]>,
     routing: routing::Routing,
@@ -377,6 +378,14 @@ impl MixerPanel {
     ) -> Self {
         cx.observe(&project, |this, _, cx| this.refresh(cx))
             .detach();
+        cx.observe(player, |panel, player, cx| {
+            let warning = player.read(cx).mixer_warning();
+            if panel.mixer_warning != warning {
+                panel.mixer_warning = warning;
+                cx.notify();
+            }
+        })
+        .detach();
         let mut panel = Self {
             project,
             owner,
@@ -387,6 +396,7 @@ impl MixerPanel {
             local_library_copy: None,
             draft: None,
             status: None,
+            mixer_warning: player.read(cx).mixer_warning(),
             move_issue: None,
             chains: HashMap::new(),
             routing: routing::Routing::new(cx),

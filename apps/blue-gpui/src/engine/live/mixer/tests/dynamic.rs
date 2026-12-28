@@ -156,10 +156,40 @@ fn admission_keeps_the_newest_graph_without_losing_fixed_fallback_feedback() {
             assert!(queued_routes(&live).is_empty());
             assert!(queue.take_notice().unwrap().contains("next Play"));
         } else {
+            let mut player = crate::engine::Player::default();
+            queue.publish_notices(&mut player);
+            assert!(player.log.lock().unwrap().has_mixer_warning());
             queue.activate_mixer(&startup);
             assert_eq!(queued_routes(&live), [(doc.revision(), true)]);
+            let Some(Pending::Routing(update)) = queue.lock().pending.pop_front() else {
+                panic!("missing admission");
+            };
+            queue
+                .deliver_routing_with(update, &player.log, |candidate, _| {
+                    gain_receipt(candidate.revision(), u64::from(candidate.revision()))
+                })
+                .unwrap();
+            assert!(!player.log.lock().unwrap().has_mixer_warning());
+            assert!(queue.lock().mixer_warning_resolved());
         }
     }
+}
+
+#[test]
+fn a_confirmation_cannot_retire_a_newer_warning_or_a_grouped_restore() {
+    let mut state = crate::engine::live::Desired::default();
+    let mut log = crate::engine::output::LogTail::default();
+    state.wait_for_mixer(8, "pending".into());
+    log.mixer_waiting("pending".into());
+    for older_or_partial in [7, 8] {
+        state.confirm_mixer(older_or_partial, &mut log);
+        assert!(log.has_mixer_warning());
+        assert_eq!(state.notice.as_deref(), Some("pending"));
+        assert!(!state.mixer_warning_resolved());
+    }
+    state.confirm_mixer(9, &mut log);
+    assert!(!log.has_mixer_warning());
+    assert!(state.notice.is_none());
 }
 
 #[test]
@@ -862,11 +892,15 @@ fn shared_route_undo_clears_rejection_but_another_owner_never_receives_it() {
         assert!(notice.contains("shared route declined"));
         assert!(notice.contains("turn Project Audio off"));
         assert!(queue.take_notice().is_none());
+        log.lock()
+            .unwrap()
+            .mixer_waiting("Earlier placement pending".into());
         let undo = doc.replay(&change.inverse).unwrap();
         assert!(!live.commit(&doc, undo.inverse.live_edit().unwrap()));
         queue
             .deliver_routing_with(pop(), &log, |_, _| Ok(None))
             .unwrap();
+        assert!(!log.lock().unwrap().has_mixer_warning());
         assert!(queue.take_notice().unwrap().contains("confirmed"));
         assert!(queue.take_notice().is_none());
         queue.check().unwrap();

@@ -1236,7 +1236,7 @@ impl Live {
         }
         desired.changed |= desired.preview.take().is_some();
         if waits || close_only {
-            desired.notice = Some(super::DEFERRED.into());
+            desired.wait_for_mixer(doc.revision(), super::DEFERRED.into());
         }
         self.revision = doc.revision();
         self.routed = None;
@@ -1314,6 +1314,16 @@ impl super::Desired {
         self.dynamic_controls = handles;
     }
 
+    fn confirm_mixer(&mut self, revision: u32, log: &mut crate::engine::output::LogTail) {
+        self.mixer_confirmed = Some(revision);
+        if self.mixer_warning_resolved() {
+            if matches!(self.notice, Some(super::DeliveryNotice::MixerWaiting(_))) {
+                self.notice = None;
+            }
+            log.clear_mixer_warning();
+        }
+    }
+
     fn finish_negotiation(&mut self, dynamic: bool) {
         self.awaiting_mixer = false;
         if std::mem::take(&mut self.awaiting_transfer)
@@ -1321,7 +1331,8 @@ impl super::Desired {
             && let Some(doc) = self.unadmitted.as_ref()
         {
             self.waits = doc.revision();
-            self.notice.get_or_insert_with(|| super::DEFERRED.into());
+            self.notice
+                .get_or_insert_with(|| super::DeliveryNotice::MixerWaiting(super::DEFERRED.into()));
         }
     }
 
@@ -1531,6 +1542,7 @@ impl Queue {
             }
         }
         if let Some(document) = unadmitted {
+            state.admitting = Some(document.revision());
             let decision = if route.is_dynamic() && state.routed_queued.is_none() {
                 state.fence_unresolved_inserts(&document);
                 state.notice = Some(super::DEFERRED.into());
@@ -2242,10 +2254,12 @@ impl Queue {
                 "The previous Master Post effect definition is still in use."
             };
             let message = format!("{} {detail}", super::DEFERRED);
-            self.desired().map_err(delivery_failure)?.notice = Some(message.clone());
+            self.desired()
+                .map_err(delivery_failure)?
+                .wait_for_mixer(revision, message.clone());
             log.lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .notice(message);
+                .mixer_waiting(message);
             return Ok(());
         }
         if shared && !matches!(outcome, Err(DeliveryError::Unresolved(_))) {
@@ -2263,10 +2277,16 @@ impl Queue {
             if let Some(feedback) = &mut state.shared_routes
                 && feedback.report(revision, gates_only, outcome.as_ref().err())
             {
+                if outcome.is_ok() && !gates_only {
+                    state.confirm_mixer(
+                        revision,
+                        &mut log.lock().unwrap_or_else(PoisonError::into_inner),
+                    );
+                }
                 return Ok(());
             }
         }
-        self.report_mixer(revision, outcome, log, dependency.as_ref())
+        self.report_mixer(revision, outcome, log, dependency.as_ref(), gates_only)
     }
 
     fn deliver_mixer<T>(
@@ -2313,7 +2333,7 @@ impl Queue {
         {
             return Ok(());
         }
-        self.report_mixer(revision, outcome, log, None)
+        self.report_mixer(revision, outcome, log, None, false)
             .map_err(|error| {
                 format!("Unconfirmed live mixer revision {revision}. {error} Play again.")
             })
@@ -2325,6 +2345,7 @@ impl Queue {
         outcome: Result<Option<MixerApplied>, DeliveryError>,
         log: &Log,
         stage: Option<&dependency::Stage>,
+        gates_only: bool,
     ) -> Result<(), DeliveryError> {
         #[cfg(test)]
         if let Ok(Some(receipt)) = &outcome {
@@ -2343,7 +2364,7 @@ impl Queue {
                 // gesture. Never label that authored revision as sounding.
                 log.lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .notice(format!(
+                    .mixer_waiting(format!(
                         "{operation} applied. Other Mixer placements are still waiting."
                     ));
             }
@@ -2357,10 +2378,17 @@ impl Queue {
                         )
                     },
                 );
-                let waits = self.desired().map_err(delivery_failure)?.waits;
+                // A gate-only receipt confirms protection of the old chain.
+                // It says nothing about a waiting change to that chain.
+                let mut state = self.desired().map_err(delivery_failure)?;
+                let waits = state.waits;
                 let mut log = log.lock().unwrap_or_else(PoisonError::into_inner);
-                // That part of this same edit waits for the next Play matters
-                // more. A later edit reports as usual.
+                if !gates_only {
+                    state.confirm_mixer(revision, &mut log);
+                }
+                if log.has_mixer_warning() {
+                    return Ok(());
+                }
                 if revision > waits || !log.shown().is_some_and(|text| text.contains("next Play")) {
                     log.notice(format!("Live mixer revision {revision} · {detail}"));
                 }
@@ -2369,9 +2397,9 @@ impl Queue {
             (Err(error), shifted) => {
                 let operation = shifted
                     .map_or_else(|| format!("Live mixer revision {revision}"), str::to_owned);
-                self.desired().map_err(delivery_failure)?.notice = Some(format!(
+                self.desired().map_err(delivery_failure)?.event = Some(format!(
                     "{operation} was not applied. {error} The previous mix continues. Play again to hear committed edits."
-                ))
+                ));
             }
         }
         Ok(())

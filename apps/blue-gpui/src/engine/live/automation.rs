@@ -86,7 +86,7 @@ impl Delivery {
                 } else {
                     "It is saved and is heard on the next Play."
                 };
-                desired.notice = Some(format!(
+                desired.event = Some(format!(
                     "Automation edit at revision {revision} was deferred. {when} {reason}"
                 ));
             }

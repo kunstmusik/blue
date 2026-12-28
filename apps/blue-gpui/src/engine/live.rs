@@ -129,6 +129,43 @@ struct Overlay {
     routed: RoutedValues,
 }
 
+fn mixer_delivery(kind: LiveEdit) -> bool {
+    matches!(
+        kind,
+        LiveEdit::Bypass
+            | LiveEdit::MixerStructure
+            | LiveEdit::MixerEffects
+            | LiveEdit::MixerRouting
+            | LiveEdit::MixerSendEnabled
+            | LiveEdit::MixerSendAmount
+            | LiveEdit::Mixed { routes: true, .. }
+            | LiveEdit::Mixed { effects: true, .. }
+    )
+}
+
+/// A placement that still waits belongs above the Mixer strips. Keep the
+/// disposition with its text through coalescing, including worker replies.
+pub(super) enum DeliveryNotice {
+    Output(String),
+    MixerWaiting(String),
+}
+
+impl std::ops::Deref for DeliveryNotice {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match self {
+            Self::Output(text) | Self::MixerWaiting(text) => text,
+        }
+    }
+}
+
+impl From<&str> for DeliveryNotice {
+    fn from(text: &str) -> Self {
+        Self::Output(text.into())
+    }
+}
+
 #[derive(Default)]
 struct Desired {
     dynamic_lanes: dynamic_automation::Lanes,
@@ -198,13 +235,46 @@ struct Desired {
     left_out: Option<Arc<EnginePlan>>,
     epoch: u64,
     pending: std::collections::VecDeque<Pending>,
-    notice: Option<String>,
+    notice: Option<DeliveryNotice>,
+    // An asynchronous engine event must survive a simultaneous edit notice.
+    event: Option<String>,
     held_layout_notice: bool,
     /// The newest revision that raised a notice.
     waits: u32,
+    // A worker can finish a repair between commit taking the previous
+    // warning and restoring it. Never re-post a warning it has retired.
+    mixer_confirmed: Option<u32>,
+    // Only folded startup admission can settle a deferral at the same
+    // revision. A grouped restore may still have other work waiting.
+    admitting: Option<u32>,
     preview: Option<Overlay>,
     changed: bool,
     machine: machine_apply::Mail,
+}
+
+impl Desired {
+    fn mixer_warning_resolved(&self) -> bool {
+        self.mixer_confirmed
+            .is_some_and(|at| at > self.waits || at == self.waits && self.admitting == Some(at))
+    }
+
+    fn wait_for_mixer(&mut self, revision: u32, text: String) {
+        self.waits = revision;
+        self.notice = Some(DeliveryNotice::MixerWaiting(text));
+    }
+
+    fn next_delivery(&mut self) -> Option<DeliveryNotice> {
+        self.notice
+            .take()
+            .or_else(|| {
+                self.shared_routes
+                    .as_mut()?
+                    .notice
+                    .take()
+                    .map(DeliveryNotice::Output)
+            })
+            .or_else(|| std::mem::take(&mut self.held_layout_notice).then(|| DEFERRED.into()))
+    }
 }
 
 #[derive(Clone, Default)]
@@ -280,17 +350,39 @@ impl Queue {
 
     pub(super) fn notify(&self, notice: &str) {
         if let Ok(mut desired) = self.desired() {
-            desired.notice = Some(notice.into());
+            desired.event = Some(notice.into());
         }
     }
 
+    #[cfg(test)]
     pub(super) fn take_notice(&self) -> Option<String> {
+        self.take_delivery().map(|notice| match notice {
+            DeliveryNotice::Output(text) | DeliveryNotice::MixerWaiting(text) => text,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_delivery(&self) -> Option<DeliveryNotice> {
         let mut state = self.desired().ok()?;
         state
-            .notice
+            .event
             .take()
-            .or_else(|| state.shared_routes.as_mut()?.notice.take())
-            .or_else(|| std::mem::take(&mut state.held_layout_notice).then(|| DEFERRED.to_owned()))
+            .map(DeliveryNotice::Output)
+            .or_else(|| state.next_delivery())
+    }
+
+    // Take and publish under the same queue guard. Otherwise a completed
+    // receipt could clear the log just before the UI posts the old warning.
+    pub(super) fn publish_notices(&self, player: &mut super::Player) {
+        let Ok(mut state) = self.desired() else {
+            return;
+        };
+        if let Some(message) = state.next_delivery() {
+            player.publish_delivery(message);
+        }
+        if let Some(event) = state.event.take() {
+            player.publish_delivery(DeliveryNotice::Output(event));
+        }
     }
 
     pub(super) fn has_pending(&self) -> bool {
@@ -441,7 +533,7 @@ impl Live {
                 || deferred == StartupEdit::Layout
                     && !desired.routing.as_ref().is_some_and(|r| r.is_dynamic())
             {
-                desired.notice.get_or_insert_with(|| DEFERRED.to_owned());
+                desired.notice.get_or_insert_with(|| DEFERRED.into());
             }
         }
     }
@@ -554,7 +646,7 @@ impl Live {
                 .as_ref()
                 .is_some_and(|rack| rack.check_post_placement(doc).is_err())
         {
-            desired.notice = Some(format!(
+            desired.wait_for_mixer(doc.revision(), format!(
                 "{DEFERRED} Master Post stays unchanged until the moved effect returns or playback restarts."
             ));
         }
@@ -572,9 +664,10 @@ impl Live {
             earlier = None;
         }
         if cancelled && desired.blocked_cold_inserts.is_some() && desired.notice.is_none() {
-            desired.notice = Some(format!(
-                "{DEFERRED} The pending Mixer placement was interrupted."
-            ));
+            desired.wait_for_mixer(
+                doc.revision(),
+                format!("{DEFERRED} The pending Mixer placement was interrupted."),
+            );
         }
         let waits = desired.notice.is_some();
         self.layout_ready = checking_layout
@@ -587,6 +680,8 @@ impl Live {
                 .as_ref()
                 .is_some_and(|layout| layout.is_dynamic());
         if !waits
+            && !(matches!(earlier, Some(DeliveryNotice::MixerWaiting(_)))
+                && desired.mixer_warning_resolved())
             && !matches!(
                 earlier.as_deref(),
                 Some(mixer::INSERTION_APPLIED | mixer::REMOVAL_APPLIED)
@@ -594,7 +689,7 @@ impl Live {
         {
             desired.notice = earlier;
         }
-        if desired.notice.is_some() {
+        if waits {
             desired.waits = doc.revision();
         }
         waits
@@ -687,7 +782,12 @@ impl Live {
         } else {
             DEFERRED
         };
-        desired.notice = Some(format!("{message} {reason}"));
+        let text = format!("{message} {reason}");
+        if mixer_delivery(kind) {
+            desired.wait_for_mixer(doc.revision(), text);
+        } else {
+            desired.notice = Some(DeliveryNotice::Output(text));
+        }
     }
 
     fn try_commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> Result<(), String> {
@@ -1021,11 +1121,11 @@ impl Live {
                 .as_ref()
                 .is_some_and(|r| r.transfers_return(desired.routed_queued.as_ref()));
         if kind == LiveEdit::Compiled && offers {
-            desired.notice = Some(format!(
+            desired.notice = Some(DeliveryNotice::Output(format!(
                 "{DEFERRED}\nApply to Audio in the Machine editor sends instrument changes now."
-            ));
+            )));
         } else if assignment_change {
-            desired.notice = Some(assignment_notice());
+            desired.notice = Some(DeliveryNotice::Output(assignment_notice()));
         } else if (!negotiating
             && ((needs_replay(kind) && !transfers_return)
                 // A grouped restore may include unrelated compiled edits.
@@ -1034,7 +1134,11 @@ impl Live {
             || kind == LiveEdit::Clips && self.live_input
             || left_out
         {
-            desired.notice = Some(DEFERRED.into());
+            if mixer_delivery(original) {
+                desired.wait_for_mixer(doc.revision(), DEFERRED.into());
+            } else {
+                desired.notice = Some(DEFERRED.into());
+            }
         }
         // A manual fader may have been projected for preview while its
         // curve or graph was awaiting a receipt. Do not let a later whole
@@ -1061,7 +1165,7 @@ impl Live {
             } = kind
             && (routes || effects && !inserts)
         {
-            desired.notice = Some(DEFERRED.into());
+            desired.wait_for_mixer(doc.revision(), DEFERRED.into());
         }
         // A Master Post bypass also belongs to the fixed mixer's effects.
         if routing.is_some() && republish {
@@ -1480,7 +1584,12 @@ impl Player {
         let live_clips = !held && self.has_clip_refresher();
         let current = self.settle_compiled(document);
         if current {
+            self.log
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear_mixer_warning();
             self.retract_deferred();
+            self.refresh_messages();
         }
         let inaudible = matches!(kind, LiveEdit::Stored | LiveEdit::ManagedInput);
         // Clip edits on a live launcher graph refresh on the background worker
@@ -2115,7 +2224,7 @@ impl Delivery {
                     .is_some_and(|p| p.values.values().any(|v| v.level))
             {
                 desired.preview = None;
-                desired.notice = Some(
+                desired.event = Some(
                     "Live Mixer preview is unavailable because a level is not confirmed.".into(),
                 );
             }
@@ -2201,7 +2310,7 @@ impl Delivery {
                     || self.pending_restore)
             {
                 desired.preview = None;
-                desired.notice = Some(
+                desired.event = Some(
                     "Live Mixer preview is unavailable because a control write was declined."
                         .into(),
                 );
@@ -2318,7 +2427,7 @@ impl Delivery {
         }
         self.wanted_gates = None;
         if self.blocks_opening() && opens {
-            queue.desired()?.notice = Some(
+            queue.desired()?.event = Some(
                 "The engine declined a level change. The pending mute or solo change or effect switch will apply once the engine accepts the level.".into(),
             );
             self.wanted_gates = Some(vector);
@@ -2328,7 +2437,7 @@ impl Delivery {
             Ok(()) => self.gates = Some(vector),
             Err(error @ DeliveryError::Unresolved(_)) => return Err(error.to_string()),
             Err(error) => {
-                queue.desired()?.notice = Some(declined_notice(&error));
+                queue.desired()?.event = Some(declined_notice(&error));
                 self.wanted_gates = Some(vector);
             }
         }
@@ -2399,7 +2508,7 @@ impl Delivery {
             {
                 desired.preview = None;
             }
-            desired.notice = Some(format!(
+            desired.event = Some(format!(
                 "Live Send preview was refused. {error} The committed mix continues."
             ));
         } else if let Some(error) = refused_restore {
@@ -2410,7 +2519,7 @@ impl Delivery {
             };
             self.refused = Some(stalled);
             if stalled == RESTORE_LIMIT {
-                queue.desired()?.notice = Some(format!(
+                queue.desired()?.event = Some(format!(
                     "Blue could not restore a Send level. {error} The sounding Send level can differ from the project until the next Play."
                 ));
             }
@@ -2491,7 +2600,7 @@ impl Delivery {
                         continue;
                     }
                     Err(error @ DeliveryError::Unresolved(_)) => return Err(error.to_string()),
-                    Err(error) => queue.desired()?.notice = Some(declined_notice(&error)),
+                    Err(error) => queue.desired()?.event = Some(declined_notice(&error)),
                 }
             }
             // The target can be a synthesized restore absent from the

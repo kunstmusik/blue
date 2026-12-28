@@ -93,7 +93,7 @@ fn run(reply: Reply, correct: bool) {
         live.commit(history.document(), history.live_change(false).unwrap())
     };
     let slot = history.document().revision() + 1;
-    for action in [
+    for (index, action) in [
         MixerEdit::PasteEffect {
             channel: room.id.clone(),
             tap: MixerTap::Post,
@@ -112,9 +112,31 @@ fn run(reply: Reply, correct: bool) {
             tap: MixerTap::Post,
             index: 3,
         },
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // Both event orders must preserve the failed engine operation
+        // even if the UI has not polled since the previous edit.
+        if index == 0 {
+            queue.notify(blue_data::project::EFFECT_FAILED);
+        }
         assert!(commit(&mut history, &mut live, action));
-        assert!(queue.take_notice().unwrap().contains("next Play"));
+        if index == 1 {
+            queue.notify(blue_data::project::EFFECT_FAILED);
+        }
+        let mut player = crate::engine::Player::default();
+        queue.publish_notices(&mut player);
+        player.refresh_messages();
+        assert!(player.messages().contains("next Play"));
+        assert!(player.log.lock().unwrap().has_mixer_warning());
+        assert_eq!(player.new_notice, index < 2);
+        assert_eq!(
+            player
+                .messages()
+                .contains(blue_data::project::EFFECT_FAILED),
+            index < 2
+        );
         assert!(queue.lock().pending.is_empty());
     }
     let x = history.document().mixer_snapshot().channels[1].post[4]
@@ -160,7 +182,8 @@ fn run(reply: Reply, correct: bool) {
     if reply == Reply::Retired {
         queue.finish_pass().unwrap();
     }
-    let log = Log::default();
+    let mut player = crate::engine::Player::default();
+    let log = player.log.clone();
     let mut called = false;
     queue
         .deliver_routing_with(update, &log, |candidate, desired| {
@@ -197,9 +220,16 @@ fn run(reply: Reply, correct: bool) {
         state.dynamic_pending = false;
         stage.announce(&mut state);
         assert_eq!(
-            state.notice.as_deref() == Some(crate::engine::live::mixer::REMOVAL_APPLIED),
+            matches!(
+                &state.notice,
+                Some(crate::engine::live::DeliveryNotice::MixerWaiting(text))
+                    if text == crate::engine::live::mixer::REMOVAL_APPLIED
+            ),
             reply == Reply::Applied
         );
+    }
+    if reply == Reply::Applied {
+        queue.publish_notices(&mut player);
     }
     if !matches!(reply, Reply::Early | Reply::BeforeBarrier) {
         assert_eq!(resolve(&mut history, &mut live), reply != Reply::Applied);
@@ -225,14 +255,17 @@ fn run(reply: Reply, correct: bool) {
             .unwrap();
         confirmed(&queue, expected);
     };
+    assert!(log.lock().unwrap().has_mixer_warning());
     if correct {
         sounding.insert(5, (x, 3, 0));
         deliver(slot + 1, Some("Mixer correction"), &sounding);
+        assert!(log.lock().unwrap().has_mixer_warning());
         assert_eq!(queue.lock().blocked_cold_inserts, Some(slot + 3));
     }
     sounding.remove(2);
     sounding.insert(4, (b, 3, 0));
     deliver(slot + 4, None, &sounding);
+    assert!(!log.lock().unwrap().has_mixer_warning());
     assert!(queue.lock().pending.is_empty());
     assert_eq!(queue.lock().blocked_cold_inserts, None);
 }

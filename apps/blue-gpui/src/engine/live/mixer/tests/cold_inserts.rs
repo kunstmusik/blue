@@ -368,7 +368,11 @@ fn qualified_master_insert_awaits_admission_before_reporting_playback_status() {
             installed(&queue, &[(key, 3, 0)]);
         } else {
             queue.abandon_mixer();
-            assert!(queue.take_notice().unwrap().contains("next Play"));
+            assert!(matches!(
+                queue.take_delivery(),
+                Some(crate::engine::live::DeliveryNotice::MixerWaiting(text))
+                    if text.contains("next Play")
+            ));
         }
     }
 }
@@ -425,6 +429,9 @@ fn incomplete_startup_and_folded_graphs_keep_unaccepted_inserts_out_of_later_edi
                 queue.lock().gate_owners.as_ref().unwrap(),
                 &original
             ));
+        }
+        if waiting {
+            assert!(queue.take_notice().unwrap().contains("not applied"));
         }
         assert!(queue.take_notice().is_some());
         assert!(queue.lock().blocked_cold_inserts.is_some());

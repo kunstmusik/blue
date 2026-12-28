@@ -1514,13 +1514,7 @@ impl Player {
         }
         if let Some(live) = &mut self.live {
             live.epoch = run.latest.epoch;
-            if let Some(message) = live.queue().take_notice() {
-                self.log
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .notice(message);
-                self.new_notice = true;
-            }
+            live.queue().publish_notices(self);
         }
         if !finished {
             return;

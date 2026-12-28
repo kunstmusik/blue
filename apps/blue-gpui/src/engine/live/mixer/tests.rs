@@ -1960,7 +1960,12 @@ fn a_gate_receipt_cannot_acknowledge_a_rack_that_exceeded_capacity() {
         solo: None,
     });
     publish(true);
-    assert!(queue.take_notice().unwrap().contains("next Play"));
+    queue.publish_notices(&mut pass.player);
+    pass.player.refresh_messages();
+    assert!(pass.player.new_notice);
+    assert!(pass.player.messages().contains("live effect capacity"));
+    assert!(pass.player.messages().contains("next Play"));
+    assert!(pass.player.mixer_warning().is_some());
     let state = queue.lock();
     assert_eq!(state.audible_rack.as_ref(), Some(&original));
     assert_eq!(state.confirmed_mutes.last(), Some(&true));
