@@ -362,3 +362,155 @@ fn verify(pcm: &[f64], lane: usize, start: u64, install: u64, removed: u64, rest
         );
     }
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn pasted_gain_wraps_with_the_saved_score_while_the_clip_keeps_its_phase() {
+    // A short Score tone inside each pass leaves both boundaries clear.
+    // Seven cycles in 1,536 frames. Neither the first wrap nor the
+    // following repeats start at the original oscillator phase.
+    const PERIOD: u64 = 1_536;
+    let xml = study_xml()
+        .replace("15.9 220 0.12", "15.9 218.75 0.12")
+        .replace("t 0 240", "t 0 120")
+        .replace(
+            r#"<track name="Second" uniqueId="second"/>"#,
+            r#"<track name="Second" uniqueId="second">
+            <soundObject type="blue.soundObject.GenericScore">
+                <startTime>0</startTime><subjectiveDuration>6</subjectiveDuration>
+                <timeBehavior>2</timeBehavior><score>i1 2.8 0.4 550 0.12</score>
+            </soundObject></track>"#,
+        )
+        .replace(
+            "</blueData>",
+            "<renderStartTime>1</renderStartTime><renderEndTime>4</renderEndTime>
+             <loopRendering>true</loopRendering></blueData>",
+        );
+    let mut doc = ProjectDocument::default();
+    let loaded = doc.load_xml(&xml, "loop.blue", "saved-clock");
+    assert!(loaded.ok, "{loaded:?}");
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let range = score.saved_loop(&doc).unwrap();
+    assert_eq!(range, Some((1., 4.)));
+    let startup = doc
+        .prepare_shared_cold_mixer_routing(&score, &plan)
+        .unwrap();
+    let root = Capture::new();
+    let mut session = EngineSession::prepare_clips_with_routing(
+        root.config("gain.pcm"),
+        &score,
+        &plan,
+        &startup,
+        1,
+        range,
+    )
+    .unwrap();
+    let owner = session.launch_name().to_owned();
+    assert_eq!(session.clips_state().unwrap().loop_range, range);
+    let clip = score.clips.iter().find(|c| c.clip_id == "low").unwrap();
+    let low = ClipLaunch {
+        track_key: clip.track_key,
+        instance_id: clip.instance_id,
+        entry: ClipEntry::FromStart,
+    };
+    let launch = session
+        .reserve_clips(&[low], ClipGrid::Immediate, true)
+        .unwrap();
+    let attack = applied(&mut session, launch);
+    let start = frame(&attack);
+    let run = attack.receipt.run_token;
+    assert_eq!(attack.receipt.crossing.unwrap().beat, 0.);
+    state_after(&mut session, start + 12_000);
+    let join = session.play_shared_score().unwrap();
+    assert_eq!(applied(&mut session, join).receipt.run_token, run);
+    let pasted = paste_gain(&mut doc);
+    let proposal = doc
+        .shared_live_mixer_routing_with_inserted_gain(&startup, &plan)
+        .unwrap();
+    let install = adopt(&mut session, &doc, proposal, 1);
+    assert!(install + 480 < start + 48_000);
+
+    // Clips start at zero. Only the Score rewinds to beat one after beat four.
+    let original = session.confirmed_inserted_gain().unwrap().clone();
+    let check_wrap = |session: &mut EngineSession,
+                      pass: u64,
+                      handle: &blue_host::engine::InsertedGainControl| {
+        let wrap = start + 96_000 + (pass - 1) * 72_000;
+        for target in [wrap - 7_200, wrap + 7_200] {
+            let state = state_after(session, target);
+            assert!(state.frame < target + 4_800);
+            assert_eq!(state.loop_range, range);
+            assert_eq!(state.run_token, run);
+            assert!(state.score_participating);
+            assert_eq!(state.pass, pass - u64::from(target < wrap));
+            let expected =
+                if target < wrap { 4. } else { 1. } + (state.frame as f64 - wrap as f64) / 24_000.;
+            assert!((state.beat - expected).abs() < 0.0001, "{state:?}");
+            let track = state
+                .tracks
+                .iter()
+                .find(|t| t.track_key == low.track_key)
+                .unwrap();
+            assert_eq!(track.source, ClipSource::Clip(low.instance_id));
+            let (phase, period) = track.phase_frames.unwrap();
+            let elapsed = (state.frame - start) as f64;
+            assert!(elapsed < period && (phase - elapsed).abs() <= BLOCK as f64);
+            assert_eq!(session.launch_name(), owner);
+            assert!(std::ptr::eq(
+                session.confirmed_inserted_gain().unwrap().lane(),
+                handle.lane()
+            ));
+        }
+    };
+    check_wrap(&mut session, 1, &original);
+    check_wrap(&mut session, 2, &original);
+    let redo = doc.replay(&pasted.inverse).unwrap();
+    let removed = adopt(
+        &mut session,
+        &doc,
+        doc.live_mixer_routing_update(&startup).unwrap(),
+        2,
+    );
+    assert!(session.confirmed_inserted_gain().is_none());
+    state_after(&mut session, removed + 9_600);
+    doc.replay(&redo.inverse).unwrap();
+    let restored = adopt(
+        &mut session,
+        &doc,
+        doc.shared_live_mixer_routing_with_inserted_gain(&startup, &plan)
+            .unwrap(),
+        3,
+    );
+    assert!(restored + 480 < start + 232_800);
+    let replacement = session.confirmed_inserted_gain().unwrap().clone();
+    assert!(!std::ptr::eq(original.lane(), replacement.lane()));
+    check_wrap(&mut session, 3, &replacement);
+    session.stop().unwrap();
+
+    for_each_lane(&root, |pcm, lane| {
+        let dry = [0.12, 0.06][lane] * 10_f64.powf(-6. / 20.);
+        let anchor = start + 4_608;
+        assert!((gain_over(pcm, anchor, 218.75, PERIOD as usize) - dry).abs() < 1e-4);
+        let check = |frame: u64, gain: f64| {
+            let expected = pcm[(anchor + (frame - anchor) % PERIOD) as usize] * gain;
+            let actual = pcm[frame as usize];
+            assert!(
+                (actual - expected).abs() < 1e-6,
+                "lane {lane} frame {frame}: {actual} vs {expected}"
+            );
+        };
+        for frame in removed + 4_800..removed + 7_200 {
+            check(frame, 1.);
+        }
+        for wrap in [start + 96_000, start + 168_000, start + 240_000] {
+            // The joined Score plays a 550 Hz note around beat three.
+            assert!(gain_over(pcm, wrap - 24_000, 550., 4_800) > dry * 0.4);
+            for frame in wrap - 2_400..wrap + 6_400 {
+                let block = frame - frame % BLOCK;
+                let beat =
+                    if block < wrap { 4. } else { 1. } + (block as f64 - wrap as f64) / 24_000.;
+                check(frame, amount(beat));
+            }
+        }
+    });
+}

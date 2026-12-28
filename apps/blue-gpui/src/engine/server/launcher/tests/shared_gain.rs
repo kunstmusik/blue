@@ -3,9 +3,10 @@ use super::*;
 use crate::history::ProjectHistory;
 use blue_data::project::{MixerEdit, MixerTap, ProjectOperation};
 
-fn study() -> ProjectDocument {
+fn study(saved_range: &str) -> ProjectDocument {
     // Keep one low Clip sounding across history, with no second event in the window.
     let xml = dry_shared_xml()
+        .replace("</blueData>", &format!("{saved_range}</blueData>"))
         .replace("t 0 240", "t 0 120")
         .replace(
             "blueMixerOut aTone, aTone",
@@ -99,7 +100,7 @@ fn wait(player: &mut Player, ready: impl Fn(&LauncherStatus, &ClipSessionState) 
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null capture only"]
 fn shared_master_gain_tracks_project_beats_through_paste_undo_and_redo() {
-    let mut history = ProjectHistory::new(study());
+    let mut history = ProjectHistory::new(study(""));
     let doc = history.document();
     let dir = tempfile::tempdir().unwrap();
     let capture = dir.path().join("held.pcm");
@@ -172,6 +173,16 @@ fn shared_master_gain_tracks_project_beats_through_paste_undo_and_redo() {
         assert!(player.mixer_warning().is_none(), "{}", player.messages());
     }
     assert!(receipts.try_recv().is_err());
+    captured_lanes(player, capture, |pcm, lane| {
+        verify(pcm, lane, start, frames)
+    });
+}
+
+fn captured_lanes(
+    mut player: Player,
+    capture: std::path::PathBuf,
+    verify_lane: impl Fn(&[f64], usize),
+) {
     let worker = player.server.as_mut().unwrap().worker.take().unwrap();
     player.stop();
     worker.join().unwrap().unwrap();
@@ -189,7 +200,15 @@ fn shared_master_gain_tracks_project_beats_through_paste_undo_and_redo() {
                 f64::from_le_bytes(frame[offset..offset + 8].try_into().unwrap())
             })
             .collect::<Vec<_>>();
-        verify(&pcm, lane, start, frames);
+        verify_lane(&pcm, lane);
+    }
+}
+
+fn amount(beat: f64) -> f64 {
+    if beat < 1.5 {
+        0.875 - 0.5 * beat
+    } else {
+        0.125 + 0.25 * (beat - 1.5)
     }
 }
 
@@ -203,14 +222,6 @@ fn verify(pcm: &[f64], lane: usize, start: u64, [paste, undo, redo]: [u64; 3]) {
     let peak = reference.iter().copied().fold(0., f64::max);
     let expected = [0.12, 0.06][lane] * 10_f64.powf(-6. / 20.);
     assert!((peak - expected).abs() < 1e-4);
-    let amount = |block: u64| {
-        let beat = (block - start) as f64 / 24_000.;
-        if beat < 1.5 {
-            0.875 - 0.5 * beat
-        } else {
-            0.125 + 0.25 * (beat - 1.5)
-        }
-    };
     let fade = |i: u64| (i as f64 / 479.).min(1.);
     for frame in dry..redo + 8_000 {
         let mix = if frame < paste {
@@ -230,7 +241,7 @@ fn verify(pcm: &[f64], lane: usize, start: u64, [paste, undo, redo]: [u64; 3]) {
             block
         };
         let sample = reference[((frame - dry) % 2_400) as usize];
-        let scaled = |k| sample * (1. + mix * (amount(k) - 1.));
+        let scaled = |k: u64| sample * (1. + mix * (amount((k - start) as f64 / 24_000.) - 1.));
         let (a, b) = (scaled(first), scaled(block));
         let actual = pcm[frame as usize];
         assert!(
@@ -238,4 +249,121 @@ fn verify(pcm: &[f64], lane: usize, start: u64, [paste, undo, redo]: [u64; 3]) {
             "lane {lane}, frame {frame}: {actual} vs {a}..{b}"
         );
     }
+}
+
+// At 120 BPM the first crossing is 55,680 frames from Clip launch.
+// Each repeat spans 44,160 frames (202.4 oscillator cycles), so a voice
+// restart cannot reproduce the original dry phase across the two wraps.
+const END: u64 = 55_680;
+const PERIOD: u64 = 44_160;
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null capture only"]
+fn shared_master_gain_repeats_the_saved_score_range_under_one_held_clip() {
+    let mut history = ProjectHistory::new(study(
+        "<renderStartTime>0.48</renderStartTime><renderEndTime>2.32</renderEndTime>\
+         <loopRendering>true</loopRendering>",
+    ));
+    let doc = history.document();
+    let dir = tempfile::tempdir().unwrap();
+    let capture = dir.path().join("wrapped.pcm");
+    let mut player = Player::default();
+    let receipts = player.watch_mixer_adoptions();
+    power(doc, &mut player, capture.clone());
+    let owner = player.server.as_ref().unwrap().token();
+    wait(&mut player, |s, state| {
+        s.input.ready() && state.frame >= 24_000
+    });
+    let parked = player.clips_status().unwrap();
+    let id = parked.run;
+    let range = Some((0.48, 2.32));
+    assert_eq!(parked.state.as_ref().unwrap().loop_range, range);
+    player.command_clips_for(doc, id, launch()).unwrap();
+    wait(&mut player, |s, state| {
+        sounding(s, "low").is_some_and(|(track, _)| {
+            s.activations
+                .get(&track)
+                .is_some_and(|&(frame, _)| state.frame >= frame + 8_000)
+        })
+    });
+    let active = player.clips_status().unwrap();
+    let voice = sounding(active, "low").unwrap();
+    let activation = active.activations[&voice.0];
+    let start = activation.0;
+    let transport = active.state.as_ref().unwrap().run_token;
+    assert!(!active.state.as_ref().unwrap().score_participating);
+    player
+        .command_clips_for(doc, id, LauncherCommand::PlayScore)
+        .unwrap();
+    wait(&mut player, |_, state| state.score_participating);
+
+    paste(&mut history);
+    let doc = history.document();
+    let kind = history.live_change(false).unwrap();
+    assert_eq!(
+        player.reconcile(Some((doc, kind))),
+        None,
+        "{}",
+        player.messages()
+    );
+    let (revision, audible, adopted) = receipts.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!((revision, audible), (doc.revision(), 1));
+    assert!(adopted >= start + 8_000 && adopted + 4_800 < start + END);
+
+    for pass in 0..=2 {
+        let until = start
+            + if pass == 0 {
+                END - 8_000
+            } else {
+                END + (pass - 1) * PERIOD + 8_000
+            };
+        wait(&mut player, |_, state| state.frame >= until);
+        let current = player.clips_status().unwrap();
+        let state = current.state.as_ref().unwrap();
+        assert_eq!(state.loop_range, range);
+        assert!(state.score_participating);
+        assert_eq!(state.pass, pass);
+        let elapsed = state.frame - start;
+        let beat = (elapsed - pass * PERIOD) as f64 / 24_000.;
+        assert!((state.beat - beat).abs() < 1e-5, "{state:?}");
+        assert!(Arc::ptr_eq(
+            &owner,
+            &player.server.as_ref().unwrap().token()
+        ));
+        assert_eq!(current.run, id);
+        assert_eq!(state.run_token, transport);
+        assert_eq!(sounding(current, "low"), Some(voice));
+        assert_eq!(current.activations[&voice.0], activation);
+        let held = state
+            .tracks
+            .iter()
+            .find(|t| t.track_key == voice.0)
+            .unwrap();
+        let (phase, period) = held.phase_frames.unwrap();
+        assert!((phase - elapsed as f64).abs() <= 64. && (elapsed as f64) < period);
+        assert!(player.mixer_warning().is_none(), "{}", player.messages());
+    }
+    assert!(receipts.try_recv().is_err());
+    captured_lanes(player, capture, |pcm, lane| {
+        let dry = start + 4_800;
+        let reference = &pcm[dry as usize..dry as usize + 2_400];
+        let peak = reference.iter().copied().fold(0., f64::max);
+        let expected = [0.12, 0.06][lane] * 10_f64.powf(-6. / 20.);
+        assert!((peak - expected).abs() < 1e-4);
+        for frame in adopted + 480..start + END + PERIOD + 4_800 {
+            let block = frame - frame % 64 - start;
+            let project = if block < END {
+                block
+            } else {
+                END - PERIOD + (block - END) % PERIOD
+            };
+            let sample = reference[((frame - dry) % 2_400) as usize];
+            let expected = sample * amount(project as f64 / 24_000.);
+            let actual = pcm[frame as usize];
+            assert!(
+                (actual - expected).abs() < 1e-6,
+                "lane {lane}, frame {frame}: {actual} vs {expected}"
+            );
+        }
+    });
 }
