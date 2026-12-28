@@ -1,7 +1,7 @@
 use super::*;
 
-fn sparse_project() -> ProjectDocument {
-    let xml = study_xml()
+fn sparse_xml() -> String {
+    study_xml()
         .replace("blueMixerOut aTone, aTone * 0.5", "blueMixerOut aTone, aTone")
         .replace("</arrangement>", r#"
     <instrumentAssignment arrangementId="7" isEnabled="true">
@@ -17,7 +17,11 @@ blueMixerOut aHigh, aHigh</instrumentText>
         .replace("i1 0 .75 660", "i7 0 .75 660")
         .replacen("<channel><name>1</name>", r#"<channel association="7"><name>Seventh</name><outChannel>Master</outChannel><level>-9</level><muted>false</muted><solo>false</solo>
         <effectsChain bin="pre"/><effectsChain bin="post"/></channel>
-        <channel association="1"><name>First</name>"#, 1);
+        <channel association="1"><name>First</name>"#, 1)
+}
+
+fn sparse_project() -> ProjectDocument {
+    let xml = sparse_xml();
     let mut doc = ProjectDocument::default();
     let loaded = doc.load_xml(&xml, "sparse.blue", "sparse");
     assert!(loaded.ok, "{loaded:?}");
@@ -143,3 +147,5 @@ fn sparse_bodies_keep_independent_receipts_and_reversed_strips() {
         }
     }
 }
+
+mod owners;

@@ -731,6 +731,11 @@ enum OrchestraEdit {
     Owner(Box<blue_data::project::LiveOrchestraOwnerChange>),
 }
 
+enum SharedOrchestraEdit {
+    Body(Box<blue_data::project::SharedLiveOrchestraPlan>),
+    Owner(Box<blue_data::project::SharedOrchestraOwnerChange>),
+}
+
 type OrchestraStates = Vec<(u32, OrchestraState)>;
 type OrchestraReply = SyncSender<Result<(OrchestraApplied, u64), DeliveryError>>;
 type Answer = Result<EngineState, EngineError>;
@@ -779,11 +784,7 @@ enum Command {
     ),
     ReplaceOrchestra(OrchestraEdit, Arc<AtomicU32>, OrchestraReply),
     SharedOrchestraStates(SyncSender<Result<OrchestraStates, EngineError>>),
-    ReplaceSharedOrchestra(
-        Box<blue_data::project::SharedLiveOrchestraPlan>,
-        Arc<AtomicU32>,
-        OrchestraReply,
-    ),
+    ReplaceSharedOrchestra(SharedOrchestraEdit, Arc<AtomicU32>, OrchestraReply),
     PublishRouting(
         u32,
         Arc<AtomicU32>,
@@ -2595,7 +2596,28 @@ impl EngineSession {
     ) -> Result<(OrchestraApplied, u64), DeliveryError> {
         self.latest_clip_poll = None;
         self.orchestra_edit(|reply| {
-            Command::ReplaceSharedOrchestra(Box::new(candidate), desired, reply)
+            Command::ReplaceSharedOrchestra(
+                SharedOrchestraEdit::Body(Box::new(candidate)),
+                desired,
+                reply,
+            )
+        })
+    }
+
+    /// Withdraw or restore exactly one admitted shared assignment. The
+    /// returned body request is independent of this dispatch change.
+    pub fn set_shared_orchestra_owner(
+        &mut self,
+        change: blue_data::project::SharedOrchestraOwnerChange,
+        desired: Arc<AtomicU32>,
+    ) -> Result<(OrchestraApplied, u64), DeliveryError> {
+        self.latest_clip_poll = None;
+        self.orchestra_edit(|reply| {
+            Command::ReplaceSharedOrchestra(
+                SharedOrchestraEdit::Owner(Box::new(change)),
+                desired,
+                reply,
+            )
         })
     }
 

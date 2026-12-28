@@ -2,6 +2,8 @@ use super::*;
 use crate::scheduled_score::edit_builder_body;
 use blue_data::project::{ArrangementEdit, EnginePlan, LiveMixerRoutingStartup, PreparedClipScore};
 
+mod ownership;
+
 fn reopened(number: u32) -> ProjectDocument {
     let xml = load(&launcher(number)).project().unwrap().save_xml();
     let doc = load(&xml);

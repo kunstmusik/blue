@@ -31,9 +31,9 @@ fn edit(doc: &mut ProjectDocument, text: String) {
     doc.submit(ProjectOperation::Text(patch)).unwrap().unwrap();
 }
 
-fn launch(session: &mut EngineSession, score: &PreparedClipScore, id: &str) -> ClipEffect {
+fn reserve(session: &mut EngineSession, score: &PreparedClipScore, id: &str) -> ClipTicket {
     let clip = score.clips.iter().find(|c| c.clip_id == id).unwrap();
-    let ticket = session
+    session
         .reserve_clips(
             &[ClipLaunch {
                 track_key: clip.track_key,
@@ -43,7 +43,11 @@ fn launch(session: &mut EngineSession, score: &PreparedClipScore, id: &str) -> C
             ClipGrid::Immediate,
             true,
         )
-        .unwrap();
+        .unwrap()
+}
+
+fn launch(session: &mut EngineSession, score: &PreparedClipScore, id: &str) -> ClipEffect {
+    let ticket = reserve(session, score, id);
     applied(session, ticket)
 }
 

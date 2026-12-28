@@ -4,6 +4,7 @@
 use super::{EngineError, Peer, Request, TICK, scheduled::wire_revision};
 use crate::engine::{
     DeliveryError, OrchestraApplied, OrchestraEdit, OrchestraRollback, OrchestraState,
+    SharedOrchestraEdit,
     shared::wire::{
         Owner,
         orchestra::{self, Fence, Outcome, Receipt},
@@ -21,7 +22,7 @@ use std::{
 
 enum Adoption<'a> {
     Body(u32, &'a str),
-    Owner(u32, &'a blue_data::project::LiveOrchestraOwnerChange),
+    Owner(u32, bool, Option<OwnerFence>),
 }
 
 struct Version {
@@ -106,6 +107,9 @@ impl OwnerFence {
 }
 
 struct Voice {
+    active: bool,
+    owner_request: u64,
+    shared_owner_edit: Option<(u32, HistoryState)>,
     sounding: Version,
     previous: Option<Version>,
     requested: RequestedBody,
@@ -115,6 +119,9 @@ struct Voice {
 impl Voice {
     fn new(requested: RequestedBody) -> Self {
         Self {
+            active: true,
+            owner_request: 0,
+            shared_owner_edit: None,
             sounding: Version {
                 source: requested.source.clone(),
                 request: 0,
@@ -123,6 +130,28 @@ impl Voice {
             requested,
             last_rollback: None,
         }
+    }
+
+    fn owner_payload(
+        &self,
+        fence: Fence,
+        target: u32,
+        active: bool,
+    ) -> Result<Option<Vec<u8>>, EngineError> {
+        if self.active == active {
+            return Ok(None);
+        }
+        fence
+            .change_owner(target, active.then_some(self.sounding.source.as_str()))
+            .map(Some)
+    }
+
+    fn adopt_owner(&mut self, request: u64, active: bool) {
+        // Native structural adoption clears the initialization predecessor.
+        // Keep the confirmed source even when the assignment is absent.
+        self.previous = None;
+        self.active = active;
+        self.owner_request = request;
     }
 
     fn adopt(&mut self, request: u64, source: &str) {
@@ -142,9 +171,7 @@ pub(super) struct Session<P = LiveOrchestraPlan> {
     startup: P,
     voices: BTreeMap<u32, Voice>,
     mixer: u64,
-    // A structural operation changes dispatch, not the confirmed body.
-    active: bool,
-    owner_request: u64,
+    // The scheduled pass also fences independently published note moves.
     owner_fence: Option<OwnerFence>,
     last_request: u64,
     refused: Option<(u64, u32)>,
@@ -197,8 +224,6 @@ impl<P> Session<P> {
         Self {
             voices,
             mixer,
-            active: true,
-            owner_request: 0,
             owner_fence: None,
             startup: plan,
             last_request: 0,
@@ -217,25 +242,71 @@ impl<P> Session<P> {
     fn state(&self, voice: &Voice) -> OrchestraState {
         OrchestraState {
             revision: self.revision,
-            active: self.active,
-            owner_request: self.owner_request,
+            active: voice.active,
+            owner_request: voice.owner_request,
             sounding_request: voice.sounding.request,
             last_rollback: voice.last_rollback,
         }
     }
 
-    fn pin_shared(&mut self, target: u32, next: RequestedBody) -> Result<(), DeliveryError> {
+    fn check_shared_history(
+        &self,
+        revision: u32,
+        history: Option<&HistoryState>,
+    ) -> Result<(), DeliveryError> {
         // A second target may use the same committed snapshot, never an
         // earlier edit or another branch at the same revision.
         if self.voices.values().any(|voice| {
-            voice.requested.revision > next.revision
-                || (voice.requested.revision == next.revision
-                    && voice.requested.history != next.history)
+            voice.requested.revision > revision
+                || (voice.requested.revision == revision
+                    && voice.requested.history.as_ref() != history)
+                || voice
+                    .shared_owner_edit
+                    .as_ref()
+                    .is_some_and(|(edited, state)| {
+                        *edited > revision || (*edited == revision && Some(state) != history)
+                    })
         }) {
             return Err(DeliveryError::InvalidInput(
                 "The shared Orchestra edit is obsolete or belongs to another history.".into(),
             ));
         }
+        Ok(())
+    }
+
+    fn pin_shared_owner(
+        &mut self,
+        target: u32,
+        revision: u32,
+        history: HistoryState,
+    ) -> Result<(), DeliveryError> {
+        self.check_shared_history(revision, Some(&history))?;
+        let voice = self
+            .voices
+            .get_mut(&target)
+            .ok_or(DeliveryError::Unsupported)?;
+        if voice.requested.revision >= revision
+            || voice
+                .shared_owner_edit
+                .as_ref()
+                .is_some_and(|(last, _)| *last >= revision)
+        {
+            return Err(DeliveryError::InvalidInput(
+                "A newer project revision is required for an owner change.".into(),
+            ));
+        }
+        // Even refused and locally unchanged edits pin their history branch.
+        voice.shared_owner_edit = Some((revision, history));
+        Ok(())
+    }
+
+    fn pin_shared(&mut self, target: u32, next: RequestedBody) -> Result<(), DeliveryError> {
+        if !self.voice(target)?.active {
+            return Err(DeliveryError::Rejected(
+                "Restore the original assignment before applying its code.".into(),
+            ));
+        }
+        self.check_shared_history(next.revision, next.history.as_ref())?;
         self.voices
             .get_mut(&target)
             .ok_or(DeliveryError::Unsupported)?
@@ -297,7 +368,9 @@ impl Session {
     }
 
     pub(super) fn permits_note_move(&self, revision: u32) -> bool {
-        self.active
+        self.voices
+            .get(&self.startup.target())
+            .is_some_and(|voice| voice.active)
             && self
                 .owner_fence
                 .as_ref()
@@ -486,7 +559,7 @@ impl Peer<'_> {
 
     pub(super) fn replace_shared_orchestra(
         &mut self,
-        candidate: &SharedLiveOrchestraPlan,
+        edit: &SharedOrchestraEdit,
         desired: &AtomicU32,
         deadline: Instant,
     ) -> Result<(OrchestraApplied, u64), DeliveryError> {
@@ -499,38 +572,56 @@ impl Peer<'_> {
                 ));
             }
             let live = clips.orchestra.as_mut().ok_or(DeliveryError::Unsupported)?;
-            let current = || desired.load(Ordering::Acquire) == candidate.revision();
+            let (target, revision) = match edit {
+                SharedOrchestraEdit::Body(plan) => (plan.target(), plan.revision()),
+                SharedOrchestraEdit::Owner(change) => (change.target(), change.revision()),
+            };
+            let current = || desired.load(Ordering::Acquire) == revision;
             if !current() {
                 return Err(DeliveryError::Fenced);
             }
-            let target = candidate.target();
-            live.startup
-                .voice(target)
-                .ok_or_else(|| {
-                    DeliveryError::InvalidInput("Unknown shared Orchestra target.".into())
-                })?
-                .check_replacement(candidate)
-                .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
-            live.pin_shared(target, RequestedBody::shared(candidate))?;
+            let startup = live.startup.voice(target).ok_or_else(|| {
+                DeliveryError::InvalidInput("Unknown shared Orchestra target.".into())
+            })?;
+            let adoption = match edit {
+                SharedOrchestraEdit::Body(plan) => {
+                    startup
+                        .check_replacement(plan)
+                        .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+                    live.pin_shared(target, RequestedBody::shared(plan))?;
+                    Adoption::Body(target, plan.source())
+                }
+                SharedOrchestraEdit::Owner(change) => {
+                    if !self.structural_orchestra {
+                        return Err(DeliveryError::Unsupported);
+                    }
+                    startup
+                        .check_owner_change(change)
+                        .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+                    live.pin_shared_owner(target, revision, change.history_state())?;
+                    Adoption::Owner(target, change.active(), None)
+                }
+            };
             let fence = self.orchestra_fence(live, clips.owner, clips.wire_revision, deadline)?;
             if !current() {
                 return Err(DeliveryError::Fenced);
             }
             let voice = live.voice(target)?;
-            if candidate.source() == voice.sounding.source {
+            let prepare = match &adoption {
+                Adoption::Body(_, source) if *source == voice.sounding.source => None,
+                Adoption::Body(_, source) => Some(
+                    fence
+                        .prepare(target, source)
+                        .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?,
+                ),
+                Adoption::Owner(_, active, _) => voice
+                    .owner_payload(fence, target, *active)
+                    .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?,
+            };
+            let Some(prepare) = prepare else {
                 return Ok((OrchestraApplied::Unchanged, voice.sounding.request));
-            }
-            let prepare = fence
-                .prepare(candidate.target(), candidate.source())
-                .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
-            self.publish_orchestra(
-                live,
-                fence,
-                prepare,
-                Adoption::Body(target, candidate.source()),
-                current,
-                deadline,
-            )
+            };
+            self.publish_orchestra(live, fence, prepare, adoption, current, deadline)
         })();
         self.clips = Some(clips);
         result
@@ -610,7 +701,7 @@ impl Peer<'_> {
         }
         match &edit {
             OrchestraEdit::Body(plan) => {
-                if !live.active {
+                if !live.voice(target)?.active {
                     return Err(DeliveryError::Rejected(
                         "Restore the original assignment before applying its code.".into(),
                     ));
@@ -643,30 +734,38 @@ impl Peer<'_> {
                 if live.confirm_unchanged(plan, scheduled)? {
                     return Ok((OrchestraApplied::Unchanged, base_request));
                 }
-                fence.prepare(plan.target(), plan.source())
+                fence
+                    .prepare(plan.target(), plan.source())
+                    .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?
             }
             OrchestraEdit::Owner(change) => {
                 // Pin even a locally unchanged restoration or a refused request.
                 // A later branch must not silently reuse the same revision.
+                let active = live.voice(target)?.active;
                 live.owner_fence = Some(OwnerFence {
                     revision,
-                    restored: (live.active && change.active()).then(|| change.history_state()),
+                    restored: (active && change.active()).then(|| change.history_state()),
                 });
-                if live.active == change.active() {
+                let Some(payload) = live
+                    .voice(target)?
+                    .owner_payload(fence, target, change.active())
+                    .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?
+                else {
                     return Ok((OrchestraApplied::Unchanged, base_request));
-                }
-                fence.change_owner(
-                    live.startup.target(),
-                    change
-                        .active()
-                        .then_some(live.voice(target)?.sounding.source.as_str()),
-                )
+                };
+                payload
             }
-        }
-        .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+        };
         let adoption = match &edit {
             OrchestraEdit::Body(plan) => Adoption::Body(target, plan.source()),
-            OrchestraEdit::Owner(change) => Adoption::Owner(target, change),
+            OrchestraEdit::Owner(change) => Adoption::Owner(
+                target,
+                change.active(),
+                Some(OwnerFence {
+                    revision,
+                    restored: change.active().then(|| change.history_state()),
+                }),
+            ),
         };
         self.publish_orchestra(live, fence, prepare, adoption, current, deadline)
     }
@@ -684,7 +783,7 @@ impl Peer<'_> {
             return Err(DeliveryError::Fenced);
         }
         let target = match adoption {
-            Adoption::Body(target, _) | Adoption::Owner(target, _) => target,
+            Adoption::Body(target, _) | Adoption::Owner(target, ..) => target,
         };
         let base_request = live.voice(target)?.sounding.request;
         live.last_request = fence.request;
@@ -733,27 +832,21 @@ impl Peer<'_> {
             .voices
             .get_mut(&target)
             .ok_or_else(|| DeliveryError::Unresolved(unexpected_map()))?;
+        let body = matches!(adoption, Adoption::Body(..));
         match adoption {
             Adoption::Body(_, source) => voice.adopt(fence.request, source),
-            Adoption::Owner(_, change) => {
-                let revision = change.revision();
-                // Native structural adoption has no initialization predecessor.
-                voice.previous = None;
-                live.active = change.active();
-                live.owner_request = fence.request;
-                live.owner_fence = Some(OwnerFence {
-                    revision,
-                    restored: live.active.then(|| change.history_state()),
-                });
+            Adoption::Owner(_, active, scheduled_fence) => {
+                voice.adopt_owner(fence.request, active);
+                if let Some(fence) = scheduled_fence {
+                    live.owner_fence = Some(fence);
+                }
             }
         }
         // A recovered Applied receipt can precede a later initialization
         // rollback. Check the map before reporting the confirmed edit.
         self.sync_orchestra(live, fence.owner, fence.score, deadline)
             .map_err(DeliveryError::Unresolved)?;
-        if matches!(adoption, Adoption::Body(..))
-            && live.voice(target)?.sounding.request != fence.request
-        {
+        if body && live.voice(target)?.sounding.request != fence.request {
             return Err(DeliveryError::Rejected(
                 "A note failed initialization. The previous Orchestra body was restored.".into(),
             ));
@@ -908,6 +1001,79 @@ mod tests {
             live.voices[&1].requested.source,
             live.voices[&7].requested.source
         );
+    }
+
+    #[test]
+    fn shared_owner_reactivation_restores_only_the_confirmed_body() {
+        let mut live = sparse_bank();
+        let peer = live.state(&live.voices[&1]);
+        let fence = Fence {
+            owner: Owner {
+                session: 1,
+                generation: 2,
+            },
+            request: 4,
+            base: 3,
+            score: 8,
+            mixer: 1,
+        };
+        let voice = live.voices.get_mut(&7).unwrap();
+        voice.adopt(1, "confirmed");
+        voice.requested.source = "declined".into();
+        assert_eq!(
+            voice.owner_payload(fence, 7, false).unwrap(),
+            Some(fence.change_owner(7, None).unwrap())
+        );
+        assert!(voice.active);
+        voice.adopt_owner(2, false);
+        assert!(voice.previous.is_none());
+        assert!(voice.owner_payload(fence, 7, false).unwrap().is_none());
+        assert_eq!(
+            voice.owner_payload(fence, 7, true).unwrap(),
+            Some(fence.change_owner(7, Some("confirmed")).unwrap())
+        );
+        assert!(matches!(
+            live.pin_shared(7, request(5, HistoryState::default())),
+            Err(DeliveryError::Rejected(_))
+        ));
+        let inactive = live.state(&live.voices[&7]);
+        assert!(!inactive.active);
+        assert_eq!((inactive.owner_request, inactive.sounding_request), (2, 1));
+        live.voices.get_mut(&7).unwrap().adopt_owner(4, true);
+        let restored = live.state(&live.voices[&7]);
+        assert!(restored.active);
+        assert_eq!((restored.owner_request, restored.sounding_request), (4, 1));
+        assert_eq!(live.voices[&7].sounding.source, "confirmed");
+        assert_eq!(live.state(&live.voices[&1]), peer);
+    }
+
+    #[test]
+    fn shared_owner_history_fences_other_targets_and_allows_exact_restored_apply() {
+        let mut live = sparse_bank();
+        let disabled = HistoryState::default();
+        live.pin_shared_owner(7, 6, disabled.clone()).unwrap();
+        assert!(live.pin_shared_owner(7, 6, disabled.clone()).is_err());
+        assert!(
+            live.pin_shared_owner(1, 5, HistoryState::default())
+                .is_err()
+        );
+        assert!(
+            live.pin_shared(1, request(6, HistoryState::default()))
+                .is_err()
+        );
+        live.pin_shared(1, request(6, disabled)).unwrap();
+        assert!(
+            live.pin_shared_owner(7, 5, HistoryState::default())
+                .is_err()
+        );
+        let restored = HistoryState::default();
+        live.pin_shared_owner(7, 7, restored.clone()).unwrap();
+        assert!(
+            live.pin_shared(7, request(7, HistoryState::default()))
+                .is_err()
+        );
+        live.pin_shared(7, request(7, restored)).unwrap();
+        assert_eq!(live.voices[&7].sounding.request, 0);
     }
 
     #[test]

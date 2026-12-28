@@ -1299,3 +1299,13 @@ The guarded `clips_launcher::routing::orchestra::bank::sparse_bodies_keep_indepe
 This was silent paced playback on macOS. Initialization rollback is covered by controlled state tests, not by the successful stereo capture. Original Rust and tests with no new dependencies or engine protocol changes.
 
 The combined compiler and host checkout passed `pnpm rust:verify` with 1,033 XML, 652 CSD, 636 standalone and 38 host comparisons per target. The new shared revision protocol tests are native-only.
+
+## Phase 316g Withdraw and restore a shared Orchestra assignment
+
+The shared bank retains the original assignment and strip keys for a detached structural check. Disable and removal are separate typed edits. A request cannot substitute another assignment by reusing its number or transmit unpublished source during restoration. The host uses the confirmed body, preserves other target receipts, and orders body and owner updates on the same request stream. The compiler tests include reversed strip order, stale and foreign plans, replacement and rejected peer or routing changes.
+
+On macOS, `clips_launcher::routing::orchestra::bank::owners` used the real Blue Engine at 48 kHz with 64-frame blocks and silent capture. Both disable and remove rejected a new launch with the matching ticket and MISSING_BINDING. The original 220 Hz note continued, the second assignment played through the −9 dB strip and Undo permitted 540 Hz at half amplitude from the last confirmed source despite a later invalid edit. Both stereo lanes were checked through Master at −6 dB. The harness initially waited for an applied event on rejection. It now checks the retained command result instead.
+
+Independent review noted that continuity alone would miss a stuck note. A second test withdraws a looping assignment after onset. It checks sound through the held note, omits one control block on either side of the nominal note-off at frame 46,800, then requires the other instrument alone through the next loop at 48,000 and up to 62,000. This passed and the reviewer cleared the correction. These host checks cover one structural change at a time, not transfer to an unrelated owner or physical audio. Original code and fixtures, no new dependencies or permissions.
+
+The focused runs passed 203 model and 13 Orchestra unit cases. `pnpm rust:verify` passed with the new release test compiled but ignored by default. The explicit silent test group was run separately.

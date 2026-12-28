@@ -188,7 +188,7 @@ pub use csd::{
     PreparedClipScore, PreparedClipUpdate, PreparedTrackEvent, PreparedTrackScore,
     PreparedTrackStretch, RenderCsdResult, RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore,
     ScheduledScoreEvent, ScheduledTempoPoint, SharedLiveOrchestraPlan, SharedOrchestraBank,
-    StringChannelBinding,
+    SharedOrchestraOwnerChange, StringChannelBinding,
 };
 use format::blue_number;
 pub use format::java_double;

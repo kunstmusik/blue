@@ -7,6 +7,9 @@ use crate::project::{
 };
 use std::{collections::HashSet, fmt::Write};
 
+mod ownership;
+pub use ownership::SharedOrchestraOwnerChange;
+
 /// One admission and control catalog for all editable voices of a launcher.
 #[derive(Clone, Debug)]
 pub struct SharedOrchestraBank(Arc<Admission>);
@@ -24,6 +27,7 @@ pub struct SharedLiveOrchestraPlan {
 
 #[derive(Debug)]
 struct Admission {
+    retained: ownership::RetainedOwners,
     voices: Vec<Voice>,
     history: HistoryState,
     binding: LiveMixerRoutingBinding,
@@ -123,6 +127,7 @@ impl ProjectDocument {
         voices.sort_by_key(|voice| voice.target);
         let startup = lower(&voices, score, routing, numbers)?;
         let bank = SharedOrchestraBank(Arc::new(Admission {
+            retained: ownership::RetainedOwners::capture(self)?,
             voices,
             history: self.history_state(),
             binding: routing.binding(),
