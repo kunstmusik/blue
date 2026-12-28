@@ -408,24 +408,5 @@ fn a_restored_private_filter_keeps_the_confirmed_macro_until_the_next_pass() {
     // Undo of Global Orchestra uses the general compiled-edit path. Its
     // replay warning is separate from the Mixer's proof that the current
     // processor matches. Do not fabricate an installation for a no-op.
-    assert!(live.commit(&doc, LiveEdit::Compiled));
-    assert_eq!(
-        queue.take_notice().as_deref(),
-        Some(crate::engine::live::DEFERRED)
-    );
-    let owners = queue.lock().gate_owners.clone().unwrap();
-    let mut compared = false;
-    queue
-        .deliver_routing_with(pop(&queue), &Log::default(), |mut candidate, _| {
-            candidate.resolve_dynamic(&owners, 256, 1024).unwrap();
-            assert_eq!(candidate.effect(), &confirmed);
-            assert!(!candidate.gates_only());
-            compared = true;
-            Ok(None)
-        })
-        .unwrap();
-    assert!(compared);
-    assert!(queue.lock().blocked_cold_inserts.is_none());
-    assert_eq!(queue.lock().audible_rack.as_ref(), Some(&confirmed));
-    assert_eq!(queue.take_notice(), None);
+    recheck_compiled_rack(&mut live, &doc, &queue, &confirmed);
 }

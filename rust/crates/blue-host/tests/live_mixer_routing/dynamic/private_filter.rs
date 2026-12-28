@@ -236,7 +236,12 @@ fn verify_scaled(audio: Capture, cutoffs: &[Option<f64>], gain: f64) {
     }
 }
 
-fn dry_reference(pcm: &[u8], start: usize, end: usize, dry: f64) -> impl Fn(usize) -> f64 + '_ {
+pub(super) fn dry_reference(
+    pcm: &[u8],
+    start: usize,
+    end: usize,
+    dry: f64,
+) -> impl Fn(usize) -> f64 + '_ {
     // At 440 Hz the original 50 ms window repeats after exactly 22 cycles.
     let period = RATE / 20;
     let reference = move |n: usize| sample(pcm, start + (n - start) % period, 1);
@@ -252,7 +257,7 @@ fn dry_reference(pcm: &[u8], start: usize, end: usize, dry: f64) -> impl Fn(usiz
 }
 
 // Independent second-order Butterworth recurrence, starting from silence.
-fn low_pass(cutoff: f64) -> impl FnMut(f64) -> f64 {
+pub(super) fn low_pass(cutoff: f64) -> impl FnMut(f64) -> f64 {
     let k = (std::f64::consts::PI * cutoff / RATE as f64).tan();
     let norm = 1. / (1. + std::f64::consts::SQRT_2 * k + k * k);
     let b = k * k * norm;

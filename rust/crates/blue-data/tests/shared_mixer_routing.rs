@@ -181,6 +181,46 @@ fn shared_projections_reject_another_layout_gate_history_or_writer_before_previe
 }
 
 #[test]
+fn direct_stereo_filter_needs_ordinary_score_and_cold_preparation() {
+    for shared in [false, true] {
+        let mut doc = load(&launcher(7));
+        let startup = if shared {
+            let (score, plan) = doc.prepare_clips(true, Default::default()).unwrap();
+            doc.prepare_shared_cold_mixer_routing(&score, &plan)
+                .unwrap()
+        } else {
+            doc.prepare_dynamic_mixer_routing(&doc.to_realtime_engine_plan().unwrap())
+                .unwrap()
+        };
+        let channel = doc.mixer_snapshot().channels.pop().unwrap().id;
+        let before = doc.live_mixer_routing_update(&startup).unwrap();
+        let added = mix(
+            &mut doc,
+            MixerEdit::AddEffect {
+                channel,
+                tap: MixerTap::Pre,
+                edits: vec![blue_data::project::EffectEdit::Definition {
+                    name: "Stock filter".into(),
+                    inputs: 2,
+                    outputs: 2,
+                    modern: true,
+                    code: "aout1 butterlp ain1, 800\naout2 butterlp ain2, 800".into(),
+                    comments: String::new(),
+                }],
+            },
+        );
+        assert!(
+            doc.live_mixer_routing_update(&startup).is_err(),
+            "shared={shared}"
+        );
+        doc.replay(&added.inverse).unwrap();
+        let restored = doc.live_mixer_routing_update(&startup).unwrap();
+        assert_eq!(restored.effect(), before.effect());
+        assert_eq!(restored.graph(), before.graph());
+    }
+}
+
+#[test]
 fn the_private_score_filter_cannot_be_pasted_into_a_running_shared_launcher() {
     let mut doc = load(&launcher(7));
     let (score, plan) = doc.prepare_clips(true, Default::default()).unwrap();

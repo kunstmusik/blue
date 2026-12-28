@@ -403,7 +403,7 @@ pub(in super::super) fn startup<'a>(
         if shared {
             DirectTaps::SharedStartup
         } else {
-            DirectTaps::Score
+            DirectTaps::ScoreStartup
         },
     )
 }
@@ -413,6 +413,7 @@ enum DirectTaps<'a> {
     Numeric(&'a delay::NumericSource),
     Unavailable,
     SharedStartup,
+    ScoreStartup,
     Score,
 }
 
@@ -475,7 +476,11 @@ fn walk<'a>(
                             DirectTaps::SharedStartup => {
                                 LiveMixerDelay::qualify_shared(project, fx)
                             }
-                            DirectTaps::Score => LiveMixerDelay::independent(project, fx, true),
+                            DirectTaps::ScoreStartup => {
+                                LiveMixerDelay::independent(project, fx, true)
+                            }
+                            DirectTaps::Score => LiveMixerDelay::independent(project, fx, true)
+                                .or_else(|| LiveMixerStateful::stereo_filter(project, fx)),
                             _ => None,
                         })
                         .or_else(|| {

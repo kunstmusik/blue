@@ -922,3 +922,90 @@ mod automated_gain;
 mod manual_gain;
 mod private_filter;
 mod private_gain;
+
+#[test]
+fn stereo_low_pass_moves_as_one_processor_and_refuses_an_invalid_second_lane() {
+    let (mut doc, mut live, startup) = start();
+    let queue = live.queue();
+    queue.activate_mixer(&startup);
+    let [source, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let effect = |right: &str| EffectEdit::Definition {
+        name: "Stereo filter".into(),
+        inputs: 2,
+        outputs: 2,
+        modern: true,
+        code: format!("aout1 butterlp ain1, 800\naout2 butterlp ain2, {right}"),
+        comments: String::new(),
+    };
+    let action = MixerEdit::AddEffect {
+        channel: master.id,
+        tap: MixerTap::Pre,
+        edits: vec![effect("250")],
+    };
+    let kind = edit(&mut doc, action);
+    assert!(!live.commit(&doc, kind));
+    let key = doc.mixer_snapshot().channels[1].pre[0].id.clone();
+    let original = [(key.clone(), 2, 0)];
+    installed(&queue, &original);
+    let confirmed = queue.lock().audible_rack.clone().unwrap();
+    let (kind, body) = confirmed.processors[0].cold_definition().unwrap();
+    assert_eq!(kind, "blueRustMixerFilter");
+    assert!(body.contains("butterlp gaBlueMixerColdIn1, 800"));
+    assert!(body.contains("butterlp gaBlueMixerColdIn2, 250"));
+
+    let patch = doc.mixer_patch(MixerEdit::MoveEntryTo {
+        target: key.clone(),
+        channel: source.id,
+        tap: MixerTap::Post,
+        index: 0,
+    });
+    let moved = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+    assert!(!live.commit(&doc, moved.inverse.live_edit().unwrap()));
+    installed(&queue, &[(key.clone(), 1, 0)]);
+    let back = doc.replay(&moved.inverse).unwrap();
+    assert!(!live.commit(&doc, back.inverse.live_edit().unwrap()));
+    installed(&queue, &original);
+
+    let patch = doc.mixer_patch(MixerEdit::EditEffect {
+        target: key,
+        edits: vec![effect("0")],
+    });
+    let invalid = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+    assert!(live.commit(&doc, invalid.inverse.live_edit().unwrap()));
+    assert!(queue.take_notice().is_some());
+    assert!(queue.lock().pending.is_empty());
+    assert_eq!(queue.lock().audible_rack.as_ref(), Some(&confirmed));
+    let corrected = doc.replay(&invalid.inverse).unwrap();
+    // Outside Master Post, editing the definition is a compiled edit.
+    // Undo rechecks the current rack and does not reinstall the processor.
+    assert_eq!(corrected.inverse.live_edit(), Some(LiveEdit::Compiled));
+    recheck_compiled_rack(&mut live, &doc, &queue, &confirmed);
+}
+
+fn recheck_compiled_rack(
+    live: &mut Live,
+    doc: &ProjectDocument,
+    queue: &Queue,
+    confirmed: &LiveMixerCandidate,
+) {
+    assert!(live.commit(doc, LiveEdit::Compiled));
+    assert_eq!(
+        queue.take_notice().as_deref(),
+        Some(crate::engine::live::DEFERRED)
+    );
+    let owners = queue.lock().gate_owners.clone().unwrap();
+    let mut compared = false;
+    queue
+        .deliver_routing_with(pop(queue), &Log::default(), |mut candidate, _| {
+            candidate.resolve_dynamic(&owners, 256, 1024).unwrap();
+            assert_eq!(candidate.effect(), confirmed);
+            assert!(!candidate.gates_only());
+            compared = true;
+            Ok(None)
+        })
+        .unwrap();
+    assert!(compared);
+    assert!(queue.lock().blocked_cold_inserts.is_none());
+    assert_eq!(queue.lock().audible_rack.as_ref(), Some(confirmed));
+    assert_eq!(queue.take_notice(), None);
+}

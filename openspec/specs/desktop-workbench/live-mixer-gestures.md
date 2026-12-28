@@ -222,6 +222,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Phase 308f](../csd-generation/evidence.md#phase-308f-separate-a-filter-opcode-from-a-same-named-macro) resolves the bare name as the private filter and the dollar-prefixed spelling as the running numeric definition. One insert, both lanes, retirement and fresh restoration are covered. Changed startup source and scaled cutoff replacement wait for the next Play.
 
+[Phase 308g](../csd-generation/evidence.md#phase-308g-keep-two-filter-lanes-independent-through-ordered-moves) verifies a two-channel low-pass insert and move. One Master correction bridges each move, while the original per-lane histories continue. Model tests cover independent copy identities and refusal of changes to a running cutoff. Replacing these two direct cutoff literals still requires replay.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

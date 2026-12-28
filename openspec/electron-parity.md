@@ -404,6 +404,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Phase 308f](specs/csd-generation/evidence.md#phase-308f-separate-a-filter-opcode-from-a-same-named-macro) distinguishes a private filter call and two same-named macro uses in an isolated Master Post insert. Native and WASM agree with the TypeScript project and CSD. Stereo software capture verifies installation and history. Arbitrary macros and overlapping scaled cutoff replacements remain outside live admission.
 
+[Phase 308g](specs/csd-generation/evidence.md#phase-308g-keep-two-filter-lanes-independent-through-ordered-moves) extends stereo filter processing to a direct pair of butterlp calls on an ordinary Score with live preparation. Tested two different cutoff frequencies, movement and fresh restoration in software audio. Shared and non-cold passes retain the previous rack.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

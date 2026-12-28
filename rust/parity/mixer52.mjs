@@ -120,6 +120,16 @@ export function mixerCases({ add }) {
       'aout2 = ain2 * $BlueLibraryFixtureFilter',
     ],
   });
+  filtered.value.getGlobalOrcSco().setGlobalOrc('');
+  const master = filtered.value.getMixer().getMaster();
+  master.getPostEffects().pop();
+  const direct = new Effect();
+  direct.setName('Two filter memories');
+  direct.setCode('aout1 butterlp ain1, 800\naout2 butterlp ain2, 250');
+  master.getPreEffects().push(direct);
+  add('stereo low-pass on Master Pre', filtered.value.saveToString(), {
+    csdIncludes: ['    aout1 butterlp ain1, 800', '    aout2 butterlp ain2, 250'],
+  });
   const delayed = readProjectXml(
     readFileSync(new URL('../fixtures/live-delay.blue', import.meta.url), 'utf8'),
     { kind: 'project', label: 'live delay' },

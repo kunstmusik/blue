@@ -187,6 +187,7 @@ enum Program {
         cutoff: f64,
         macro_gain: Option<f64>,
     },
+    StereoLowPass([f64; 2]),
     StockPi,
     // Equal numeric coefficients do not imply interchangeable processors.
     CrossFeedback([Tap; 2]),
@@ -341,6 +342,46 @@ impl LiveMixerStateful {
                 if owner == other && cutoff != value)
     }
 
+    fn cutoff(literal: &str, sample_rate: u32) -> Option<f64> {
+        // No signs, macros, expressions, exponents or ambiguous leading zeros.
+        let literal = literal.trim_ascii();
+        let (whole, fraction) = literal
+            .split_once('.')
+            .map_or((literal, None), |(w, f)| (w, Some(f)));
+        if whole.is_empty()
+            || (whole.len() > 1 && whole.starts_with('0'))
+            || !whole.bytes().all(|b| b.is_ascii_digit())
+            || fraction.is_some_and(|f| {
+                f.is_empty() || f.len() > 12 || !f.bytes().all(|b| b.is_ascii_digit())
+            })
+        {
+            return None;
+        }
+        let cutoff = literal.parse::<f64>().ok()?;
+        (cutoff > 0.0 && cutoff < f64::from(sample_rate) / 2.0).then_some(cutoff)
+    }
+
+    pub(super) fn stereo_filter(project: &BlueData, fx: &Effect) -> Option<Self> {
+        let (sample_rate, block_size) = Self::stereo(project, fx)?;
+        let mut lines = private_gain::lines(&fx.code);
+        let mut lane = |output: &str, input: &str| {
+            let (call, literal) = lines.next()?.split_once(',')?;
+            if !call
+                .split_ascii_whitespace()
+                .eq([output, "butterlp", input])
+            {
+                return None;
+            }
+            Self::cutoff(literal, sample_rate)
+        };
+        let cutoffs = [lane("aout1", "ain1")?, lane("aout2", "ain2")?];
+        lines.next().is_none().then_some(Self {
+            program: Program::StereoLowPass(cutoffs),
+            sample_rate,
+            block_size,
+        })
+    }
+
     pub(super) fn filter(
         project: &BlueData,
         fx: &Effect,
@@ -393,22 +434,8 @@ impl LiveMixerStateful {
             }
             None
         };
-        // No signs, macros, expressions, exponents or ambiguous leading zeros.
-        let literal = literal.trim_ascii();
-        let (whole, fraction) = literal
-            .split_once('.')
-            .map_or((literal, None), |(w, f)| (w, Some(f)));
-        if whole.is_empty()
-            || (whole.len() > 1 && whole.starts_with('0'))
-            || !whole.bytes().all(|b| b.is_ascii_digit())
-            || fraction.is_some_and(|f| {
-                f.is_empty() || f.len() > 12 || !f.bytes().all(|b| b.is_ascii_digit())
-            })
-        {
-            return None;
-        }
-        let cutoff = literal.parse::<f64>().ok()?;
-        (cutoff > 0.0 && cutoff < f64::from(sample_rate) / 2.0).then_some(Self {
+        let cutoff = Self::cutoff(literal, sample_rate)?;
+        Some(Self {
             program: Program::LowPass {
                 owner,
                 cutoff,
@@ -437,6 +464,16 @@ impl LiveMixerStateful {
             }
             Program::LowPass { cutoff, .. } => {
                 writeln!(out, "gaBlueMixerColdOut1 butterlp gaBlueMixerColdIn1, {cutoff}\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2").unwrap();
+                return "blueRustMixerFilter";
+            }
+            Program::StereoLowPass(cutoffs) => {
+                for (lane, cutoff) in (1..=2).zip(cutoffs) {
+                    writeln!(
+                        out,
+                        "gaBlueMixerColdOut{lane} butterlp gaBlueMixerColdIn{lane}, {cutoff}"
+                    )
+                    .unwrap();
+                }
                 return "blueRustMixerFilter";
             }
             Program::StockPi => {

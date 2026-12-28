@@ -121,6 +121,107 @@ fn cold_order_is_separate_from_send_tokens_and_uses_physical_slots_only_after_re
     assert_eq!(restored.cold_placements(), installed.cold_placements());
 }
 
+const STEREO_FILTER: &str = "aout1 butterlp ain1, 800\naout2 butterlp ain2, 800";
+
+#[test]
+fn stereo_filter_keeps_its_owner_across_sends_and_copies_have_private_state() {
+    let mut doc = load(STUDY);
+    let ordinary = startup(&doc);
+    let pass = prepare(&doc);
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    insert(&mut doc, &source, MixerTap::Post, STEREO_FILTER);
+    assert!(doc.live_mixer_routing_update(&ordinary).is_err());
+    assert!(
+        doc.prepare_cold_mixer_routing(&doc.to_realtime_engine_plan().unwrap())
+            .is_err()
+    );
+    let mut candidate = doc.live_mixer_routing_update(&pass).unwrap();
+    let processor = candidate.effect().processors[0].clone();
+    assert_eq!(
+        processor.cold_definition().unwrap(),
+        (
+            "blueRustMixerFilter".to_owned(),
+            ";@blue-live-mixer-instr-v1\n;@blue-live-mixer-body\ngaBlueMixerColdOut1 butterlp gaBlueMixerColdIn1, 800\ngaBlueMixerColdOut2 butterlp gaBlueMixerColdIn2, 800\n".into(),
+        )
+    );
+    let installed = candidate
+        .resolve_dynamic(&pass.dynamic_owners().unwrap(), 256, 1024)
+        .unwrap();
+    let target = doc.mixer_snapshot().channels[0].post[1].id.clone();
+    assert_eq!(installed.cold_placements(), [(target.clone(), 1, 1)]);
+    edit(
+        &mut doc,
+        MixerEdit::DuplicateEffect {
+            target: target.clone(),
+        },
+    );
+    let (_, paired) = resolve(&doc, &pass, &installed);
+    let other = doc.mixer_snapshot().channels[0].post[2].id.clone();
+    let room = bus(&doc, 0);
+    edit(
+        &mut doc,
+        MixerEdit::MoveEntryTo {
+            target: target.clone(),
+            channel: room,
+            tap: MixerTap::Pre,
+            index: 0,
+        },
+    );
+    let mut moved = doc.live_mixer_routing_update(&pass).unwrap();
+    let processors = &moved.effect().processors;
+    assert!(!processor.matches_owner(&processors[0]));
+    assert!(processor.matches_owner(&processors[1]));
+    let confirmed = moved.resolve_dynamic(&paired, 256, 1024).unwrap();
+    assert_eq!(
+        confirmed.cold_placements(),
+        [(other, 1, 1), (target.clone(), 2, 0)]
+    );
+    edit(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target,
+            edits: vec![definition(
+                "aout1 butterlp ain1, 800\naout2 butterlp ain2, 799.5",
+            )],
+        },
+    );
+    let mut changed = doc.live_mixer_routing_update(&pass).unwrap();
+    let replacement = &changed.effect().processors[1];
+    assert!(!processor.matches_owner(replacement));
+    assert!(
+        replacement
+            .cold_definition()
+            .unwrap()
+            .1
+            .ends_with("gaBlueMixerColdOut2 butterlp gaBlueMixerColdIn2, 799.5\n")
+    );
+    assert!(changed.resolve_dynamic(&confirmed, 256, 1024).is_err());
+}
+
+#[test]
+fn direct_stereo_filter_requires_two_exact_independent_calls_at_the_running_clock() {
+    for bad in [
+        STEREO_FILTER.replace("ain1,", "ain2,"),
+        STEREO_FILTER.replace("aout2", "aout1"),
+        STEREO_FILTER.replace("ain2,", "ain1,"),
+        STEREO_FILTER.replace("butterlp", "butterhp"),
+        STEREO_FILTER.replace("800", "0"),
+        STEREO_FILTER.replace("800", "22050"),
+        STEREO_FILTER.replace("800", "800, 1"),
+        STEREO_FILTER.replace("800", "$cutoff"),
+        STEREO_FILTER.replace("800", "8e2"),
+        STEREO_FILTER.replace("800", "800 + 1"),
+        format!("{STEREO_FILTER}\naout1 = ain2"),
+        "aout1 butterlp ain1, 800".to_owned(),
+    ] {
+        let mut doc = load(STUDY);
+        let pass = prepare(&doc);
+        let source = doc.mixer_snapshot().channels[0].id.clone();
+        insert(&mut doc, &source, MixerTap::Pre, &bad);
+        assert!(doc.live_mixer_routing_update(&pass).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn cold_delay_copy_has_a_distinct_key_and_restoration_needs_a_new_installation() {
     let xml = include_str!("../../../../../../../../../fixtures/live-delay.blue");
