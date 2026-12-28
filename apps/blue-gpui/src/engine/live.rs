@@ -60,6 +60,18 @@ fn assignment_notice() -> String {
 
 #[cfg(test)]
 impl Player {
+    pub(crate) fn confirmed_mixer_graph(&self) -> blue_data::project::LiveMixerRoutingGraph {
+        self.live
+            .as_ref()
+            .expect("active performance")
+            .queue()
+            .desired()
+            .expect("live queue")
+            .audible_graph
+            .clone()
+            .expect("confirmed Mixer graph")
+    }
+
     pub(crate) fn confirmed_mixer_placements(&self) -> Vec<(String, usize, usize)> {
         self.live
             .as_ref()

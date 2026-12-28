@@ -320,6 +320,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Meter observations](../desktop-workbench/evidence.md#phase-322-distinguish-meter-readings-from-unavailable-shared-audio) follow a physical strip key and performance identity, independent of processing order. Active silence, an absent meter stream and idle playback have separate checks.
 
+[Sustained routing](../desktop-workbench/evidence.md#phase-323-exercise-sustained-mixer-editing-and-recovery) compares transient and steady stereo samples with independently computed signals while applying typed edits through the workbench. It includes both tap movement and adding, nesting and removing Subchannels through history.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

@@ -502,6 +502,8 @@ The [typed Clip refresh](specs/csd-generation/evidence.md#phase-316k-refresh-aut
 
 [Shared meter evidence](specs/desktop-workbench/evidence.md#phase-322-distinguish-meter-readings-from-unavailable-shared-audio) includes stereo Master peak and RMS, a muted Subchannel, clear ownership, unmetered restart and teardown. Retained-peak clearing has separate simulated evidence.
 
+[Cumulative routing workloads](specs/desktop-workbench/evidence.md#phase-323-exercise-sustained-mixer-editing-and-recovery) exercise seven launch configurations at each rate with independent stereo predictions. Physical device timing and the full Electron workflow remain separate.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
