@@ -672,3 +672,5 @@ fn dependent_or_replayed_pastes_cannot_pose_as_an_independent_effect() {
     edit(&mut doc, MixerEdit::RemoveEntry { target });
     assert!(proof.release(&doc).is_none());
 }
+
+mod supersession;

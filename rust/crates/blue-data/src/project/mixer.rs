@@ -1,7 +1,7 @@
 mod automation;
 mod dependency;
-pub use dependency::PendingMixerDependency;
 pub(super) use dependency::PlacementIntent;
+pub use dependency::{PendingMixerDependency, SupersededMixerRelease};
 mod editing;
 mod effect_editing;
 mod effect_transfer;

@@ -1,6 +1,7 @@
 //! Prove authored order only. Qualification, receipts and cancellation belong to the pass.
 use super::{
     Effect, EffectEdit, Entry, MixerAction, MixerEdit, MixerEntryLocation, MixerEntryTransfer,
+    MixerTap,
 };
 use crate::project::{ProjectDocument, Publication, editing::identity::NodeId};
 
@@ -8,6 +9,11 @@ use crate::project::{ProjectDocument, Publication, editing::identity::NodeId};
 pub(in crate::project) enum PlacementIntent {
     Paste(MixerEntryLocation),
     MoveBefore {
+        mover: NodeId,
+        origin: MixerEntryLocation,
+        successor: NodeId,
+    },
+    PreToPost {
         mover: NodeId,
         origin: MixerEntryLocation,
         successor: NodeId,
@@ -61,19 +67,28 @@ impl PlacementIntent {
                 let (_, at) = doc.resolve_mixer_entry(before).ok()?;
                 (at.channel == channel && at.tap == *tap).then_some(Self::Paste(at))
             }
-            MixerEdit::MoveEntryTo {
-                target,
-                channel,
-                tap,
-                index,
+            MixerEdit::MoveEntry { target, tap, index }
+            | MixerEdit::MoveEntryTo {
+                target, tap, index, ..
             } => {
                 let (mover, from) = doc.resolve_mixer_entry(target).ok()?;
-                let (_, to) = doc.resolve_mixer_channel(channel).ok()?;
-                if from.channel == to {
-                    return None;
-                }
-                effect(doc, from)?;
+                let to = if let MixerEdit::MoveEntryTo { channel, .. } = edit {
+                    doc.resolve_mixer_channel(channel).ok()?.1
+                } else {
+                    from.channel
+                };
+                let processor = effect(doc, from)?;
                 let successor = *doc.identities.mixer_entry_keys(to, *tap).get(*index)?;
+                if from.channel == to {
+                    return (from.tap == MixerTap::Pre
+                        && *tap == MixerTap::Post
+                        && processor.enabled)
+                        .then_some(Self::PreToPost {
+                            mover,
+                            origin: from,
+                            successor,
+                        });
+                }
                 Some(Self::MoveBefore {
                     mover,
                     origin: from,
@@ -137,6 +152,40 @@ enum Waiting {
     Group(Movement),
     Resolution { movement: Movement, count: usize },
     Independent(Movement),
+    Append,
+    SecondMove { first: NodeId },
+    RemoveFirst { first: NodeId, survivor: Survivor },
+    Superseded(Survivor),
+}
+
+/// Capture the Pre index after the first mover has already left Pre.
+/// Removing it from Post cannot change this index in either move order.
+#[derive(Debug)]
+struct Survivor {
+    mover: NodeId,
+    origin: MixerEntryLocation,
+    correction_revision: u32,
+}
+
+impl Survivor {
+    fn restore(&self, doc: &ProjectDocument, revision: u32) -> Option<Box<ProjectDocument>> {
+        let mut image = projection(doc, revision);
+        image
+            .swap_mixer(&mut MixerAction::Move {
+                key: self.mover,
+                location: self.origin,
+            })
+            .ok()??;
+        Some(image)
+    }
+}
+
+/// After a confirmed removal, only a correction precedes the current document.
+/// The superseded move must never be submitted.
+#[derive(Debug)]
+pub enum SupersededMixerRelease {
+    Current,
+    Corrected(Box<ProjectDocument>),
 }
 
 #[derive(Debug)]
@@ -169,22 +218,29 @@ pub struct PendingMixerDependency {
 }
 
 impl PendingMixerDependency {
-    /// Call only for a locally unavailable middle paste after a confirmed image.
+    /// Call only for a locally unavailable middle paste or Post append after a confirmed image.
     pub fn start(doc: &ProjectDocument, before: &Publication, revision: u32) -> Option<Self> {
         let PlacementIntent::Paste(at) = observed(doc, before, revision)? else {
             return None;
         };
         let chain = doc.identities.mixer_entry_keys(at.channel, at.tap);
-        if at.index == 0 || at.index + 1 >= chain.len() {
+        let anchor = *chain.get(at.index)?;
+        if at.index == 0 {
             return None;
         }
-        let anchor = chain[at.index];
+        let waiting = if at.index + 1 < chain.len() {
+            Waiting::Move
+        } else if at.tap == MixerTap::Post {
+            Waiting::Append
+        } else {
+            return None;
+        };
         Some(Self {
             document: doc.document.clone(),
             revision: doc.revision,
             state: doc.publication(),
             anchor,
-            waiting: Some(Waiting::Move),
+            waiting: Some(waiting),
         })
     }
 
@@ -195,7 +251,7 @@ impl PendingMixerDependency {
         observed(doc, &self.state, self.revision)
     }
 
-    /// Consume the move, then the group. An invalid observation ends the sequence.
+    /// Observe a move and group, or two same-strip moves. An invalid observation ends the sequence.
     pub fn advance(&mut self, doc: &ProjectDocument) -> bool {
         self.waiting = match (self.waiting.take(), self.next(doc)) {
             (
@@ -221,6 +277,27 @@ impl PendingMixerDependency {
                     count,
                 }),
             ) if movement.mover == key => Some(Waiting::Resolution { movement, count }),
+            (
+                Some(Waiting::Append),
+                Some(PlacementIntent::PreToPost {
+                    mover, successor, ..
+                }),
+            ) if successor == self.anchor => Some(Waiting::SecondMove { first: mover }),
+            (
+                Some(Waiting::SecondMove { first }),
+                Some(PlacementIntent::PreToPost {
+                    mover,
+                    origin,
+                    successor,
+                }),
+            ) if successor == self.anchor && mover != first => Some(Waiting::RemoveFirst {
+                first,
+                survivor: Survivor {
+                    mover,
+                    origin,
+                    correction_revision: self.revision,
+                },
+            }),
             _ => return false,
         };
         self.state = doc.publication();
@@ -228,25 +305,40 @@ impl PendingMixerDependency {
         true
     }
 
-    /// The group was observed and a single independent paste is still eligible.
+    /// One disjoint paste after the group or removal of the first mover
+    /// after two same-strip moves is still eligible.
     pub fn awaiting_resolution(&self) -> bool {
-        matches!(self.waiting, Some(Waiting::Resolution { .. }))
+        matches!(
+            self.waiting,
+            Some(Waiting::Resolution { .. } | Waiting::RemoveFirst { .. })
+        )
     }
 
-    /// Observe exactly one disjoint effect paste after the group. The returned
+    /// Observe the eligible independent paste or superseding removal. The returned
     /// view uses the first observed delivery slot. The pass must establish that
     /// all waiting slots were unused and confirm this view before resolution.
     /// Any other publication or failure consumes the proof.
     pub fn advance_independent(&mut self, doc: &ProjectDocument) -> Option<Box<ProjectDocument>> {
-        let Waiting::Resolution {
-            mut movement,
-            count,
-        } = self.waiting.take()?
-        else {
-            return None;
-        };
-        let PlacementIntent::Paste(at) = self.next(doc)? else {
-            return None;
+        let (mut movement, count, at) = match (self.waiting.take()?, self.next(doc)?) {
+            (Waiting::RemoveFirst { first, survivor }, PlacementIntent::Remove(key))
+                if key == first =>
+            {
+                // Removal supersedes the first move, but not the second.
+                // Publish only the removal in the unused append slot.
+                let mut removal =
+                    survivor.restore(doc, survivor.correction_revision.checked_sub(1)?)?;
+                removal
+                    .swap_mixer(&mut MixerAction::Detach { key: self.anchor })
+                    .ok()??;
+                self.waiting = Some(Waiting::Superseded(survivor));
+                self.state = doc.publication();
+                self.revision = doc.revision;
+                return Some(removal);
+            }
+            (Waiting::Resolution { movement, count }, PlacementIntent::Paste(at)) => {
+                (movement, count, at)
+            }
+            _ => return None,
         };
         let destination = doc.identities.mixer_entry_location(self.anchor)?;
         if [movement.origin, destination]
@@ -324,6 +416,32 @@ impl PendingMixerDependency {
         Some(independent)
     }
 
+    /// The caller must confirm the independent removal before releasing the move.
+    pub fn superseded(&self) -> bool {
+        matches!(self.waiting, Some(Waiting::Superseded(_)))
+    }
+
+    /// Only the surviving mover remains. For a correction restore it temporarily
+    /// on a detached copy of the corrected document, without resurrecting the
+    /// removed processor. The caller must qualify each view before delivery.
+    pub fn release_superseded(self, doc: &ProjectDocument) -> Option<SupersededMixerRelease> {
+        let next = self.next(doc)?;
+        let Waiting::Superseded(survivor) = self.waiting? else {
+            return None;
+        };
+        match next {
+            PlacementIntent::Remove(key) if key == self.anchor => {
+                Some(SupersededMixerRelease::Current)
+            }
+            PlacementIntent::ChangeCode(key) if key == self.anchor => {
+                Some(SupersededMixerRelease::Corrected(
+                    survivor.restore(doc, survivor.correction_revision)?,
+                ))
+            }
+            _ => None,
+        }
+    }
+
     fn resolution(waiting: Waiting) -> Option<Movement> {
         match waiting {
             Waiting::Resolution { movement, .. } | Waiting::Independent(movement) => Some(movement),
@@ -348,7 +466,7 @@ impl PendingMixerDependency {
     pub fn is_correction(&self, doc: &ProjectDocument) -> bool {
         matches!(
             self.waiting,
-            Some(Waiting::Resolution { .. } | Waiting::Independent(_))
+            Some(Waiting::Resolution { .. } | Waiting::Independent(_) | Waiting::Superseded(_))
         ) && matches!(self.next(doc), Some(PlacementIntent::ChangeCode(key)) if key == self.anchor)
     }
 

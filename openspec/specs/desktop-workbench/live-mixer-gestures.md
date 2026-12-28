@@ -130,6 +130,8 @@ The [before-entry operation](../project-editing/evidence.md#phase-305g-before-ro
 
 For a [Library paste before or after an entry](../desktop-workbench/evidence.md#phase-305g2-mixer-library-drop-targets), the pointer row wins over selection. The marker shares the internal drag calculation. The ordinary occupied-chain recordings cover after-row insertion, with before-row placement checked in the model and simulated desktop.
 
+The [superseding removal proof](../project-editing/evidence.md#phase-305f9-superseded-mixer-moves) handles both move commands on one strip, using stable entries even for identical names. A blocked move cannot authorize a group transfer or a different removal.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

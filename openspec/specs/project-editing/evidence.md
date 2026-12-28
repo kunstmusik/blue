@@ -1039,3 +1039,13 @@ Electron's `packages/blue-app/src/renderer/components/workbench/panels/mixer/Cha
 The JS types and adapter check the required anchor. The differential Mixer exercise binds the new entry and then edits its copied control. It compares to TypeScript's chain insertion by index and checks rejection of an anchor on the wrong chain. No project XML, desktop runtime dependency, packaging or third-party material changes.
 
 `pnpm rust:verify`, `pnpm lint` and `pnpm test` passed on macOS. Native Rust, Node WASM and Chromium WASM each passed 1,024 project XML, 645 generation and 636 standalone cases. All 77 distinct bundled originals across 134 paths loaded and reopened. Host-free generation remains 27 distinct originals. Independent review identified no further blockers in the integrated model or JS adapters.
+
+## Phase 305f9 Superseded Mixer moves
+
+Electron at 791cae4fb, `packages/blue-app/src/main/live-mixer-playback.integration.test.ts` lines 2645–2692, tests cutting and removing a processor after two waiting moves. Only a locally excluded single paste at the end of a populated Post chain can begin this new sequence. The same-strip branch cannot borrow authority from an interior cross-strip placement. Each move must address the next slot immediately before the unavailable entry. Only removing the first mover can isolate the removal view.
+
+Review identified a restriction to one original order and one move command. The new tests cover both MoveEntry and MoveEntryTo and survivors from either side of the removed processor. The survivor’s Pre position is sampled when its move occurs, after the other processor has already left. Thus no index adjustment or original-order restriction is required. Restoring that position on a detached view and dropping the anchor projects only the desired removal. Resolving by deleting the anchor needs no intermediate graph. A single explicit code correction requires the corrected paste before applying the remaining move. The model allocates neither a new history entry nor a new entry identity.
+
+Sixteen focused placement proof tests passed, including ordered correction, removal, stale branches, disabled movers, wrong targets, detached view immutability, canonical XML and Undo/Redo. A projection carries no history replay authority. This phase makes no live desktop, native failure recovery or hardware claim. Original Rust only, with no changes to project serialization, dependencies, runtime grants, Node boundaries or distribution.
+
+Final `pnpm rust:verify` passed after the order fix. Native Rust, Node WASM and Chromium WASM each passed 1,024 XML and 645 CSD cases. The pinned host-free generation manifest remained at 27 of 77 distinct originals across 46 of 134 paths.

@@ -75,7 +75,7 @@ pub use mixer::{
     EffectEdit, EffectSnapshot, EffectTransfer, MixerChannel, MixerChannelKind, MixerEdit,
     MixerEntry, MixerEntryKind, MixerEntryTransfer, MixerOutputChoice, MixerPanControl,
     MixerPanMode, MixerPatch, MixerRoutingIssue, MixerSend, MixerSendMoveChoice, MixerSnapshot,
-    MixerTap, PendingMixerDependency, SendTransfer,
+    MixerTap, PendingMixerDependency, SendTransfer, SupersededMixerRelease,
 };
 mod opcode;
 pub use opcode::{

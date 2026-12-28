@@ -312,6 +312,8 @@ The [portable before-row paste](specs/project-editing/evidence.md#phase-305g-bef
 
 The [Mixer Library drop targets](specs/desktop-workbench/evidence.md#phase-305g2-mixer-library-drop-targets) support either side of an effect or Send and keyboard placement before the selected row. Compared on macOS at two sizes. Native pointer and other platform comparisons remain open.
 
+A [detached removal view](specs/project-editing/evidence.md#phase-305f9-superseded-mixer-moves) preserves the survivor’s original Pre position when two pending moves precede a locally excluded Post paste. Worker receipts and replay during playback are separate.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
