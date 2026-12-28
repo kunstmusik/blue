@@ -159,6 +159,106 @@ fn track_voice_and_saved_send_follow_the_layer_even_with_a_sparse_orchestra() {
 }
 
 #[test]
+fn linked_group_rename_keeps_the_track_output_and_controls_through_history_and_reload() {
+    // Start with distinct Score and Mixer labels, then collide with the
+    // Orchestra strip's display name. Only the associations identify writers.
+    let xml = track_xml(true, true).replace(r#"listName="Launcher""#, r#"listName="Stage""#);
+    let mut doc = load(&xml);
+    mix(&mut doc, MixerEdit::AddSubchannel {});
+    let [track, orchestra, bus, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    mix(
+        &mut doc,
+        MixerEdit::SetOutput {
+            target: track.id.clone(),
+            destination: bus.id.clone(),
+        },
+    );
+    let original = doc.project().unwrap().checked_save_xml().unwrap();
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let layout = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+    let before = layout.installed_controls(&plan, &doc).unwrap();
+    let check = |doc: &ProjectDocument, label: &str| {
+        let rows = doc.mixer_snapshot().channels;
+        assert_eq!(rows[0].group, label);
+        assert_eq!(rows[0].id, track.id);
+        assert_eq!(rows[1].id, orchestra.id);
+        assert!(layout.matches_shared_startup_layout(doc));
+        let update = doc.live_mixer_routing_update(&layout).unwrap();
+        assert_eq!(update.graph(), &layout.graph);
+        let parameter = doc.mixer_control_parameter_id(&track.id, None).unwrap();
+        let state = layout.live_state(&plan, doc).unwrap();
+        assert!(state.manual_preview(&track.id, parameter, -18.).is_ok());
+        assert!(
+            state
+                .manual_preview(&orchestra.id, parameter, -18.)
+                .is_err()
+        );
+        let after = layout.installed_controls(&plan, doc).unwrap();
+        assert!(before.update_to(&after).unwrap().values.is_empty());
+    };
+    let edit = mix(
+        &mut doc,
+        MixerEdit::RenameGroup {
+            association: "launcher".into(),
+            name: orchestra.name.clone(),
+        },
+    );
+    check(&doc, "Lead");
+    let saved = doc.project().unwrap().checked_save_xml().unwrap();
+    assert!(saved.contains(r#"<trackLayerGroup name="Lead" uniqueId="launcher">"#));
+    let redo = doc.replay(&edit.inverse).unwrap();
+    check(&doc, "Stage");
+    assert_eq!(doc.project().unwrap().save_xml(), original);
+    doc.replay(&redo.inverse).unwrap();
+    check(&doc, "Lead");
+    assert_eq!(doc.project().unwrap().save_xml(), saved);
+
+    let mut reopened = load(&saved);
+    assert_eq!(reopened.project().unwrap().save_xml(), saved);
+    assert!(!layout.matches_shared_startup_layout(&reopened));
+    let [track, orchestra, bus, master] = reopened.mixer_snapshot().channels.try_into().unwrap();
+    assert_eq!(track.group, orchestra.name);
+    assert_eq!(track.group_association.as_deref(), Some("launcher"));
+    assert_eq!(track.association, "second");
+    assert_eq!(orchestra.association, "7");
+    assert_ne!(track.id, orchestra.id);
+    assert_eq!(track.output_target.as_ref(), Some(&bus.id));
+    assert_eq!(orchestra.output_target.as_ref(), Some(&master.id));
+
+    let (score, plan) = reopened.prepare_clips(false, Default::default()).unwrap();
+    let layout = reopened
+        .prepare_shared_mixer_routing(&score, &plan)
+        .unwrap();
+    assert_eq!(layout.graph.strips[0].output, 2);
+    assert_eq!(layout.graph.strips[1].output, 3);
+    let ids = [&track, &orchestra].map(|channel| {
+        reopened
+            .mixer_control_parameter_id(&channel.id, None)
+            .unwrap()
+            .to_owned()
+    });
+    assert_ne!(ids[0], ids[1]);
+    for (channel, parameter_id) in [track, orchestra].into_iter().zip(ids) {
+        let before = layout.installed_controls(&plan, &reopened).unwrap();
+        let edit = mix(
+            &mut reopened,
+            MixerEdit::SetChannelLevel {
+                target: channel.id.clone(),
+                level: -18.,
+            },
+        );
+        let after = layout.installed_controls(&plan, &reopened).unwrap();
+        let (delta, _) = before.advance_to(&after).unwrap();
+        assert_eq!(delta.values.len(), 1);
+        assert_eq!(delta.values[0].owner, channel.id);
+        assert_eq!(delta.values[0].parameter_id, parameter_id);
+        assert_eq!(delta.values[0].value, -18.);
+        reopened.replay(&edit.inverse).unwrap();
+    }
+    assert_eq!(reopened.project().unwrap().save_xml(), saved);
+}
+
+#[test]
 fn only_undo_restores_the_compiled_track_after_equal_replacement() {
     check_equal_replacement(&track_xml(true, true), 1, VOICE);
 }

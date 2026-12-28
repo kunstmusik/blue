@@ -5,6 +5,7 @@ mod delay;
 mod nested;
 mod outputs;
 mod repeated;
+mod restored;
 
 // Use different non-unity gains on the source and Subchannel. A single
 // capture window then distinguishes Pre from Post and catches a double fader.

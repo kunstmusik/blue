@@ -464,6 +464,8 @@ Phase 314c [shared nested Sends](specs/csd-generation/evidence.md#phase-314c-reo
 
 Phase 315a [writer protection across Save As](specs/desktop-workbench/evidence.md#phase-315a-protect-named-subchannel-writers-across-save-as) uses headless GPUI for named and raw references. An independent silent performance with a named writer kept the old Subchannel audible during save. The corrected copy played through Master on a new run.
 
+Phase 315b [routing ownership](specs/csd-generation/evidence.md#phase-315b-keep-shared-routing-authority-with-the-restored-owner) checks held voices after linked group rename and XML reload, Master fallback during removal, restored meter ownership and refusal of stale previews. These are controlled Clips-first cases.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

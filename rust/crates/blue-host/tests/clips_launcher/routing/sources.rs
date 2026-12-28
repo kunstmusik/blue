@@ -127,6 +127,29 @@ fn a_held_track_voice_follows_its_grouped_send_and_gate_beside_the_orchestra() {
     check_held_sources(doc, [7., 8.], 9);
 }
 
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn a_renamed_track_group_keeps_its_held_voice_and_send_after_reopening() {
+    let mut doc = track_and_orchestra();
+    let rename = apply_edit(
+        &mut doc,
+        MixerEdit::RenameGroup {
+            association: "launcher".into(),
+            name: "Lead".into(),
+        },
+    );
+    let redo = doc.replay(&rename.inverse).unwrap();
+    doc.replay(&redo.inverse).unwrap();
+    let doc = reopen_sources(doc);
+    let [track, orchestra, _, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    assert_eq!(track.group, "Lead");
+    assert_eq!(track.group, orchestra.name);
+    assert_eq!(track.group_association.as_deref(), Some("launcher"));
+    assert_eq!(track.association, "second");
+    assert_eq!(orchestra.association, "7");
+    check_held_sources(doc, [7., 8.], 9);
+}
+
 fn three_sources() -> ProjectDocument {
     let xml = two_sources_xml();
     let start = xml.find("<instrumentAssignment").unwrap();

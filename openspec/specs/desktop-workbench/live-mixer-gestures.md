@@ -282,6 +282,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 315a [Named writer across Save As](../desktop-workbench/evidence.md#phase-315a-protect-named-subchannel-writers-across-save-as) — Reject a removal that would orphan authored code. After source correction, removal and save leave the installed writer intact until replay. Verified by a held stereo note and a fresh performance from the saved copy.
 
+315b [Group label collision and restored controls](../csd-generation/evidence.md#phase-315b-keep-shared-routing-authority-with-the-restored-owner) — Audio follows strip identity when a linked group uses the Orchestra strip label. A new Subchannel can receive an upstream main output, be removed and restored, and accept a fresh level change while rejecting the earlier handle.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
