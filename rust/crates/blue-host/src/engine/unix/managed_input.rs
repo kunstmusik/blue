@@ -26,6 +26,15 @@ pub(super) struct Session {
     voices: HashMap<u64, Voice>,
 }
 
+// Scheduled edits carry document revisions. Clip refreshes advance a
+// separate wire counter which is already encoded for the engine.
+fn input_revision(startup: u32, scheduled: Option<u32>, clips: Option<u64>) -> u64 {
+    scheduled
+        .map(wire_revision)
+        .or(clips)
+        .unwrap_or_else(|| wire_revision(startup))
+}
+
 struct Voice {
     source: u64,
     request: u64,
@@ -316,15 +325,18 @@ impl Peer<'_> {
             )))?;
         let tokens: Vec<_> = (start..=end).collect();
         let identity = input.mutation()?;
-        let revision = self
-            .scheduled
-            .as_ref()
-            .map_or(input.startup_revision, |session| session.score.revision);
+        let revision = input_revision(
+            input.startup_revision,
+            self.scheduled
+                .as_ref()
+                .map(|session| session.score.revision),
+            self.clips.as_ref().map(|session| session.wire_revision),
+        );
         let bytes = wire::batch(
             identity,
             owner,
             input.epoch,
-            wire_revision(revision),
+            revision,
             input.rate,
             &tokens,
             notes,
@@ -393,5 +405,18 @@ impl Peer<'_> {
             )));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn managed_notes_follow_the_applied_clip_wire_revision_without_encoding_it_twice() {
+        assert_eq!(input_revision(3, None, None), 4);
+        assert_eq!(input_revision(3, Some(6), None), 7);
+        assert_eq!(input_revision(3, None, Some(11)), 11);
+        assert_eq!(input_revision(3, Some(6), Some(11)), 7);
     }
 }

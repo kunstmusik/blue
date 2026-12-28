@@ -994,5 +994,6 @@ fn shared_parallel_route_needs_both_writers_and_retires_the_old_handle() {
     }
 }
 
+mod orchestra;
 mod saved;
 mod sources;

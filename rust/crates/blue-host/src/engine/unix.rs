@@ -1197,7 +1197,16 @@ impl<'a> Peer<'a> {
                 "The engine lacks managed project input",
             ));
         }
-        let orchestra = matches!(preparation, Some(Preparation::LiveOrchestra(_)));
+        let orchestra = matches!(
+            preparation,
+            Some(
+                Preparation::LiveOrchestra(_)
+                    | Preparation::Clips {
+                        orchestra: Some(_),
+                        ..
+                    }
+            )
+        );
         let clips = matches!(preparation, Some(Preparation::Clips { .. }));
         let stock = matches!(preparation, Some(Preparation::Stock(_)));
         let track_media = matches!(preparation, Some(Preparation::TrackMedia(_)));
@@ -1359,6 +1368,7 @@ impl<'a> Peer<'a> {
                 loop_range,
                 media,
                 routing,
+                orchestra,
             }) => {
                 if routing.is_some() {
                     self.meter_buffer.resize(meters::STEREO_BUFFER, 0);
@@ -1371,12 +1381,16 @@ impl<'a> Peer<'a> {
                 return clips::publish_prepared(prepared, |session, payload| {
                     self.publish_initial_clips(session, payload, deadline)?;
                     let state = self.state(deadline)?;
-                    match routing {
+                    let state = match routing {
                         Some(startup) => {
-                            self.admit_routing(*startup, state, route_automation, deadline)
+                            self.admit_routing(*startup, state, route_automation, deadline)?
                         }
-                        None => Ok(state),
+                        None => state,
+                    };
+                    if let Some(plan) = orchestra {
+                        self.admit_shared_orchestra(*plan, deadline)?;
                     }
+                    Ok(state)
                 });
             }
             ordinary => ordinary,
@@ -1669,6 +1683,24 @@ impl<'a> Peer<'a> {
                 }
                 Command::PublishMixer(revision, desired, candidate, answer) => {
                     let result = self.publish_mixer(revision, candidate, &desired, deadline);
+                    let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
+                    let _ = answer.send(result);
+                    if retire {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                Command::SharedOrchestraState(answer) => {
+                    match self.shared_orchestra_state(deadline) {
+                        result @ (Ok(_) | Err(EngineError::UnsupportedCapability(_))) => {
+                            let _ = answer.send(result);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                    continue;
+                }
+                Command::ReplaceSharedOrchestra(candidate, desired, answer) => {
+                    let result = self.replace_shared_orchestra(&candidate, &desired, deadline);
                     let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
                     let _ = answer.send(result);
                     if retire {

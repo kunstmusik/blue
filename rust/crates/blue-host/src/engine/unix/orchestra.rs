@@ -1,4 +1,4 @@
-//! The same worker that owns the scheduled run serializes live source work.
+//! The same worker that owns the scheduled or shared run serializes live source work.
 //! Csound compilation and adoption stay in the native engine. Rust publishes
 //! only after preparation and updates the sounding version from receipts.
 use super::{EngineError, Peer, Request, TICK, scheduled::wire_revision};
@@ -9,12 +9,19 @@ use crate::engine::{
         orchestra::{self, Fence, Outcome, Receipt},
     },
 };
-use blue_data::project::{HistoryState, LiveOrchestraPlan, ScheduledScore};
+use blue_data::project::{
+    HistoryState, LiveOrchestraPlan, ScheduledScore, SharedLiveOrchestraPlan,
+};
 use std::{
     sync::atomic::{AtomicU32, Ordering},
     thread,
     time::Instant,
 };
+
+enum Adoption<'a> {
+    Body(&'a str),
+    Owner(&'a blue_data::project::LiveOrchestraOwnerChange),
+}
 
 struct Version {
     source: String,
@@ -28,18 +35,44 @@ struct RequestedBody {
     revision: u32,
     source: String,
     authored: Option<String>,
+    history: Option<HistoryState>,
 }
 
 impl RequestedBody {
     fn new(plan: &LiveOrchestraPlan) -> Self {
         Self {
             revision: plan.score().revision,
+            history: None,
             source: plan.source().into(),
             authored: plan
                 .track_owner()
                 .is_none()
                 .then(|| plan.authored_body().into()),
         }
+    }
+
+    fn shared(plan: &SharedLiveOrchestraPlan) -> Self {
+        Self {
+            revision: plan.revision(),
+            source: plan.source().into(),
+            authored: Some(plan.authored_body().into()),
+            history: Some(plan.history_state()),
+        }
+    }
+
+    fn pin_shared(&mut self, next: Self) -> Result<(), DeliveryError> {
+        if next.revision < self.revision
+            || (next.revision == self.revision
+                && (self.history != next.history
+                    || self.source != next.source
+                    || self.authored != next.authored))
+        {
+            return Err(DeliveryError::InvalidInput(
+                "The shared Orchestra edit is obsolete or belongs to another history.".into(),
+            ));
+        }
+        *self = next;
+        Ok(())
     }
 
     fn matches(&self, candidate: &LiveOrchestraPlan) -> bool {
@@ -71,8 +104,10 @@ impl OwnerFence {
     }
 }
 
-pub(super) struct Session {
-    startup: LiveOrchestraPlan,
+pub(super) struct Session<P = LiveOrchestraPlan> {
+    startup: P,
+    target: u32,
+    mixer: u64,
     // A structural operation changes dispatch, not the confirmed body.
     active: bool,
     owner_request: u64,
@@ -89,6 +124,7 @@ pub(super) struct Session {
 #[derive(Clone, Copy)]
 enum Stage {
     Preparing,
+    Withheld,
     Published,
     Cancelling { published: bool },
 }
@@ -103,6 +139,9 @@ impl Stage {
         }
         Some(match (self, outcome) {
             (Self::Cancelling { .. }, _) => Request::OrchestraInspect,
+            // A superseded Publish never reached the socket. The Ready
+            // reservation still belongs to us, even if desire changes back.
+            (Self::Withheld, _) => Request::OrchestraCancel,
             _ if cancel => Request::OrchestraCancel,
             (Self::Preparing, Outcome::Ready) => Request::OrchestraPublish,
             // A lost Publish reply followed by Ready leaves a reservation.
@@ -116,17 +155,25 @@ impl Stage {
     }
 }
 
-impl Session {
-    fn new(plan: LiveOrchestraPlan) -> Self {
+impl Session<SharedLiveOrchestraPlan> {
+    pub(super) fn accepts_events(&self, score: &blue_data::project::PreparedClipScore) -> bool {
+        self.startup.accepts_events(score)
+    }
+}
+
+impl<P> Session<P> {
+    fn from_startup(plan: P, target: u32, mixer: u64, requested: RequestedBody) -> Self {
         Self {
+            target,
+            mixer,
             active: true,
             owner_request: 0,
             owner_fence: None,
             sounding: Version {
-                source: plan.source().into(),
+                source: requested.source.clone(),
                 request: 0,
             },
-            requested: RequestedBody::new(&plan),
+            requested,
             startup: plan,
             previous: None,
             last_request: 0,
@@ -134,6 +181,52 @@ impl Session {
             failure_cursor: 0,
             last_rollback: None,
         }
+    }
+
+    // Drain ordered initialization failures before comparing the final
+    // applied revision. A rollback advances the map even though it restores
+    // an older sounding request.
+    fn reconcile(&mut self, status: Receipt, score: u64) -> Result<Option<Outcome>, EngineError> {
+        if !matches!(status.outcome, Outcome::Ready | Outcome::SessionEnded)
+            || status.score != score
+            || status.mixer != self.mixer
+        {
+            return Err(unexpected_map());
+        }
+        let Some(failure) = status.failure else {
+            if status.applied != self.revision {
+                return Err(unexpected_map());
+            }
+            return Ok(Some(status.outcome));
+        };
+        if failure.target != self.target || failure.request > self.last_request {
+            return Err(unexpected_map());
+        }
+        if failure.request == self.sounding.request {
+            self.sounding = self.previous.take().ok_or_else(unexpected_map)?;
+            self.revision = self.revision.checked_add(1).ok_or_else(unexpected_map)?;
+            self.last_rollback = Some(OrchestraRollback {
+                request: failure.request,
+                target: failure.target,
+                frame: failure.frame,
+            });
+        }
+        // Preparation refusals in their claim block are recorded too.
+        // Their token was never accepted as the sounding request.
+        self.failure_cursor = failure.sequence;
+        Ok(None)
+    }
+
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
+impl Session {
+    fn new(plan: LiveOrchestraPlan) -> Self {
+        let target = plan.target();
+        let requested = RequestedBody::new(&plan);
+        Self::from_startup(plan, target, 0, requested)
     }
 
     pub(super) fn permits_note_move(&self, revision: u32) -> bool {
@@ -179,16 +272,50 @@ impl Peer<'_> {
         score: u64,
         deadline: Instant,
     ) -> Result<Session, EngineError> {
+        self.require_initial_orchestra(owner, score, 0, deadline)?;
+        Ok(Session::new(plan))
+    }
+
+    pub(super) fn admit_shared_orchestra(
+        &mut self,
+        plan: SharedLiveOrchestraPlan,
+        deadline: Instant,
+    ) -> Result<(), EngineError> {
+        let clips = self.clips.as_ref().ok_or_else(unexpected_map)?;
+        let mixer = self
+            .routing
+            .as_ref()
+            .ok_or_else(unexpected_map)?
+            .ingress_epoch();
+        self.require_initial_orchestra(clips.owner, clips.wire_revision, mixer, deadline)?;
+        let requested = RequestedBody::shared(&plan);
+        let target = plan.target();
+        self.clips.as_mut().ok_or_else(unexpected_map)?.orchestra =
+            Some(Session::from_startup(plan, target, mixer, requested));
+        Ok(())
+    }
+
+    fn require_initial_orchestra(
+        &mut self,
+        owner: Owner,
+        score: u64,
+        mixer: u64,
+        deadline: Instant,
+    ) -> Result<(), EngineError> {
         let status = self.orchestra_status(owner, 0, deadline)?;
         if status.outcome != Outcome::Ready {
             return Err(EngineError::UnsupportedCapability(
                 "The native performer could not qualify the live Orchestra layout",
             ));
         }
-        if status.applied != 0 || status.score != score || status.failure.is_some() {
+        if status.applied != 0
+            || status.score != score
+            || status.mixer != mixer
+            || status.failure.is_some()
+        {
             return Err(unexpected_map());
         }
-        Ok(Session::new(plan))
+        Ok(())
     }
 
     fn orchestra_status(
@@ -210,47 +337,24 @@ impl Peer<'_> {
         }
     }
 
-    fn sync_orchestra(
+    fn sync_orchestra<P>(
         &mut self,
-        live: &mut Session,
+        live: &mut Session<P>,
         owner: Owner,
         score: u64,
         deadline: Instant,
     ) -> Result<Outcome, EngineError> {
         loop {
             let status = self.orchestra_status(owner, live.failure_cursor, deadline)?;
-            if !matches!(status.outcome, Outcome::Ready | Outcome::SessionEnded)
-                || status.score != score
-            {
-                return Err(unexpected_map());
+            if let Some(outcome) = live.reconcile(status, score)? {
+                return Ok(outcome);
             }
-            let Some(failure) = status.failure else {
-                if status.applied != live.revision {
-                    return Err(unexpected_map());
-                }
-                return Ok(status.outcome);
-            };
-            if failure.target != live.startup.target() || failure.request > live.last_request {
-                return Err(unexpected_map());
-            }
-            if failure.request == live.sounding.request {
-                live.sounding = live.previous.take().ok_or_else(unexpected_map)?;
-                live.revision = live.revision.checked_add(1).ok_or_else(unexpected_map)?;
-                live.last_rollback = Some(OrchestraRollback {
-                    request: failure.request,
-                    target: failure.target,
-                    frame: failure.frame,
-                });
-            }
-            // Preparation refusals in their claim block are recorded too.
-            // Their token was never accepted as the sounding request.
-            live.failure_cursor = failure.sequence;
         }
     }
 
-    pub(super) fn observe_orchestra(
+    pub(super) fn observe_orchestra<P>(
         &mut self,
-        live: &mut Session,
+        live: &mut Session<P>,
         owner: Owner,
         score: u64,
         deadline: Instant,
@@ -264,6 +368,95 @@ impl Peer<'_> {
             owner_request: live.owner_request,
             sounding_request: live.sounding.request,
             last_rollback: live.last_rollback,
+        })
+    }
+
+    pub(super) fn shared_orchestra_state(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<OrchestraState, EngineError> {
+        let unavailable =
+            || EngineError::UnsupportedCapability("This launcher has no live Orchestra");
+        let mut clips = self.clips.take().ok_or_else(unavailable)?;
+        let result = clips
+            .orchestra
+            .as_mut()
+            .ok_or_else(unavailable)
+            .and_then(|live| {
+                self.observe_orchestra(live, clips.owner, clips.wire_revision, deadline)
+            });
+        self.clips = Some(clips);
+        result
+    }
+
+    pub(super) fn replace_shared_orchestra(
+        &mut self,
+        candidate: &SharedLiveOrchestraPlan,
+        desired: &AtomicU32,
+        deadline: Instant,
+    ) -> Result<(OrchestraApplied, u64), DeliveryError> {
+        let mut clips = self.clips.take().ok_or(DeliveryError::Unsupported)?;
+        let result = (|| {
+            if clips.audition_active() {
+                return Err(DeliveryError::Rejected(
+                    "Wait for the active audition to finish before applying Orchestra changes."
+                        .into(),
+                ));
+            }
+            let live = clips.orchestra.as_mut().ok_or(DeliveryError::Unsupported)?;
+            let current = || desired.load(Ordering::Acquire) == candidate.revision();
+            if !current() {
+                return Err(DeliveryError::Fenced);
+            }
+            live.startup
+                .check_replacement(candidate)
+                .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+            live.requested
+                .pin_shared(RequestedBody::shared(candidate))?;
+            let fence = self.orchestra_fence(live, clips.owner, clips.wire_revision, deadline)?;
+            if !current() {
+                return Err(DeliveryError::Fenced);
+            }
+            if candidate.source() == live.sounding.source {
+                return Ok((OrchestraApplied::Unchanged, live.sounding.request));
+            }
+            let prepare = fence
+                .prepare(candidate.target(), candidate.source())
+                .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+            self.publish_orchestra(
+                live,
+                fence,
+                prepare,
+                Adoption::Body(candidate.source()),
+                current,
+                deadline,
+            )
+        })();
+        self.clips = Some(clips);
+        result
+    }
+
+    fn orchestra_fence<P>(
+        &mut self,
+        live: &mut Session<P>,
+        owner: Owner,
+        score: u64,
+        deadline: Instant,
+    ) -> Result<Fence, DeliveryError> {
+        let outcome = self
+            .sync_orchestra(live, owner, score, deadline)
+            .map_err(DeliveryError::Unresolved)?;
+        if outcome == Outcome::SessionEnded {
+            return Err(DeliveryError::Rejected(
+                "The live Orchestra run has ended.".into(),
+            ));
+        }
+        Ok(Fence {
+            owner,
+            request: live.last_request + 1,
+            base: live.revision,
+            score,
+            mixer: live.mixer,
         })
     }
 
@@ -337,24 +530,11 @@ impl Peer<'_> {
         }
         .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
         let score = wire_revision(scheduled.revision);
-        let outcome = self
-            .sync_orchestra(live, owner, score, deadline)
-            .map_err(DeliveryError::Unresolved)?;
-        if outcome == Outcome::SessionEnded {
-            return Err(DeliveryError::Rejected(
-                "The live Orchestra run has ended.".into(),
-            ));
-        }
+        let fence = self.orchestra_fence(live, owner, score, deadline)?;
         if !current() {
             return Err(DeliveryError::Fenced);
         }
         let base_request = live.sounding.request;
-        let fence = Fence {
-            owner,
-            request: live.last_request + 1,
-            base: live.revision,
-            score,
-        };
         let prepare = match &edit {
             OrchestraEdit::Body(plan) => {
                 if live.confirm_unchanged(plan, scheduled)? {
@@ -379,13 +559,36 @@ impl Peer<'_> {
             }
         }
         .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+        let adoption = match &edit {
+            OrchestraEdit::Body(plan) => Adoption::Body(plan.source()),
+            OrchestraEdit::Owner(change) => Adoption::Owner(change),
+        };
+        self.publish_orchestra(live, fence, prepare, adoption, current, deadline)
+    }
+
+    fn publish_orchestra<P>(
+        &mut self,
+        live: &mut Session<P>,
+        fence: Fence,
+        prepare: Vec<u8>,
+        adoption: Adoption<'_>,
+        current: impl Fn() -> bool,
+        deadline: Instant,
+    ) -> Result<(OrchestraApplied, u64), DeliveryError> {
         if !current() {
             return Err(DeliveryError::Fenced);
         }
+        let base_request = live.sounding.request;
         live.last_request = fence.request;
         let guard = fence.bytes();
-        let mut status =
-            self.orchestra_command(Request::OrchestraPrepare, &prepare, &guard, fence, deadline)?;
+        let mut status = self.orchestra_command(
+            Request::OrchestraPrepare,
+            &prepare,
+            &guard,
+            fence,
+            &current,
+            deadline,
+        )?;
         let mut stage = Stage::Preparing;
         while let Some(command) = stage.next(
             status.outcome,
@@ -401,7 +604,12 @@ impl Peer<'_> {
                 Request::OrchestraInspect => thread::sleep(TICK),
                 _ => unreachable!("unexpected Orchestra transaction command"),
             }
-            status = self.orchestra_command(command, &guard, &guard, fence, deadline)?;
+            match self.orchestra_command(command, &guard, &guard, fence, &current, deadline) {
+                Err(DeliveryError::Fenced) if command == Request::OrchestraPublish => {
+                    stage = Stage::Withheld;
+                }
+                reply => status = reply?,
+            }
         }
         if status.outcome != Outcome::Applied {
             return Err(orchestra_refusal(status));
@@ -410,17 +618,18 @@ impl Peer<'_> {
             return Err(DeliveryError::Unresolved(unexpected_map()));
         }
         live.revision = status.applied;
-        match &edit {
-            OrchestraEdit::Body(plan) => {
+        match adoption {
+            Adoption::Body(source) => {
                 live.previous = Some(std::mem::replace(
                     &mut live.sounding,
                     Version {
-                        source: plan.source().into(),
+                        source: source.into(),
                         request: fence.request,
                     },
                 ));
             }
-            OrchestraEdit::Owner(change) => {
+            Adoption::Owner(change) => {
+                let revision = change.revision();
                 // Native structural adoption has no initialization predecessor.
                 live.previous = None;
                 live.active = change.active();
@@ -433,9 +642,9 @@ impl Peer<'_> {
         }
         // A recovered Applied receipt can precede a later initialization
         // rollback. Check the map before reporting the confirmed edit.
-        self.sync_orchestra(live, owner, score, deadline)
+        self.sync_orchestra(live, fence.owner, fence.score, deadline)
             .map_err(DeliveryError::Unresolved)?;
-        if matches!(edit, OrchestraEdit::Body(_)) && live.sounding.request != fence.request {
+        if matches!(adoption, Adoption::Body(_)) && live.sounding.request != fence.request {
             return Err(DeliveryError::Rejected(
                 "A note failed initialization. The previous Orchestra body was restored.".into(),
             ));
@@ -457,12 +666,20 @@ impl Peer<'_> {
         payload: &[u8],
         guard: &[u8],
         fence: Fence,
+        current: &dyn Fn() -> bool,
         deadline: Instant,
     ) -> Result<Receipt, DeliveryError> {
-        let first = self.recovery_deadline(deadline);
-        let response = self
-            .send(command, payload, first)
-            .and_then(|payload| orchestra::receipt(payload, fence.owner, Some(fence), None));
+        let first = self
+            .recovery_deadline(deadline)
+            .min(Instant::now() + self.deadline);
+        // Recheck before every would-block retry, never after acceptance.
+        // Cancellation and readback must still run when the draft is stale.
+        let can_send = || command != Request::OrchestraPublish || current();
+        let response = match self.request_while(command, payload, first, false, &can_send, TICK) {
+            Ok(None) => return Err(DeliveryError::Fenced),
+            Ok(Some(payload)) => orchestra::receipt(payload, fence.owner, Some(fence), None),
+            Err(error) => Err(error),
+        };
         let status = match response {
             Ok(status) => Ok(status),
             Err(EngineError::Timeout(_)) if self.use_standby() => {
@@ -521,6 +738,102 @@ fn orchestra_refusal(status: Receipt) -> DeliveryError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn request(revision: u32, history: HistoryState) -> RequestedBody {
+        RequestedBody {
+            revision,
+            source: "a = p4".into(),
+            authored: Some("a = p4 ; draft".into()),
+            history: Some(history),
+        }
+    }
+
+    #[test]
+    fn shared_retry_is_pinned_to_the_requested_history_and_authored_body() {
+        let mut pinned = request(4, HistoryState::default());
+        let owner = HistoryState::default();
+        pinned.pin_shared(request(5, owner.clone())).unwrap();
+        assert!(pinned.pin_shared(request(4, owner.clone())).is_err());
+        assert!(
+            pinned
+                .pin_shared(request(5, HistoryState::default()))
+                .is_err()
+        );
+        let mut fork = request(5, owner.clone());
+        fork.authored = Some("a = p4 ; another draft".into());
+        assert!(pinned.pin_shared(fork).is_err());
+        pinned.pin_shared(request(5, owner)).unwrap();
+    }
+
+    #[test]
+    fn shared_rollback_requires_the_refreshed_wire_revision_and_ingress_epoch() {
+        let mut live = Session::from_startup((), 7, 1, request(4, HistoryState::default()));
+        live.previous = Some(std::mem::replace(
+            &mut live.sounding,
+            Version {
+                source: "a = p5".into(),
+                request: 2,
+            },
+        ));
+        live.revision = 1;
+        live.last_request = 2;
+        let failure = orchestra::Failure {
+            sequence: 1,
+            target: 7,
+            frame: 128,
+            request: 2,
+        };
+        let status = |score, mixer, failure| Receipt {
+            applied: 2,
+            score,
+            mixer,
+            frame: 128,
+            order: 0,
+            outcome: Outcome::Ready,
+            detail: String::new(),
+            failure,
+        };
+        for (score, mixer) in [(5, 1), (8, 0), (8, 3)] {
+            assert!(
+                live.reconcile(status(score, mixer, Some(failure)), 8)
+                    .is_err()
+            );
+            assert_eq!(live.sounding.request, 2);
+            assert_eq!(live.failure_cursor, 0);
+        }
+        assert!(live.reconcile(status(8, 1, None), 8).is_err());
+        assert_eq!(
+            live.reconcile(status(8, 1, Some(failure)), 8).unwrap(),
+            None
+        );
+        assert_eq!(
+            live.reconcile(status(8, 1, None), 8).unwrap(),
+            Some(Outcome::Ready)
+        );
+        assert_eq!(live.revision(), 2);
+        assert_eq!(live.sounding.request, 0);
+        assert_eq!(live.last_rollback.unwrap().request, 2);
+        assert_eq!(live.failure_cursor, 1);
+    }
+
+    #[test]
+    fn withheld_publish_releases_the_reservation_even_if_desire_changes_back() {
+        for cancelled in [false, true] {
+            assert_eq!(
+                Stage::Withheld.next(Outcome::Ready, cancelled),
+                Some(Request::OrchestraCancel)
+            );
+            let cancelling = Stage::Cancelling {
+                published: Stage::Withheld.published(),
+            };
+            assert!(!cancelling.published());
+            assert_eq!(
+                cancelling.next(Outcome::Pending, cancelled),
+                Some(Request::OrchestraInspect)
+            );
+            assert_eq!(cancelling.next(Outcome::Cancelled, cancelled), None);
+        }
+    }
 
     #[test]
     fn supersession_cancels_preparation_and_unclaimed_publication() {

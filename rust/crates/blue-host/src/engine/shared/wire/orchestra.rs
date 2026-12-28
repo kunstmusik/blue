@@ -11,13 +11,20 @@ pub(crate) struct Fence {
     pub request: u64,
     pub base: u64,
     pub score: u64,
+    pub mixer: u64,
 }
 
 impl Fence {
     pub fn bytes(self) -> Vec<u8> {
         let mut bytes = vec![1];
         owner_bytes(&mut bytes, self.owner);
-        for value in [self.request, self.base + 1, self.base, self.score, 0] {
+        for value in [
+            self.request,
+            self.base + 1,
+            self.base,
+            self.score,
+            self.mixer,
+        ] {
             bytes.extend(value.to_le_bytes());
         }
         bytes
@@ -104,6 +111,7 @@ pub(crate) enum Outcome {
 pub(crate) struct Receipt {
     pub applied: u64,
     pub score: u64,
+    pub mixer: u64,
     pub frame: u64,
     pub order: u32,
     pub outcome: Outcome,
@@ -164,7 +172,7 @@ pub(crate) fn receipt(
     ])?;
     let length = reader.u32()? as usize;
     if length > 1024
-        || mixer != 0
+        || fence.is_some_and(|guard| mixer != guard.mixer)
         || programs > 1024
         || source_bytes as usize > SOURCE_BUDGET
         || (outcome == Applied
@@ -202,6 +210,7 @@ pub(crate) fn receipt(
     Ok(Receipt {
         applied,
         score,
+        mixer,
         frame,
         order,
         outcome,
@@ -228,6 +237,7 @@ mod tests {
             request: 3,
             base: 4,
             score: 6,
+            mixer: 0,
         };
         let withdraw = fence.change_owner(7, None).unwrap();
         let install = fence.change_owner(7, Some("a=1")).unwrap();
@@ -262,6 +272,7 @@ mod tests {
             request: 3,
             base: 4,
             score: 6,
+            mixer: 0,
         };
         assert_eq!(
             hex(&status(owner, 0)),
@@ -292,6 +303,15 @@ mod tests {
             ),
             (Outcome::Applied, 5, 64, 2)
         );
+        // A routed launcher fences the stable ingress epoch, not the
+        // independent count of audible routing changes.
+        let routed = Fence { mixer: 1, ..fence };
+        assert_eq!(&routed.bytes()[49..57], &1u64.to_le_bytes());
+        assert!(receipt(&bytes, owner, Some(routed), None).is_err());
+        bytes[49] = 1;
+        assert!(receipt(&bytes, owner, Some(fence), None).is_err());
+        assert_eq!(receipt(&bytes, owner, Some(routed), None).unwrap().mixer, 1);
+        bytes[49] = 0;
         bytes[25] = 6;
         assert!(receipt(&bytes, owner, Some(fence), None).is_err());
         bytes[25] = 5;

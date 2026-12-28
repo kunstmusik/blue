@@ -351,6 +351,16 @@ impl Session {
             .is_some_and(|handle| handle.lane().uses_project_beats())
     }
 
+    pub(in crate::engine::unix) fn document(&self) -> &str {
+        &self.startup.document
+    }
+
+    /// Admission checked this epoch against RouteStatus. Every later
+    /// graph keeps the same compiled instrument connections.
+    pub(in crate::engine::unix) fn ingress_epoch(&self) -> u64 {
+        self.startup.graph.ingress_epoch
+    }
+
     /// Shared transactions check completedRevision() (appliedMixer),
     /// distinct from the Orchestra's stable compiled ingress epoch.
     pub(in crate::engine::unix) fn applied_revision(&self) -> u64 {

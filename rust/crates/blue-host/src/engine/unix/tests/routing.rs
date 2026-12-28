@@ -2107,6 +2107,7 @@ fn routed_launcher_requires_both_feature_sets_before_creating_a_performer() {
             program(),
             None,
             Some(Preparation::Clips {
+                orchestra: None,
                 score: Box::new(score.clone().into()),
                 media: None,
                 loop_range: None,

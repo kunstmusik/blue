@@ -585,11 +585,17 @@ enum Preparation {
     Clips {
         score: Box<blue_data::project::PreparedClipScore>,
         routing: Option<Box<unix::LiveRoutingPreparation>>,
+        orchestra: Option<Box<blue_data::project::SharedLiveOrchestraPlan>>,
         media: Option<Box<crate::PreparedTrackMedia>>,
         loop_range: Option<(f64, f64)>,
     },
     LiveMixer(unix::LiveMixerPreparation),
     LiveRouting(unix::LiveRoutingPreparation),
+}
+
+struct LauncherRouting<'a> {
+    routing: &'a blue_data::project::LiveMixerRoutingStartup,
+    orchestra: Option<&'a blue_data::project::SharedLiveOrchestraPlan>,
 }
 
 enum StockAction {
@@ -725,6 +731,7 @@ enum OrchestraEdit {
     Owner(Box<blue_data::project::LiveOrchestraOwnerChange>),
 }
 
+type OrchestraReply = SyncSender<Result<(OrchestraApplied, u64), DeliveryError>>;
 type Answer = Result<EngineState, EngineError>;
 type ClipPoll = (ClipSessionState, Option<DynamicMeters>);
 enum Command {
@@ -769,10 +776,12 @@ enum Command {
         blue_data::project::LiveMixerCandidate,
         SyncSender<Result<Option<MixerApplied>, DeliveryError>>,
     ),
-    ReplaceOrchestra(
-        OrchestraEdit,
+    ReplaceOrchestra(OrchestraEdit, Arc<AtomicU32>, OrchestraReply),
+    SharedOrchestraState(SyncSender<Result<OrchestraState, EngineError>>),
+    ReplaceSharedOrchestra(
+        Box<blue_data::project::SharedLiveOrchestraPlan>,
         Arc<AtomicU32>,
-        SyncSender<Result<(OrchestraApplied, u64), DeliveryError>>,
+        OrchestraReply,
     ),
     PublishRouting(
         u32,
@@ -1518,7 +1527,42 @@ impl EngineSession {
             id,
             loop_range,
             None,
-            Some(routing),
+            Some(LauncherRouting {
+                routing,
+                orchestra: None,
+            }),
+        )
+    }
+
+    /// Admit the original sealed voice and routing image together, before
+    /// exposing this launcher to any transport or source commands.
+    pub fn prepare_clips_with_orchestra(
+        config: EngineConfig,
+        score: &blue_data::project::PreparedClipScore,
+        plan: &blue_data::project::EnginePlan,
+        routing: &blue_data::project::LiveMixerRoutingStartup,
+        orchestra: &blue_data::project::SharedLiveOrchestraPlan,
+        id: u64,
+        loop_range: Option<(f64, f64)>,
+    ) -> Result<Self, EngineError> {
+        if orchestra.revision() != score.revision
+            || !orchestra.matches_shared_plan(score, plan, routing)
+        {
+            return Err(EngineError::InvalidInput(
+                "Stale shared Orchestra startup".into(),
+            ));
+        }
+        Self::open_launcher(
+            config,
+            score,
+            Some(plan),
+            id,
+            loop_range,
+            None,
+            Some(LauncherRouting {
+                routing,
+                orchestra: Some(orchestra),
+            }),
         )
     }
 
@@ -1546,10 +1590,13 @@ impl EngineSession {
         id: u64,
         loop_range: Option<(f64, f64)>,
         media: Option<Box<crate::PreparedTrackMedia>>,
-        routing: Option<&blue_data::project::LiveMixerRoutingStartup>,
+        routing: Option<LauncherRouting<'_>>,
     ) -> Result<Self, EngineError> {
         check_manual_startup(&score.startup, plan)?;
-        if score.requires_send_automation() || routing.is_some_and(|r| r.requires_send_automation())
+        if score.requires_send_automation()
+            || routing
+                .as_ref()
+                .is_some_and(|r| r.routing.requires_send_automation())
         {
             return Err(EngineError::InvalidInput(AUTOMATED_LAUNCH_ONLY.into()));
         }
@@ -1580,7 +1627,10 @@ impl EngineSession {
             id,
             loop_range,
             None,
-            Some(prepared.routing()),
+            Some(LauncherRouting {
+                routing: prepared.routing(),
+                orchestra: None,
+            }),
         )?
         .install_saved_send(
             prepared.score().revision,
@@ -1650,13 +1700,15 @@ impl EngineSession {
         id: u64,
         loop_range: Option<(f64, f64)>,
         media: Option<Box<crate::PreparedTrackMedia>>,
-        routing: Option<&blue_data::project::LiveMixerRoutingStartup>,
+        routing: Option<LauncherRouting<'_>>,
     ) -> Result<Self, EngineError> {
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
             check_clips_catalog(score, plan)?;
             let (channels, gates) = shared_catalog(plan);
-            let (mut orchestra, startup_score) = split_csd(&score.startup.csd_text)?;
+            let voice = routing.as_ref().and_then(|r| r.orchestra);
+            let routing = routing.map(|r| r.routing);
+            let (mut orchestra, mut startup_score) = split_csd(&score.startup.csd_text)?;
             let preparation = if let Some(startup) = routing {
                 if media.is_some() || !plan.is_some_and(|p| startup.matches_shared_plan(score, p)) {
                     return Err(EngineError::InvalidInput(
@@ -1695,6 +1747,12 @@ impl EngineSession {
             } else {
                 None
             };
+            // The sealed voice program relocates both the Mixer declaration
+            // and its always-on Score event after the private voice range.
+            let image = voice.map(|plan| plan.startup_csd());
+            if let Some(csd) = &image {
+                (orchestra, startup_score) = split_csd(csd)?;
+            }
             let controls = preparation.as_ref().and_then(|p| p.controls.clone());
             let mut session = Self::start_worker(
                 config,
@@ -1714,6 +1772,7 @@ impl EngineSession {
                 Some(Preparation::Clips {
                     score: Box::new(score.clone()),
                     routing: preparation,
+                    orchestra: voice.cloned().map(Box::new),
                     media,
                     loop_range,
                 }),
@@ -2446,7 +2505,9 @@ impl EngineSession {
         candidate: blue_data::project::LiveOrchestraPlan,
         desired: Arc<AtomicU32>,
     ) -> Result<(OrchestraApplied, u64), DeliveryError> {
-        self.orchestra_edit(OrchestraEdit::Body(Box::new(candidate)), desired)
+        self.orchestra_edit(|reply| {
+            Command::ReplaceOrchestra(OrchestraEdit::Body(Box::new(candidate)), desired, reply)
+        })
     }
 
     /// Withdraw or restore the original assignment for future onsets. The
@@ -2456,20 +2517,44 @@ impl EngineSession {
         change: blue_data::project::LiveOrchestraOwnerChange,
         desired: Arc<AtomicU32>,
     ) -> Result<(OrchestraApplied, u64), DeliveryError> {
-        self.orchestra_edit(OrchestraEdit::Owner(Box::new(change)), desired)
+        self.orchestra_edit(|reply| {
+            Command::ReplaceOrchestra(OrchestraEdit::Owner(Box::new(change)), desired, reply)
+        })
+    }
+
+    /// Observe acknowledged body and initialization rollback independently
+    /// of the launcher poll, without consuming its transport records.
+    pub fn shared_orchestra_state(&mut self) -> Result<OrchestraState, EngineError> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self
+            .commands
+            .send(Command::SharedOrchestraState(send))
+            .is_err()
+        {
+            return Err(self.join().err().unwrap_or(EngineError::Worker));
+        }
+        self.receive(receive)?
+    }
+
+    /// Explicit Apply on the admitted launcher. Return the acknowledged
+    /// result and its sounding predecessor just like the scheduled path.
+    pub fn replace_shared_orchestra(
+        &mut self,
+        candidate: blue_data::project::SharedLiveOrchestraPlan,
+        desired: Arc<AtomicU32>,
+    ) -> Result<(OrchestraApplied, u64), DeliveryError> {
+        self.latest_clip_poll = None;
+        self.orchestra_edit(|reply| {
+            Command::ReplaceSharedOrchestra(Box::new(candidate), desired, reply)
+        })
     }
 
     fn orchestra_edit(
         &mut self,
-        edit: OrchestraEdit,
-        desired: Arc<AtomicU32>,
+        command: impl FnOnce(OrchestraReply) -> Command,
     ) -> Result<(OrchestraApplied, u64), DeliveryError> {
         let (send, receive) = std::sync::mpsc::sync_channel(1);
-        if self
-            .commands
-            .send(Command::ReplaceOrchestra(edit, desired, send))
-            .is_err()
-        {
+        if self.commands.send(command(send)).is_err() {
             return Err(DeliveryError::Unresolved(
                 self.join().err().unwrap_or(EngineError::Worker),
             ));

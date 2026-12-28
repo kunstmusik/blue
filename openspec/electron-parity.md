@@ -468,6 +468,8 @@ Phase 315b [routing ownership](specs/csd-generation/evidence.md#phase-315b-keep-
 
 [Shared Orchestra preparation](specs/csd-generation/evidence.md#phase-316a-prepare-a-shared-instrument-for-explicit-audio-changes) preserves a numeric assignment’s public target and original Clip schedule. Body edits cannot change event requirements beyond the initial contract.
 
+[Shared Orchestra host](specs/host-execution/evidence.md#phase-316b-apply-instrument-revisions-during-shared-playback) keeps a held note sounding through explicit replacement and changes the next attack in a controlled Clip-first session.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

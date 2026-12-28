@@ -25,9 +25,11 @@ use std::{
 pub(super) struct Session {
     mixed: Option<Box<PreparedClipScore>>,
     media: Option<Box<crate::PreparedTrackMedia>>,
-    owner: Owner,
+    pub(super) owner: Owner,
     revision: u32,
-    wire_revision: u64,
+    pub(super) wire_revision: u64,
+    pub(super) orchestra:
+        Option<super::orchestra::Session<blue_data::project::SharedLiveOrchestraPlan>>,
     next_wire_revision: u64,
     tracks: Vec<u32>,
     clips: HashMap<u64, u32>,
@@ -72,6 +74,10 @@ impl GainClock {
 }
 
 impl Session {
+    pub(super) fn audition_active(&self) -> bool {
+        self.tx.active_candidate.is_some()
+    }
+
     pub(super) fn supports_gain(&self, rate: u32, quantum: u32) -> bool {
         self.gain_clock.is_some()
             && self.tx.active_candidate.is_none()
@@ -335,6 +341,7 @@ impl Peer<'_> {
             owner,
             revision: score.revision,
             wire_revision: revision,
+            orchestra: None,
             next_wire_revision: revision.saturating_add(1),
             tracks,
             clips: score
@@ -505,6 +512,22 @@ impl Peer<'_> {
         Ok(snap)
     }
 
+    // An earlier attack may have rolled back an acknowledged definition.
+    // Refresh before each new transaction. Adopt and cancel retain the exact
+    // dependencies of the staged candidate.
+    fn audition_orchestra(
+        &mut self,
+        session: &mut Session,
+        deadline: Instant,
+    ) -> Result<u64, EngineError> {
+        match &mut session.orchestra {
+            Some(live) => self
+                .observe_orchestra(live, session.owner, session.wire_revision, deadline)
+                .map(|state| state.revision),
+            None => Ok(0),
+        }
+    }
+
     fn cancel_tx_candidate(
         &mut self,
         session: &mut Session,
@@ -523,7 +546,7 @@ impl Peer<'_> {
             candidate,
             run,
             project,
-            orchestra: 0,
+            orchestra: session.orchestra.as_ref().map_or(0, |live| live.revision()),
             mixer: self
                 .routing
                 .as_ref()
@@ -632,7 +655,7 @@ impl Peer<'_> {
             candidate,
             run: initial_tx.run,
             project: initial_tx.project,
-            orchestra: 0,
+            orchestra: self.audition_orchestra(session, deadline)?,
             mixer: self
                 .routing
                 .as_ref()
@@ -784,7 +807,7 @@ impl Peer<'_> {
             candidate: 0,
             run: snap.run,
             project: snap.project,
-            orchestra: 0,
+            orchestra: self.audition_orchestra(session, deadline)?,
             mixer: self
                 .routing
                 .as_ref()
@@ -1003,6 +1026,29 @@ impl Peer<'_> {
         loop_range: Option<(f64, f64)>,
         deadline: Instant,
     ) -> Result<u64, DeliveryError> {
+        // Only the launcher wire counter advances on an event refresh.
+        // A different project or startup cannot inherit the live voice.
+        if session.orchestra.is_some()
+            && (score.revision != session.revision
+                || self
+                    .routing
+                    .as_ref()
+                    .is_none_or(|route| route.document() != score.document))
+        {
+            return Err(DeliveryError::InvalidInput(
+                "The Clip update belongs to a different shared Orchestra launch.".into(),
+            ));
+        }
+        if session
+            .orchestra
+            .as_ref()
+            .is_some_and(|live| !live.accepts_events(&score))
+        {
+            return Err(DeliveryError::InvalidInput(
+                "Clip events must match the shared Orchestra instrument and required p-fields."
+                    .into(),
+            ));
+        }
         if session.media.is_some() && (session.mixed.is_none() || loop_range.is_some()) {
             return Err(DeliveryError::Rejected(
                 "Stop and start a fresh audio bin pass to hear edits.".into(),
@@ -2020,6 +2066,7 @@ mod tests {
             },
             revision: 1,
             wire_revision: 2,
+            orchestra: None,
             next_wire_revision: 3,
             tracks: vec![1],
             clips: HashMap::from([(1, 1)]),

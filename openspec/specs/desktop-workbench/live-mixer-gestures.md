@@ -286,6 +286,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [316a shared voice layout](../csd-generation/evidence.md#phase-316a-prepare-a-shared-instrument-for-explicit-audio-changes) checks public numbers 1 and 7, private voices 64–79 and Mixer 80 with metering off and on respectively. This is compiler evidence.
 
+[316b shared adoption](../host-execution/evidence.md#phase-316b-apply-instrument-revisions-during-shared-playback) checks stereo samples at the publication and next attack, a failed compilation and stale request, managed input and audition after a Clip refresh.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
