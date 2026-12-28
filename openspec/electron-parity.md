@@ -352,6 +352,8 @@ Phase 307e — [Host automation for a pasted gain](specs/host-execution/evidence
 
 [Phase 307g2](specs/desktop-workbench/evidence.md#phase-307g2-edit-the-sounding-inserted-gain-curve) adds ordinary Score point edits and history for the one confirmed inserted automated gain. Desktop commands and keyboard history were exercised with captured stereo audio. Pointer editing and other transports remain separate.
 
+[Phase 307g3](specs/host-execution/evidence.md#phase-307g3-retain-independent-switches-and-levels-across-gain-edits) verifies ordinary Score point edits under mute and after a fader change. Reopening requires the confirmed curve. This does not expand initial installation or grant manual access.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

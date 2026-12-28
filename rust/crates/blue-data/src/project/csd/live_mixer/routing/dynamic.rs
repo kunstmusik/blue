@@ -392,7 +392,7 @@ impl Startup {
         project: &'a BlueData,
         automated_sends: &[&'a Entry],
         automated_strips: &[MixerChannelSlot],
-        inserted_gain: Option<&EnginePlan>,
+        inserted_gain: Option<(&EnginePlan, GatePolicy)>,
     ) -> Result<LiveMixerRoutingCandidate, CompileError> {
         let strips = &startup.strips;
         let mixer = &project.mixer;
@@ -417,7 +417,7 @@ impl Startup {
             ));
         }
         let processor = self.processor(startup, doc, project)?;
-        let (cold, mut qualified) = if let Some(plan) = inserted_gain {
+        let (cold, mut qualified) = if let Some((plan, _)) = inserted_gain {
             let (image, entry) = startup
                 .inserted_gain(plan, doc, project)
                 .ok_or_else(|| error("The inserted gain does not match the running Score."))?;
@@ -443,7 +443,11 @@ impl Startup {
                 .as_ref()
                 .and_then(SharedSources::track_slot),
         )?;
-        if inserted_gain.is_some() && graph != self.graph {
+        let gates = inserted_gain.map_or(GatePolicy::Routes, |(_, policy)| policy);
+        if inserted_gain.is_some()
+            && graph != self.graph
+            && (gates != GatePolicy::Curve || !self.same_gain_routing(graph.clone()))
+        {
             return Err(error(
                 "An inserted automated gain requires the unchanged Score routing.",
             ));
@@ -495,7 +499,7 @@ impl Startup {
                 delay_absent: self.saved_delay() && processor.is_none(),
                 warm,
                 switches: switches(mixer),
-                gates: GatePolicy::Routes,
+                gates,
                 manual_score: !startup.shared
                     && inserted_gain.is_none()
                     && automated_strips.is_empty()
@@ -549,6 +553,7 @@ impl Keys {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum GatePolicy {
     Routes,
+    Curve,
     Only,
     NoOpenings,
     CloseSend {
@@ -1280,7 +1285,7 @@ impl LiveMixerRoutingCandidate {
     pub fn gates_only(&self) -> bool {
         self.dynamic
             .as_ref()
-            .is_some_and(|p| p.gates != GatePolicy::Routes)
+            .is_some_and(|p| !matches!(p.gates, GatePolicy::Routes | GatePolicy::Curve))
     }
 
     /// A failed level or routing barrier cannot be bypassed by an unmute.
@@ -1316,6 +1321,7 @@ impl LiveMixerRoutingCandidate {
             return Err(error("Expected a dynamic Mixer candidate."));
         };
         if projection.resolved
+            || projection.gates == GatePolicy::Curve
             || projection
                 .held_bypass
                 .as_ref()

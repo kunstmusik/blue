@@ -10,6 +10,7 @@ pub(super) const EQUAL: &str = "routing-gain-automated-equal-frame";
 pub(super) const RESERVED: &str = "routing-gain-automated-reserved";
 pub(super) const PENDING: &str = "routing-gain-automated-pending";
 pub(super) const GATES: &str = "routing-gain-automated-gates";
+pub(super) const MUTED_REFUSAL: &str = "routing-gain-automated-muted-refused";
 const FOREIGN_PASS: &str = "routing-gain-automated-foreign-pass";
 const FOREIGN_RATE: &str = "routing-gain-automated-foreign-rate";
 const FOREIGN_QUANTUM: &str = "routing-gain-automated-foreign-quantum";
@@ -86,7 +87,9 @@ impl Script {
             assert_eq!(payload, protocol::automate(&alias(slot), &curve));
             stage.updates += 1;
             return match mode {
-                UPDATE_REFUSED if stage.updates == 1 => (1, b"[AUTOMATION_BUSY] refused".to_vec()),
+                UPDATE_REFUSED | MUTED_REFUSAL if stage.updates == 1 => {
+                    (1, b"[AUTOMATION_BUSY] refused".to_vec())
+                }
                 UPDATE_MISSING => (1, b"[AUTOMATION_NOT_FOUND] missing".to_vec()),
                 UPDATE_BAD_ACK => (0, vec![1]),
                 UPDATE_LOST => {
@@ -695,4 +698,87 @@ fn gate_receipts_preserve_the_replacement_until_another_edit_and_retirement() {
             0x27, 0x48, 0x49, 0x21, 0x48, 0x49, 0x48, 0x49, 0x21, 0x48, 0x49, 0x22
         ]
     );
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn muted_curve_updates_never_publish_routing_or_claim_a_refused_writer() {
+    use blue_data::project::MixerEdit;
+    for mode in [GATES, MUTED_REFUSAL] {
+        let private = Private::new().unwrap();
+        let (config, trace) = scripted(&private, mode);
+        let (mut doc, startup, plan, mut run) = cold_score(config);
+        insert(&mut doc);
+        let curve =
+            |doc: &ProjectDocument| doc.live_mixer_inserted_gain_curve(&startup, &plan).unwrap();
+        let desired = |doc: &ProjectDocument| Arc::new(AtomicU32::new(doc.revision()));
+        // Even a startup-identical curve cannot install or consume the
+        // revision. The explicit paste must still work at this revision.
+        assert!(matches!(
+            run.publish_current_routing_and_effect(curve(&doc), desired(&doc)),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+        assert!(mutations(&trace).is_empty());
+        publish(&mut run, &doc, &startup, &plan).unwrap().unwrap();
+        let target = doc.mixer_snapshot().channels[0].id.clone();
+        let mute = |muted| MixerEdit::SetChannelGates {
+            target: target.clone(),
+            muted: Some(muted),
+            solo: None,
+        };
+        let gate = |run: &mut EngineSession, doc: &ProjectDocument| {
+            let proposal = doc
+                .live_mixer_gates_with_inserted_gain(&startup, &plan)
+                .unwrap();
+            run.publish_current_routing_and_effect(proposal, desired(doc))
+        };
+        capacity::edit(&mut doc, mute(true));
+        assert_eq!(gate(&mut run, &doc).unwrap().unwrap().audible_revision, 2);
+        let current = run.confirmed_inserted_gain().unwrap().clone();
+        capacity::edit(
+            &mut doc,
+            MixerEdit::SetChannelLevel {
+                target: target.clone(),
+                level: -6.,
+            },
+        );
+        let (_, edit) = edit_curve(&mut doc, &run);
+        let proposal = curve(&doc);
+        assert!(matches!(
+            run.publish_current_routing_and_effect(proposal.clone(), desired(&doc)),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+        let result = run.replace_inserted_gain_curve(&current, proposal.clone());
+        assert_eq!(mutations(&trace), [0x27, 0x48, 0x49, 0x48, 0x49, 0x21]);
+        let updated = run.confirmed_inserted_gain().unwrap().clone();
+        if mode == MUTED_REFUSAL {
+            assert!(matches!(result, Err(DeliveryError::Rejected(_))));
+            assert_eq!(updated.lane(), current.lane());
+            capacity::edit(&mut doc, mute(false));
+            assert!(gate(&mut run, &doc).is_err());
+            assert_eq!(
+                run.confirmed_inserted_gain().unwrap().lane(),
+                current.lane()
+            );
+            assert_eq!(mutations(&trace), [0x27, 0x48, 0x49, 0x48, 0x49, 0x21]);
+        } else {
+            result.unwrap();
+            assert_eq!(Some(updated.lane()), proposal.inserted_gain_automation());
+            doc.replay(&edit.inverse).unwrap();
+            run.replace_inserted_gain_curve(&updated, curve(&doc))
+                .unwrap();
+            capacity::edit(&mut doc, mute(false));
+            assert_eq!(gate(&mut run, &doc).unwrap().unwrap().audible_revision, 3);
+            assert_eq!(
+                run.confirmed_inserted_gain().unwrap().lane(),
+                current.lane()
+            );
+            assert_eq!(
+                mutations(&trace),
+                [0x27, 0x48, 0x49, 0x48, 0x49, 0x21, 0x21, 0x48, 0x49]
+            );
+        }
+        run.stop().unwrap();
+        assert_reaped(&trace);
+    }
 }

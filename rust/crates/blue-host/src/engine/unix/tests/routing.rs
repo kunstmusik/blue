@@ -149,7 +149,9 @@ impl Script {
                 assert_eq!(proposed_graph, graph_bytes(capacity::startup_graph()));
             } else if mode == "routing-cold-transfer" || mode.starts_with("routing-gain-") {
                 let mut graph = warm_graph();
-                if mode == automated_gain::GATES && self.audible == 1 {
+                if matches!(mode, automated_gain::GATES | automated_gain::MUTED_REFUSAL)
+                    && self.audible == 1
+                {
                     graph.strips[0].gate = 0.;
                 }
                 assert_eq!(proposed_graph, graph_bytes(graph));
@@ -226,7 +228,9 @@ impl Script {
             } else if mode == "routing-rack-capacity" {
                 capacity::check_request(request, &fence[34..]);
             } else if mode.starts_with("routing-gain-automated-") {
-                if mode == automated_gain::GATES && matches!(request, 2 | 3) {
+                if matches!(mode, automated_gain::GATES | automated_gain::MUTED_REFUSAL)
+                    && matches!(request, 2 | 3)
+                {
                     assert_eq!(&fence[34..], warm_rows(3)); // Same token, no definition.
                 } else {
                     self.gain_curve.check_prepare(&fence[34..]);

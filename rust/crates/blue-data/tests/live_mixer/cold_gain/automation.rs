@@ -576,3 +576,169 @@ fn only_a_curve_receipt_can_update_the_same_knob_without_manual_handover() {
     assert!(changed.with_inserted_gain_curve(manual, 16, 16).is_err());
     assert_eq!(active.inserted_gain_automation(), Some(lane));
 }
+
+#[test]
+fn replacement_keeps_compiled_faders_and_cannot_install_reopen_or_redirect() {
+    let (mut doc, _) = empty(&study());
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    let empty = cold.dynamic_owners().unwrap();
+    let effect = automated(&doc, &manual_gain_study());
+    paste(&mut doc, effect);
+    let project = |doc: &ProjectDocument| doc.live_mixer_inserted_gain_curve(&cold, &plan).unwrap();
+    let curve = project(&doc);
+    assert!(curve.inserted_gain_curve_only());
+    assert!(!curve.gates_only() && !curve.proves_inserted_gain_gate());
+    assert!(curve.clone().resolve_dynamic(&empty, 16, 16).is_err());
+    assert!(
+        empty
+            .with_inserted_gain_curve(curve.clone(), 16, 16)
+            .is_err()
+    );
+    let mut install = doc
+        .live_mixer_routing_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    let active = install.resolve_dynamic(&empty, 16, 16).unwrap();
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    let mute = |muted| MixerEdit::SetChannelGates {
+        target: source.clone(),
+        muted: Some(muted),
+        solo: None,
+    };
+    edit(&mut doc, mute(true));
+    let mut gate = doc
+        .live_mixer_gates_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    assert!(!gate.witnesses_queued_gain(&curve));
+    let muted = gate.resolve_dynamic(&active, 16, 16).unwrap();
+    let lane = active.inserted_gain_automation().unwrap();
+    let layer = doc.automation_snapshot().layers[0].id.clone();
+    let mut change = |edit| {
+        let patch = doc.automation_patch(layer.clone(), edit);
+        doc.submit(ProjectOperation::Automation(patch))
+            .unwrap()
+            .unwrap()
+    };
+    let id = lane.binding.parameter_id().to_owned();
+    change(AutomationEdit::Assign {
+        owner: lane.owner.clone(),
+        id: id.clone(),
+        enable: true,
+    });
+    change(AutomationEdit::InsertPoint {
+        owner: lane.owner.clone(),
+        id,
+        index: 1,
+        time: 2.,
+        value: 0.125,
+    });
+    edit(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target: source.clone(),
+            level: -6.,
+        },
+    );
+    assert!(
+        doc.live_mixer_routing_with_inserted_gain(&cold, &plan)
+            .is_err()
+    );
+    let edited = project(&doc);
+    assert_ne!(edited.inserted_gain_automation(), Some(lane));
+    assert!(edited.clone().resolve_dynamic(&muted, 16, 16).is_err());
+    assert!(
+        active
+            .with_inserted_gain_curve(edited.clone(), 16, 16)
+            .is_err()
+    );
+    let updated = muted
+        .with_inserted_gain_curve(edited.clone(), 16, 16)
+        .unwrap();
+    assert!(updated.same_switches(&muted));
+    assert_eq!(updated.cold_placements(), muted.cold_placements());
+    assert_eq!(updated.controls(), muted.controls());
+    assert_eq!(
+        updated.inserted_gain_automation(),
+        edited.inserted_gain_automation()
+    );
+    assert!(updated.cold_manual_gains().is_empty());
+    edit(&mut doc, mute(false));
+    assert!(
+        updated
+            .with_inserted_gain_curve(project(&doc), 16, 16)
+            .is_err()
+    );
+    let mut reopen = doc
+        .live_mixer_gates_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    assert!(reopen.clone().resolve_dynamic(&muted, 16, 16).is_err());
+    let opened = reopen.resolve_dynamic(&updated, 16, 16).unwrap();
+    assert_eq!(reopen.graph(), install.graph());
+    assert_eq!(
+        opened.inserted_gain_automation(),
+        updated.inserted_gain_automation()
+    );
+    let bus = doc.mixer_snapshot().channels[1].id.clone();
+    edit(
+        &mut doc,
+        MixerEdit::SetOutput {
+            target: source,
+            destination: bus,
+        },
+    );
+    assert!(doc.live_mixer_inserted_gain_curve(&cold, &plan).is_err());
+}
+
+#[test]
+fn masked_mute_still_needs_a_separate_switch_receipt_before_replacement() {
+    let (mut doc, _) = empty(&study());
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    let bus = doc.mixer_snapshot().channels[1].id.clone();
+    edit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: source.clone(),
+            muted: None,
+            solo: Some(true),
+        },
+    );
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    let gain = automated(&doc, &manual_gain_study());
+    paste(&mut doc, gain);
+    let mut install = doc
+        .live_mixer_routing_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    let active = install
+        .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
+        .unwrap();
+    edit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: bus,
+            muted: Some(true),
+            solo: None,
+        },
+    );
+    let mut gates = doc
+        .live_mixer_gates_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    let masked = gates.resolve_dynamic(&active, 16, 16).unwrap();
+    assert_eq!(install.graph(), gates.graph());
+    assert!(!active.same_switches(&masked));
+    edit(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target: source,
+            level: -3.,
+        },
+    );
+    let curve = doc.live_mixer_inserted_gain_curve(&cold, &plan).unwrap();
+    assert!(
+        active
+            .with_inserted_gain_curve(curve.clone(), 16, 16)
+            .is_err()
+    );
+    let updated = masked.with_inserted_gain_curve(curve, 16, 16).unwrap();
+    assert!(updated.same_switches(&masked));
+}

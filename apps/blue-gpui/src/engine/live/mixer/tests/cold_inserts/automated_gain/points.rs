@@ -314,3 +314,5 @@ fn undo_during_delivery_follows_the_actual_result_of_the_first_point() {
         check_gates(&mut doc, &mut live, &original);
     }
 }
+
+mod switches;

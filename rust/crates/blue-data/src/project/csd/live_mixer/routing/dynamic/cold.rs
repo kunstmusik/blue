@@ -476,7 +476,35 @@ impl ProjectDocument {
             .dynamic
             .as_ref()
             .ok_or_else(|| error("An inserted gain requires dynamic Score routing."))?;
-        profile.project(startup, self, self.compilable()?, &[], &[], Some(plan))
+        profile.project(
+            startup,
+            self,
+            self.compilable()?,
+            &[],
+            &[],
+            Some((plan, GatePolicy::Routes)),
+        )
+    }
+
+    /// Project points for an existing Score writer. This proposal has no
+    /// routing authority, even if its current mix happens to match startup.
+    pub fn live_mixer_inserted_gain_curve(
+        &self,
+        startup: &LiveMixerRoutingStartup,
+        plan: &EnginePlan,
+    ) -> Result<LiveMixerRoutingCandidate, CompileError> {
+        let profile = startup
+            .dynamic
+            .as_ref()
+            .ok_or_else(|| error("An inserted gain requires dynamic Score routing."))?;
+        profile.project(
+            startup,
+            self,
+            self.compilable()?,
+            &[],
+            &[],
+            Some((plan, GatePolicy::Curve)),
+        )
     }
 
     /// Carry an exact identity witness for a previously installed gain on
@@ -498,21 +526,28 @@ impl ProjectDocument {
             return Err(mismatch());
         }
         profile.check_inputs(&startup.strips, mixer, &Keys::new(self, mixer))?;
-        // Faders have independent compiled writers. Use the current gates
-        // only as inputs to with_gates, never to publish a changed route.
-        let mut graph = project_graph(mixer, true, true, &[entry], &[], None)?;
-        for (strip, prior) in graph.strips.iter_mut().zip(&profile.graph.strips) {
-            strip.gate = prior.gate;
-            strip.level_db = prior.level_db;
-        }
-        for (send, prior) in graph.sends.iter_mut().zip(&profile.graph.sends) {
-            send.gate = prior.gate;
-        }
-        if graph != profile.graph {
+        let graph = project_graph(mixer, true, true, &[entry], &[], None)?;
+        if !profile.same_gain_routing(graph) {
             return Err(mismatch());
         }
         gates.dynamic.as_mut().ok_or_else(mismatch)?.cold = Some(image);
         Ok(gates)
+    }
+}
+
+impl Startup {
+    // Independently compiled faders and switches can diverge from startup.
+    // Only compare a disposable copy. A curve still has to prove the current
+    // switches against the acknowledged owners before delivery.
+    pub(super) fn same_gain_routing(&self, mut graph: LiveMixerRoutingGraph) -> bool {
+        for (strip, prior) in graph.strips.iter_mut().zip(&self.graph.strips) {
+            strip.gate = prior.gate;
+            strip.level_db = prior.level_db;
+        }
+        for (send, prior) in graph.sends.iter_mut().zip(&self.graph.sends) {
+            send.gate = prior.gate;
+        }
+        graph == self.graph
     }
 }
 
@@ -653,6 +688,20 @@ impl LiveMixerRoutingOwners {
             .automation
             .points
             .clone_from(&lane.automation.points);
+        if proposal.inserted_gain_curve_only() {
+            // Resolve a private comparison copy only. Use the original
+            // compiled levels for this comparison and leave every gate and
+            // raw switch intact, including mutes masked by Solo.
+            proposal.dynamic.as_mut().ok_or_else(mismatch)?.gates = GatePolicy::Routes;
+            for (strip, prior) in proposal
+                .graph
+                .strips
+                .iter_mut()
+                .zip(&self.confirmed.graph.strips)
+            {
+                strip.level_db = prior.level_db;
+            }
+        }
         let resolved = proposal.resolve_dynamic(&next, max_strips, max_sends)?;
         if !self.same_switches(&resolved)
             || self.confirmed.graph != resolved.confirmed.graph
@@ -776,12 +825,20 @@ impl LiveMixerRoutingCandidate {
     /// paste. Equality cannot establish that the engine adopted either one.
     pub fn witnesses_queued_gain(&self, queued: &Self) -> bool {
         self.proves_inserted_gain_gate()
+            && !queued.inserted_gain_curve_only()
             && queued.inserted_gain_automation().is_some()
             && self.matches_binding(&queued.binding)
             && self.dynamic.as_ref().map(|p| &p.cold) == queued.dynamic.as_ref().map(|p| &p.cold)
     }
 
-    /// Only a complete explicit proposal carries a new Score writer.
+    /// Only the curve receipt path may consume this proposal.
+    pub fn inserted_gain_curve_only(&self) -> bool {
+        self.dynamic
+            .as_ref()
+            .is_some_and(|p| p.gates == GatePolicy::Curve)
+    }
+
+    /// The projected Score lane, for installation or point replacement.
     pub fn inserted_gain_automation(&self) -> Option<&LiveMixerGainAutomation> {
         if self.gates_only() || self.retain_effect() {
             return None;

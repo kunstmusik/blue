@@ -43,7 +43,7 @@ impl Live {
         };
         let proposal = self
             .queue
-            .compiled(doc.live_mixer_routing_with_inserted_gain(startup, &self.plan))
+            .compiled(doc.live_mixer_inserted_gain_curve(startup, &self.plan))
             .ok()?;
         let lane = proposal.inserted_gain_automation()?;
         if !ids.contains(lane.binding.parameter_id()) {

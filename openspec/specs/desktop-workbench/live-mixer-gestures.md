@@ -170,6 +170,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [307g2 desktop point edits](../desktop-workbench/evidence.md#phase-307g2-edit-the-sounding-inserted-gain-curve) — A single confirmed inserted writer follows a point edit and Undo/Redo on the original pass. An unsent edit can be superseded. Undo during delivery follows the acknowledged or refused curve. No arbitrary processor, manual takeover or shared playback claim.
 
+[307g3 independent controls](../host-execution/evidence.md#phase-307g3-retain-independent-switches-and-levels-across-gain-edits) — Confirmed inserted gain point edits no longer depend on startup fader or mute settings. Measured Master Post under source mute and at −6 dB. Simulated Pre and Post, including a refused write with queued reopening.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
