@@ -186,6 +186,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Commit a released gain from its detached knob](../desktop-workbench/evidence.md#phase-307h6b-deliver-released-gain-edits-during-playback) — The Master Post capture exercises the committed edit and keyboard Undo and Redo, then restores the moving line on the same pass. A pending fader can defer the knob. The separate private preview work covers the drag.
 
+[Preview, cancel and commit a released gain](../host-execution/evidence.md#phase-307h7a-preview-a-released-private-score-gain) — The serial worker keeps one temporary value on the confirmed private control. Stereo measured through a matching commit, history and elapsed restoration. No generic manual control granted.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

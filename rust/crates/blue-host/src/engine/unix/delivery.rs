@@ -67,6 +67,9 @@ impl<'a> Peer<'a> {
             Delivery::RouteAutomation(control, curve) => {
                 self.automate_route(control, curve, deadline)
             }
+            Delivery::InsertedGainPreview(current, value) => {
+                self.preview_inserted_gain(current, value, deadline)
+            }
             Delivery::InsertedGainUpdate(current, candidate, next) => {
                 self.update_inserted_gain(current, *candidate, next, deadline)
             }

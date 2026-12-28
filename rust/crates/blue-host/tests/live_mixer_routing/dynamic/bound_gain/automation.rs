@@ -228,16 +228,29 @@ fn check_curve_edit(seconds: f64, index: usize) {
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
 fn inserted_gain_mode_release_and_undo_follow_the_elapsed_score_in_stereo() {
-    check_released_gain(false);
+    check_released_gain(Release::ModeOnly);
 }
 
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
 fn released_gain_knob_edit_undo_and_redo_ramp_on_the_same_stereo_voice_before_reassignment() {
-    check_released_gain(true);
+    check_released_gain(Release::Commit);
 }
 
-fn check_released_gain(edit_amount: bool) {
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn released_gain_preview_cancel_and_commit_preserve_stereo_until_undo_restores_the_curve() {
+    check_released_gain(Release::Preview);
+}
+
+#[derive(PartialEq)]
+enum Release {
+    ModeOnly,
+    Commit,
+    Preview,
+}
+
+fn check_released_gain(action: Release) {
     use blue_data::project::{AutomationEdit, ProjectOperation};
 
     let mut doc = held(false);
@@ -302,14 +315,37 @@ fn check_released_gain(edit_amount: bool) {
     let fixed = 0.75;
     let release_window = publish(&doc, &mut audio, Some(fixed), false);
     let mut changes = vec![(release_window, fixed)];
-    if edit_amount {
+    let released = audio.run.confirmed_inserted_gain().unwrap().clone();
+    let value = 0.5;
+    if action == Release::Preview {
+        let revision = doc.revision();
+        for amount in [Some(0.25), None, Some(0.625), Some(value)] {
+            let before = audio.run.state().unwrap().sample_frames;
+            audio
+                .run
+                .preview_inserted_gain_amount(&released, amount)
+                .unwrap();
+            let after = audio.run.state().unwrap();
+            assert_eq!(after.pass_id, Some(audio.pass));
+            assert_eq!(
+                audio.run.confirmed_inserted_gain().unwrap().lane(),
+                released.lane()
+            );
+            assert_eq!(doc.revision(), revision);
+            master_windows(&mut audio.run, after.sample_frames);
+            changes.push((
+                (before as usize, after.sample_frames as usize),
+                amount.unwrap_or(fixed),
+            ));
+        }
+    }
+    if action != Release::ModeOnly {
         let target = doc.mixer_snapshot().channels.pop().unwrap().post[0]
             .id
             .clone();
         let widget = doc.effect_snapshot(&target).unwrap().interface.widgets[1]
             .id
             .clone();
-        let value = 0.5;
         let mut change = edit(
             &mut doc,
             MixerEdit::EditEffect {
@@ -326,12 +362,27 @@ fn check_released_gain(edit_amount: bool) {
                 change = doc.replay(&change.inverse).unwrap();
             }
             let window = publish(&doc, &mut audio, Some(target), true);
-            changes.push((window, target));
+            // A matching commit must stay at the preview level throughout
+            // delivery. Any brief return to the fixed amount fails the PCM scan.
+            if action != Release::Preview || step != 0 {
+                changes.push((window, target));
+            }
         }
     }
     doc.replay(&removed.inverse).unwrap();
     let restore_window = publish(&doc, &mut audio, None, false);
     assert_eq!(audio.run.confirmed_inserted_gain().unwrap().lane(), &lane);
+    if action == Release::Preview {
+        for amount in [Some(0.875), None] {
+            assert!(matches!(
+                audio.run.preview_inserted_gain_amount(&released, amount),
+                Err(DeliveryError::InvalidInput(_))
+            ));
+        }
+        let state = audio.run.state().unwrap();
+        assert_eq!(state.pass_id, Some(audio.pass));
+        master_windows(&mut audio.run, state.sample_frames);
+    }
     doc.replay(&assigned.inverse).unwrap();
     doc.replay(&pasted.inverse).unwrap();
     let retired = adopt(&doc, &mut audio, 2, false);

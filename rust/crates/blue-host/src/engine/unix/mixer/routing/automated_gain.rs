@@ -74,7 +74,27 @@ fn installed<'a>(
     Ok((owner, channels))
 }
 
+fn failed_restore(error: DeliveryError) -> DeliveryError {
+    match error {
+        DeliveryError::Unresolved(_) => error,
+        _ => DeliveryError::Unresolved(EngineError::Protocol(
+            "could not restore the released Mixer gain",
+        )),
+    }
+}
+
 impl Peer<'_> {
+    pub(in crate::engine::unix) fn preview_inserted_gain(
+        &mut self,
+        current: InsertedGainControl,
+        value: Option<f64>,
+        deadline: Instant,
+    ) -> Result<(), DeliveryError> {
+        self.with_inserted_gain(&current, None, deadline, |session, peer| {
+            session.preview_amount(peer, &current, value, deadline)
+        })
+    }
+
     pub(in crate::engine::unix) fn update_inserted_gain(
         &mut self,
         current: InsertedGainControl,
@@ -82,14 +102,141 @@ impl Peer<'_> {
         next: InsertedGainControl,
         deadline: Instant,
     ) -> Result<(), DeliveryError> {
+        self.with_inserted_gain(
+            &current,
+            Some(candidate.revision()),
+            deadline,
+            |session, peer| session.update_gain(peer, &current, candidate, next, deadline),
+        )
+    }
+
+    fn with_inserted_gain(
+        &mut self,
+        current: &InsertedGainControl,
+        revision: Option<u32>,
+        deadline: Instant,
+        edit: impl FnOnce(&mut Session, &mut Self) -> Result<(), DeliveryError>,
+    ) -> Result<(), DeliveryError> {
         let mut session = self.routing.take().ok_or(DeliveryError::Unsupported)?;
-        let result = session.update_gain(self, &current, candidate, next, deadline);
+        let result = if !session.owns_gain(current)
+            || revision.is_some_and(|r| r <= session.startup.revision)
+        {
+            // A stale caller must never cancel the new owner's gesture.
+            Err(DeliveryError::InvalidInput(
+                "Stale inserted gain receipt".into(),
+            ))
+        } else {
+            match edit(&mut session, self) {
+                // Never retransmit after an ambiguous delivery.
+                result @ (Ok(()) | Err(DeliveryError::Unresolved(_))) => result,
+                Err(error) => session
+                    .restore_inserted_gain(self, deadline)
+                    .and(Err(error)),
+            }
+        };
         self.routing = Some(session);
         result
     }
 }
 
 impl Session {
+    fn owns_gain(&self, current: &InsertedGainControl) -> bool {
+        self.inserted_gain
+            .as_ref()
+            .is_some_and(|handle| Arc::ptr_eq(&handle.0, &current.0))
+            && self
+                .startup
+                .owners
+                .as_deref()
+                .and_then(LiveMixerRoutingOwners::inserted_gain_automation)
+                == Some(current.lane())
+    }
+
+    pub(super) fn restore_inserted_gain(
+        &mut self,
+        peer: &mut Peer<'_>,
+        deadline: Instant,
+    ) -> Result<(), DeliveryError> {
+        if self.inserted_preview.is_none() {
+            return Ok(());
+        }
+        let current = self
+            .inserted_gain
+            .clone()
+            .filter(|handle| self.owns_gain(handle))
+            .ok_or(DeliveryError::Unresolved(malformed()))?;
+        self.preview_amount(peer, &current, None, deadline)
+            .map_err(failed_restore)
+    }
+
+    fn preview_amount(
+        &mut self,
+        peer: &mut Peer<'_>,
+        current: &InsertedGainControl,
+        value: Option<f64>,
+        deadline: Instant,
+    ) -> Result<(), DeliveryError> {
+        let lane = current.lane();
+        let committed = lane.manual_value.ok_or(DeliveryError::Unsupported)?;
+        let target = value.unwrap_or(committed);
+        // EnginePlan::inserted_gain_curve qualifies only continuous (resolution
+        // <= 0) unit knobs. installed rechecks that exact binding and both ports.
+        if !(0.0..=1.0).contains(&target) {
+            return Err(DeliveryError::InvalidInput(
+                "Expected an inserted gain from 0 to 1".into(),
+            ));
+        }
+        let owners = self
+            .startup
+            .owners
+            .as_deref()
+            .ok_or(DeliveryError::Unsupported)?;
+        let (_, [channel, _]) = installed(lane, &self.effect, owners, &self.audible, peer)?;
+        let update =
+            (self.inserted_preview.unwrap_or(committed) != target).then(|| AutomationUpdate {
+                channel,
+                curve: fixed(target),
+            });
+        let result = self.deliver_gain(peer, update.as_slice(), deadline);
+        if target == committed && self.inserted_preview.is_some() {
+            // A refused cancellation is itself a failed restore, never retry it.
+            result.map_err(failed_restore)?;
+        } else {
+            result?;
+        }
+        self.inserted_preview = (target != committed).then_some(target);
+        Ok(())
+    }
+
+    fn deliver_gain(
+        &self,
+        peer: &mut Peer<'_>,
+        updates: &[AutomationUpdate],
+        deadline: Instant,
+    ) -> Result<(), DeliveryError> {
+        let pass = self.native_pass.ok_or(DeliveryError::Unsupported)?;
+        let check = |state: &crate::engine::EngineState| {
+            if !state.running
+                || state.pass_id != Some(pass)
+                || state.sample_frames < self.completed_frame
+                || state.sample_rate != f64::from(self.rate)
+                || state.ksmps != self.quantum
+                || state.lifecycle != crate::engine::Lifecycle::Running
+                || state.stop_reason != crate::engine::StopReason::None
+            {
+                return Err(DeliveryError::Unresolved(EngineError::Protocol(
+                    "Inserted gain playback pass or clock changed",
+                )));
+            }
+            Ok(())
+        };
+        if updates.is_empty() {
+            check(&peer.state(deadline).map_err(DeliveryError::Unresolved)?)
+        } else {
+            peer.update_automations_checked(updates, deadline, check)
+        }
+    }
+
     fn update_gain(
         &mut self,
         peer: &mut Peer<'_>,
@@ -104,17 +251,6 @@ impl Session {
             .owners
             .as_deref()
             .ok_or(DeliveryError::Unsupported)?;
-        if !self
-            .inserted_gain
-            .as_ref()
-            .is_some_and(|handle| Arc::ptr_eq(&handle.0, &current.0))
-            || owners.inserted_gain_automation() != Some(current.lane())
-            || revision <= self.startup.revision
-        {
-            return Err(DeliveryError::InvalidInput(
-                "Stale inserted gain receipt".into(),
-            ));
-        }
         let strips = usize::from(self.limits.strips);
         let sends = usize::from(self.limits.sends);
         let mode_change = candidate.inserted_gain_mode_only();
@@ -138,33 +274,19 @@ impl Session {
         self.startup.revision = revision;
         // A matching Undo still renews authority. Check the performer
         // even when no automation write is needed.
-        let pass = self.native_pass.ok_or(DeliveryError::Unsupported)?;
-        let check = |state: &crate::engine::EngineState| {
-            if !state.running
-                || state.pass_id != Some(pass)
-                || state.sample_frames < self.completed_frame
-                || state.sample_rate != f64::from(self.rate)
-                || state.ksmps != self.quantum
-                || state.lifecycle != crate::engine::Lifecycle::Running
-                || state.stop_reason != crate::engine::StopReason::None
-            {
-                return Err(DeliveryError::Unresolved(EngineError::Protocol(
-                    "Inserted gain playback pass or clock changed",
-                )));
-            }
-            Ok(())
-        };
-        if current.lane().manual_value != next.lane().manual_value
+        let mut updates = Vec::new();
+        if self.inserted_preview.or(current.lane().manual_value) != next.lane().manual_value
             || current.lane().automation != next.lane().automation
         {
-            let mut updates = vec![amount(channel, next.lane())];
-            if mode_change {
+            updates.push(amount(channel, next.lane()));
+            // Coalesced Undo can leave both receipts in released mode.
+            // Only an actual handoff needs a paired mode write.
+            if current.lane().manual_value.is_some() != next.lane().manual_value.is_some() {
                 updates.push(mode_control(mode, next.lane()));
             }
-            peer.update_automations_checked(&updates, deadline, check)?;
-        } else {
-            check(&peer.state(deadline).map_err(DeliveryError::Unresolved)?)?;
         }
+        self.deliver_gain(peer, &updates, deadline)?;
+        self.inserted_preview = None;
         self.startup.owners = Some(Box::new(proposed));
         self.inserted_gain = Some(next);
         Ok(())

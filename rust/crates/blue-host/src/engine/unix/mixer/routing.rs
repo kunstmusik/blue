@@ -326,6 +326,8 @@ pub(in crate::engine::unix) struct Session {
     scoped_numeric: bool,
     manual_gains: Vec<ManualGainControl>,
     inserted_gain: Option<InsertedGainControl>,
+    // Only the serial worker knows the last acknowledged provisional amount.
+    inserted_preview: Option<f64>,
     preview_ports: Vec<(u16, u16)>,
     capacity: RackCapacity,
     automation: automation::Lanes,
@@ -424,6 +426,7 @@ impl Peer<'_> {
                 self.routing = Some(Session {
                     manual_gains: Vec::new(),
                     inserted_gain: None,
+                    inserted_preview: None,
                     preview_ports: Vec::new(),
                     scoped_numeric,
                     audible: startup.graph.clone(),
@@ -1118,6 +1121,14 @@ impl Session {
                 && graph.chains == self.audible.chains
                 && graph.sends == self.audible.sends
         };
+        // A gate receipt also changes the gain handle. Settle the old
+        // gesture only once a validated, current edit can replace it.
+        if self.inserted_preview.is_some() {
+            if desired.load(Ordering::Acquire) != revision {
+                return Err(DeliveryError::Fenced);
+            }
+            self.restore_inserted_gain(peer, deadline)?;
+        }
         if unchanged && self.effect.unchanged(&effect) {
             // A Solo can mask an authored mute without changing any wire gate.
             // Identical dynamic slots and incarnations are already confirmed.

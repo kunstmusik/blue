@@ -1,5 +1,6 @@
 //! Ordinary Score automation has to own both new ports before the first
 //! processor read. Script the native peer without starting an audio device.
+mod preview;
 use super::*;
 use crate::engine::{Curve, CurveKind};
 use blue_data::project::{EnginePlan, LiveMixerRoutingStartup, ProjectChange, ProjectDocument};
@@ -51,6 +52,7 @@ pub(super) struct Stage {
     installed: Option<u16>,
     updates: usize,
     gain_withdrawn: bool,
+    released: bool,
 }
 
 fn alias(slot: u16) -> String {
@@ -96,6 +98,7 @@ impl Script {
             // A refusal leaves the same transition pending until a later edit.
             let restoring = match mode {
                 AMOUNT => stage.updates == 4,
+                preview::COMMIT => stage.released,
                 RELEASE_REFUSED => false,
                 RESTORE_REFUSED => stage.updates > 0,
                 _ => stage.updates % 2 == 1,
@@ -119,6 +122,7 @@ impl Script {
                 payload,
                 protocol::automations(&[(&alias(slot), &gain), (&mode_alias(slot), &switch)])
             );
+            stage.released = !restoring;
             stage.updates += 1;
             return match (mode, stage.updates) {
                 (RELEASE_REFUSED, 1) | (RESTORE_REFUSED, 2) => {
@@ -136,6 +140,11 @@ impl Script {
         if code == 0x21 {
             assert!(!stage.gain_withdrawn);
             let slot = stage.installed.unwrap();
+            if stage.released
+                && (mode == GATES || mode.starts_with("routing-gain-automated-preview-"))
+            {
+                return preview::reply(mode, stage, slot, payload);
+            }
             if matches!(mode, AMOUNT | AMOUNT_REFUSED | AMOUNT_BAD_ACK) {
                 // Release was the paired update. Fixed edits must never
                 // rewrite the mode port or restart the retained curve.

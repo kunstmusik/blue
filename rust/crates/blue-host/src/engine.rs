@@ -543,6 +543,7 @@ enum Delivery {
     Install(Vec<AutomationUpdate>),
     Remove(String),
     RouteAutomation(DynamicMixerControl, Option<Curve>),
+    InsertedGainPreview(InsertedGainControl, Option<f64>),
     InsertedGainUpdate(
         InsertedGainControl,
         Box<blue_data::project::LiveMixerRoutingCandidate>,
@@ -2163,6 +2164,25 @@ impl EngineSession {
             return Err(DeliveryError::Unsupported);
         }
         self.update_inserted_gain(current, candidate)
+    }
+
+    /// Preview a released Score amount without advancing the project revision.
+    /// Pass None to cancel. Only the current receipt can change or cancel it.
+    pub fn preview_inserted_gain_amount(
+        &mut self,
+        current: &InsertedGainControl,
+        value: Option<f64>,
+    ) -> Result<(), DeliveryError> {
+        if !self
+            .inserted_gain
+            .as_ref()
+            .is_some_and(|c| Arc::ptr_eq(&c.0, &current.0))
+        {
+            return Err(DeliveryError::InvalidInput(
+                "Stale inserted gain receipt".into(),
+            ));
+        }
+        self.deliver(Delivery::InsertedGainPreview(current.clone(), value))
     }
 
     /// Commit one fixed amount on the acknowledged released Score writer.
