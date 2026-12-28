@@ -64,6 +64,7 @@ pub struct LiveMixerRoutingStartup {
 /// The graph's fixed strips.
 #[derive(Debug)]
 pub(in crate::project) struct Strips {
+    output_channels: u32,
     document: String,
     /// The last projected strips, possibly not yet acknowledged. Their names
     /// stay as compiled, and every route names a compiled strip, so no rename
@@ -374,6 +375,21 @@ impl Strips {
         if doc.document != self.document {
             return Err(LiveControlError::StaleDocument);
         }
+        // Fixed stereo can retain a previous rack when the next edit is
+        // unsupported. A dry pass must never project a processor, even
+        // through plan control validation or a gate-only reconciliation.
+        if self.output_channels != 2
+            && (project.properties.channels.trim().parse() != Ok(self.output_channels)
+                || super::dry_route_site_count(&project.mixer, self.output_channels).is_none()
+                || self.assignment_layout_changed(doc)
+                || project
+                    .mixer
+                    .channels()
+                    .map(|(slot, _)| doc.identities.mixer_channel_key(slot))
+                    .ne(self.strip_keys.iter().copied()))
+        {
+            return Err(LiveControlError::BindingChanged);
+        }
         let shape = self
             .shape
             .lock()
@@ -433,7 +449,19 @@ enum ControlPolicy<'a> {
     RetainSharedAutomation,
 }
 
+fn meter_width_matches(plan: &EnginePlan, width: u32) -> bool {
+    plan.playback
+        .meter_binding_map
+        .as_ref()
+        .is_none_or(|meters| meters.nchnls == width)
+}
+
 impl LiveMixerRoutingStartup {
+    /// Width of each strip in the authenticated playback compilation.
+    pub fn output_channels(&self) -> u32 {
+        self.strips.output_channels
+    }
+
     /// A continuing Score still dispatches even its later notes using the
     /// assignment table compiled at startup. For a shared source, keep
     /// checking ownership independently of its linked display name.
@@ -496,6 +524,9 @@ impl LiveMixerRoutingStartup {
     }
 
     fn matches_pass(&self, plan: &EnginePlan, controls: bool) -> bool {
+        if !meter_width_matches(plan, self.output_channels()) {
+            return false;
+        }
         Arc::ptr_eq(&self.binding_generation, &plan.binding_generation)
             && super::valid_sources(plan, &self.csd_text, self.startup_source, controls)
             && self
@@ -1455,7 +1486,32 @@ impl ProjectDocument {
             ));
         }
         validate_send_profile(self, mixer)?;
-        let delay_layout = super::delay::startup_layout(project, plan);
+        let playback = &plan.playback;
+        let layout = playback.live_mixer.as_ref().filter(|layout| layout.routing.is_some()).ok_or_else(|| {
+            error("Live routing requires a compatible stereo Mixer or a dry four-channel Score with existing Subchannels and panning off.")
+        })?;
+        let width = layout.output_channels;
+        if !meter_width_matches(plan, width) {
+            return Err(error(
+                "The meter width does not match the compiled Mixer output.",
+            ));
+        }
+        if width != 2
+            && (dynamic
+                || shared
+                || cold
+                || super::dry_route_site_count(mixer, width).is_none()
+                || project.properties.channels.trim().parse() != Ok(width))
+        {
+            return Err(error(
+                "Four-channel Score routing requires fixed strips without processors, Sends or panning.",
+            ));
+        }
+        let delay_layout = if width == 2 {
+            super::delay::startup_layout(project, plan)
+        } else {
+            None
+        };
         // The startup image describes compiled positions. Authority to install
         // arbitrary new processors is separate from emitting those positions.
         let ordered = cold || shared && super::shared_delay_layout(mixer);
@@ -1478,7 +1534,7 @@ impl ProjectDocument {
             }
             (rack, Some(image), entries)
         } else {
-            if super::startup_site_count(mixer, 2).is_none() {
+            if width == 2 && super::startup_site_count(mixer, width).is_none() {
                 return Err(error(
                     "This Mixer layout needs ordered processor placement.",
                 ));
@@ -1493,16 +1549,12 @@ impl ProjectDocument {
             &[],
             shared_sources.as_ref().and_then(SharedSources::track_slot),
         )?;
-        let playback = &plan.playback;
-        let layout = playback.live_mixer.as_ref().filter(|layout| layout.routing.is_some()).ok_or_else(|| {
-            error("Live routing needs stereo output. Start with empty chains when panning is enabled. Otherwise use only fixed Sends outside Master Post (at most two Pre per source, none on Subchannels).")
-        })?;
         let quantum = project.properties.ksmps.trim().parse::<usize>().ok();
         // Match the engine's 128 MiB PCM scratch bound before advertising
         // routing. The ordinary playback plan is still available.
         const ROUTE_SAMPLES: usize = 128 * 1024 * 1024 / size_of::<f64>();
         if !quantum
-            .is_some_and(|n| n > 0 && n <= ROUTE_SAMPLES / usize::from(STEREO) / graph.strips.len())
+            .is_some_and(|n| n > 0 && n <= ROUTE_SAMPLES / width as usize / graph.strips.len())
         {
             return Err(error(
                 "Live routing exceeds the engine PCM scratch capacity.",
@@ -1545,6 +1597,7 @@ impl ProjectDocument {
             .collect();
         let return_state = ReturnState::startup(project, delay_layout.is_some());
         let strips = Arc::new(Strips {
+            output_channels: width,
             document: self.document.clone(),
             shape: Mutex::new((self.revision, mixer.clone(), return_state)),
             rack: Mutex::new(initial.clone()),
@@ -1622,9 +1675,10 @@ impl ProjectDocument {
         {
             return Err(CompileError::unavailable());
         }
-        // Only a fixed companion projects speculative edits through the
-        // ordinary plan. A dynamic startup must leave that fallback usable.
-        if !dynamic {
+        // Only the fixed stereo rack projects edits through the ordinary
+        // plan. A route-only four-channel proposal owns its own validation.
+        // Preparing it must leave fallback control handling unchanged.
+        if !dynamic && width == 2 {
             *owner = Some(startup.strips.clone());
         }
         Ok(startup)
@@ -2191,8 +2245,9 @@ fn startup_csd(
         rows.get_mut(post_site)?
             .extend(super::initial_owners(initial).map(|(slot, _)| slot as u16));
     }
-    emit_bank(&mut output, &rows);
-    writeln!(output, ";@blue-live-mixer-routing-v1 {STEREO}").unwrap();
+    let width = layout.output_channels;
+    emit_bank(&mut output, &rows, width);
+    writeln!(output, ";@blue-live-mixer-routing-v1 {width}").unwrap();
     for strip in &graph.strips {
         let level = if strip.level_db == f64::NEG_INFINITY {
             "-inf".into()
@@ -2250,7 +2305,7 @@ fn startup_csd(
         emit_startup_send_gates(&mut output, graph);
     }
     for (slot, bus) in buses.iter().enumerate() {
-        for lane in 0..STEREO {
+        for lane in 0..width {
             writeln!(output, "blueMixerRouteSeed {slot}, {lane}, {bus}_{lane}").unwrap();
         }
     }
@@ -2277,7 +2332,7 @@ fn startup_csd(
             "kBlueRouteRole, kBlueRouteLevel, kBlueRoutePan, kBlueRouteGate blueMixerRouteControls kBlueRouteSlot\n",
         );
         writeln!(output, "kMixGateState_{gate} += limit(kBlueRouteGate - kMixGateState_{gate}, -kMixGateStep, kMixGateStep)").unwrap();
-        for lane in 0..STEREO {
+        for lane in 0..width {
             writeln!(
                 output,
                 "{bus}_{lane} blueMixerRouteRead kBlueRouteSlot, {lane}"
@@ -2316,7 +2371,11 @@ fn startup_csd(
             // these inserts. Retain just the stock fader between the taps.
             let fader = if placements.is_some() { pre_end } else { start };
             output.push_str(stock.get(fader..post)?);
-            emit_post(&mut output, post_site, initial);
+            // The dry profile negotiates the host's empty bank but never
+            // dispatches its stereo-only processor rack.
+            if width == 2 {
+                emit_post(&mut output, post_site, initial);
+            }
             emit_output(&mut output, master_end)?;
         } else {
             // Replace both static Send spans. Preserve the stock fader
@@ -2362,12 +2421,12 @@ fn startup_csd(
             // A removed branch stops running, retaining partial sums. Keep an
             // incarnation-aware tap for Undo, just like a new Subchannel.
             if dynamic && strip.role == 1 && plan.playback.meter_binding_map.is_some() {
-                for lane in 0..STEREO {
+                for lane in 0..width {
                     writeln!(output, "blueMixerRouteMeter kBlueRouteSlot, {lane}, ({bus}_{lane} / 0dbfs), kMeterTrig").unwrap();
                 }
             }
             output.push_str("kBlueRouteDestination blueMixerRouteOutput kBlueRouteSlot\n");
-            for lane in 0..STEREO {
+            for lane in 0..width {
                 writeln!(
                     output,
                     "blueMixerRouteAdd kBlueRouteDestination, {lane}, {bus}_{lane}"
@@ -2386,7 +2445,7 @@ fn startup_csd(
         );
     }
     output.push_str("endif\nkBlueRouteOrdinal += 1\nod\n");
-    smooth_master(&mut output, buses.last()?);
+    smooth_master(&mut output, buses.last()?, width);
     // The dynamic graph owns gates; only the stock outc and clear are needed.
     let stock_tail = stock.get(output_bus..complete)?;
     let (out, tail) = stock_tail.split_once('\n')?;

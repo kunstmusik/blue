@@ -1095,6 +1095,23 @@ impl EngineSession {
                     "Stale compiled mixer routing layout".into(),
                 ));
             }
+            for manifest in [
+                config
+                    .project
+                    .as_ref()
+                    .and_then(|p| p.meter_manifest.as_deref()),
+                config.shared_meters.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let (outputs, _) = observation::meter_manifest(manifest)?;
+                if outputs != startup.output_channels() as usize {
+                    return Err(EngineError::InvalidInput(
+                        "Meter width differs from the compiled Mixer startup".into(),
+                    ));
+                }
+            }
             let mut program = EngineProgram::try_from(plan)?;
             let (orchestra, score) = split_csd(&startup.csd_text)?;
             if program.score != score {

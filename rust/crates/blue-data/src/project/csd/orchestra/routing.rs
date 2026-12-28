@@ -207,6 +207,7 @@ pub(super) fn generate(
     } else if !o.shared {
         super::super::live_mixer::startup_site_count(m, count)
             .or_else(|| super::super::live_mixer::ordered_site_count(m, count))
+            .or_else(|| super::super::live_mixer::dry_route_site_count(m, count))
     } else if count == 2 && super::super::live_mixer::shared_delay_layout(m) {
         Some(strips * 2)
     } else {
@@ -420,6 +421,7 @@ pub(super) fn generate(
     append_body(&mut o.mixer_body, &body);
     if let Some(site_count) = live_site_count {
         o.live_mixer = Some(super::super::live_mixer::Layout::new(
+            count,
             site_count,
             master_post.map(|position| prefix + position),
             prefix + output_start,

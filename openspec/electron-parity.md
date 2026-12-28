@@ -430,6 +430,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Ordinary mono Track desktop](specs/desktop-workbench/evidence.md#phase-310b-play-verified-mono-track-inserts-on-the-desktop) — Post Paste, Undo and Redo on a faded mono clip with a stereo gain. Existing scheduled Track selection is retained. No wider processor or scheduled insertion claim.
 
+[Four-channel Score routing](specs/csd-generation/evidence.md#phase-310c-keep-all-four-lanes-through-ordinary-mixer-routing) has compiler and silent host coverage for a dry, unpanned layout. Four independent tones survive live routing through an existing Subchannel and Undo. Wider processors, scheduled and shared playback need separate qualification.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

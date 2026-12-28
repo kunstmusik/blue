@@ -4,6 +4,7 @@
 mod live_mixer;
 mod live_mixer_routing {
     mod dynamic;
+    mod quad;
     mod returns;
     mod strip_lifecycle;
 }

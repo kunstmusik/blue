@@ -1,4 +1,4 @@
-//! Fixed stereo Mixer playback using Blue Engine's reusable private racks.
+//! Live Mixer playback using Blue Engine's reusable private racks.
 //! The startup/processor contracts follow the native LiveMixerHost and the
 //! corresponding @blue/data CSD generation (MIT).
 mod delay;
@@ -47,6 +47,7 @@ pub(super) struct Layout {
     pub(super) requires_send_automation: bool,
     pub(super) launcher: Option<std::sync::Arc<()>>,
     pub(super) uses_score_duration: bool,
+    output_channels: u32,
     site_count: usize,
     insertions: [usize; 4],
     header: String,
@@ -56,6 +57,7 @@ pub(super) struct Layout {
 
 impl Layout {
     pub(super) fn new(
+        output_channels: u32,
         site_count: usize,
         master_post: [usize; 2],
         output: usize,
@@ -66,6 +68,7 @@ impl Layout {
             launcher: None,
             requires_send_automation: false,
             uses_score_duration: false,
+            output_channels,
             site_count,
             insertions: [0, 0, output, complete],
             header: String::new(),
@@ -138,7 +141,7 @@ impl EnginePlan {
                 .playback
                 .live_mixer
                 .as_ref()
-                .is_some_and(|layout| !layout.uses_score_duration)
+                .is_some_and(|layout| layout.output_channels == 2 && !layout.uses_score_duration)
             && self.controls == launcher.controls
             && self.playback.parameters == launcher.playback.parameters
             && self.playback.meter_binding_map == launcher.playback.meter_binding_map
@@ -526,7 +529,7 @@ impl ProjectDocument {
         }
         validate_sample_rate(project)?;
         let playback = &plan.playback;
-        let layout = playback.live_mixer.as_ref().filter(|_| startup_site_count(&project.mixer, 2).is_some()).ok_or_else(|| {
+        let layout = playback.live_mixer.as_ref().filter(|layout| startup_site_count(&project.mixer, layout.output_channels).is_some()).ok_or_else(|| {
             error("Live inserts need a compatible stereo Mixer. Start with empty chains when panning is enabled. Otherwise use only Sends outside Master and at most one manual Master Pre gain.")
         })?;
         if uses_reserved_names(&playback.csd_text) {
@@ -820,6 +823,22 @@ fn bare_panned_mixer(mixer: &Mixer) -> bool {
         })
 }
 
+// Ordinary Score only. Keep the processor and shared launcher profiles
+// separate: they require their own DSP and control bindings.
+pub(super) fn dry_route_site_count(mixer: &Mixer, count: u32) -> Option<usize> {
+    let sites = 2 * (mixer.sources.len() + mixer.subs.len() + 1);
+    (count == 4
+        && sites <= MAX_SITES
+        && mixer.enabled
+        && !mixer.panning
+        && !mixer.subs.is_empty()
+        && mixer.channels().all(|(_, channel)| {
+            channel.chains.iter().all(Vec::is_empty)
+                && channel.automation.iter().all(|lane| !lane.enabled)
+        }))
+    .then_some(sites)
+}
+
 pub(super) fn startup_site_count(mixer: &Mixer, count: u32) -> Option<usize> {
     let count_channels = mixer.sources.len() + mixer.subs.len() + 1;
     let sites = count_channels * 2;
@@ -1030,7 +1049,7 @@ fn build_startup(
     output.push_str(stock.get(..bank)?);
     let mut rows = vec![Vec::new(); layout.site_count];
     rows[post_site].extend(initial_owners(initial).map(|(slot, _)| slot as u16));
-    emit_bank(&mut output, &rows);
+    emit_bank(&mut output, &rows, layout.output_channels);
     startup::definitions(&mut output, initial, plan)?;
     output.push_str(header);
     initial.emit_bind(&mut output, plan, has_pre)?;
@@ -1038,7 +1057,7 @@ fn build_startup(
     output.push_str(stock.get(bind..post_start)?);
     emit_post(&mut output, post_site, initial);
     output.push_str(stock.get(post_end..output_bus)?);
-    smooth_master(&mut output, MASTER_BUS);
+    smooth_master(&mut output, MASTER_BUS, layout.output_channels);
     output.push_str(stock.get(output_bus..complete)?);
     output.push_str(COMPLETE);
     output.push_str(stock.get(complete..)?);
@@ -1055,7 +1074,7 @@ fn initial_owners(
         .filter(|(_, processor)| processor.enabled)
 }
 
-fn emit_bank(out: &mut String, rows: &[Vec<u16>]) {
+fn emit_bank(out: &mut String, rows: &[Vec<u16>], output_channels: u32) {
     out.push_str(
         ";@blue-live-mixer-v1\n;@blue-live-mixer-cold-bank-v1\n;@blue-live-mixer-instr-v1\n",
     );
@@ -1069,12 +1088,17 @@ fn emit_bank(out: &mut String, rows: &[Vec<u16>]) {
     for slot in 0..COLD_SLOTS {
         writeln!(
             out,
-            "blueMixerCold{slot}@global:Opcode = create(opcoderef(\"abs\"))\n\
-            gaBlueMixerColdIn1_{slot} init 0\n\
-            gaBlueMixerColdIn2_{slot} init 0\n\
-            gaBlueMixerColdOut1_{slot} init 0\n\
-            gaBlueMixerColdOut2_{slot} init 0\n\
-            instr +blueMixerColdRunner{slot}\nendin\n\
+            "blueMixerCold{slot}@global:Opcode = create(opcoderef(\"abs\"))"
+        )
+        .unwrap();
+        for direction in ["In", "Out"] {
+            for channel in 1..=output_channels {
+                writeln!(out, "gaBlueMixerCold{direction}{channel}_{slot} init 0").unwrap();
+            }
+        }
+        writeln!(
+            out,
+            "instr +blueMixerColdRunner{slot}\nendin\n\
             blueMixerColdDef{slot}:InstrDef init nstrnum(\"blueMixerColdRunner{slot}\")\n\
             blueMixerColdInstr{slot}@global:Instr = create(blueMixerColdDef{slot})\n\
             iBlueMixerColdReady{slot} init blueMixerColdInstr{slot}\n\
@@ -1168,7 +1192,7 @@ fn emit_cold_mix(out: &mut String, branch: &str, bus: &str) {
     .unwrap();
 }
 
-fn smooth_master(out: &mut String, bus: &str) {
+fn smooth_master(out: &mut String, bus: &str, output_channels: u32) {
     // The engine marks an adopted topology change once. Cross the output to
     // the newly processed signal over ten milliseconds using the last sample.
     out.push_str(
@@ -1176,7 +1200,7 @@ fn smooth_master(out: &mut String, bus: &str) {
         kBlueRouteRampAge init iBlueRouteRampLast\n\
         aBlueRouteRampPhase phasor sr / ksmps\n",
     );
-    for lane in 0..2 {
+    for lane in 0..output_channels {
         writeln!(
             out,
             "kBlueRouteLast{lane} init 0\nkBlueRouteOffset{lane} init 0"
@@ -1184,7 +1208,7 @@ fn smooth_master(out: &mut String, bus: &str) {
         .unwrap();
     }
     out.push_str("if kBlueSmoothTopology == 1 then\nkBlueRouteRampAge = 0\n");
-    for lane in 0..2 {
+    for lane in 0..output_channels {
         writeln!(
             out,
             "kBlueRouteOffset{lane} = kBlueRouteLast{lane} - {bus}_{lane}[0]"
@@ -1197,7 +1221,7 @@ fn smooth_master(out: &mut String, bus: &str) {
         aBlueRouteRampIndex = int(aBlueRouteRampPhase * ksmps + 0.5) % ksmps\n\
         aBlueRouteRamp = limit((iBlueRouteRampLast - kBlueRouteRampAge - aBlueRouteRampIndex) / iBlueRouteRampLast, 0, 1)\n",
     );
-    for lane in 0..2 {
+    for lane in 0..output_channels {
         writeln!(
             out,
             "{bus}_{lane} += kBlueRouteOffset{lane} * aBlueRouteRamp"
@@ -1205,7 +1229,7 @@ fn smooth_master(out: &mut String, bus: &str) {
         .unwrap();
     }
     out.push_str("kBlueRouteRampAge += ksmps\nendif\n");
-    for lane in 0..2 {
+    for lane in 0..output_channels {
         writeln!(out, "kBlueRouteLast{lane} = {bus}_{lane}[ksmps - 1]").unwrap();
     }
 }

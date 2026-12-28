@@ -1,3 +1,5 @@
+mod four_lanes;
+
 use blue_data::project::{
     ArrangementEdit, CsdOptions, EffectEdit, LiveEdit, LiveMixerCandidate, LiveMixerRoutingGraph,
     MixerChannelKind, MixerEdit, MixerTap, ProjectChange, ProjectDocument, ProjectOperation,

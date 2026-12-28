@@ -243,6 +243,13 @@ impl Startup {
                 .matches_delay_layout(startup.cold_delay_layout())
             || startup.strip_mutes().len() != graph.strips.len()
             || startup.is_dynamic() != owners.is_some()
+            // Dynamic Subchannel meters and processor dispatch are stereo.
+            // Fixed dry graphs use only the compiled, width-aware meters.
+            || !matches!(startup.output_channels(), 2 | 4)
+            || (startup.output_channels() == 4
+                && (owners.is_some()
+                    || !startup.initial().processors.is_empty()
+                    || !graph.sends.is_empty()))
             || !valid
             || startup.post_site != graph.strips.len() * 2 - 1
         {
