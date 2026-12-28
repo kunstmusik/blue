@@ -50,10 +50,10 @@ fn the_string_changes_the_complete_image_but_not_the_owner_or_numeric_handle() {
     let installed = first
         .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
         .unwrap();
-    let old = Some((key.as_str(), "old.wav"));
-    let new = Some((key.as_str(), "new.wav"));
-    assert_eq!(first.cold_selector(), old);
-    assert_eq!(installed.cold_selector(), old);
+    let old = [(key.as_str(), "old.wav")];
+    let new = [(key.as_str(), "new.wav")];
+    assert_eq!(first.cold_selectors(), old);
+    assert_eq!(installed.cold_selectors(), old);
     assert_eq!(
         first.cold_placements(),
         [(key.clone(), cold.post_site - 1, 0)]
@@ -71,22 +71,22 @@ fn the_string_changes_the_complete_image_but_not_the_owner_or_numeric_handle() {
     );
     assert!(state.manual_gain_preview(&key, "selector", 0.75).is_none());
     let mut next = doc.live_mixer_routing_update(&cold).unwrap();
-    assert_eq!(next.cold_selector(), new);
+    assert_eq!(next.cold_selectors(), new);
     assert_eq!(first.effect(), next.effect());
     assert_eq!(next.cold_manual_gain(), first.cold_manual_gain());
     assert!(!installed.matches_cold_inserts(&next));
     let mut gate = doc.live_mixer_routing_gates(&cold).unwrap();
-    assert_eq!(gate.cold_selector(), None);
+    assert!(gate.cold_selectors().is_empty());
     assert!(gate.resolve_dynamic(&installed, 16, 16).is_err());
     let heard = next.resolve_dynamic(&installed, 16, 16).unwrap();
-    assert_eq!(heard.cold_selector(), new);
+    assert_eq!(heard.cold_selectors(), new);
     assert!(stale.resolve_dynamic(&heard, 16, 16).is_err());
     let redo = doc.replay(&change.inverse).unwrap();
     assert_eq!(redo.inverse.live_edit(), Some(LiveEdit::MixerStructure));
     let mut undo = doc.live_mixer_routing_update(&cold).unwrap();
     assert!(installed.matches_cold_inserts(&undo));
     let restored = undo.resolve_dynamic(&heard, 16, 16).unwrap();
-    assert_eq!(restored.cold_selector(), old);
+    assert_eq!(restored.cold_selectors(), old);
     doc.replay(&redo.inverse).unwrap();
     assert!(heard.matches_cold_inserts(&doc.live_mixer_routing_update(&cold).unwrap()));
     // Replaying the saved project compiles the literal comparison. This
@@ -116,7 +116,7 @@ fn safety_mute_preserves_both_values_and_cannot_reopen_across_a_pending_selector
     );
     assert_eq!(switched.inverse.live_edit(), Some(LiveEdit::MixerStructure));
     let pending = doc.live_mixer_routing_update(&cold).unwrap();
-    assert_eq!(pending.cold_selector(), Some((key.as_str(), "new.wav")));
+    assert_eq!(pending.cold_selectors(), [(key.as_str(), "new.wav")]);
     assert_eq!(pending.cold_manual_gain().unwrap().1, 0.5);
     let source = doc.mixer_snapshot().channels[0].id.clone();
     let gate = |muted| MixerEdit::SetChannelGates {
@@ -130,7 +130,7 @@ fn safety_mute_preserves_both_values_and_cannot_reopen_across_a_pending_selector
         .unwrap()
         .resolve_dynamic(&installed, 16, 16)
         .unwrap();
-    assert_eq!(muted.cold_selector(), installed.cold_selector());
+    assert_eq!(muted.cold_selectors(), installed.cold_selectors());
     assert_eq!(muted.cold_manual_gain(), installed.cold_manual_gain());
     edit(&mut doc, gate(false));
     assert!(
@@ -190,7 +190,7 @@ fn recreating_a_selector_with_the_same_id_requires_a_confirmed_removal() {
     );
     let restore = edit(&mut doc, definition(effect.code));
     let mut next = doc.live_mixer_routing_update(&cold).unwrap();
-    assert_eq!(next.cold_selector(), installed.cold_selector());
+    assert_eq!(next.cold_selectors(), installed.cold_selectors());
     assert_ne!(next.cold_manual_gain(), installed.cold_manual_gain());
     assert!(next.resolve_dynamic(&installed, 16, 16).is_err());
     doc.replay(&restore.inverse).unwrap();
@@ -215,24 +215,15 @@ fn other_code_strings_sites_controls_and_automation_are_not_selector_updates() {
         assert!(doc.live_mixer_routing_update(&cold).is_err(), "{xml}");
     }
     let (mut doc, plan, cold, key) = study(XML);
-    for change in [
-        MixerEdit::MoveEntry {
-            target: key.clone(),
-            tap: MixerTap::Post,
-            index: 0,
-        },
+    let disabled = edit(
+        &mut doc,
         MixerEdit::SetEntryEnabled {
             target: key.clone(),
             enabled: false,
         },
-        MixerEdit::DuplicateEffect {
-            target: key.clone(),
-        },
-    ] {
-        let applied = edit(&mut doc, change);
-        assert!(doc.live_mixer_routing_update(&cold).is_err());
-        doc.replay(&applied.inverse).unwrap();
-    }
+    );
+    assert!(doc.live_mixer_routing_update(&cold).is_err());
+    doc.replay(&disabled.inverse).unwrap();
     for value in ["../new.wav", "new.wav\"", "OTHER.WAV"] {
         let invalid = widgets(&mut doc, &key, vec![file(value)]);
         assert_eq!(invalid.inverse.live_edit(), Some(LiveEdit::Compiled));
@@ -322,4 +313,260 @@ fn adding_a_selector_to_an_ordinary_effect_cannot_borrow_the_old_gain_writer() {
     }
     doc.replay(&enabled.inverse).unwrap();
     assert!(preview(&doc).is_ok());
+}
+
+#[test]
+fn duplicate_keeps_both_controls_private_across_moves_removal_and_history() {
+    let (mut doc, plan, cold, key) = study(XML);
+    let first = doc
+        .live_mixer_routing_update(&cold)
+        .unwrap()
+        .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
+        .unwrap();
+    edit(
+        &mut doc,
+        MixerEdit::DuplicateEffect {
+            target: key.clone(),
+        },
+    );
+    let pair = doc
+        .live_mixer_routing_update(&cold)
+        .unwrap()
+        .resolve_dynamic(&first, 16, 16)
+        .unwrap();
+    let [(a, left, _), (b, right, _)] = pair.cold_manual_gains()[..] else {
+        panic!("expected a selector pair")
+    };
+    assert_eq!(a, key);
+    assert_ne!(a, b);
+    assert_ne!(left.parameter_id(), right.parameter_id());
+    assert_eq!(pair.cold_selectors(), [(a, "old.wav"), (b, "old.wav")]);
+    let copy = doc.effect_snapshot(b).unwrap();
+    let controls = &copy.interface.widgets;
+    assert_ne!(controls[2].id, "selector");
+    let changed = edit(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target: b.into(),
+            edits: vec![
+                EffectEdit::Widget {
+                    edit: BsbEdit::SetText {
+                        widget: controls[2].id.clone(),
+                        value: "new.wav".into(),
+                    },
+                },
+                EffectEdit::Widget {
+                    edit: BsbEdit::SetValue {
+                        widget: controls[1].id.clone(),
+                        value: 0.75,
+                    },
+                },
+                EffectEdit::Definition {
+                    name: copy.name,
+                    inputs: copy.inputs,
+                    outputs: copy.outputs,
+                    modern: copy.modern,
+                    code: copy.code,
+                    comments: copy.comments,
+                },
+            ],
+        },
+    );
+    assert_eq!(changed.inverse.live_edit(), Some(LiveEdit::MixerStructure));
+    let heard = doc
+        .live_mixer_routing_update(&cold)
+        .unwrap()
+        .resolve_dynamic(&pair, 16, 16)
+        .unwrap();
+    assert_eq!(heard.cold_selectors(), [(a, "old.wav"), (b, "new.wav")]);
+    assert_eq!(
+        heard.cold_manual_gains(),
+        [(a, left, 0.25), (b, right, 0.75)]
+    );
+    let redo = doc.replay(&changed.inverse).unwrap();
+    let undone = doc
+        .live_mixer_routing_update(&cold)
+        .unwrap()
+        .resolve_dynamic(&heard, 16, 16)
+        .unwrap();
+    assert_eq!(undone.cold_selectors(), pair.cold_selectors());
+    assert_eq!(undone.cold_manual_gains(), pair.cold_manual_gains());
+    doc.replay(&redo.inverse).unwrap();
+    let restored = doc
+        .live_mixer_routing_update(&cold)
+        .unwrap()
+        .resolve_dynamic(&undone, 16, 16)
+        .unwrap();
+    assert_eq!(restored.cold_selectors(), heard.cold_selectors());
+    let source = doc
+        .mixer_channel_id_at(MixerChannelKind::Source, Some(0))
+        .unwrap();
+    let moved = edit(
+        &mut doc,
+        MixerEdit::MoveEntryTo {
+            target: b.into(),
+            channel: source,
+            tap: MixerTap::Pre,
+            index: 0,
+        },
+    );
+    assert_eq!(moved.inverse.live_edit(), Some(LiveEdit::MixerStructure));
+    let upstream = doc
+        .live_mixer_routing_update(&cold)
+        .unwrap()
+        .resolve_dynamic(&restored, 16, 16)
+        .unwrap();
+    assert_eq!(upstream.cold_selectors(), [(b, "new.wav"), (a, "old.wav")]);
+    assert_eq!(
+        upstream.cold_manual_gains(),
+        [(b, right, 0.75), (a, left, 0.25)]
+    );
+    let controls = cold.installed_controls(&plan, &doc).unwrap();
+    assert_eq!(
+        controls.manual_gain_preview(b, right.parameter_id(), 0.5),
+        Some((right, 0.75))
+    );
+    assert!(
+        controls
+            .manual_gain_preview(a, right.parameter_id(), 0.5)
+            .is_none()
+    );
+    let post = edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: a.into(),
+            tap: MixerTap::Post,
+            index: 0,
+        },
+    );
+    assert_eq!(post.inverse.live_edit(), Some(LiveEdit::MixerStructure));
+    let downstream = doc
+        .live_mixer_routing_update(&cold)
+        .unwrap()
+        .resolve_dynamic(&upstream, 16, 16)
+        .unwrap();
+    assert_eq!(downstream.cold_selectors(), upstream.cold_selectors());
+    assert_eq!(
+        downstream.cold_placements()[1],
+        (a.to_owned(), cold.post_site, 0)
+    );
+    let changed = widgets(&mut doc, a, vec![file("new.wav")]);
+    assert_eq!(changed.inverse.live_edit(), Some(LiveEdit::MixerStructure));
+    doc.replay(&changed.inverse).unwrap();
+    let removal = edit(&mut doc, MixerEdit::RemoveEntry { target: b.into() });
+    let remaining = doc
+        .live_mixer_routing_update(&cold)
+        .unwrap()
+        .resolve_dynamic(&downstream, 16, 16)
+        .unwrap();
+    assert_eq!(remaining.cold_selectors(), [(a, "old.wav")]);
+    assert_eq!(remaining.cold_manual_gain(), Some((left, 0.25)));
+    doc.replay(&removal.inverse).unwrap();
+    let revived = doc
+        .live_mixer_routing_update(&cold)
+        .unwrap()
+        .resolve_dynamic(&remaining, 16, 16)
+        .unwrap();
+    assert_eq!(revived.cold_selectors(), downstream.cold_selectors());
+    assert_eq!(revived.cold_manual_gains(), downstream.cold_manual_gains());
+}
+
+#[test]
+fn selector_bank_rejects_other_taps_a_third_owner_and_an_ordinary_gain() {
+    let (mut doc, _, cold, key) = study(XML);
+    let source = doc
+        .mixer_channel_id_at(MixerChannelKind::Source, Some(0))
+        .unwrap();
+    let bus = doc
+        .mixer_channel_id_at(MixerChannelKind::Submix, Some(0))
+        .unwrap();
+    for (channel, tap) in [
+        (source, MixerTap::Post),
+        (bus.clone(), MixerTap::Pre),
+        (bus, MixerTap::Post),
+    ] {
+        let moved = edit(
+            &mut doc,
+            MixerEdit::MoveEntryTo {
+                target: key.clone(),
+                channel,
+                tap,
+                index: 0,
+            },
+        );
+        assert!(doc.live_mixer_routing_update(&cold).is_err());
+        doc.replay(&moved.inverse).unwrap();
+    }
+    let (_, gain) = empty(&manual_gain_study());
+    let gain = doc.detached_effect_transfer(&gain.xml()).unwrap();
+    let mixed = paste(&mut doc, gain);
+    assert!(doc.live_mixer_routing_update(&cold).is_err());
+    doc.replay(&mixed.inverse).unwrap();
+    let duplicate = || MixerEdit::DuplicateEffect {
+        target: key.clone(),
+    };
+    edit(&mut doc, duplicate());
+    assert_eq!(
+        doc.live_mixer_routing_update(&cold)
+            .unwrap()
+            .cold_selectors()
+            .len(),
+        2
+    );
+    edit(&mut doc, duplicate());
+    assert!(doc.live_mixer_routing_update(&cold).is_err());
+}
+
+#[test]
+fn restoring_a_legacy_master_send_after_a_selector_cannot_authorize_reopening() {
+    for enabled in [false, true] {
+        let xml = XML.replacen("</effectsChain>",&format!(
+            "<send><sendChannel>Bus</sendChannel><level>0.25</level><enabled>{enabled}</enabled></send></effectsChain>"
+        ),1);
+        let mut doc = load(&xml, "legacy master");
+        let master = doc.mixer_snapshot().channels.pop().unwrap();
+        let send = edit(
+            &mut doc,
+            MixerEdit::RemoveEntry {
+                target: master.pre[1].id.clone(),
+            },
+        );
+        let effect = edit(
+            &mut doc,
+            MixerEdit::RemoveEntry {
+                target: master.pre[0].id.clone(),
+            },
+        );
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let startup = doc.prepare_cold_mixer_routing(&plan).unwrap();
+        doc.replay(&effect.inverse).unwrap();
+        let installed = doc
+            .live_mixer_routing_update(&startup)
+            .unwrap()
+            .resolve_dynamic(&startup.dynamic_owners().unwrap(), 16, 16)
+            .unwrap();
+        doc.replay(&send.inverse).unwrap();
+        assert!(doc.live_mixer_routing_update(&startup).is_err());
+        let source = doc.mixer_snapshot().channels[0].id.clone();
+        let gate = |muted| MixerEdit::SetChannelGates {
+            target: source.clone(),
+            muted: Some(muted),
+            solo: None,
+        };
+        edit(&mut doc, gate(true));
+        let muted = doc
+            .live_mixer_routing_gates(&startup)
+            .unwrap()
+            .resolve_dynamic(&installed, 16, 16)
+            .unwrap();
+        assert_eq!(muted.cold_selectors(), installed.cold_selectors());
+        edit(&mut doc, gate(false));
+        assert!(
+            doc.live_mixer_routing_gates(&startup)
+                .unwrap()
+                .resolve_dynamic(&muted, 16, 16)
+                .is_err(),
+            "enabled {enabled}"
+        );
+    }
 }

@@ -3,6 +3,7 @@
 //! Its value may change independently of chain adoption and is never a literal.
 use super::{
     Effect, EnginePlan, LiveMixerCandidate, LiveMixerInput, LiveMixerLane, LiveMixerProcessor,
+    MixerChannelSlot, MixerTap,
 };
 use crate::project::{
     BsbKind, BsbWidget, EngineControl, EngineControlPolicy,
@@ -220,6 +221,14 @@ impl LiveMixerGain {
     /// Its current string is carried by the complete routing image, never by this owner.
     pub fn has_selector(&self) -> bool {
         matches!(self.0, Binding::Selector(..))
+    }
+
+    pub(in crate::project) fn selector_site(strip: MixerChannelSlot, tap: MixerTap) -> bool {
+        matches!(
+            (strip, tap),
+            (MixerChannelSlot::Source(_), MixerTap::Pre)
+                | (MixerChannelSlot::Master, MixerTap::Pre | MixerTap::Post)
+        )
     }
 
     /// A closed string comparison. Neither Csound source nor file access is

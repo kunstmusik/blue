@@ -228,6 +228,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Phase 309b](../host-execution/evidence.md#phase-309b-change-a-live-selector-and-gain-in-one-ordinary-score) checks the first selector block, combined gain ramps, Undo and Redo, an invalid label, stale handles and refused publication. One newly inserted Master Pre comparison only. Reopening produces a literal comparison with Next Play for changes.
 
+[Phase 309c](../host-execution/evidence.md#phase-309c-keep-two-live-selector-copies-independent) measures both sides of a Master Pre to Post move and its history across two independent processors. Source Pre is model coverage. Staging refusal, desktop reconciliation and conflicting snapshot checks use controlled tests. No host packet loss or sample-reading claim.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

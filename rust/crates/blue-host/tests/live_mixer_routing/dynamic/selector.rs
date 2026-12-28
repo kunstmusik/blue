@@ -3,12 +3,7 @@
 use super::*;
 use blue_data::project::BsbEdit;
 
-#[test]
-#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
-fn selector_and_gain_reach_the_same_held_score_without_opening_media() {
-    let mut doc = held(false);
-    let dry = level(-6.);
-    let mut audio = Capture::start_with(&doc, dry, false, true);
+fn paste_selector(doc: &mut ProjectDocument) -> String {
     let mut study = ProjectDocument::default();
     let xml = include_str!("../../../../../fixtures/live-selector.blue");
     assert!(study.load_xml(xml, "selector.blue", "donor").ok);
@@ -22,10 +17,19 @@ fn selector_and_gain_reach_the_same_held_score_without_opening_media() {
         after: None,
         effect: doc.detached_effect_transfer(&transfer.xml()).unwrap(),
     };
-    edit(&mut doc, paste);
-    let key = doc.mixer_snapshot().channels.pop().unwrap().pre[0]
+    edit(doc, paste);
+    doc.mixer_snapshot().channels.pop().unwrap().pre[0]
         .id
-        .clone();
+        .clone()
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn selector_and_gain_reach_the_same_held_score_without_opening_media() {
+    let mut doc = held(false);
+    let dry = level(-6.);
+    let mut audio = Capture::start_with(&doc, dry, false, true);
+    let key = paste_selector(&mut doc);
     let controls = doc.effect_snapshot(&key).unwrap().interface.widgets;
     let effect = |label: &str, gain: Option<f64>| {
         let mut edits = vec![EffectEdit::Widget {
@@ -118,4 +122,132 @@ fn selector_and_gain_reach_the_same_held_score_without_opening_media() {
             );
         }
     });
+}
+
+// A selector replaces left with a multiple of right. The second processor
+// masks the first until the order changes. Use different gains so swapping
+// only the strings or only the gains cannot pass this check.
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn two_selector_copies_keep_their_values_when_the_last_writer_changes() {
+    let mut doc = held(false);
+    let dry = level(-6.);
+    let mut audio = Capture::start_with(&doc, dry, false, true);
+    let scale = |factor: f64| [dry * 0.5 * factor, dry];
+    let first = paste_selector(&mut doc);
+    audio.adopt_stereo(&doc, "original", scale(0.25));
+    edit(
+        &mut doc,
+        MixerEdit::DuplicateEffect {
+            target: first.clone(),
+        },
+    );
+    let second = doc.mixer_snapshot().channels.pop().unwrap().pre[1]
+        .id
+        .clone();
+    assert_ne!(first, second);
+    audio.adopt_stereo(&doc, "duplicate", scale(0.25));
+    let change = |doc: &mut ProjectDocument, key: &str, label: &str, amount: f64| {
+        let widgets = doc.effect_snapshot(key).unwrap().interface.widgets;
+        edit(
+            doc,
+            MixerEdit::EditEffect {
+                target: key.to_owned(),
+                edits: vec![
+                    EffectEdit::Widget {
+                        edit: BsbEdit::SetText {
+                            widget: widgets[2].id.clone(),
+                            value: label.into(),
+                        },
+                    },
+                    EffectEdit::Widget {
+                        edit: BsbEdit::SetValue {
+                            widget: widgets[1].id.clone(),
+                            value: amount,
+                        },
+                    },
+                ],
+            },
+        );
+    };
+    change(&mut doc, &first, "new.wav", 0.75);
+    audio.adopt_stereo(&doc, "edit masked original", scale(0.25));
+    let stale = audio
+        .run
+        .confirmed_manual_gains()
+        .iter()
+        .find(|handle| handle.owner() == first)
+        .unwrap()
+        .clone();
+    let moved = edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: first.clone(),
+            tap: MixerTap::Post,
+            index: 0,
+        },
+    );
+    audio.adopt_stereo(&doc, "expose original", scale(0.375));
+    assert!(matches!(
+        audio.run.write_manual_gain(&stale, 0.5),
+        Err(DeliveryError::Fenced)
+    ));
+    let undo = doc.replay(&moved.inverse).unwrap();
+    audio.adopt_stereo(&doc, "expose duplicate", scale(0.25));
+    doc.replay(&undo.inverse).unwrap();
+    audio.adopt_stereo(&doc, "return original", scale(0.375));
+
+    let reference = audio.changes[0].1;
+    let moves = [audio.changes[4], audio.changes[5], audio.changes[6]];
+
+    // Coalesce two complete edits into the next graph revision.
+    change(&mut doc, &first, "old.wav", 0.875);
+    change(&mut doc, &second, "new.wav", 0.625);
+    audio.adopt_stereo(&doc, "both owners", scale(0.875));
+    let start = adoption(audio.changes.last().unwrap().1);
+    let removed = edit(&mut doc, MixerEdit::RemoveEntry { target: first });
+    audio.adopt_stereo(&doc, "hear second after removal", scale(0.3125));
+    doc.replay(&removed.inverse).unwrap();
+    audio.adopt_stereo(&doc, "restore original", scale(0.875));
+    audio.verify_with(|pcm| {
+        // Topology changes offset both outputs from their previous sample,
+        // decaying over 10 ms. Derive both sides from the dry reference.
+        let right = |n: usize| sample(pcm, reference + (n - reference) % (RATE / 20), 1);
+        let forward = (0.25, 0.375);
+        for ((name, window, _), (before, after)) in
+            moves.into_iter().zip([forward, (0.375, 0.25), forward])
+        {
+            let frame = adoption(window);
+            for (lane, prior, next) in [(0, before, after), (1, 1., 1.)] {
+                let offset = right(frame - 1) * prior - right(frame) * next;
+                for n in frame - QUANTUM as usize..frame + RATE / 100 + QUANTUM as usize {
+                    let expected = if n < frame {
+                        right(n) * prior
+                    } else {
+                        right(n) * next + offset * (1. - ramp(n - frame))
+                    };
+                    let actual = sample(pcm, n, lane);
+                    assert!(
+                        (actual - expected).abs() < 1e-5,
+                        "{name} lane {lane} frame {n} at {frame}: {actual} vs {expected}"
+                    );
+                }
+            }
+        }
+        for n in start - QUANTUM as usize..start + RATE / 100 + QUANTUM as usize {
+            let factor = if n < start {
+                0.375
+            } else {
+                0.75 + 0.125 * ramp(n - start)
+            };
+            for (lane, expected) in [factor * right(n), right(n)].into_iter().enumerate() {
+                assert!(
+                    (sample(pcm, n, lane) - expected).abs() < 1e-5,
+                    "two-owner publication frame {n} lane {lane}"
+                );
+            }
+        }
+    });
+    let xml = doc.project().unwrap().checked_save_xml().unwrap();
+    verify_saved_mix(&xml, scale(0.875));
 }

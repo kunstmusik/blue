@@ -152,11 +152,11 @@ impl Image {
             .collect()
     }
 
-    fn selector(&self) -> Option<(&str, &str)> {
-        let [only] = self.0.as_slice() else {
-            return None;
-        };
-        Some((&only.processor.key, only.selector?))
+    fn selectors(&self) -> Vec<(&str, &str)> {
+        self.0
+            .iter()
+            .filter_map(|entry| Some((entry.processor.key.as_str(), entry.selector?)))
+            .collect()
     }
 
     fn manual_gain(&self) -> Option<(&LiveMixerGain, f64)> {
@@ -534,8 +534,9 @@ fn walk<'a>(
                 } else if stateful.is_some() {
                     LiveMixerGain::lanes()
                 } else {
-                    let (lanes, gain) = if sole_master_pre
+                    let (lanes, gain) = if empty_score_start
                         && matches!(direct_taps, DirectTaps::Score)
+                        && LiveMixerGain::selector_site(slot, tap)
                         && fx.interface.requires_string_channels()
                     {
                         let (gain, value) = LiveMixerGain::cold_selector(fx).ok_or_else(refusal)?;
@@ -606,15 +607,22 @@ fn walk<'a>(
             }
         }
     }
-    // The selector never shares a bank, including with disabled owners.
-    if image.0.len() > 1 && image.0.iter().any(|i| i.selector.is_some()) {
+    // Each selector owns a complete string and numeric pair. Neither a
+    // bypassed gain nor a different program may occupy the other position.
+    let selectors = image.0.iter().filter(|i| i.selector.is_some()).count();
+    if selectors > 2 || (selectors != 0 && selectors != image.0.len()) {
         return Err(refusal());
     }
-    // Gate-only projections skip Send qualification. The walk has already
-    // qualified every effect, but a Master Post Send is never a valid site.
+    // Gate-only projections skip Send qualification. A trailing Master
+    // Send leaves the preceding-Send count unchanged, but neither Master
+    // chain is an eligible Send owner, even when the Send is disabled.
     if image.manual_bank()
-        && project.mixer.master.chains[MixerTap::Post.slot()]
+        && project
+            .mixer
+            .master
+            .chains
             .iter()
+            .flatten()
             .any(|entry| matches!(entry, Entry::Send(_)))
     {
         return Err(refusal());
@@ -1116,9 +1124,12 @@ impl LiveMixerRoutingOwners {
         self.confirmed.cold.as_ref()?.inserted_gain_automation()
     }
 
-    /// The confirmed selector value, preserved across gate-only updates.
-    pub fn cold_selector(&self) -> Option<(&str, &str)> {
-        self.confirmed.cold.as_ref()?.selector()
+    /// Confirmed (processor key, label) pairs in placement order, retained across gate updates.
+    pub fn cold_selectors(&self) -> Vec<(&str, &str)> {
+        self.confirmed
+            .cold
+            .as_ref()
+            .map_or_else(Vec::new, Image::selectors)
     }
 
     /// Confirmed manual processors in authored order, including bypassed owners.
@@ -1318,10 +1329,13 @@ impl LiveMixerRoutingCandidate {
         true
     }
 
-    /// Selector value in the complete proposal. A gate can only witness it.
-    pub fn cold_selector(&self) -> Option<(&str, &str)> {
-        let projection = self.dynamic.as_ref().filter(|_| !self.gates_only())?;
-        projection.cold.as_ref()?.selector()
+    /// Proposed (processor key, label) pairs in placement order. Gates carry no writes.
+    pub fn cold_selectors(&self) -> Vec<(&str, &str)> {
+        self.dynamic
+            .as_ref()
+            .filter(|_| !self.gates_only())
+            .and_then(|projection| projection.cold.as_ref())
+            .map_or_else(Vec::new, Image::selectors)
     }
 
     /// Proposed manual processors in authored order. A gate-only proposal

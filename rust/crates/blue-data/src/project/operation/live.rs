@@ -156,6 +156,16 @@ impl UndoOperation {
                 {
                     Some(LiveEdit::MixerEffects)
                 }
+                // Selector moves and copies carry the complete bank, including
+                // at Master Post. Qualification still checks the destination.
+                MixerEdit::MoveEntryTo { target, .. }
+                | MixerEdit::MoveEntry { target, .. }
+                | MixerEdit::DuplicateEffect { target }
+                | MixerEdit::RemoveEntry { target }
+                    if selector_binding(document, target).is_some() =>
+                {
+                    Some(LiveEdit::MixerStructure)
+                }
                 MixerEdit::MoveEntryTo {
                     target,
                     channel,
@@ -601,22 +611,16 @@ fn unchanged_definition(
 // This identifies an authored intent. Only an empty-start Score pass
 // can prove the private ports and issue the complete routing proposal.
 fn selector_binding(document: &ProjectDocument, target: &str) -> Option<LiveMixerGain> {
-    let (_, location) = document.resolve_mixer_entry(target).ok()?;
-    if location.channel != MixerChannelSlot::Master || location.tap != MixerTap::Pre {
-        return None;
-    }
-    let mixer = &document.project()?.mixer;
-    let [Entry::Effect(effect)] = mixer.master.chains[MixerTap::Pre.slot()].as_slice() else {
+    let (
+        _,
+        OpcodeOwner::Effect {
+            effect, location, ..
+        },
+    ) = document.effect_opcode_owner(target).ok()?
+    else {
         return None;
     };
-    if !effect.interface.requires_string_channels()
-        || mixer
-            .channels()
-            .flat_map(|(_, channel)| channel.chains.iter().flatten())
-            .filter(|e| matches!(e, Entry::Effect(_)))
-            .count()
-            != 1
-    {
+    if !LiveMixerGain::selector_site(location.channel, location.tap) {
         return None;
     }
     let (binding, _) = LiveMixerGain::cold_selector(effect)?;

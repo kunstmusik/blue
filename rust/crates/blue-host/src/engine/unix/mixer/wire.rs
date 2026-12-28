@@ -131,7 +131,7 @@ impl Selector {
 
 pub(super) struct ScopedBatch<'a> {
     numeric: &'a [NumericWrite],
-    selector: Option<(u16, Selector)>,
+    selectors: &'a [(u16, Selector)],
 }
 
 impl<'a> ScopedBatch<'a> {
@@ -158,27 +158,33 @@ impl<'a> ScopedBatch<'a> {
         }
         Ok(Self {
             numeric: writes,
-            selector: None,
+            selectors: &[],
         })
     }
 
-    pub fn with_selector(
+    pub fn with_selectors(
         mut self,
-        slot: u16,
-        label: Selector,
+        selectors: &'a [(u16, Selector)],
         active: &[u16],
     ) -> Result<Self, EngineError> {
-        if self.numeric.len() >= MAX_STAGED_WRITES || slot >= MAX_SLOTS || !active.contains(&slot) {
+        if !self.selectors.is_empty()
+            || selectors.len() > MAX_STAGED_WRITES - self.numeric.len()
+            || selectors.iter().enumerate().any(|(index, &(slot, _))| {
+                slot >= MAX_SLOTS
+                    || !active.contains(&slot)
+                    || selectors[..index].iter().any(|&(prior, _)| prior == slot)
+            })
+        {
             return Err(EngineError::InvalidInput(
                 "Invalid live Mixer selector batch".into(),
             ));
         }
-        self.selector = Some((slot, label));
+        self.selectors = selectors;
         Ok(self)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.numeric.is_empty() && self.selector.is_none()
+        self.numeric.is_empty() && self.selectors.is_empty()
     }
 
     pub fn messages<'b>(
@@ -188,7 +194,7 @@ impl<'a> ScopedBatch<'a> {
         self.numeric
             .iter()
             .map(move |write| (super::Request::MixerNumeric, write.encode(fence)))
-            .chain(self.selector.map(|(slot, label)| {
+            .chain(self.selectors.iter().map(move |&(slot, label)| {
                 let mut bytes = fence.to_vec();
                 bytes.extend_from_slice(&slot.to_le_bytes());
                 label.append(&mut bytes, slot);

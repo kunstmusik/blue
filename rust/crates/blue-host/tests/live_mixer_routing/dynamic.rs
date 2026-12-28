@@ -273,9 +273,14 @@ fn dynamic_return_and_parallel_taps_survive_removal_and_history() {
     audio.adopt(&doc, "remove again", both);
     audio.verify();
 
-    // Verify the actual saved project through ordinary disk Csound too.
+    verify_saved_mix(&xml, [both * wet; 2]);
+}
+
+// Verify the six-second held stereo study through ordinary disk Csound.
+// Each lane's factor is relative to the original oscillator amplitude.
+fn verify_saved_mix(xml: &str, scales: [f64; 2]) {
     let mut saved = ProjectDocument::default();
-    assert!(saved.load_xml(&xml, "saved.blue", "reopened").ok);
+    assert!(saved.load_xml(xml, "saved.blue", "reopened").ok);
     let (dir, config) = two_tap_config();
     let disk = saved.to_disk_csd().unwrap();
     assert!(!disk.contains("blueMixerRoute"));
@@ -308,7 +313,7 @@ fn dynamic_return_and_parallel_taps_survive_removal_and_history() {
             })
             .sum::<f64>()
             / (RATE / 20) as f64;
-        let expected = amp * both * wet * level(-6.) / std::f64::consts::SQRT_2;
+        let expected = amp * scales[lane] * level(-6.) / std::f64::consts::SQRT_2;
         assert!(
             (rms.sqrt() - expected).abs() < 1e-4,
             "disk {lane}: {rms} {expected}"

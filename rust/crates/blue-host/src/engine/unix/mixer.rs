@@ -154,7 +154,7 @@ struct ColdDefinition {
 #[derive(Default)]
 struct EffectProposal {
     numeric: Vec<wire::NumericWrite>,
-    selector: Option<(u16, wire::Selector)>,
+    selectors: Vec<(u16, wire::Selector)>,
     next: Vec<Owner>,
     tokens: Vec<u16>,
     definitions: Vec<ColdDefinition>,
@@ -168,17 +168,16 @@ impl EffectProposal {
                 .any(|owner| owner.token() == slot && ordinal < owner.numeric_ports)
         })
         .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
-        let Some((slot, label)) = self.selector else {
-            return Ok(batch);
-        };
-        if !self.next.iter().any(|owner| {
-            owner.token() == slot
-                && matches!(owner.processor.manual_bindings(), [binding] if binding.has_selector())
-        }) {
-            return Err(DeliveryError::Unsupported);
+        for &(slot, _) in &self.selectors {
+            if !self.next.iter().any(|owner| {
+                owner.token() == slot
+                    && matches!(owner.processor.manual_bindings(), [binding] if binding.has_selector())
+            }) {
+                return Err(DeliveryError::Unsupported);
+            }
         }
         batch
-            .with_selector(slot, label, &self.tokens)
+            .with_selectors(&self.selectors, &self.tokens)
             .map_err(|error| DeliveryError::InvalidInput(error.to_string()))
     }
 
@@ -217,7 +216,7 @@ impl EffectChain {
 
     fn unchanged(&self, proposal: &EffectProposal) -> bool {
         proposal.numeric.is_empty()
-            && proposal.selector.is_none()
+            && proposal.selectors.is_empty()
             && self
                 .owners
                 .iter()
@@ -235,7 +234,7 @@ impl EffectChain {
             // or refused. Only an acknowledged proposal changes these owners.
             None => Ok(EffectProposal {
                 numeric: Vec::new(),
-                selector: None,
+                selectors: vec![],
                 next: self.owners.clone(),
                 tokens: self.owners.iter().map(Owner::token).collect(),
                 definitions: Vec::new(),
@@ -348,7 +347,7 @@ impl EffectChain {
         let tokens = next.iter().map(Owner::token).collect();
         Ok(EffectProposal {
             numeric: Vec::new(),
-            selector: None,
+            selectors: vec![],
             next,
             tokens,
             definitions,

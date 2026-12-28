@@ -74,7 +74,7 @@ fn accept(queue: &Queue, key: &str, label: &str, gain: f64) {
             let (binding, value) = candidate.cold_manual_gain().unwrap();
             assert!(binding.has_selector());
             assert_eq!(value, gain);
-            assert_eq!(candidate.cold_selector(), Some((key, label)));
+            assert_eq!(candidate.cold_selectors(), [(key, label)]);
             delivered = true;
             gain_receipt(candidate.revision(), u64::from(candidate.revision()))
         })
@@ -83,7 +83,7 @@ fn accept(queue: &Queue, key: &str, label: &str, gain: f64) {
     assert_eq!(queue.take_notice(), None);
     let state = queue.lock();
     let owners = state.gate_owners.as_ref().unwrap();
-    assert_eq!(owners.cold_selector(), Some((key, label)));
+    assert_eq!(owners.cold_selectors(), [(key, label)]);
     assert_eq!(owners.cold_manual_gain().unwrap().1, gain);
 }
 
@@ -106,8 +106,8 @@ fn a_selector_only_update_is_not_coalesced_with_the_previous_gain_and_site() {
     assert_eq!(change.inverse.live_edit(), Some(LiveEdit::MixerStructure));
     assert!(!live.commit(&doc, LiveEdit::MixerStructure));
     assert_eq!(
-        queue.lock().gate_owners.as_ref().unwrap().cold_selector(),
-        Some((key.as_str(), "old.wav"))
+        queue.lock().gate_owners.as_ref().unwrap().cold_selectors(),
+        [(key.as_str(), "old.wav")]
     );
     accept(&queue, &key, "new.wav", 0.25);
     let changed = update(&mut doc, &key, Some("old.wav"), Some(0.75));
@@ -203,7 +203,7 @@ fn a_rejected_private_selector_cannot_ride_a_new_subchannel_or_bypass() {
         assert!(!live.commit(&doc, change.inverse.live_edit().unwrap()));
         queue
             .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
-                assert_eq!(candidate.cold_selector(), Some((key.as_str(), "new.wav")));
+                assert_eq!(candidate.cold_selectors(), [(key.as_str(), "new.wav")]);
                 Err(DeliveryError::Rejected("declined selector".into()))
             })
             .unwrap();
@@ -232,7 +232,140 @@ fn a_rejected_private_selector_cannot_ride_a_new_subchannel_or_bypass() {
         assert!(queue.take_notice().is_some());
         let state = queue.lock();
         let owners = state.gate_owners.as_ref().unwrap();
-        assert_eq!(owners.cold_selector(), Some((key.as_str(), "old.wav")));
+        assert_eq!(owners.cold_selectors(), [(key.as_str(), "old.wav")]);
         assert_eq!(owners.cold_manual_gain().unwrap().1, 0.25);
     }
+}
+
+#[test]
+fn duplicate_labels_follow_their_own_processor_through_edits_move_and_undo() {
+    let (mut doc, mut live, first) = inserted();
+    let queue = live.queue();
+    let duplicate = edit(
+        &mut doc,
+        MixerEdit::DuplicateEffect {
+            target: first.clone(),
+        },
+    );
+    let second = doc.mixer_snapshot().channels.pop().unwrap().pre[1]
+        .id
+        .clone();
+    assert_ne!(first, second);
+    let deliver = |live: &mut Live, doc: &ProjectDocument, kind, expected: [(&str, &str); 2]| {
+        assert!(!live.commit(doc, kind));
+        queue
+            .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
+                assert_eq!(candidate.cold_selectors(), expected);
+                gain_receipt(candidate.revision(), u64::from(candidate.revision()))
+            })
+            .unwrap();
+        assert_eq!(queue.take_notice(), None);
+        let state = queue.lock();
+        let owners = state.gate_owners.as_ref().unwrap();
+        assert_eq!(owners.cold_selectors(), expected);
+        let gains = owners.cold_manual_gains();
+        assert_eq!(gains.len(), 2);
+        assert_ne!(gains[0].1.parameter_id(), gains[1].1.parameter_id());
+    };
+    let a = first.as_str();
+    let b = second.as_str();
+    deliver(&mut live, &doc, duplicate, [(a, "old.wav"), (b, "old.wav")]);
+    let change = update(&mut doc, a, Some("new.wav"), None);
+    let ordered = [(a, "new.wav"), (b, "old.wav")];
+    deliver(
+        &mut live,
+        &doc,
+        change.inverse.live_edit().unwrap(),
+        ordered,
+    );
+    let op = doc.mixer_patch(MixerEdit::MoveEntry {
+        target: first.clone(),
+        tap: MixerTap::Post,
+        index: 0,
+    });
+    let moved = doc.submit(ProjectOperation::Mixer(op)).unwrap().unwrap();
+    let reversed = [ordered[1], ordered[0]];
+    deliver(
+        &mut live,
+        &doc,
+        moved.inverse.live_edit().unwrap(),
+        reversed,
+    );
+    let undo = doc.replay(&moved.inverse).unwrap();
+    deliver(&mut live, &doc, undo.inverse.live_edit().unwrap(), ordered);
+    let redo = doc.replay(&undo.inverse).unwrap();
+    deliver(&mut live, &doc, redo.inverse.live_edit().unwrap(), reversed);
+}
+
+#[test]
+fn declined_second_copy_stays_out_of_the_acknowledged_pair_until_undo() {
+    let (mut doc, mut live, first) = inserted();
+    let queue = live.queue();
+    let kind = edit(
+        &mut doc,
+        MixerEdit::DuplicateEffect {
+            target: first.clone(),
+        },
+    );
+    let second = doc.mixer_snapshot().channels.pop().unwrap().pre[1]
+        .id
+        .clone();
+    assert!(!live.commit(&doc, kind));
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
+            gain_receipt(candidate.revision(), 2)
+        })
+        .unwrap();
+    let confirmed = queue.lock().gate_owners.clone().unwrap();
+    let failed = update(&mut doc, &second, Some("new.wav"), Some(0.875));
+    assert!(!live.commit(&doc, failed.inverse.live_edit().unwrap()));
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
+            assert_eq!(
+                candidate.cold_selectors(),
+                [(first.as_str(), "old.wav"), (second.as_str(), "new.wav")]
+            );
+            Err(DeliveryError::Rejected("declined pair".into()))
+        })
+        .unwrap();
+    assert!(queue.take_notice().unwrap().contains("not applied"));
+    {
+        let state = queue.lock();
+        let heard = state.gate_owners.as_ref().unwrap();
+        assert_eq!(heard.cold_selectors(), confirmed.cold_selectors());
+        assert_eq!(heard.cold_manual_gains(), confirmed.cold_manual_gains());
+        assert!(state.cold_delivery_refusal.is_some());
+    }
+    let undo = doc.replay(&failed.inverse).unwrap();
+    assert!(!live.commit(&doc, undo.inverse.live_edit().unwrap()));
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
+            assert_eq!(candidate.cold_selectors(), confirmed.cold_selectors());
+            assert_eq!(candidate.cold_manual_gains(), confirmed.cold_manual_gains());
+            Ok(None)
+        })
+        .unwrap();
+    assert!(queue.lock().cold_delivery_refusal.is_none());
+    let corrected = update(&mut doc, &first, Some("new.wav"), Some(0.625));
+    assert!(!live.commit(&doc, corrected.inverse.live_edit().unwrap()));
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
+            gain_receipt(candidate.revision(), 3)
+        })
+        .unwrap();
+    assert_eq!(queue.take_notice(), None);
+    let state = queue.lock();
+    let heard = state.gate_owners.as_ref().unwrap();
+    assert_eq!(
+        heard.cold_selectors(),
+        [(first.as_str(), "new.wav"), (second.as_str(), "old.wav")]
+    );
+    assert_eq!(
+        heard
+            .cold_manual_gains()
+            .iter()
+            .map(|(_, _, value)| *value)
+            .collect::<Vec<_>>(),
+        [0.625, 0.25]
+    );
 }

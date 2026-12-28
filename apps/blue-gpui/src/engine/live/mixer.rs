@@ -33,7 +33,7 @@ pub(super) struct Routes {
     // The rack identifies the binding. Its committed value can change
     // while the binding, topology and bypass state are all identical.
     manual_gain_values: Vec<(String, f64)>,
-    selector: Option<(String, String)>,
+    selectors: Vec<(String, String)>,
     parked: bool,
     return_decision: Option<Box<LiveMixerRoutingCandidate>>,
     pinned_taps: Vec<usize>,
@@ -86,9 +86,11 @@ fn project_routes(
         transfer: candidate.warm_transfer(),
         cold: candidate.cold_placements(),
         private_gain: candidate.cold_private_gain_owner(),
-        selector: candidate
-            .cold_selector()
-            .map(|(key, value)| (key.to_owned(), value.to_owned())),
+        selectors: candidate
+            .cold_selectors()
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect(),
         manual_gain_values: candidate
             .cold_manual_gains()
             .into_iter()
@@ -185,7 +187,7 @@ fn same_routes(a: &Routes, b: &Routes) -> bool {
         && a.cold == b.cold
         && a.private_gain == b.private_gain
         && a.manual_gain_values == b.manual_gain_values
-        && a.selector == b.selector
+        && a.selectors == b.selectors
         && a.automated_gain() == b.automated_gain()
         && a.parked == b.parked
         && a.return_decision
@@ -1223,7 +1225,7 @@ impl Live {
                     .is_some_and(|old| same_graph(old, copy.graph(), layout.graph.strips.len()))
                     || previous.controls() != resolved.controls()
                     || previous.cold_manual_gains() != resolved.cold_manual_gains()
-                    || previous.cold_selector() != resolved.cold_selector()
+                    || previous.cold_selectors() != resolved.cold_selectors()
                     || !previous.same_switches(&resolved))
             {
                 return None;
@@ -1823,7 +1825,7 @@ impl Queue {
                     .unwrap_or_default(),
                 private_gain: None,
                 manual_gain_values: Vec::new(),
-                selector: None,
+                selectors: vec![],
                 parked: false,
                 return_decision: None,
                 pinned_taps: vec![],
@@ -2331,7 +2333,7 @@ impl Queue {
                 .zip(candidate.as_ref().ok())
                 .is_some_and(|(old, next)| {
                     old.cold_manual_gains() != next.cold_manual_gains()
-                        || old.cold_selector() != next.cold_selector()
+                        || old.cold_selectors() != next.cold_selectors()
                 });
         // Classify the unrestricted switch on a detached copy. A blocked
         // unmute must still let a corrected attenuation through, but a mixed
@@ -2435,7 +2437,7 @@ impl Queue {
                                 && state.gate_owners.as_ref().is_some_and(|old| {
                                     old.controls() == next.controls()
                                         && old.cold_manual_gains() == next.cold_manual_gains()
-                                        && old.cold_selector() == next.cold_selector()
+                                        && old.cold_selectors() == next.cold_selectors()
                                         && old.same_switches(next)
                                 })
                         })

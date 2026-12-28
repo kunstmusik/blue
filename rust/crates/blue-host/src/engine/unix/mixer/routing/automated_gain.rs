@@ -445,7 +445,7 @@ pub(super) fn propose(
         next: vec![owner],
         definitions: vec![definition],
         numeric: Vec::new(),
-        selector: None,
+        selectors: vec![],
     };
     Ok((
         proposal,

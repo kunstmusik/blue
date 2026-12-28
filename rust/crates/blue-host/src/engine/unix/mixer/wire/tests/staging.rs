@@ -116,7 +116,7 @@ fn initial_gain_is_unchanged_and_checked_before_installation() {
 
 #[derive(Default)]
 struct Script {
-    mixed: bool,
+    selectors: &'static [(u16, Selector)],
     writes: usize,
     published: usize,
     cancelled: usize,
@@ -128,16 +128,16 @@ impl Script {
     fn run(
         &mut self,
         request: u64,
-        second: Result<Vec<u8>, EngineError>,
+        last: Result<Vec<u8>, EngineError>,
     ) -> Result<Outcome, EngineError> {
-        self.run_with(FIXED, request, second)
+        self.run_with(FIXED, request, last)
     }
 
     fn run_with(
         &mut self,
         requests: RevisionRequests,
         request: u64,
-        second: Result<Vec<u8>, EngineError>,
+        last: Result<Vec<u8>, EngineError>,
     ) -> Result<Outcome, EngineError> {
         let fence = Fence {
             request,
@@ -145,7 +145,7 @@ impl Script {
         };
         let bytes = fence.encode();
         let desired = AtomicU32::new(fence.desired);
-        let mut second = Some(second);
+        let mut last = Some(last);
         let mut prepared = false;
         let mut count = 0;
         let reply = |outcome, audible, frame| {
@@ -153,12 +153,22 @@ impl Script {
             packet[17..25].copy_from_slice(&request.to_le_bytes());
             packet
         };
-        let candidate = candidate(&bytes, 1, 0, &[13], std::iter::empty())?;
-        let batch = if self.mixed {
-            ScopedBatch::new(&PAIR[1..], &[13], |slot, ordinal| {
+        let tokens = if self.selectors.len() == 2 {
+            &[13, 14][..]
+        } else {
+            &[13][..]
+        };
+        let candidate = candidate(&bytes, 1, 0, tokens, std::iter::empty())?;
+        let write_count = if self.selectors.is_empty() {
+            2
+        } else {
+            1 + self.selectors.len()
+        };
+        let batch = if !self.selectors.is_empty() {
+            ScopedBatch::new(&PAIR[1..], tokens, |slot, ordinal| {
                 slot == 13 && ordinal == 0
             })?
-            .with_selector(13, Selector::New, &[13])?
+            .with_selectors(self.selectors, tokens)?
         } else {
             ScopedBatch::new(&PAIR, &[13], |slot, ordinal| slot == 13 && ordinal < 2)?
         };
@@ -180,8 +190,9 @@ impl Script {
                         }
                         Request::MixerNumeric | Request::MixerString => {
                             let mut expected = bytes.clone();
-                            expected.extend_from_slice(&13_u16.to_le_bytes());
-                            match (self.mixed, count, kind) {
+                            let slot = if count == 2 { 14_u16 } else { 13_u16 };
+                            expected.extend_from_slice(&slot.to_le_bytes());
+                            match (!self.selectors.is_empty(), count, kind) {
                                 (false, 0, Request::MixerNumeric) => {
                                     name(&mut expected, "gk_blueRustMixerGain_1037");
                                     expected.extend_from_slice(&0.75_f64.to_le_bytes());
@@ -199,6 +210,10 @@ impl Script {
                                     name(&mut expected, "gS_blueRustMixerGain_13");
                                     name(&mut expected, "new.wav");
                                 }
+                                (true, 2, Request::MixerString) => {
+                                    name(&mut expected, "gS_blueRustMixerGain_14");
+                                    name(&mut expected, "old.wav");
+                                }
                                 _ => panic!("unexpected scoped write"),
                             }
                             assert_eq!(payload, expected.as_slice());
@@ -207,10 +222,10 @@ impl Script {
                             if self.supersede_after == Some(count) {
                                 desired.fetch_add(1, Ordering::Release);
                             }
-                            if count == 1 {
+                            if count < write_count {
                                 reply(1, 3, 0)
                             } else {
-                                second.take().unwrap()?
+                                last.take().unwrap()?
                             }
                         }
                         k if k == requests.cancel => {
@@ -222,7 +237,7 @@ impl Script {
                             reply(4, 3, 0)
                         }
                         k if k == requests.publish => {
-                            assert_eq!(count, 2);
+                            assert_eq!(count, write_count);
                             assert_eq!(payload, bytes.as_slice());
                             self.published += 1;
                             reply(3, 4, 128)
@@ -362,14 +377,15 @@ fn selector_descriptor_and_staging_use_only_known_labels_on_an_active_logical_to
         name(&mut tail, value);
         assert!(candidate.ends_with(&tail));
         let empty = || ScopedBatch::new(&[], &[13], |_, _| false).unwrap();
-        assert!(empty().with_selector(13, label, &[BYPASS | 13]).is_err());
-        assert!(empty().with_selector(14, label, &[13]).is_err());
+        let writes = [(13, label)];
+        assert!(empty().with_selectors(&writes, &[BYPASS | 13]).is_err());
+        assert!(empty().with_selectors(&[(14, label)], &[13]).is_err());
         assert!(
             empty()
-                .with_selector(SEND_OFFSET, label, &[SEND_OFFSET])
+                .with_selectors(&[(SEND_OFFSET, label)], &[SEND_OFFSET])
                 .is_err()
         );
-        let batch = empty().with_selector(13, label, &[13]).unwrap();
+        let batch = empty().with_selectors(&writes, &[13]).unwrap();
         assert!(!batch.is_empty());
         assert_eq!(batch.messages(&[]).next().unwrap().0, Request::MixerString);
     }
@@ -379,7 +395,7 @@ fn selector_descriptor_and_staging_use_only_known_labels_on_an_active_logical_to
     for count in [31, 32] {
         let batch = ScopedBatch::new(&writes[..count], &[13], |_, _| true).unwrap();
         assert_eq!(
-            batch.with_selector(13, Selector::Old, &[13]).is_ok(),
+            batch.with_selectors(&[(13, Selector::Old)], &[13]).is_ok(),
             count == 31
         );
     }
@@ -395,12 +411,109 @@ fn selector_and_numeric_write_publish_together_or_cancel_both_without_retry() {
         (5, None, None, (2, 0, 0)),
     ] {
         let mut script = Script {
-            mixed: true,
+            selectors: &[(13, Selector::New)],
             supersede_after,
             ..Script::default()
         };
         let result = script.run_with(ROUTING, 9, Ok(receipt_bytes(code, 7, 3, 0, 0)));
         assert_eq!(result.ok(), expected);
         assert_eq!((script.writes, script.cancelled, script.published), counts);
+    }
+}
+
+const SELECTORS: &[(u16, Selector)] = &[(13, Selector::New), (14, Selector::Old)];
+
+#[test]
+fn reject_duplicate_inactive_or_out_of_range_second_selector_before_prepare() {
+    let empty = || ScopedBatch::new(&[], &[13, 14], |_, _| false).unwrap();
+    for (slot, token) in [
+        (13, 13),
+        (14, BYPASS | 14),
+        (15, 14),
+        (SEND_OFFSET, SEND_OFFSET),
+    ] {
+        let writes = [SELECTORS[0], (slot, Selector::Old)];
+        assert!(matches!(
+            empty().with_selectors(&writes, &[13, token]),
+            Err(EngineError::InvalidInput(_))
+        ));
+    }
+}
+
+#[test]
+fn numeric_and_both_selector_writes_share_the_revision_limit() {
+    let writes = (0..32)
+        .map(|ordinal| NumericWrite { ordinal, ..PAIR[0] })
+        .collect::<Vec<_>>();
+    for count in [30, 31, 32] {
+        let batch = ScopedBatch::new(&writes[..count], &[13, 14], |_, _| true).unwrap();
+        assert_eq!(
+            batch.with_selectors(SELECTORS, &[13, 14]).is_ok(),
+            count == 30
+        );
+    }
+}
+
+#[test]
+fn both_selectors_and_gain_share_one_fence_and_recover_after_a_second_selector_refusal() {
+    let mut script = Script {
+        selectors: SELECTORS,
+        ..Script::default()
+    };
+    let refused = script
+        .run_with(ROUTING, 9, Ok(receipt_bytes(7, 7, 3, 0, 0)))
+        .unwrap();
+    assert_eq!(refused, Outcome::Failed);
+    assert_eq!(
+        (script.writes, script.cancelled, script.published),
+        (3, 1, 0)
+    );
+    let mut next = receipt_bytes(1, 7, 3, 0, 0);
+    next[17..25].copy_from_slice(&10_u64.to_le_bytes());
+    assert_eq!(
+        script.run_with(ROUTING, 10, Ok(next)).unwrap(),
+        Outcome::Applied
+    );
+    assert_eq!(
+        (script.writes, script.cancelled, script.published),
+        (6, 1, 1)
+    );
+}
+
+#[test]
+fn stale_or_unanswered_second_selector_never_publishes_or_retries() {
+    for reply in [
+        Ok(receipt_bytes(5, 7, 3, 0, 0)),
+        Err(EngineError::Timeout("selector")),
+    ] {
+        let mut script = Script {
+            selectors: SELECTORS,
+            ..Script::default()
+        };
+        assert!(matches!(
+            script.run_with(ROUTING, 9, reply),
+            Err(EngineError::Protocol(_))
+        ));
+        assert_eq!(
+            (script.writes, script.cancelled, script.published),
+            (3, 0, 0)
+        );
+    }
+    for count in [1, 2, 3] {
+        let mut script = Script {
+            selectors: SELECTORS,
+            supersede_after: Some(count),
+            ..Script::default()
+        };
+        assert_eq!(
+            script
+                .run_with(ROUTING, 9, Ok(receipt_bytes(1, 7, 3, 0, 0)))
+                .unwrap(),
+            Outcome::Cancelled
+        );
+        assert_eq!(
+            (script.writes, script.cancelled, script.published),
+            (count, 1, 0)
+        );
     }
 }

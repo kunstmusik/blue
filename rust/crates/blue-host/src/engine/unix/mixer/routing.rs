@@ -726,15 +726,15 @@ impl Session {
                         } else {
                             candidate.cold_manual_processors()
                         }
-                        || proposed.cold_selector()
+                        || proposed.cold_selectors()
                             != if gates_only {
-                                owners.cold_selector()
+                                owners.cold_selectors()
                             } else {
-                                candidate.cold_selector()
+                                candidate.cold_selectors()
                             }
                         || (peer.clips.is_some()
-                            && (proposed.cold_selector().is_some()
-                                || owners.cold_selector().is_some()))
+                            && (!proposed.cold_selectors().is_empty()
+                                || !owners.cold_selectors().is_empty()))
                     {
                         return Err(DeliveryError::Unsupported);
                     }
@@ -1270,7 +1270,7 @@ impl Session {
                     if automated
                         || next_owners
                             .as_deref()
-                            .is_some_and(|owners| owners.cold_selector().is_some())
+                            .is_some_and(|owners| !owners.cold_selectors().is_empty())
                     {
                         ColdEvidence::ScopedGain(cold)
                     } else if ordered_change.is_some() {
@@ -2573,6 +2573,16 @@ mod tests {
         settled_cold: Option<u16>,
         frame: u64,
     ) -> Option<(wire::Applied, u64)> {
+        let (fence, observed) = observed_snapshot(actual, chains, settled_cold, frame);
+        exact_snapshot(observed, &fence, desired, 48000, 64, expected, cold)
+    }
+
+    fn observed_snapshot(
+        actual: &LiveMixerRoutingGraph,
+        chains: Vec<Vec<u16>>,
+        settled_cold: Option<u16>,
+        frame: u64,
+    ) -> (wire::Fence<'static>, Status<'static>) {
         let fence = wire::Fence {
             document: "delay",
             generation: 7,
@@ -2615,7 +2625,62 @@ mod tests {
             strips: actual.strips.clone(),
             sends: actual.sends.clone(),
         };
-        exact_snapshot(observed, &fence, desired, 48000, 64, expected, cold)
+        (fence, observed)
+    }
+
+    #[test]
+    fn recovering_two_selector_owners_requires_the_exact_applied_request_and_scoped_bank() {
+        let graph = saved_delay_graph();
+        let mut rows = graph.chains.clone();
+        rows[4] = vec![13, 14]; // Independent Master Pre slots in order.
+        let recovered = |alter: fn(&mut wire::Status<'_>)| {
+            let (fence, mut observed) = observed_snapshot(&graph, rows.clone(), Some(2), 6464);
+            observed.mixer.scoped_controls = true;
+            alter(&mut observed.mixer);
+            exact_snapshot(
+                observed,
+                &fence,
+                &graph,
+                48000,
+                64,
+                &rows,
+                ColdEvidence::ScopedGain(2),
+            )
+            .is_some()
+        };
+        assert!(recovered(|_| {}));
+        assert!(!recovered(|status| status.scoped_controls = false));
+        assert!(!recovered(|status| status
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .chains[4]
+            .reverse()));
+        assert!(!recovered(|status| status
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .cold
+            .owned = 1));
+        assert!(!recovered(|status| status
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .cold
+            .reserved = 1));
+        assert!(!recovered(|status| status
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .applied
+            .request = 1));
+        assert!(!recovered(|status| status
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .applied
+            .desired = 3));
+        assert!(!recovered(|status| status.generation += 1));
     }
 
     #[test]

@@ -67,7 +67,7 @@ pub(super) fn propose(
             next: vec![owner],
             definitions: vec![],
             numeric: vec![NumericWrite::gain(old.slot, left.gain)],
-            selector: None,
+            selectors: vec![],
         });
     }
     let mut result = chain.propose(rack.clone())?;
@@ -146,18 +146,19 @@ pub(super) fn manual(
     use DeliveryError::Unsupported;
     let old = current.cold_manual_processors();
     let gains = next.cold_manual_processors();
-    let old_selector = validate(
+    let old_selectors = validate(
         chain.owners.iter().map(|o| &o.processor),
         &old,
         current,
         graphs.0,
     )?;
-    let selector = validate(rack.processors.iter(), &gains, next, graphs.1)?;
+    let selectors = validate(rack.processors.iter(), &gains, next, graphs.1)?;
     let removing = old
         .iter()
         .any(|(key, ..)| !gains.iter().any(|g| g.0 == *key));
     let mut proposal = EffectProposal::default();
-    for (processor, (key, _, values)) in rack.processors.iter().zip(gains) {
+    for (position, (processor, (key, _, values))) in rack.processors.iter().zip(gains).enumerate() {
+        let selector = selectors.get(position).copied();
         // Position determines execution order only. A surviving key must
         // keep the entire binding and the same physical control destination.
         let numeric_ports = values.len() as u16; // validate admits one or two controls
@@ -182,9 +183,9 @@ pub(super) fn manual(
                 }
             }
             if let Some(label) = selector
-                && selector != old_selector
+                && selector != old_selectors.get(index).copied()
             {
-                proposal.selector = Some((owner.slot, label));
+                proposal.selectors.push((owner.slot, label));
             }
             owner.slot
         } else {
@@ -233,34 +234,31 @@ fn validate<'a>(
     gains: &[Gain<'_>],
     owners: &LiveMixerRoutingOwners,
     graph: &LiveMixerRoutingGraph,
-) -> Result<Option<Selector>, DeliveryError> {
+) -> Result<Vec<Selector>, DeliveryError> {
     let sites = cold::placements(Some(owners)).ok_or(DeliveryError::Unsupported)?;
     if gains.len() != sites.len() || processors.len() != gains.len() {
         return Err(DeliveryError::Unsupported);
     }
-    let selector = if let Some((key, label)) = owners.cold_selector() {
-        let [(owner, [binding], _)] = gains else {
-            return Err(DeliveryError::Unsupported);
-        };
-        if *owner != key || !binding.has_selector() {
-            return Err(DeliveryError::Unsupported);
-        }
-        Some(Selector::parse(label).ok_or(DeliveryError::Unsupported)?)
-    } else {
-        None
-    };
+    let labels = owners.cold_selectors();
+    if !labels.is_empty() && (labels.len() != gains.len() || labels.len() > 2) {
+        return Err(DeliveryError::Unsupported);
+    }
+    let mut selectors = Vec::with_capacity(labels.len());
     let mut parameters = std::collections::BTreeSet::new();
     for (index, (processor, &(key, bindings, values))) in processors.zip(gains).enumerate() {
         let [left, right] = processor.lanes;
         let (placed, site, before) = &sites[index];
-        let eligible = if selector.is_some() {
-            processor.enabled
-                && *before == 0
+        let eligible = if let Some(&(owner, label)) = labels.get(index) {
+            if owner != key || !matches!(bindings, [binding] if binding.has_selector()) {
+                return Err(DeliveryError::Unsupported);
+            }
+            selectors.push(Selector::parse(label).ok_or(DeliveryError::Unsupported)?);
+            let master_pre = *before == 0
                 && graph.chains.get(*site).is_some_and(Vec::is_empty)
-                && graph
-                    .strips
-                    .last()
-                    .is_some_and(|master| master.role == 2 && *site == usize::from(master.slot) * 2)
+                && graph.strips.last().is_some_and(|master| {
+                    master.role == 2 && *site == usize::from(master.slot) * 2
+                });
+            processor.enabled && (master_pre || manual_site(graph, *site, *before))
         } else {
             !bindings.iter().any(LiveMixerGain::has_selector) && manual_site(graph, *site, *before)
         };
@@ -285,7 +283,7 @@ fn validate<'a>(
             return Err(DeliveryError::Unsupported);
         }
     }
-    Ok(selector)
+    Ok(selectors)
 }
 
 fn matches(handle: &ManualGainControl, owner: &Owner) -> bool {

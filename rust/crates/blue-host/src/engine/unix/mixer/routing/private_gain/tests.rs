@@ -652,9 +652,101 @@ fn selector_uses_one_fixed_program_and_a_private_right_input_tap() {
     assert!(old.source.ends_with("kDiff strcmpk gS_blueRustMixerGain_21, \"new.wav\"\nkFile = (kDiff == 0 ? 0.5 : 1)\ngaBlueMixerColdOut1 = gaBlueMixerColdIn2 * aGain0 * kFile\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2\n"));
     let chain = EffectChain::default();
     let write = EffectProposal {
-        selector: Some((21, Selector::New)),
+        selectors: vec![(21, Selector::New)],
         ..EffectProposal::default()
     };
     assert!(!chain.unchanged(&write));
     assert!(write.batch().is_err());
+}
+
+#[test]
+fn selector_copies_keep_private_slots_and_labels_when_reordered() {
+    let (mut doc, pass) = bank(0);
+    let mut chain = EffectChain::startup(pass.initial());
+    let empty = pass.dynamic_owners().unwrap();
+    let mut study = ProjectDocument::default();
+    let xml = include_str!("../../../../../../../../fixtures/live-selector.blue");
+    assert!(study.load_xml(xml, "selector.blue", "donor").ok);
+    let source = study.mixer_snapshot().channels.pop().unwrap().pre[0]
+        .id
+        .clone();
+    let transfer = study.copy_effect(&source).unwrap();
+    let master = doc.mixer_snapshot().channels.pop().unwrap().id;
+    let effect = doc.detached_effect_transfer(&transfer.xml()).unwrap();
+    edit(
+        &mut doc,
+        MixerEdit::PasteEffect {
+            channel: master,
+            tap: MixerTap::Pre,
+            after: None,
+            effect,
+        },
+    );
+    let (first, install) = propose_bank(&doc, &pass, &chain, &empty);
+    assert_eq!(install.definitions[0].initial_selector, Some(Selector::Old));
+    chain.reserve(&install);
+    chain.adopt(install);
+    let key = chain.owners[0].processor.key.clone();
+    edit(
+        &mut doc,
+        MixerEdit::DuplicateEffect {
+            target: key.clone(),
+        },
+    );
+    let (both, duplicate) = propose_bank(&doc, &pass, &chain, &first);
+    assert_eq!(duplicate.tokens, [0, 1]);
+    assert_eq!(duplicate.definitions.len(), 1);
+    assert_eq!(
+        duplicate.definitions[0].initial_selector,
+        Some(Selector::Old)
+    );
+    assert!(duplicate.definitions[0].source.contains(&Selector::port(1)));
+    assert!(duplicate.selectors.is_empty());
+    chain.reserve(&duplicate);
+    chain.adopt(duplicate);
+    let copy = chain.owners[1].processor.key.clone();
+    let change = |doc: &mut ProjectDocument, target: &str, label: &str| {
+        let widget = doc.effect_snapshot(target).unwrap().interface.widgets[2]
+            .id
+            .clone();
+        edit(
+            doc,
+            MixerEdit::EditEffect {
+                target: target.into(),
+                edits: vec![EffectEdit::Widget {
+                    edit: BsbEdit::SetText {
+                        widget,
+                        value: label.into(),
+                    },
+                }],
+            },
+        );
+    };
+    change(&mut doc, &key, "new.wav");
+    let (edited, single) = propose_bank(&doc, &pass, &chain, &both);
+    assert_eq!(single.selectors, [(0, Selector::New)]);
+    chain.adopt(single);
+    edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: copy.clone(),
+            tap: MixerTap::Pre,
+            index: 0,
+        },
+    );
+    let (moved, reorder) = propose_bank(&doc, &pass, &chain, &edited);
+    assert_eq!(reorder.tokens, [1, 0]);
+    assert!(reorder.selectors.is_empty());
+    assert!(reorder.definitions.is_empty());
+    chain.adopt(reorder);
+    change(&mut doc, &copy, "new.wav");
+    change(&mut doc, &key, "old.wav");
+    let (_, mut both_changed) = propose_bank(&doc, &pass, &chain, &moved);
+    assert_eq!(
+        both_changed.selectors,
+        [(1, Selector::New), (0, Selector::Old)]
+    );
+    assert!(both_changed.batch().is_ok());
+    both_changed.next[1].processor.binding = None;
+    assert!(both_changed.batch().is_err());
 }
