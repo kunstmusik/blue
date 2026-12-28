@@ -1,4 +1,4 @@
-//! Ordinary Score automation has to own both new ports before the first
+//! Inserted gain automation has to own both new ports before the first
 //! processor read. Script the native peer without starting an audio device.
 mod preview;
 use super::*;
@@ -39,8 +39,32 @@ const PARTIAL_DELETE: &str = "routing-gain-automated-partial-withdrawal";
 const BAD_DELETE: &str = "routing-gain-automated-withdrawal";
 pub(super) const MISSING: &str = "routing-gain-automated-legacy";
 
+const EARLY: &str = "routing-gain-automated-shared-early";
+const EARLY_UNKNOWN: &str = "routing-gain-automated-shared-early-unknown";
+const BEFORE_REMOVAL: &str = "routing-gain-automated-shared-before-removal";
+const BETWEEN: &str = "routing-gain-automated-shared-between";
+pub(super) const LOST_NUMERIC: &str = "routing-gain-automated-shared-lost-numeric";
+pub(super) const LOST_SCOPE: &str = "routing-gain-automated-shared-lost-scope";
+const EQUALITY: &str = "routing-gain-automated-shared-equality";
+
+pub(super) fn shared(mode: &str) -> bool {
+    mode.starts_with("routing-gain-automated-shared-")
+}
+
+pub(super) fn shared_frame(audible: u64) -> u64 {
+    match audible {
+        0 => 64,
+        1 => 128,
+        2 => 640,
+        _ => panic!("unexpected shared revision"),
+    }
+}
+
 pub(super) fn recover(mode: &str) -> bool {
-    matches!(mode, DRAIN | PENDING | RESERVED)
+    matches!(
+        mode,
+        DRAIN | PENDING | RESERVED | EARLY_UNKNOWN | LOST_NUMERIC | LOST_SCOPE | EQUALITY
+    )
 }
 
 pub(super) fn refuse(mode: &str, request: u64) -> bool {
@@ -49,6 +73,7 @@ pub(super) fn refuse(mode: &str, request: u64) -> bool {
 
 #[derive(Default)]
 pub(super) struct Stage {
+    pub(super) has_snapshot: bool,
     next: u16,
     initial: f64,
     installed: Option<u16>,
@@ -85,6 +110,18 @@ impl Script {
             "sampleFrames":self.audible * 64 + 24,"sampleRate":48000,"ksmps":32,"sequence":4,"lastError":"",
             "passId":37
         });
+        if shared(mode) {
+            state["ksmps"] = 64.into();
+            let frame = match (self.gain_curve.has_snapshot, self.audible) {
+                (false, _) => 64,
+                (true, 0) if matches!(mode, EARLY | EARLY_UNKNOWN) => 640,
+                (true, 0 | 1) => 128,
+                (true, 2) if mode == BEFORE_REMOVAL => 128,
+                (true, 2) if mode == BETWEEN && !self.gain_curve.gain_withdrawn => 768,
+                _ => 640,
+            };
+            state["sampleFrames"] = frame.into();
+        }
         if mode == NO_PASS || (self.audible != 0 && mode == DISAPPEARED_PASS) {
             state.as_object_mut().unwrap().remove("passId");
         } else if self.audible != 0 {
@@ -214,7 +251,7 @@ impl Script {
             assert_eq!(
                 self.audible,
                 match mode {
-                    ACCEPT | DRAIN | PARTIAL_UNDO => 2,
+                    ACCEPT | DRAIN | PARTIAL_UNDO | EQUALITY | BETWEEN => 2,
                     GATES => 4,
                     _ => 0,
                 }
@@ -1437,4 +1474,86 @@ fn a_matching_amount_cannot_renew_a_receipt_on_a_different_pass() {
     assert!(run.confirmed_inserted_gain().is_none());
     assert_eq!(mutations(&trace), [0x27, 0x48, 0x49, 0x28]);
     assert_reaped(&trace);
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn shared_gain_receipts_and_both_withdrawals_require_a_monotone_scoped_performer() {
+    let private = Private::new().unwrap();
+    let mixer = include_str!("../../../../../../../fixtures/automation-gain.blue")
+        .split_once("<mixer>")
+        .unwrap()
+        .1
+        .split_once("</mixer>")
+        .unwrap()
+        .0
+        .replace("-6", "0");
+    let xml = include_str!("../../../../../tests/fixtures/clips-launcher.blue")
+        .replace("outs aTone, aTone", "blueMixerOut aTone, aTone")
+        .replace(
+            "</arrangement>",
+            &format!(r#"</arrangement><mixer panningEnabled="false">{mixer}</mixer>"#),
+        );
+    for mode in [
+        EQUALITY,
+        EARLY,
+        EARLY_UNKNOWN,
+        BEFORE_REMOVAL,
+        BETWEEN,
+        LOST_NUMERIC,
+        LOST_SCOPE,
+    ] {
+        let (config, trace) = scripted(&private, mode);
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(&xml, "shared.blue", "host-test").ok);
+        let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+        let startup = doc
+            .prepare_shared_cold_mixer_routing(&score, &plan)
+            .unwrap();
+        assert_eq!(startup.graph.strips, warm_graph().strips);
+        let mut run =
+            EngineSession::prepare_clips_with_routing(config, &score, &plan, &startup, 1, None)
+                .unwrap();
+        let change = insert(&mut doc);
+        let install = run.publish_current_routing_and_effect(
+            doc.shared_live_mixer_routing_with_inserted_gain(&startup, &plan)
+                .unwrap(),
+            Arc::new(AtomicU32::new(doc.revision())),
+        );
+        let mut expected = vec![0x27, 0x48, 0x49];
+        let result = if matches!(mode, EARLY | EARLY_UNKNOWN | LOST_NUMERIC) {
+            install
+        } else {
+            assert_eq!(install.unwrap().unwrap().sample_frame, 128);
+            assert!(
+                run.confirmed_inserted_gain()
+                    .unwrap()
+                    .lane()
+                    .uses_project_beats()
+            );
+            doc.replay(&change.inverse).unwrap();
+            expected.extend([0x48, 0x49]);
+            capacity::publish(&mut run, &doc, &startup)
+        };
+        if mode == EQUALITY {
+            assert_eq!(result.unwrap().unwrap().sample_frame, 640);
+            expected.extend([0x22, 0x22]);
+            assert!(run.confirmed_inserted_gain().is_none());
+            run.stop().unwrap();
+        } else {
+            assert!(
+                matches!(
+                    result,
+                    Err(DeliveryError::Unresolved(EngineError::Protocol(_)))
+                ),
+                "{mode}: {result:?}"
+            );
+            assert!(run.confirmed_inserted_gain().is_none());
+            if mode == BETWEEN {
+                expected.push(0x22);
+            }
+        }
+        assert_reaped(&trace);
+        assert_eq!(mutations(&trace), expected, "{mode}");
+    }
 }

@@ -2182,6 +2182,9 @@ impl EngineSession {
                 "Stale inserted gain receipt".into(),
             ));
         }
+        if current.lane().uses_project_beats() {
+            return Err(DeliveryError::Unsupported);
+        }
         self.deliver(Delivery::InsertedGainPreview(current.clone(), value))
     }
 
@@ -2219,6 +2222,9 @@ impl EngineSession {
         let lane = candidate
             .inserted_gain_automation()
             .ok_or(DeliveryError::Unsupported)?;
+        if current.lane().uses_project_beats() || lane.uses_project_beats() {
+            return Err(DeliveryError::Unsupported);
+        }
         let next = InsertedGainControl(Arc::new(lane.clone()));
         self.deliver(Delivery::InsertedGainUpdate(
             current.clone(),

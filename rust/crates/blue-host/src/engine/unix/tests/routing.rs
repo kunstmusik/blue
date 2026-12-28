@@ -27,6 +27,12 @@ pub(super) fn capabilities(mode: &str) -> Vec<u8> {
     if mode == "routing-dynamic-automation" {
         features.push("live-mixer-route-automation-handoff-v1".into());
     }
+    if automated_gain::shared(mode) {
+        features.push("runtime-score-shared-v1".into());
+        features.push("runtime-score-shared-clip-phase-v1".into());
+        features.push("batch-gate-writes-v1".into());
+        features.push("batch-channels-v1".into());
+    }
     if mode.starts_with("routing-gain-automated-") {
         features.push("live-mixer-route-automation-v1".into());
         features.push("live-mixer-route-automation-handoff-v1".into());
@@ -110,6 +116,7 @@ pub(super) struct Script {
     ordered: ordered::Recovery,
     gain_curve: automated_gain::Stage,
     gain_receipt: (u64, u64),
+    shared_document: Option<Vec<u8>>,
 }
 
 impl Script {
@@ -122,6 +129,7 @@ impl Script {
             if mode.starts_with("routing-ordered-") {
                 return self.ordered.status(mode, self.audible);
             }
+            self.gain_curve.has_snapshot = true;
             return self.status(mode);
         }
         if kind == 0x4c {
@@ -206,7 +214,18 @@ impl Script {
             (payload, false)
         };
         let id_len = u16::from_le_bytes(fence[..2].try_into().unwrap()) as usize;
-        assert_eq!(&fence[2..2 + id_len], b"host-test");
+        let document = &fence[2..2 + id_len];
+        if automated_gain::shared(mode) {
+            // The launcher prefixes the document name with its runtime identity.
+            let id = document.strip_suffix(b":host-test").unwrap();
+            assert!(!id.is_empty() && id.iter().all(u8::is_ascii_digit));
+            let original = self
+                .shared_document
+                .get_or_insert_with(|| document.to_vec());
+            assert_eq!(original.as_slice(), document);
+        } else {
+            assert_eq!(document, b"host-test");
+        }
         let fence = &fence[2 + id_len..];
         let number =
             |offset: usize| u64::from_le_bytes(fence[offset..offset + 8].try_into().unwrap());
@@ -456,6 +475,9 @@ impl Script {
             // Same generation, request, revision and Prepared outcome.
             body[33..41].copy_from_slice(&64_u64.to_le_bytes());
         }
+        if automated_gain::shared(mode) && outcome == 3 {
+            body[33..41].copy_from_slice(&automated_gain::shared_frame(self.audible).to_le_bytes());
+        }
         if mode == "routing-zero-frame" && kind == 0x49 {
             body[33..41].fill(0);
         }
@@ -474,6 +496,11 @@ impl Script {
                 _ => 16 | 128,
             };
         }
+        if (mode == automated_gain::LOST_NUMERIC && self.audible == 1)
+            || (mode == automated_gain::LOST_SCOPE && self.audible == 2)
+        {
+            mixer[0] &= if self.audible == 1 { !16 } else { !128 };
+        }
         if self.audible != 0 && mode == "routing-snapshot-not-ready" {
             mixer[0] &= !2;
         }
@@ -483,7 +510,9 @@ impl Script {
             mixer.extend_from_slice(&limit.to_le_bytes());
         }
         let gain = self.audible != 0 && automated_gain::recover(mode);
-        let frame = if gain {
+        let frame = if automated_gain::shared(mode) {
+            automated_gain::shared_frame(self.audible)
+        } else if gain {
             self.audible * 64
         } else if self.audible != 0 || mode == automated_gain::EQUAL {
             64
@@ -537,12 +566,15 @@ impl Script {
         if self.audible == 0 {
             mixer.extend_from_slice(&[0; 30]); // Empty document and no applied receipt.
         } else {
-            mixer.extend_from_slice(&9_u16.to_le_bytes());
-            mixer.extend_from_slice(if mode == "routing-control-other-doc" {
+            let document: &[u8] = if mode == "routing-control-other-doc" {
                 b"else-test"
+            } else if automated_gain::shared(mode) {
+                self.shared_document.as_deref().unwrap()
             } else {
                 b"host-test"
-            });
+            };
+            mixer.extend_from_slice(&(document.len() as u16).to_le_bytes());
+            mixer.extend_from_slice(document);
             let revision = if mode == paste::STALE {
                 0
             } else if paste || mode.starts_with("routing-indexed") {

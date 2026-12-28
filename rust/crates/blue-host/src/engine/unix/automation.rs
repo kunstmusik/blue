@@ -143,10 +143,19 @@ impl Peer<'_> {
     /// Stop the engine driving one channel. A channel without a definition
     /// needs no request.
     pub(super) fn delete_automation(&mut self, channel: &str, deadline: Instant) -> DeliveryResult {
+        self.delete_automation_checked(channel, deadline, |_| Ok(()))
+    }
+
+    pub(super) fn delete_automation_checked(
+        &mut self,
+        channel: &str,
+        deadline: Instant,
+        check: impl FnOnce(&EngineState) -> DeliveryResult,
+    ) -> DeliveryResult {
         if !self.automations.definitions.contains_key(channel) {
             return Ok(());
         }
-        self.automation_running(deadline)?;
+        check(&self.automation_running(deadline)?)?;
         let payload = [channel.as_bytes(), &[0]].concat();
         match self
             .send(Request::DeleteAutomation, &payload, deadline)
@@ -171,7 +180,7 @@ impl Peer<'_> {
         if self.clips.is_some() {
             return Err(DeliveryError::Unsupported);
         }
-        self.install_automations(entries, deadline)
+        self.install_automations(entries, deadline, |_| Ok(()))
     }
 
     // Called only after the routing session has checked the current handle
@@ -181,13 +190,28 @@ impl Peer<'_> {
         entry: AutomationUpdate,
         deadline: Instant,
     ) -> DeliveryResult {
-        self.install_automations(&[entry], deadline)
+        self.install_automations(&[entry], deadline, |_| Ok(()))
+    }
+
+    // Only the routing owner can construct this pair. Never make the
+    // compiled-channel installation path available on a shared launcher.
+    pub(super) fn create_shared_gain(
+        &mut self,
+        pair: &super::mixer::routing::GainPair,
+        deadline: Instant,
+        check: impl FnOnce(&EngineState) -> DeliveryResult,
+    ) -> DeliveryResult {
+        if self.clips.is_none() || !self.inserted_gain_automation {
+            return Err(DeliveryError::Unsupported);
+        }
+        self.install_automations(pair.entries(), deadline, check)
     }
 
     fn install_automations(
         &mut self,
         entries: &[AutomationUpdate],
         deadline: Instant,
+        check: impl FnOnce(&EngineState) -> DeliveryResult,
     ) -> DeliveryResult {
         if self.scheduled.is_some() || self.stock.is_some() || self.track_media.is_some() {
             return Err(DeliveryError::Unsupported);
@@ -203,7 +227,7 @@ impl Peer<'_> {
                 "Automation definitions exceed 4 MiB".into(),
             ));
         }
-        self.automation_running(deadline)?;
+        check(&self.automation_running(deadline)?)?;
         let mut installed = self
             .automations
             .definitions

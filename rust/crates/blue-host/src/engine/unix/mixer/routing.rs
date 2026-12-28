@@ -21,6 +21,7 @@ use std::{
 };
 
 mod automated_gain;
+pub(in crate::engine::unix) use automated_gain::GainPair;
 mod automation;
 mod cold;
 mod private_gain;
@@ -312,7 +313,7 @@ pub(in crate::engine::unix) struct Session {
     generation: u64,
     base: u64,
     request: u64,
-    native_pass: Option<u64>,
+    gain_pass: automated_gain::Pass,
     quantum: u32,
     rate: u32,
     last_applied: Option<wire::Applied>,
@@ -334,6 +335,12 @@ pub(in crate::engine::unix) struct Session {
 }
 
 impl Session {
+    pub(in crate::engine::unix) fn has_shared_gain(&self) -> bool {
+        self.inserted_gain
+            .as_ref()
+            .is_some_and(|handle| handle.lane().uses_project_beats())
+    }
+
     /// Shared transactions check completedRevision() (appliedMixer),
     /// distinct from the Orchestra's stable compiled ingress epoch.
     pub(in crate::engine::unix) fn applied_revision(&self) -> u64 {
@@ -438,7 +445,7 @@ impl Peer<'_> {
                     generation,
                     base: 0,
                     request: 0,
-                    native_pass: state.pass_id.filter(|&id| id != 0),
+                    gain_pass: automated_gain::Pass::new(&state),
                     quantum: state.ksmps,
                     rate,
                     last_applied: None,
@@ -946,7 +953,9 @@ impl Session {
                 || !self.scoped_numeric
                 || !peer.inserted_gain_automation
                 || !self.startup.initial.processors.is_empty()
-                || peer.clips.is_some()
+                || peer.clips.as_ref().is_some_and(|clips| {
+                    self.gain_pass.id.is_none() || !clips.supports_gain(self.rate, self.quantum)
+                })
             {
                 return Err(DeliveryError::Unsupported);
             }
@@ -1175,14 +1184,15 @@ impl Session {
         self.effect.reserve(&effect);
         // A private curve is inert until its fresh logical token is adopted.
         // Keep the alias spent even if the store or the graph declines it.
-        if let Err(error) = change.stage(peer, deadline) {
+        self.gain_pass.floor = self.gain_pass.floor.max(self.completed_frame);
+        if let Err(error) = change.stage(&mut self.gain_pass, peer, deadline) {
             self.refusal = Refusal::Cold;
             return Err(error);
         }
         if matches!(change, automated_gain::Change::Install(_))
             && desired.load(Ordering::Acquire) != revision
         {
-            change.settle(peer, false, deadline)?;
+            change.settle(&mut self.gain_pass, peer, false, deadline)?;
             self.refusal = Refusal::Cold;
             return Err(DeliveryError::Fenced);
         }
@@ -1210,7 +1220,9 @@ impl Session {
                     self.rate,
                     self.quantum,
                     &rows,
-                    if ordered_change.is_some() {
+                    if automated {
+                        ColdEvidence::ScopedGain(cold)
+                    } else if ordered_change.is_some() {
                         ColdEvidence::Settled(cold)
                     } else {
                         ColdEvidence::MayDrain(cold)
@@ -1222,7 +1234,7 @@ impl Session {
                 return Err(DeliveryError::Unresolved(malformed()));
             }
             wire::Outcome::Cancelled => {
-                change.settle(peer, false, deadline)?;
+                change.settle(&mut self.gain_pass, peer, false, deadline)?;
                 if proposed.is_some() && !gates_only {
                     self.refusal = Refusal::Cold;
                 } else if warm_switch || presence_change {
@@ -1231,7 +1243,7 @@ impl Session {
                 return Err(DeliveryError::Fenced);
             }
             wire::Outcome::Unsupported | wire::Outcome::Failed | wire::Outcome::Capacity => {
-                change.settle(peer, false, deadline)?;
+                change.settle(&mut self.gain_pass, peer, false, deadline)?;
                 if matches!(receipt.outcome, wire::Outcome::Capacity)
                     && !effect.definitions.is_empty()
                 {
@@ -1261,7 +1273,15 @@ impl Session {
             _ => return Err(DeliveryError::Unresolved(malformed())),
         };
         validate_adoption(applied, self.completed_frame, self.quantum)?;
-        change.settle(peer, true, deadline)?;
+        if automated && peer.clips.is_some() {
+            // The current block start can equal the pre-stage State cursor.
+            // A recovered snapshot may be later than the adoption it proves.
+            if applied.frame < self.gain_pass.floor {
+                return Err(DeliveryError::Unresolved(malformed()));
+            }
+            self.gain_pass.floor = observed_frame;
+        }
+        change.settle(&mut self.gain_pass, peer, true, deadline)?;
         self.base = fence
             .base
             .checked_add(1)
@@ -1774,6 +1794,9 @@ enum ColdEvidence {
     // could hide a reservation inconsistent with this request.
     Settled(u16),
     MayDrain(u16),
+    // The pair can outlive adoption while the old token drains. Its
+    // numeric-port and scoping capabilities must both still be present.
+    ScopedGain(u16),
 }
 
 fn exact_snapshot(
@@ -1800,6 +1823,7 @@ fn exact_snapshot(
         && match cold {
             ColdEvidence::Settled(count) => snapshot.cold.settled() == Some(count),
             ColdEvidence::MayDrain(count) => snapshot.cold.confirms(count),
+            ColdEvidence::ScopedGain(count) => status.mixer.scoped_numeric && snapshot.cold.confirms(count),
         }
         && snapshot.chains == rows
         && snapshot.applied.request == fence.request

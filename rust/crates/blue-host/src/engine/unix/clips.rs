@@ -37,11 +37,62 @@ pub(super) struct Session {
     limits: Limits,
     record: u64,
     frame: u64,
+    gain_clock: Option<GainClock>,
     clock: ObservedClock,
     score_range: Option<ScoreRange>,
     next_id: u64,
     issued: HashMap<u64, Issued>,
     tx: SharedAuditionState,
+}
+
+// Event-only refreshes may shed the compiler graph. Keep the original
+// project clock independently of those mutable events and transport runs.
+#[derive(PartialEq)]
+struct GainClock {
+    document: String,
+    // ClipGraphState keeps this launch revision while the wire revision
+    // and the latest edited document revision advance independently.
+    revision: u32,
+    bpm: f64,
+    range: (f64, f64, bool),
+}
+
+impl GainClock {
+    fn from_score(score: &PreparedClipScore) -> Option<Self> {
+        let [tempo] = score.tempo.as_slice() else {
+            return None;
+        };
+        (tempo.beat == 0. && !tempo.linear && !score.requires_send_automation()).then(|| Self {
+            document: score.document.clone(),
+            revision: score.revision,
+            bpm: tempo.bpm,
+            range: (score.start_beat, score.end_beat, score.bounded),
+        })
+    }
+}
+
+impl Session {
+    pub(super) fn supports_gain(&self, rate: u32, quantum: u32) -> bool {
+        self.gain_clock.is_some()
+            && self.tx.active_candidate.is_none()
+            && self.rate == f64::from(rate)
+            && self.quantum == quantum
+    }
+
+    fn refreshed_gain_clock(
+        &self,
+        score: &PreparedClipScore,
+        installed: bool,
+    ) -> Result<Option<GainClock>, DeliveryError> {
+        let next =
+            GainClock::from_score(score).filter(|clock| self.gain_clock.as_ref() == Some(clock));
+        if installed && next.is_none() {
+            return Err(DeliveryError::Rejected(
+                "Replay to change the inserted gain's project clock.".into(),
+            ));
+        }
+        Ok(next)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -270,9 +321,15 @@ impl Peer<'_> {
             base.compiled_graph = None;
             Box::new(base)
         });
+        let gain_clock = if media.is_none() {
+            GainClock::from_score(&score)
+        } else {
+            None
+        };
         let mut tracks = score.tracks;
         tracks.sort_unstable();
         let session = Session {
+            gain_clock,
             mixed,
             media,
             owner,
@@ -502,6 +559,15 @@ impl Peer<'_> {
         score: &ScheduledScore,
         deadline: Instant,
     ) -> Result<u64, EngineError> {
+        if self
+            .routing
+            .as_ref()
+            .is_some_and(|routing| routing.has_shared_gain())
+        {
+            return Err(EngineError::UnsupportedCapability(
+                "Shared audition cannot replace the inserted gain's project clock",
+            ));
+        }
         if session.media.is_some() {
             return Err(EngineError::UnsupportedCapability(
                 "Audio bins do not support shared audition",
@@ -947,6 +1013,12 @@ impl Peer<'_> {
                 "Wait for the active audition to finish before updating Clips.".into(),
             ));
         }
+        let gain_clock = session.refreshed_gain_clock(
+            &score,
+            self.routing
+                .as_ref()
+                .is_some_and(|routing| routing.has_shared_gain()),
+        )?;
         let mut tracks = score.tracks.clone();
         tracks.sort_unstable();
         if tracks != session.tracks {
@@ -1063,6 +1135,9 @@ impl Peer<'_> {
                     thread::sleep(TICK);
                 }
                 ClipPollOutcome::Applied => {
+                    // An incompatible refresh forfeits new beat writers only
+                    // once confirmed. A rejected refresh leaves the clock intact.
+                    session.gain_clock = gain_clock;
                     session.wire_revision = revision;
                     session.clips = score
                         .clips
@@ -1936,6 +2011,7 @@ mod tests {
 
     fn base_session() -> Session {
         Session {
+            gain_clock: None,
             mixed: None,
             media: None,
             owner: Owner {
@@ -1973,6 +2049,63 @@ mod tests {
             issued: HashMap::new(),
             tx: SharedAuditionState::default(),
         }
+    }
+
+    #[test]
+    fn inserted_gain_requires_the_original_project_clock_even_after_clip_refresh() {
+        let mut doc = blue_data::project::ProjectDocument::default();
+        let xml = include_str!("../../../tests/fixtures/clips-launcher.blue");
+        assert!(doc.load_xml(xml, "launcher.blue", "gain-clock").ok);
+        let (mut score, _) = doc.prepare_clips(false, Default::default()).unwrap();
+        let mut session = base_session();
+        session.gain_clock = GainClock::from_score(&score);
+        assert!(session.supports_gain(48000, 64));
+        assert!(!session.supports_gain(44100, 64));
+        assert!(!session.supports_gain(48000, 32));
+        session.tx.active_candidate = Some(1);
+        assert!(!session.supports_gain(48000, 64));
+        session.tx.active_candidate = None;
+        score.compiled_graph = None;
+        score.startup.csd_text.clear();
+        score.clips[0].events[0].pfields[0] = 3.;
+        session.wire_revision += 1;
+        // A new run, park and relaunch on the same performer retain the
+        // original beat domain independently of transport participation.
+        session.clock.launcher = true;
+        session.clock.run += 1;
+        assert!(session.supports_gain(48000, 64));
+        let next_run = session.clock.run + 1;
+        sync_project_clock(&mut session, next_run);
+        assert!(session.supports_gain(48000, 64));
+        session.clock.launcher = true;
+        session.clock.run += 1;
+        assert!(
+            session
+                .refreshed_gain_clock(&score, true)
+                .unwrap()
+                .is_some()
+        );
+        let mut changed = score.clone();
+        changed.tempo[0].bpm *= 2.;
+        assert!(session.refreshed_gain_clock(&changed, true).is_err());
+        changed = score.clone();
+        changed.revision += 1;
+        assert!(session.refreshed_gain_clock(&changed, true).is_err());
+        changed = score.clone();
+        changed.document.push('x');
+        assert!(session.refreshed_gain_clock(&changed, true).is_err());
+        changed = score.clone();
+        changed.start_beat += 1.;
+        assert!(session.refreshed_gain_clock(&changed, true).is_err());
+        assert!(session.supports_gain(48000, 64));
+        session.gain_clock = session.refreshed_gain_clock(&changed, false).unwrap();
+        assert!(!session.supports_gain(48000, 64));
+        assert!(
+            session
+                .refreshed_gain_clock(&score, false)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

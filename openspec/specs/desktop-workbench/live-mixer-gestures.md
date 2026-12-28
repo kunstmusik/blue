@@ -200,6 +200,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [307m model check](../csd-generation/evidence.md#phase-307m-bind-shared-inserted-gain-automation-to-project-beats) preserves authored project beats across a nonzero Score cut. Reject a changed companion, site or graph. No host receipt or sound claim.
 
+[307n shared host](../host-execution/evidence.md#phase-307n-stage-a-shared-automated-gain-on-the-launcher) confirms one Master Post paste on an empty-start shared processor graph at 120 BPM. The held Clip remains in phase through Undo. Pause releases the voice. A new attack follows the resumed beat and a parked launch rewinds.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

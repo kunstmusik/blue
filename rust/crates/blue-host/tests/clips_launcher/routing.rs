@@ -579,12 +579,9 @@ fn held_clip_stereo_insert_follows_send_order_bypass_and_removal_history() {
     }
 }
 
-#[test]
-#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
-fn shared_send_follows_project_beats_through_score_join_park_relaunch_and_handback() {
-    use blue_data::project::DynamicMixerKind;
-    use blue_host::engine::{Curve, CurveKind};
+mod beat_gain;
 
+fn shared_clock_study() -> ProjectDocument {
     // A later Score event permits a real join without adding a second
     // oscillator inside the measurement windows.
     let xml = study_xml().replace("t 0 240", "t 0 120").replace(
@@ -597,6 +594,16 @@ fn shared_send_follows_project_beats_through_score_join_park_relaunch_and_handba
     );
     let mut doc = ProjectDocument::default();
     assert!(doc.load_xml(&xml, "clock.blue", "clock").ok);
+    doc
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn shared_send_follows_project_beats_through_score_join_park_relaunch_and_handback() {
+    use blue_data::project::DynamicMixerKind;
+    use blue_host::engine::{Curve, CurveKind};
+
+    let mut doc = shared_clock_study();
     let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
     assert_eq!(score.tempo[0].bpm, 120.);
     let startup = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();

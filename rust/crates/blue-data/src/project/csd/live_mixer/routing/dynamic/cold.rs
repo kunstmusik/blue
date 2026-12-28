@@ -480,6 +480,19 @@ impl ProjectDocument {
         self.inserted_gain_proposal(startup, plan, GatePolicy::Routes)
     }
 
+    /// Propose a new automated Master Post gain on this exact launcher's
+    /// project clock. Only routing adoption can install its private writer.
+    pub fn shared_live_mixer_routing_with_inserted_gain(
+        &self,
+        startup: &LiveMixerRoutingStartup,
+        plan: &EnginePlan,
+    ) -> Result<LiveMixerRoutingCandidate, CompileError> {
+        if !startup.shared {
+            return Err(error("A project-beat gain requires a shared launcher."));
+        }
+        self.inserted_gain_proposal(startup, plan, GatePolicy::Routes)
+    }
+
     /// Project points for an existing Score writer. This proposal has no
     /// routing authority, even if its current mix happens to match startup.
     pub fn live_mixer_inserted_gain_curve(
@@ -594,10 +607,7 @@ impl LiveMixerRoutingStartup {
         plan: &EnginePlan,
         doc: &ProjectDocument,
     ) -> Option<LiveMixerGainAutomation> {
-        if !self.shared {
-            return None;
-        }
-        doc.inserted_gain_proposal(self, plan, GatePolicy::Routes)
+        doc.shared_live_mixer_routing_with_inserted_gain(self, plan)
             .ok()?
             .inserted_gain_automation()
             .cloned()
@@ -774,7 +784,7 @@ impl LiveMixerRoutingOwners {
     ) -> Result<Self, CompileError> {
         let mismatch = || error("Expected a later control update for the confirmed inserted gain.");
         let lane = proposal.inserted_gain_automation().ok_or_else(mismatch)?;
-        if proposal.revision <= self.revision {
+        if lane.uses_project_beats() || proposal.revision <= self.revision {
             return Err(mismatch());
         }
 

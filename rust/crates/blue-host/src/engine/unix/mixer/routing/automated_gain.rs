@@ -1,4 +1,4 @@
-//! An ordinary Score gain inserted with a curve uses two fresh logical
+//! A gain inserted with a curve uses two fresh logical
 //! channels. The physical rack can change hands without reusing either name.
 use super::*;
 use crate::engine::unix::mixer::Owner;
@@ -8,8 +8,17 @@ use blue_data::project::{
     LiveMixerRoutingCandidate,
 };
 
+// No caller outside the routing proposal may choose the two aliases.
+pub(in crate::engine::unix) struct GainPair([AutomationUpdate; 2]);
+
+impl GainPair {
+    pub(in crate::engine::unix) fn entries(&self) -> &[AutomationUpdate; 2] {
+        &self.0
+    }
+}
+
 pub(super) enum Change {
-    Install([AutomationUpdate; 2]),
+    Install(GainPair),
     Remove([String; 2]),
     Keep,
 }
@@ -144,6 +153,11 @@ impl Peer<'_> {
         deadline: Instant,
         edit: impl FnOnce(&mut Session, &mut Self) -> Result<(), DeliveryError>,
     ) -> Result<(), DeliveryError> {
+        // A shared receipt confirms installation only. It never grants a
+        // manual preview, a mode change or a replacement curve.
+        if current.lane().uses_project_beats() || self.clips.is_some() {
+            return Err(DeliveryError::Unsupported);
+        }
         let mut session = self.routing.take().ok_or(DeliveryError::Unsupported)?;
         let result = if !session.owns_gain(current)
             || revision.is_some_and(|r| r <= session.startup.revision)
@@ -163,6 +177,50 @@ impl Peer<'_> {
         };
         self.routing = Some(session);
         result
+    }
+}
+
+// State reports a cursor, while a Mixer receipt identifies a block start.
+// Keep the inclusive cursor floor distinct from the strictly earlier block
+// required by validate_adoption. Even a refused stage can advance the cursor.
+pub(super) struct Pass {
+    pub(super) id: Option<u64>,
+    pub(super) floor: u64,
+    rate: f64,
+    quantum: u32,
+}
+
+impl Pass {
+    pub(super) fn new(state: &EngineState) -> Self {
+        Self {
+            id: state.pass_id.filter(|&id| id != 0),
+            floor: state.sample_frames,
+            rate: state.sample_rate,
+            quantum: state.ksmps,
+        }
+    }
+
+    fn observe(&mut self, state: &EngineState) -> Result<(), DeliveryError> {
+        self.check(state, self.floor)?;
+        self.floor = state.sample_frames;
+        Ok(())
+    }
+
+    fn check(&self, state: &EngineState, floor: u64) -> Result<(), DeliveryError> {
+        let pass = self.id.ok_or(DeliveryError::Unsupported)?;
+        if !state.running
+            || state.pass_id != Some(pass)
+            || state.sample_frames < floor
+            || state.sample_rate != self.rate
+            || state.ksmps != self.quantum
+            || state.lifecycle != crate::engine::Lifecycle::Running
+            || state.stop_reason != crate::engine::StopReason::None
+        {
+            return Err(DeliveryError::Unresolved(EngineError::Protocol(
+                "Inserted gain playback pass or clock changed",
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -241,22 +299,10 @@ impl Session {
         updates: &[AutomationUpdate],
         deadline: Instant,
     ) -> Result<(), DeliveryError> {
-        let pass = self.native_pass.ok_or(DeliveryError::Unsupported)?;
-        let check = |state: &crate::engine::EngineState| {
-            if !state.running
-                || state.pass_id != Some(pass)
-                || state.sample_frames < self.completed_frame
-                || state.sample_rate != f64::from(self.rate)
-                || state.ksmps != self.quantum
-                || state.lifecycle != crate::engine::Lifecycle::Running
-                || state.stop_reason != crate::engine::StopReason::None
-            {
-                return Err(DeliveryError::Unresolved(EngineError::Protocol(
-                    "Inserted gain playback pass or clock changed",
-                )));
-            }
-            Ok(())
-        };
+        if self.gain_pass.id.is_none() {
+            return Err(DeliveryError::Unsupported);
+        }
+        let check = |state: &EngineState| self.gain_pass.check(state, self.completed_frame);
         if updates.is_empty() {
             check(&peer.state(deadline).map_err(DeliveryError::Unresolved)?)
         } else {
@@ -331,6 +377,29 @@ pub(super) fn propose(
     use DeliveryError::Unsupported;
     let old = current.inserted_gain_automation();
     let new = next.inserted_gain_automation();
+    // Bind both installation and retirement to the admitted session.
+    // Elapsed seconds may be numerically identical to authored beats.
+    for lane in old.into_iter().chain(new) {
+        if lane.uses_project_beats() != peer.clips.is_some()
+            || lane.uses_project_beats()
+                && (lane.site.checked_add(1) != Some(graphs.0.strips.len() * 2)
+                    || lane.before != 0
+                    || lane.manual_value.is_some()
+                    || lane.automation.curve != EngineCurve::Linear
+                    || !lane
+                        .binding
+                        .resolution()
+                        .parse::<f64>()
+                        .is_ok_and(|value| value <= 0.)
+                    || lane
+                        .automation
+                        .points
+                        .windows(2)
+                        .any(|points| points[0].0 >= points[1].0))
+        {
+            return Err(Unsupported);
+        }
+    }
     if let Some(lane) = old {
         let (owner, channels) = installed(lane, chain, current, graphs.0, peer)?;
         if new.is_none() {
@@ -379,7 +448,7 @@ pub(super) fn propose(
     };
     Ok((
         proposal,
-        Change::Install([amount(channel, lane), mode_control(mode, lane)]),
+        Change::Install(GainPair([amount(channel, lane), mode_control(mode, lane)])),
     ))
 }
 
@@ -416,11 +485,16 @@ fn mode_control(channel: String, lane: &LiveMixerGainAutomation) -> AutomationUp
 impl Change {
     pub(super) fn stage(
         &self,
+        pass: &mut Pass,
         peer: &mut Peer<'_>,
         deadline: Instant,
     ) -> Result<(), DeliveryError> {
-        if let Self::Install(entries) = self {
-            peer.create_automations(entries, deadline)?;
+        if let Self::Install(pair) = self {
+            if peer.clips.is_some() {
+                peer.create_shared_gain(pair, deadline, |state| pass.observe(state))?;
+            } else {
+                peer.create_automations(pair.entries(), deadline)?;
+            }
         }
         Ok(())
     }
@@ -429,12 +503,13 @@ impl Change {
     // On removal, wait for adoption so an audible owner never loses its writer.
     pub(super) fn settle(
         &self,
+        pass: &mut Pass,
         peer: &mut Peer<'_>,
         applied: bool,
         deadline: Instant,
     ) -> Result<(), DeliveryError> {
         let names = match (self, applied) {
-            (Self::Install(entries), false) => entries.each_ref().map(|entry| &entry.channel),
+            (Self::Install(pair), false) => pair.entries().each_ref().map(|entry| &entry.channel),
             (Self::Remove(channels), true) => channels.each_ref(),
             _ => return Ok(()),
         };
@@ -444,13 +519,16 @@ impl Change {
         // Delete is single-channel. Any failure, including a definitive
         // refusal after the gain was withdrawn, must retire this pass.
         for name in names {
-            peer.delete_automation(name, deadline)
-                .map_err(|error| match error {
-                    DeliveryError::Unresolved(_) => error,
-                    _ => DeliveryError::Unresolved(EngineError::Protocol(
-                        "could not withdraw a private Mixer automation",
-                    )),
-                })?;
+            let shared = peer.clips.is_some();
+            peer.delete_automation_checked(name, deadline, |state| {
+                if shared { pass.observe(state) } else { Ok(()) }
+            })
+            .map_err(|error| match error {
+                DeliveryError::Unresolved(_) => error,
+                _ => DeliveryError::Unresolved(EngineError::Protocol(
+                    "could not withdraw a private Mixer automation",
+                )),
+            })?;
         }
         Ok(())
     }

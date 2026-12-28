@@ -183,6 +183,9 @@ fn scripted_peer() {
             {
                 (0, pause_audition.reply(script_mode, code, &bytes[5..n]))
             }
+            0x36..=0x38 if mode.starts_with("routing-gain-automated-shared-") => {
+                (0, pause_audition.reply("clips-audition-park", code, &bytes[5..n]))
+            }
             9 if mode.starts_with("routing-") => (0, routing::capabilities(&mode)),
             0x46..=0x4c if mode.starts_with("routing-") => {
                 (0, routing.reply(&mode, code, &bytes[5..n]))
