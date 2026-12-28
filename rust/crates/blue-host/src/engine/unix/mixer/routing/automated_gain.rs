@@ -1,0 +1,167 @@
+//! An ordinary Score gain inserted with a curve uses one fresh logical
+//! channel. The physical rack can change hands without reusing that name.
+use super::*;
+use crate::engine::unix::mixer::{ColdDefinition, Owner};
+use crate::engine::{AutomationUpdate, Curve};
+use blue_data::project::{
+    EngineCurve, LiveMixerGainAutomation, LiveMixerInput, LiveMixerProcessor,
+};
+
+pub(super) enum Change {
+    Install(AutomationUpdate),
+    Remove(String),
+    Keep,
+}
+
+fn validate(
+    lane: &LiveMixerGainAutomation,
+    processor: &LiveMixerProcessor,
+    owners: &LiveMixerRoutingOwners,
+    graph: &LiveMixerRoutingGraph,
+) -> Result<(), DeliveryError> {
+    let [(key, site, before)] = owners.cold_placements() else {
+        return Err(DeliveryError::Unsupported);
+    };
+    let [left, right] = processor.lanes;
+    if key.is_empty()
+        || *key != lane.owner
+        || *key != processor.key
+        || *before != lane.before
+        || !private_gain::manual_site(graph, *site, *before)
+        || processor.binding.as_ref() != Some(&lane.binding)
+        || !processor.enabled
+        || processor.stateful.is_some()
+        || left.input != LiveMixerInput::Left
+        || right.input != LiveMixerInput::Right
+        || left.gain != 1.0
+        || right.gain != 1.0
+        || !owners.cold_manual_processors().is_empty()
+        || lane.automation.curve != EngineCurve::Linear
+        || lane.automation.points.first().is_none_or(|p| p.0 != 0.0)
+        || lane
+            .automation
+            .points
+            .iter()
+            .any(|p| !(0.0..=1.0).contains(&p.1))
+    {
+        return Err(DeliveryError::Unsupported);
+    }
+    Ok(())
+}
+
+pub(super) fn propose(
+    chain: &EffectChain,
+    rack: Option<&LiveMixerCandidate>,
+    graphs: (&LiveMixerRoutingGraph, &LiveMixerRoutingGraph),
+    current: &LiveMixerRoutingOwners,
+    next: &LiveMixerRoutingOwners,
+    peer: &Peer<'_>,
+) -> Result<(EffectProposal, Change), DeliveryError> {
+    use DeliveryError::Unsupported;
+    let old = current.inserted_gain_automation();
+    let new = next.inserted_gain_automation();
+    if let Some(lane) = old {
+        let [owner] = chain.owners.as_slice() else {
+            return Err(Unsupported);
+        };
+        validate(lane, &owner.processor, current, graphs.0)?;
+        let channel = wire::numeric_port(owner.slot, 0);
+        if owner.numeric_ports != 1 || !peer.automations.contains(&channel) {
+            return Err(DeliveryError::Unresolved(malformed()));
+        }
+        if new.is_none() {
+            if !rack.is_some_and(|r| r.processors.is_empty())
+                || !next.cold_placements().is_empty()
+                || graphs.0 != graphs.1
+            {
+                return Err(Unsupported);
+            }
+            return Ok((EffectProposal::default(), Change::Remove(channel)));
+        }
+        if old != new
+            || current.cold_placements() != next.cold_placements()
+            || rack.is_some_and(
+                |r| !matches!(r.processors.as_slice(), [p] if owner.matches(p) && p.enabled),
+            )
+        {
+            return Err(Unsupported);
+        }
+        return Ok((chain.propose_routed(None)?, Change::Keep));
+    }
+    let lane = new.ok_or(Unsupported)?;
+    let [processor] = rack.ok_or(Unsupported)?.processors.as_slice() else {
+        return Err(Unsupported);
+    };
+    validate(lane, processor, next, graphs.1)?;
+    if !chain.owners.is_empty() || !current.cold_placements().is_empty() || graphs.0 != graphs.1 {
+        return Err(Unsupported);
+    }
+    let slot = chain.fresh_slot(0)?;
+    let channel = wire::numeric_port(slot, 0);
+    // Manual gains ramp scalar changes. Here the manager itself advances
+    // the value each control block, including the very first adopted block.
+    let definition = ColdDefinition {
+        slot,
+        opcode: private_gain::OPCODE.into(),
+        source: format!(
+            ";@blue-live-mixer-instr-v1\n;@blue-live-mixer-body\ngaBlueMixerColdOut1 = gaBlueMixerColdIn1 * {channel}\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2 * {channel}\n"
+        ),
+        initial_gains: vec![lane.automation.points[0].1],
+    };
+    let owner = Owner {
+        processor: processor.clone(),
+        slot,
+        numeric_ports: 1,
+    };
+    let proposal = EffectProposal {
+        tokens: vec![owner.token()],
+        next: vec![owner],
+        definitions: vec![definition],
+        numeric: Vec::new(),
+    };
+    Ok((
+        proposal,
+        Change::Install(AutomationUpdate {
+            channel,
+            curve: Curve::projected(&lane.automation, "-1"),
+        }),
+    ))
+}
+
+impl Change {
+    pub(super) fn stage(
+        &self,
+        peer: &mut Peer<'_>,
+        deadline: Instant,
+    ) -> Result<(), DeliveryError> {
+        if let Self::Install(entry) = self {
+            peer.create_automations(std::slice::from_ref(entry), deadline)?;
+        }
+        Ok(())
+    }
+
+    // Only definitive non-adoption permits withdrawing a staged definition.
+    // On removal, wait for adoption so an audible owner never loses its writer.
+    pub(super) fn settle(
+        &self,
+        peer: &mut Peer<'_>,
+        applied: bool,
+        deadline: Instant,
+    ) -> Result<(), DeliveryError> {
+        let name = match (self, applied) {
+            (Self::Install(entry), false) => &entry.channel,
+            (Self::Remove(channel), true) => channel,
+            _ => return Ok(()),
+        };
+        if !peer.automations.contains(name) {
+            return Err(DeliveryError::Unresolved(malformed()));
+        }
+        peer.delete_automation(name, deadline)
+            .map_err(|error| match error {
+                DeliveryError::Unresolved(_) => error,
+                _ => DeliveryError::Unresolved(EngineError::Protocol(
+                    "could not withdraw a private Mixer automation",
+                )),
+            })
+    }
+}

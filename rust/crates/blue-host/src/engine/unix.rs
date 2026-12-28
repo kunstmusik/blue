@@ -894,6 +894,7 @@ struct Peer<'a> {
     structural_orchestra: bool,
     pending_fence: bool,
     ordered_mixer_preview: bool,
+    inserted_gain_automation: bool,
     audition_capable: bool,
     managed_input: Option<managed_input::Session>,
     events: Socket<'a>,
@@ -963,6 +964,7 @@ impl<'a> Peer<'a> {
             structural_orchestra: false,
             pending_fence: false,
             ordered_mixer_preview: false,
+            inserted_gain_automation: false,
             audition_capable: false,
             managed_input: None,
             events,
@@ -1181,6 +1183,10 @@ impl<'a> Peer<'a> {
         self.evaluation_capable = has("project-evaluate-v1");
         self.pending_fence = has("runtime-score-shared-pending-fence-v1");
         self.ordered_mixer_preview = has("ordered-mixer-preview-v1");
+        self.inserted_gain_automation = self.ordered_mixer_preview
+            && has("automation-v1")
+            && has("live-mixer-route-automation-handoff-v1")
+            && has("live-mixer-route-automation-v1");
         self.audition_capable = has("runtime-score-shared-audition-v1");
         let input_only = matches!(preparation, Some(Preparation::ManagedInput(_)));
         if input_only && !self.input_capable {

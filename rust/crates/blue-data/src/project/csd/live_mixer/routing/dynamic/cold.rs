@@ -10,6 +10,7 @@ use crate::project::{EnginePlan, LiveMixerGainAutomation};
 #[derive(Clone, Debug, PartialEq)]
 struct Insert {
     processor: LiveMixerProcessor,
+    automation: Option<Arc<LiveMixerGainAutomation>>,
     private: Option<private_gain::Owner>,
     // The proposal carries the committed value separately from the
     // processor's definition so a knob write does not allocate a new token.
@@ -26,6 +27,13 @@ pub(in super::super) struct Image(Vec<Insert>);
 type Site = (String, usize, usize);
 
 impl Image {
+    fn inserted_gain_automation(&self) -> Option<&LiveMixerGainAutomation> {
+        let [only] = self.0.as_slice() else {
+            return None;
+        };
+        only.automation.as_deref()
+    }
+
     /// The entire ordered subsequence must survive, including bypassed
     /// entries that never held a token. Private UDOs use a separate owner.
     pub(super) fn removes_only(&self, strip: NodeId, reduced: &Self) -> bool {
@@ -127,6 +135,7 @@ impl Image {
     // a previously installed one still owns its last confirmed scalar.
     fn holding_bypass(&self, old: &Self) -> Option<Self> {
         if !self.manual_bank()
+            || old.inserted_gain_automation().is_some()
             || self.0.iter().all(|insert| insert.processor.enabled)
             || !self.preserves_manual_owners(old)
         {
@@ -190,6 +199,19 @@ impl Image {
             .cold
             .as_ref()
             .ok_or_else(|| error("Missing cold Mixer startup."))?;
+        // An installed curve cannot become a manual knob (or vice versa)
+        // through a same-key Master replacement. Require an empty receipt
+        // before changing the owner, placement or automation definition.
+        if !previous.0.is_empty()
+            && !self.0.is_empty()
+            && (previous.inserted_gain_automation().is_some()
+                || self.inserted_gain_automation().is_some())
+            && previous != self
+        {
+            return Err(error(
+                "Remove the installed processor before changing gain automation.",
+            ));
+        }
         // Never infer identity from identical lowered lanes. A different
         // owner needs a confirmed removal before it can be installed.
         if !previous.0.is_empty()
@@ -395,6 +417,7 @@ fn walk<'a>(
                 }
                 entries.push(entry);
                 image.0.push(Insert {
+                    automation: None,
                     private,
                     manual_values,
                     processor: LiveMixerProcessor {
@@ -441,47 +464,72 @@ fn walk<'a>(
     Ok((image, entries))
 }
 
+impl ProjectDocument {
+    /// Ordinary Score only. The host must stage this curve before publishing
+    /// the processor and retain its writer until confirmed removal.
+    pub fn live_mixer_routing_with_inserted_gain(
+        &self,
+        startup: &LiveMixerRoutingStartup,
+        plan: &EnginePlan,
+    ) -> Result<LiveMixerRoutingCandidate, CompileError> {
+        let profile = startup
+            .dynamic
+            .as_ref()
+            .ok_or_else(|| error("An inserted gain requires dynamic Score routing."))?;
+        profile.project(startup, self, self.compilable()?, &[], &[], Some(plan))
+    }
+}
+
 impl LiveMixerRoutingStartup {
-    /// Describe a single new automated gain on the unchanged ordinary Score
-    /// graph. This is a projection only. walk() still refuses to build a
-    /// publishable cold image or a manual binding for this authored entry.
+    /// Describe the curve without granting ownership or manual write access.
     pub fn project_inserted_gain_automation(
         &self,
         plan: &EnginePlan,
         doc: &ProjectDocument,
     ) -> Option<LiveMixerGainAutomation> {
+        doc.live_mixer_routing_with_inserted_gain(self, plan)
+            .ok()?
+            .inserted_gain_automation()
+            .cloned()
+    }
+
+    // Only the exact entry returned here can be omitted by project_graph.
+    // The caller checks the resulting graph and compiled input identities.
+    pub(super) fn inserted_gain<'a>(
+        &self,
+        plan: &EnginePlan,
+        doc: &ProjectDocument,
+        project: &'a BlueData,
+    ) -> Option<(Image, &'a Entry)> {
         let profile = self.dynamic.as_ref()?;
-        let project = doc.compilable().ok()?;
         let mixer = &project.mixer;
         if self.shared
             || !self.matches_pass(plan, true)
-            || self.strips.document != doc.document
             || self.strips.document != plan.document
             || plan.revision != profile.revision
             || doc.revision <= profile.revision
-            || self.assignment_layout_changed(doc)
             || !profile.cold.as_ref()?.0.is_empty()
             || !self.strips.startup_rack.processors.is_empty()
             || self.strips.delay_layout.is_none()
             || !self.strips.private_gain_ports_clear
             || !delay::private_gain_ports_clear(project)
             || !delay::independent_sources(project)
-            || mixer.panning != profile.panning
             || doc.dynamic_route_keys() != profile.route_keys
         {
             return None;
         }
-
-        profile
-            .check_inputs(&self.strips, mixer, &Keys::new(doc, mixer))
-            .ok()?;
 
         // Master Post normally admits unrelated manual processors. Count
         // all effects here before passing the lone entry to the graph proof.
         let mut found = None;
         for (ordinal, (slot, channel)) in mixer.channels().enumerate() {
             for tap in MixerTap::ALL {
-                for (before, entry) in channel.chains[tap.slot()].iter().enumerate() {
+                let chain = &channel.chains[tap.slot()];
+                let keys = doc.identities.mixer_entry_keys(slot, tap);
+                if keys.len() != chain.len() {
+                    return None;
+                }
+                for (before, (&key, entry)) in keys.iter().zip(chain).enumerate() {
                     let Entry::Effect(effect) = entry else {
                         continue;
                     };
@@ -494,15 +542,13 @@ impl LiveMixerRoutingStartup {
                     {
                         return None;
                     }
-                    let key = *doc.identities.mixer_entry_keys(slot, tap).get(before)?;
-                    found = Some((ordinal, tap, before, key, entry, effect));
+                    let strip = doc.identities.mixer_channel_key(slot);
+                    found = Some((ordinal, strip, tap, before, key, entry, effect));
                 }
             }
         }
-        let (ordinal, tap, before, key, entry, effect) = found?;
-        if !effect.enabled
-            || project_graph(mixer, true, true, &[entry], &[], None).ok()? != profile.graph
-        {
+        let (ordinal, strip, tap, before, key, entry, effect) = found?;
+        if !effect.enabled {
             return None;
         }
         let owner = doc.mixer_entry_id(key);
@@ -511,17 +557,39 @@ impl LiveMixerRoutingStartup {
             .automation_parameters()
             .into_iter()
             .find(|p| p.owner == owner && p.id == binding.parameter_id())?;
-        Some(LiveMixerGainAutomation {
+        let processor = LiveMixerProcessor {
+            key: owner.clone(),
+            enabled: true,
+            lanes: LiveMixerGain::lanes(),
+            binding: Some(binding.clone()),
+            stateful: None,
+        };
+        let automation = LiveMixerGainAutomation {
             owner,
             site: ordinal * 2 + tap.slot(),
             before,
             binding,
             automation: plan.inserted_gain_curve(project, &parameter)?,
-        })
+        };
+        let insert = Insert {
+            processor,
+            automation: Some(Arc::new(automation)),
+            private: None,
+            manual_values: Vec::new(),
+            strip,
+            tap,
+            before,
+        };
+        Some((Image(vec![insert]), entry))
     }
 }
 
 impl LiveMixerRoutingOwners {
+    /// The installed Score writer, preserved when a gate alone is resolved.
+    pub fn inserted_gain_automation(&self) -> Option<&LiveMixerGainAutomation> {
+        self.confirmed.cold.as_ref()?.inserted_gain_automation()
+    }
+
     /// Confirmed manual processors in authored order, including bypassed owners.
     pub fn cold_manual_processors(&self) -> Vec<(&str, &[LiveMixerGain], &[f64])> {
         self.confirmed
@@ -581,6 +649,18 @@ impl LiveMixerRoutingOwners {
 }
 
 impl LiveMixerRoutingCandidate {
+    /// Only a complete explicit proposal carries a new Score writer.
+    pub fn inserted_gain_automation(&self) -> Option<&LiveMixerGainAutomation> {
+        if self.gates_only() || self.retain_effect() {
+            return None;
+        }
+        self.dynamic
+            .as_ref()?
+            .cold
+            .as_ref()?
+            .inserted_gain_automation()
+    }
+
     /// A bypassed manual gain has no active destination for a scalar write.
     /// Defer only that owner’s pending write or disabled insertion.
     /// Publish independent edits. Never borrow a scalar across passes or replacement owners.

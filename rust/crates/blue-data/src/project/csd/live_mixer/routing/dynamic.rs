@@ -24,8 +24,8 @@ pub(super) fn qualify(
                                 && !qualified.iter().any(|item| std::ptr::eq(*item, entry))
                     }
                     Entry::Effect(effect) => {
-                        // Only the retained writer can prove an automated
-                        // entry. Cold controls are manual only.
+                        // Automated effects need an exact retained or
+                        // explicitly qualified inserted writer.
                         (slot != MixerChannelSlot::Master
                             || effect.parameters.iter().any(|p| p.automation.enabled))
                             && !qualified.iter().any(|item| std::ptr::eq(*item, entry))
@@ -263,7 +263,7 @@ impl Startup {
         doc: &ProjectDocument,
         project: &BlueData,
     ) -> Result<LiveMixerRoutingCandidate, CompileError> {
-        self.project(startup, doc, project, &[], &[])
+        self.project(startup, doc, project, &[], &[], None)
     }
 
     /// Installed controls may preview on this graph. Only a separately
@@ -340,7 +340,8 @@ impl Startup {
         if strips.is_empty() && sends.is_empty() {
             return None;
         }
-        self.project(startup, doc, project, &sends, &strips).ok()
+        self.project(startup, doc, project, &sends, &strips, None)
+            .ok()
     }
 
     // A manual amount may change without changing the writer. A moved,
@@ -391,6 +392,7 @@ impl Startup {
         project: &'a BlueData,
         automated_sends: &[&'a Entry],
         automated_strips: &[MixerChannelSlot],
+        inserted_gain: Option<&EnginePlan>,
     ) -> Result<LiveMixerRoutingCandidate, CompileError> {
         let strips = &startup.strips;
         let mixer = &project.mixer;
@@ -415,7 +417,12 @@ impl Startup {
             ));
         }
         let processor = self.processor(startup, doc, project)?;
-        let (cold, mut qualified) = if self.cold.is_some() {
+        let (cold, mut qualified) = if let Some(plan) = inserted_gain {
+            let (image, entry) = startup
+                .inserted_gain(plan, doc, project)
+                .ok_or_else(|| error("The inserted gain does not match the running Score."))?;
+            (Some(image), vec![entry])
+        } else if self.cold.is_some() {
             let (image, entries) = cold::project(doc, project, strips)?;
             (Some(image), entries)
         } else {
@@ -436,6 +443,11 @@ impl Startup {
                 .as_ref()
                 .and_then(SharedSources::track_slot),
         )?;
+        if inserted_gain.is_some() && graph != self.graph {
+            return Err(error(
+                "An inserted automated gain requires the unchanged Score routing.",
+            ));
+        }
         let keys = Keys::new(doc, mixer);
         let bindings = bindings(doc, mixer, strips, &graph)?;
         if self.saved_delay()
@@ -459,9 +471,10 @@ impl Startup {
         };
         if !effect.matches_delay_layout(strips.delay_layout)
             || !effect.preserves_stateful_owners(&strips.startup_rack)
-            // Only the empty-start manual bank can add bindings. Every
-            // insert has its own private control and no startup writer.
+            // Only a qualified empty-start bank may add its own
+            // bindings without claiming an existing startup writer.
             || !effect.retains_writers(&strips.startup_rack)
+                && inserted_gain.is_none()
                 && !cold.as_ref().is_some_and(cold::Image::manual_bank)
         {
             return Err(error(
@@ -484,6 +497,7 @@ impl Startup {
                 switches: switches(mixer),
                 gates: GatePolicy::Routes,
                 manual_score: !startup.shared
+                    && inserted_gain.is_none()
                     && automated_strips.is_empty()
                     && automated_sends.is_empty(),
                 bindings,

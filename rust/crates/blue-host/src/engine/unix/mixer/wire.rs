@@ -407,16 +407,35 @@ pub(super) struct Status<'a> {
 
 pub(super) struct Snapshot<'a> {
     pub frame: u64,
-    pub settled_cold: Option<u16>,
+    pub cold: ColdStatus,
     pub rate: u32,
     pub document: &'a str,
     pub chains: Vec<Vec<u16>>,
     pub applied: Applied,
 }
 
-// A draining startup processor is not counted among cold owners.
-fn settled_cold(owned: u16, reserved: u16, draining: u16) -> Option<u16> {
-    (reserved == 0 && draining == 0).then_some(owned)
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct ColdStatus {
+    pub owned: u16,
+    pub reserved: u16,
+    pub draining: u16,
+}
+
+impl ColdStatus {
+    pub(super) fn settled(self) -> Option<u16> {
+        (self.reserved == 0 && self.draining == 0).then_some(self.owned)
+    }
+
+    // The serialized publisher cannot have another reservation at
+    // adoption. The authored rows include bypassed cold owners. A tail
+    // may add one further cold owner, or none for a startup processor.
+    pub(super) fn confirms(self, authored: u16) -> bool {
+        self.reserved == 0
+            && self
+                .owned
+                .checked_sub(authored)
+                .is_some_and(|extra| extra <= self.draining)
+    }
 }
 
 pub(super) fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
@@ -453,12 +472,20 @@ pub(super) fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
         {
             return Err(invalid());
         }
-        Some((frame, rate, settled_cold(owned, reserved, draining)))
+        Some((
+            frame,
+            rate,
+            ColdStatus {
+                owned,
+                reserved,
+                draining,
+            },
+        ))
     } else {
         None
     };
     let snapshot = if flags & 64 != 0 {
-        let (frame, rate, settled_cold) = frame_and_rate.ok_or_else(invalid)?;
+        let (frame, rate, cold_status) = frame_and_rate.ok_or_else(invalid)?;
         let active = r.u16()?;
         let high_water = r.u16()?;
         let resident = r.u16()?;
@@ -529,7 +556,7 @@ pub(super) fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
         }
         Some(Snapshot {
             frame,
-            settled_cold,
+            cold: cold_status,
             rate,
             document,
             chains,
@@ -609,13 +636,40 @@ impl<'a> Reader<'a> {
 mod tests {
     mod staging;
     #[test]
+    fn reservations_and_draining_tails_cannot_stand_in_for_authored_owners() {
+        let confirms = |owned, reserved, draining| {
+            ColdStatus {
+                owned,
+                reserved,
+                draining,
+            }
+            .confirms(1)
+        };
+        assert!(confirms(1, 0, 0));
+        assert!(confirms(1, 0, 1)); // warm tail
+        assert!(confirms(2, 0, 1)); // cold tail
+        assert!(!confirms(0, 1, 0));
+        assert!(!confirms(1, 1, 1));
+        assert!(!confirms(0, 0, 1));
+        assert!(!confirms(3, 0, 1));
+    }
+
+    #[test]
     fn moving_a_restored_delay_requires_both_warm_and_cold_tails_to_expire() {
-        assert_eq!(super::settled_cold(0, 0, 0), Some(0));
-        assert_eq!(super::settled_cold(1, 0, 0), Some(1));
-        assert_eq!(super::settled_cold(0, 0, 1), None);
-        assert_eq!(super::settled_cold(0, 1, 0), None);
+        let settled_cold = |owned, reserved, draining| {
+            ColdStatus {
+                owned,
+                reserved,
+                draining,
+            }
+            .settled()
+        };
+        assert_eq!(settled_cold(0, 0, 0), Some(0));
+        assert_eq!(settled_cold(1, 0, 0), Some(1));
+        assert_eq!(settled_cold(0, 0, 1), None);
+        assert_eq!(settled_cold(0, 1, 0), None);
         for (owned, reserved, draining) in [(1, 0, 1), (2, 0, 1), (0, 0, 0), (1, 1, 0), (2, 0, 0)] {
-            assert_ne!(super::settled_cold(owned, reserved, draining), Some(1));
+            assert_ne!(settled_cold(owned, reserved, draining), Some(1));
         }
     }
 

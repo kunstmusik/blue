@@ -2,10 +2,15 @@
 use super::*;
 use blue_data::project::BsbEdit;
 
+const INSERT: &str = include_str!("../../../../../fixtures/mixer-insert-study.blue");
+
 fn study() -> ProjectDocument {
+    study_with(INSERT)
+}
+
+fn study_with(insert: &str) -> ProjectDocument {
     // Keep the insert study's knob and parameter identities, without the
     // unrelated private UDO. The held fixture has distinct stereo lanes.
-    let insert = include_str!("../../../../../fixtures/mixer-insert-study.blue");
     let post = insert.split_once(r#"<effectsChain bin="post">"#).unwrap().1;
     let (before, udo) = post.split_once("<opcodeList>").unwrap();
     let after = udo
@@ -494,4 +499,5 @@ fn independent_installed_copies_restore_a_sibling_preview_on_commit() {
     });
 }
 
+mod automation;
 mod stereo;

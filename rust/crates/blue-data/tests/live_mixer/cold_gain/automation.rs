@@ -237,6 +237,14 @@ fn a_pre_gain_follows_a_disabled_send_and_cannot_move_to_source_post() {
     let lane = cold.project_inserted_gain_automation(&plan, &doc).unwrap();
     assert_eq!((lane.site, lane.before), (0, 1));
     assert_eq!(doc.mixer_snapshot().channels[0].pre[1].id, lane.owner);
+    let mut proposal = doc
+        .live_mixer_routing_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    let receipt = proposal
+        .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
+        .unwrap();
+    assert_eq!(receipt.cold_placements(), [(lane.owner.clone(), 0, 1)]);
+    assert_eq!(receipt.inserted_gain_automation(), Some(&lane));
     edit(
         &mut doc,
         MixerEdit::MoveEntry {
@@ -281,4 +289,181 @@ fn a_subchannel_rename_cannot_redirect_a_compiled_input() {
     let effect = automated(&doc, &manual_gain_study());
     paste(&mut doc, effect);
     assert!(cold.project_inserted_gain_automation(&plan, &doc).is_none());
+}
+
+#[test]
+fn explicit_insert_owns_the_curve_through_resolution_undo_and_redo_without_manual_rights() {
+    let (mut doc, _) = empty(&study());
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    let initial = cold.dynamic_owners().unwrap();
+    let other = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    let effect = automated(&doc, &manual_gain_study());
+    assert!(
+        doc.live_mixer_routing_with_inserted_gain(&cold, &plan)
+            .is_err()
+    );
+    let insert = paste(&mut doc, effect.clone());
+    let xml = doc.project().unwrap().save_xml();
+    let lane = cold.project_inserted_gain_automation(&plan, &doc).unwrap();
+    let mut candidate = doc
+        .live_mixer_routing_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    assert_eq!(candidate.graph(), &cold.graph);
+    assert_eq!(candidate.inserted_gain_automation(), Some(&lane));
+    assert!(candidate.cold_manual_gain().is_none());
+    assert!(candidate.cold_manual_gains().is_empty());
+    assert!(candidate.cold_manual_processors().is_empty());
+    let processor = gain(candidate.effect().clone());
+    assert!(processor.enabled);
+    assert_eq!(processor.key, lane.owner);
+    assert_eq!(processor.binding.as_ref(), Some(&lane.binding));
+    assert_eq!(
+        candidate.cold_placements(),
+        [(lane.owner.clone(), cold.post_site, 0)]
+    );
+    assert!(
+        candidate
+            .resolve_dynamic(&other.dynamic_owners().unwrap(), 16, 16)
+            .is_err()
+    );
+    assert!(candidate.resolve_dynamic(&initial, 1, 16).is_err());
+    let mut stale = candidate.clone();
+    let active = candidate.resolve_dynamic(&initial, 16, 16).unwrap();
+    assert_eq!(candidate.inserted_gain_automation(), Some(&lane));
+    assert_eq!(active.inserted_gain_automation(), Some(&lane));
+    assert_eq!(active.cold_placements(), candidate.cold_placements());
+    assert!(active.matches_cold_inserts(&candidate));
+    assert!(active.cold_manual_gain().is_none());
+    assert!(active.cold_manual_gains().is_empty());
+    assert!(active.cold_manual_processors().is_empty());
+    assert!(initial.inserted_gain_automation().is_none());
+    assert_eq!(doc.project().unwrap().save_xml(), xml);
+
+    let redo = doc.replay(&insert.inverse).unwrap();
+    let mut undo = doc.live_mixer_routing_update(&cold).unwrap();
+    assert!(undo.inserted_gain_automation().is_none());
+    let vacant = undo.resolve_dynamic(&active, 16, 16).unwrap();
+    assert!(vacant.inserted_gain_automation().is_none());
+    assert!(vacant.cold_placements().is_empty());
+    assert!(stale.resolve_dynamic(&vacant, 16, 16).is_err());
+    let restored = doc.replay(&redo.inverse).unwrap();
+    let mut replay = doc
+        .live_mixer_routing_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    let again = replay.resolve_dynamic(&vacant, 16, 16).unwrap();
+    assert_eq!(again.inserted_gain_automation(), Some(&lane));
+
+    // An identical curve pasted with new identities cannot replace an
+    // installed writer without a receipt for the intervening removal.
+    doc.replay(&restored.inverse).unwrap();
+    paste(&mut doc, effect);
+    let mut replacement = doc
+        .live_mixer_routing_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    assert!(!again.matches_cold_inserts(&replacement));
+    assert!(replacement.resolve_dynamic(&again, 16, 16).is_err());
+    assert_eq!(again.inserted_gain_automation(), Some(&lane));
+}
+
+#[test]
+fn safety_mute_preserves_the_writer_and_a_partial_proposal_cannot_reopen_it() {
+    let (mut doc, _) = empty(&study());
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    let effect = automated(&doc, &manual_gain_study());
+    paste(&mut doc, effect);
+    let mut candidate = doc
+        .live_mixer_routing_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    let active = candidate
+        .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
+        .unwrap();
+    let lane = active.inserted_gain_automation().unwrap();
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    let mute = edit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: source,
+            muted: Some(true),
+            solo: None,
+        },
+    );
+    assert!(
+        doc.live_mixer_routing_with_inserted_gain(&cold, &plan)
+            .is_err()
+    );
+    let mut close = doc.live_mixer_routing_gates(&cold).unwrap();
+    assert!(close.inserted_gain_automation().is_none());
+    let muted = close.resolve_dynamic(&active, 16, 16).unwrap();
+    assert_eq!(close.graph().strips[0].gate, 0.);
+    assert!(close.inserted_gain_automation().is_none());
+    assert_eq!(muted.inserted_gain_automation(), Some(lane));
+    assert_eq!(muted.cold_placements(), active.cold_placements());
+    doc.replay(&mute.inverse).unwrap();
+    let mut open = doc.live_mixer_routing_gates(&cold).unwrap();
+    assert!(open.resolve_dynamic(&muted, 16, 16).is_err());
+    let mut exact = doc
+        .live_mixer_routing_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    let reopened = exact.resolve_dynamic(&muted, 16, 16).unwrap();
+    assert_eq!(reopened.inserted_gain_automation(), Some(lane));
+    assert_eq!(exact.graph().strips[0].gate, 1.);
+}
+
+#[test]
+fn same_knob_cannot_switch_the_confirmed_curve_or_take_it_over_manually() {
+    let (mut doc, _) = empty(&study());
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    let effect = automated(&doc, &manual_gain_study());
+    paste(&mut doc, effect);
+    let mut candidate = doc
+        .live_mixer_routing_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    let active = candidate
+        .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
+        .unwrap();
+    let lane = active.inserted_gain_automation().unwrap();
+    let layer = doc.automation_snapshot().layers[0].id.clone();
+    let change = |doc: &mut ProjectDocument, edit| {
+        let patch = doc.automation_patch(layer.clone(), edit);
+        doc.submit(ProjectOperation::Automation(patch))
+            .unwrap()
+            .unwrap()
+    };
+    let owner = lane.owner.clone();
+    let id = lane.binding.parameter_id().to_owned();
+    change(
+        &mut doc,
+        AutomationEdit::Assign {
+            owner: owner.clone(),
+            id: id.clone(),
+            enable: true,
+        },
+    );
+    change(
+        &mut doc,
+        AutomationEdit::InsertPoint {
+            owner: owner.clone(),
+            id: id.clone(),
+            index: 1,
+            time: 2.,
+            value: 0.125,
+        },
+    );
+    let mut edited = doc
+        .live_mixer_routing_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    assert_eq!(edited.effect(), candidate.effect());
+    assert_ne!(edited.inserted_gain_automation(), Some(lane));
+    assert!(!active.matches_cold_inserts(&edited));
+    assert!(edited.resolve_dynamic(&active, 16, 16).is_err());
+
+    change(&mut doc, AutomationEdit::Remove { owner, id });
+    let mut manual = doc.live_mixer_routing_update(&cold).unwrap();
+    assert_eq!(manual.effect(), candidate.effect());
+    assert!(manual.inserted_gain_automation().is_none());
+    assert!(manual.resolve_dynamic(&active, 16, 16).is_err());
+    assert_eq!(active.inserted_gain_automation(), Some(lane));
 }

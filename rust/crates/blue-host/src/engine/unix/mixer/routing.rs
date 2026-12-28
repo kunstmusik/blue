@@ -20,6 +20,7 @@ use std::{
     time::Instant,
 };
 
+mod automated_gain;
 mod automation;
 mod cold;
 mod private_gain;
@@ -367,6 +368,8 @@ impl Peer<'_> {
                     || snapshot.chains != rows
                     || f64::from(snapshot.rate) != state.sample_rate
                     || state.ksmps == 0
+                    || !snapshot.frame.is_multiple_of(u64::from(state.ksmps))
+                    || snapshot.cold.settled() != Some(0)
                 {
                     return Err(malformed());
                 }
@@ -376,6 +379,9 @@ impl Peer<'_> {
                 if !startup.initial.matches_delay_layout(effect.delay_layout) {
                     return Err(malformed());
                 }
+                // The engine reports the start of its last completed block.
+                // Even the first adoption must be later than this observation.
+                let completed_frame = snapshot.frame;
                 let scoped_numeric = observed.mixer.scoped_numeric;
                 let (limits, generation, rate) =
                     (observed.limits, observed.mixer.generation, snapshot.rate);
@@ -429,7 +435,7 @@ impl Peer<'_> {
                     quantum: state.ksmps,
                     rate,
                     last_applied: None,
-                    completed_frame: 0,
+                    completed_frame,
                     capacity: RackCapacity::default(),
                     automation: automation::Lanes::new(route_automation),
                     effect,
@@ -915,7 +921,35 @@ impl Session {
                 .into_iter()
                 .flatten()
                 .any(|o| !o.cold_manual_processors().is_empty());
-        let (mut effect, retained_rack) = if manual {
+        let automated = [self.startup.owners.as_deref(), next_owners.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|o| o.inserted_gain_automation().is_some());
+        let mut change = automated_gain::Change::Keep;
+        let (mut effect, retained_rack) = if automated {
+            if manual
+                || private
+                || !self.scoped_numeric
+                || !peer.inserted_gain_automation
+                || !self.startup.initial.processors.is_empty()
+                || peer.clips.is_some()
+            {
+                return Err(DeliveryError::Unsupported);
+            }
+            let (proposal, action) = automated_gain::propose(
+                &self.effect,
+                rack.as_ref(),
+                (&self.audible, &graph),
+                self.startup
+                    .owners
+                    .as_deref()
+                    .ok_or(DeliveryError::Unsupported)?,
+                next_owners.as_deref().ok_or(DeliveryError::Unsupported)?,
+                peer,
+            )?;
+            change = action;
+            (proposal, false)
+        } else if manual {
             if private || !self.scoped_numeric || !self.startup.initial.processors.is_empty() {
                 return Err(DeliveryError::Unsupported);
             }
@@ -968,7 +1002,7 @@ impl Session {
             // Manual bindings are validated by private_gain::manual. A move
             // across a Send can change only the placement, leaving both
             // the processor list and the Send-only graph unchanged.
-            moved = if manual {
+            moved = if manual || automated {
                 cold::sounding_order_changed(old, new, &effect)
             } else {
                 cold::validate_movement(
@@ -1117,6 +1151,19 @@ impl Session {
         self.request = request;
         self.startup.revision = revision;
         self.effect.reserve(&effect);
+        // A private curve is inert until its fresh logical token is adopted.
+        // Keep the alias spent even if the store or the graph declines it.
+        if let Err(error) = change.stage(peer, deadline) {
+            self.refusal = Refusal::Cold;
+            return Err(error);
+        }
+        if matches!(change, automated_gain::Change::Install(_))
+            && desired.load(Ordering::Acquire) != revision
+        {
+            change.settle(peer, false, deadline)?;
+            self.refusal = Refusal::Cold;
+            return Err(DeliveryError::Fenced);
+        }
         let receipt = peer
             .mixer_transaction(ROUTING, &candidate, batch, desired, &fence, deadline)
             .map_err(DeliveryError::Unresolved)?;
@@ -1153,6 +1200,7 @@ impl Session {
                 return Err(DeliveryError::Unresolved(malformed()));
             }
             wire::Outcome::Cancelled => {
+                change.settle(peer, false, deadline)?;
                 if proposed.is_some() && !gates_only {
                     self.refusal = Refusal::Cold;
                 } else if warm_switch || presence_change {
@@ -1161,6 +1209,7 @@ impl Session {
                 return Err(DeliveryError::Fenced);
             }
             wire::Outcome::Unsupported | wire::Outcome::Failed | wire::Outcome::Capacity => {
+                change.settle(peer, false, deadline)?;
                 if matches!(receipt.outcome, wire::Outcome::Capacity)
                     && !effect.definitions.is_empty()
                 {
@@ -1190,6 +1239,7 @@ impl Session {
             _ => return Err(DeliveryError::Unresolved(malformed())),
         };
         validate_adoption(applied, self.completed_frame, self.quantum)?;
+        change.settle(peer, true, deadline)?;
         self.base = fence
             .base
             .checked_add(1)
@@ -1724,11 +1774,10 @@ fn exact_snapshot(
         && snapshot.document == fence.document
         && snapshot.rate == rate
         && snapshot.frame.is_multiple_of(u64::from(quantum))
-        // A retiring tail can obscure the count. Once settled, the native
-        // count must include every installed cold token, even during bypass.
+        // Only an active tail can account for an extra cold position.
         && match cold {
-            ColdEvidence::Settled(count) => snapshot.settled_cold == Some(count),
-            ColdEvidence::MayDrain(count) => snapshot.settled_cold.is_none_or(|owned| owned == count),
+            ColdEvidence::Settled(count) => snapshot.cold.settled() == Some(count),
+            ColdEvidence::MayDrain(count) => snapshot.cold.confirms(count),
         }
         && snapshot.chains == rows
         && snapshot.applied.request == fence.request
@@ -2356,7 +2405,11 @@ mod tests {
                 audible: 1,
                 snapshot: Some(wire::Snapshot {
                     frame,
-                    settled_cold,
+                    cold: wire::ColdStatus {
+                        owned: settled_cold.unwrap_or(0),
+                        draining: u16::from(settled_cold.is_none()),
+                        reserved: 0,
+                    },
                     rate: 48000,
                     document: "delay",
                     chains,

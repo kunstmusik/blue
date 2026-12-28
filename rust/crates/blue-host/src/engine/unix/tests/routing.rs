@@ -1,3 +1,4 @@
+mod automated_gain;
 mod capacity;
 mod indexed;
 mod ordered;
@@ -25,6 +26,14 @@ pub(super) fn capabilities(mode: &str) -> Vec<u8> {
     }
     if mode == "routing-dynamic-automation" {
         features.push("live-mixer-route-automation-handoff-v1".into());
+    }
+    if mode.starts_with("routing-gain-automated-") {
+        features.push("live-mixer-route-automation-v1".into());
+        features.push("live-mixer-route-automation-handoff-v1".into());
+        if mode != automated_gain::MISSING {
+            features.push("automation-v1".into());
+        }
+        features.push("ordered-mixer-preview-v1".into());
     }
     if mode == "routing-gain-decline-manual"
         || (mode.starts_with("routing-gain-preview") && mode != "routing-gain-preview-legacy")
@@ -99,6 +108,8 @@ pub(super) struct Script {
     restored: capacity::status::Restored,
     gain_revision: u64,
     ordered: ordered::Recovery,
+    gain_curve: automated_gain::Stage,
+    gain_receipt: (u64, u64),
 }
 
 impl Script {
@@ -210,6 +221,8 @@ impl Script {
                 capacity::status::check_move(mode, request, &fence[34..]);
             } else if mode == "routing-rack-capacity" {
                 capacity::check_request(request, &fence[34..]);
+            } else if mode.starts_with("routing-gain-automated-") {
+                self.gain_curve.check_prepare(&fence[34..]);
             } else if mode.starts_with("routing-gain-") {
                 let (rows, definitions) = fence[34..].split_at(1026);
                 let manual = mode == "routing-gain-decline-manual"
@@ -329,6 +342,12 @@ impl Script {
                 return body;
             }
             0x49 if mode == paste::CANCELLED && request == 1 => 4,
+            0x49 if mode == automated_gain::CANCEL => 4,
+            0x49 if mode == automated_gain::UNCERTAIN => {
+                // Adoption may have happened, but the request echo is wrong.
+                self.audible += 1;
+                return receipt(3, self.audible, request + 1, revision);
+            }
             0x48 if request == 4 && matches!(mode, ordered::CAPACITY | ordered::FAILED) => {
                 assert_eq!((base, self.audible), (3, 3));
                 let (outcome, reason) = if mode == ordered::CAPACITY {
@@ -362,6 +381,11 @@ impl Script {
             {
                 7
             }
+            0x48 if automated_gain::refuse(mode, request) => {
+                let mut body = receipt(7, base, request, revision);
+                body[41] = 1;
+                return body;
+            }
             0x48 if mode == "routing-cold-reject" => {
                 let mut body = receipt(7, base, request, revision);
                 body[41] = 1; // Native failed cold slot plus one.
@@ -382,6 +406,11 @@ impl Script {
             0x49 if mode.starts_with("routing-ordered-") => {
                 self.audible += 1;
                 return self.ordered.commit(mode, self.audible, request, revision);
+            }
+            0x49 if automated_gain::recover(mode) => {
+                self.audible += 1;
+                self.gain_receipt = (request, revision);
+                0 // Unknown publication. Resolve only through native status.
             }
             0x49 if mode == "routing-mismatch" => {
                 return receipt(3, base + 1, request + 1, revision);
@@ -441,7 +470,15 @@ impl Script {
         for limit in [512_u16, 2048, 128] {
             mixer.extend_from_slice(&limit.to_le_bytes());
         }
-        mixer.extend_from_slice(&64_u64.to_le_bytes());
+        let gain = self.audible != 0 && automated_gain::recover(mode);
+        let frame = if gain {
+            self.audible * 64
+        } else if self.audible != 0 || mode == automated_gain::EQUAL {
+            64
+        } else {
+            0
+        };
+        mixer.extend_from_slice(&frame.to_le_bytes());
         let rate: u32 = if self.audible != 0 && mode == "routing-snapshot-rate" {
             44_100
         } else {
@@ -452,23 +489,37 @@ impl Script {
         // missing-chain snapshot omits that owner as well as its row.
         let cold = self.audible != 0 && self.effect && mode != "routing-snapshot-chain";
         let paste = mode.starts_with("routing-paste-");
-        let owned = if paste && self.audible != 0 {
+        let reserved = gain
+            && (mode == automated_gain::RESERVED
+                || (self.audible == 2 && mode == automated_gain::PENDING));
+        let draining = gain && self.audible == 2 && !reserved;
+        let owned = if gain {
+            u16::from(!reserved)
+        } else if paste && self.audible != 0 {
             2
         } else {
             u16::from(cold)
         };
         mixer.extend_from_slice(&owned.to_le_bytes());
-        mixer.extend_from_slice(&[0; 4]); // Reserved, draining.
+        mixer.extend_from_slice(&u16::from(reserved).to_le_bytes());
+        mixer.extend_from_slice(&u16::from(draining).to_le_bytes());
         let installed = mode == "routing-warm" || mode.starts_with("routing-rack-") || cold;
-        let owners = if paste {
+        let owners = if gain {
+            u16::from(self.audible == 1)
+        } else if paste {
             2 + owned
         } else if mode.starts_with("routing-indexed") {
             2
         } else {
             u16::from(installed)
         };
-        for _ in 0..3 {
-            mixer.extend_from_slice(&owners.to_le_bytes());
+        // A removed gain can still reside in the rack while its tail drains.
+        for count in [
+            owners,
+            owners.max(u16::from(gain)),
+            owners + u16::from(draining),
+        ] {
+            mixer.extend_from_slice(&count.to_le_bytes());
         }
         mixer.extend_from_slice(&[0; 8]); // Released.
         if self.audible == 0 {
@@ -487,13 +538,20 @@ impl Script {
             } else {
                 2
             };
-            for field in [1_u64, revision, 64] {
+            let (request, desired) = if gain {
+                self.gain_receipt
+            } else {
+                (1, revision)
+            };
+            for field in [request, desired, frame] {
                 mixer.extend_from_slice(&field.to_le_bytes());
             }
             mixer.extend_from_slice(&0_u32.to_le_bytes());
         }
         mixer.extend_from_slice(&512_u16.to_le_bytes());
-        if paste {
+        if gain && self.audible == 1 {
+            mixer.extend(warm_rows(3));
+        } else if paste {
             mixer.extend(paste::snapshot_rows(mode, self.audible));
         } else if mode.starts_with("routing-indexed") {
             mixer.extend_from_slice(&indexed::status_rows(mode, self.audible));
@@ -1556,6 +1614,18 @@ fn cold_session(
     blue_data::project::LiveMixerRoutingStartup,
     EngineSession,
 ) {
+    let (doc, startup, _, run) = cold_score(config);
+    (doc, startup, run)
+}
+
+fn cold_score(
+    config: EngineConfig,
+) -> (
+    blue_data::project::ProjectDocument,
+    blue_data::project::LiveMixerRoutingStartup,
+    blue_data::project::EnginePlan,
+    EngineSession,
+) {
     use blue_data::project::ProjectDocument;
     let mut doc = ProjectDocument::default();
     let fixture = include_str!("../../../../../../fixtures/live-delay.blue");
@@ -1575,7 +1645,7 @@ fn cold_session(
     )
     .unwrap();
     run.routing_binding = Some(startup.binding());
-    (doc, startup, run)
+    (doc, startup, plan, run)
 }
 
 #[test]
@@ -1819,6 +1889,13 @@ fn manual_preview_retires_on_inconsistent_replies_and_requires_ordering() {
 }
 
 fn insert_manual_gain(doc: &mut blue_data::project::ProjectDocument) {
+    paste_study_gain(doc, str::to_owned);
+}
+
+fn paste_study_gain(
+    doc: &mut blue_data::project::ProjectDocument,
+    transform: impl FnOnce(&str) -> String,
+) -> blue_data::project::ProjectChange {
     use blue_data::project::{MixerEdit, MixerTap, ProjectDocument};
     // Use the study's Master Post knob without its unrelated private UDO.
     let xml = include_str!("../../../../../../fixtures/mixer-insert-study.blue");
@@ -1827,7 +1904,7 @@ fn insert_manual_gain(doc: &mut blue_data::project::ProjectDocument) {
     let mut study = ProjectDocument::default();
     assert!(
         study
-            .load_xml(&format!("{head}{tail}"), "study.blue", "study")
+            .load_xml(&transform(&format!("{head}{tail}")), "study.blue", "study")
             .ok
     );
     let master = study.mixer_snapshot().channels.pop().unwrap();
@@ -1838,7 +1915,7 @@ fn insert_manual_gain(doc: &mut blue_data::project::ProjectDocument) {
         after: None,
         effect: doc.detached_effect_transfer(&effect.xml()).unwrap(),
     };
-    capacity::edit(doc, paste);
+    capacity::edit(doc, paste)
 }
 
 #[test]

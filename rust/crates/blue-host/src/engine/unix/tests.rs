@@ -325,6 +325,9 @@ fn scripted_peer() {
                 writer = bytes[5..21].to_vec();
                 (0, Vec::new())
             }
+            0x27 | 0x22 if mode.starts_with("routing-gain-automated-") => {
+                routing.gain_automation_reply(&mode, code, &bytes[5..n])
+            }
             0x27 | 0x22 | 0x21 if mode == "routing-dynamic-automation" => {
                 let body = &bytes[if code == 0x27 { 7 } else { 5 }..n];
                 assert!(body.starts_with(b"blue_route_level_3_"));

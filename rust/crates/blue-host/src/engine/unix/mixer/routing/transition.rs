@@ -169,8 +169,7 @@ fn require_settled(
     cold: u16,
     check_age: bool,
 ) -> Result<(), DeliveryError> {
-    if snapshot.frame < *completed_frame || snapshot.settled_cold.is_some_and(|owned| owned != cold)
-    {
+    if snapshot.frame < *completed_frame || !snapshot.cold.confirms(cold) {
         return Err(DeliveryError::Unresolved(malformed()));
     }
     // recordBoundary reports the start of a completed block. Even when
@@ -179,7 +178,7 @@ fn require_settled(
     // The engine counts a retiring warm owner only in draining, and a
     // newly installed processor is already owned throughout its fade-in.
     let fade = ((u64::from(snapshot.rate) + 50) / 100).max(2);
-    if snapshot.settled_cold.is_none()
+    if snapshot.cold.settled().is_none()
         || (check_age && snapshot.frame.saturating_sub(snapshot.applied.frame) < fade)
     {
         return Err(DeliveryError::Rejected(
@@ -251,7 +250,10 @@ mod tests {
             frame: 1479,
             rate: 48000,
             document: "held",
-            settled_cold: Some(1),
+            cold: wire::ColdStatus {
+                owned: 1,
+                ..Default::default()
+            },
             chains: vec![],
             applied: wire::Applied {
                 request: 3,
@@ -272,7 +274,7 @@ mod tests {
             Err(DeliveryError::Unresolved(_))
         ));
         status.frame += 64;
-        status.settled_cold = None;
+        status.cold.draining = 1;
         for cold in [0, 1] {
             assert!(matches!(
                 require_settled(&mut completed, &status, cold, true),
@@ -280,7 +282,7 @@ mod tests {
             ));
         }
         assert_eq!(completed, 1544);
-        status.settled_cold = Some(0);
+        status.cold = wire::ColdStatus::default();
         assert!(matches!(
             require_settled(&mut completed, &status, 1, false),
             Err(DeliveryError::Unresolved(_))

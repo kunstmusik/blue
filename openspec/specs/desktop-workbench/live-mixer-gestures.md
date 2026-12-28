@@ -162,6 +162,8 @@ Phase 307c — [Native first-block check](../host-execution/evidence.md#phase-30
 
 Phase 307d — [Automation retirement pressure](../host-execution/evidence.md#phase-307d-verify-automation-publication-after-retirement-pressure). Normal batch reclamation allowed the new binding to evaluate on the first block after a forced deferral. This is a manager test without a desktop gesture or audio device.
 
+Phase 307e — [Host staging and recovery](../host-execution/evidence.md#phase-307e-stage-an-automated-gain-on-the-running-score). One continuous stereo gain on an unchanged ordinary Score graph. Admission at Master Post follows the production envelope. Removal verifies settled output. A stale or reserved-only report cannot establish the new owner. No desktop gesture or shared timing claim.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

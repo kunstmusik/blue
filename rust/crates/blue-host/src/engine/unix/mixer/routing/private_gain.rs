@@ -5,7 +5,7 @@ use super::*;
 use crate::engine::unix::mixer::{ColdDefinition, Owner};
 use blue_data::project::{LiveMixerGain, LiveMixerInput, LiveMixerProcessor};
 
-const OPCODE: &str = "blueRustMixerGain";
+pub(super) const OPCODE: &str = "blueRustMixerGain";
 // Retime from the current sample, including a second edit during the ramp.
 // Cold preparation initializes the port before the instrument is constructed.
 const HEADER: &str = ";@blue-live-mixer-instr-v1
@@ -168,7 +168,7 @@ pub(super) fn manual(
 
 // Use the physical slot, not the authored index. Dynamic Subchannels can
 // precede Master in execution order while owning a higher slot number.
-fn manual_site(graph: &LiveMixerRoutingGraph, site: usize, before: usize) -> bool {
+pub(super) fn manual_site(graph: &LiveMixerRoutingGraph, site: usize, before: usize) -> bool {
     let Some(row) = graph.chains.get(site) else {
         return false;
     };

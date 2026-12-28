@@ -344,6 +344,8 @@ Phase 306f verifies [one installed effect with two controls](specs/host-executio
 
 Phase 307d verifies [native automation recovery](specs/host-execution/evidence.md#phase-307d-verify-automation-publication-after-retirement-pressure) after a forced full snapshot queue. It covers the serialized batch update and a previously unresolved binding. Desktop insertion is still pending.
 
+Phase 307e — [Host automation for a pasted gain](specs/host-execution/evidence.md#phase-307e-stage-an-automated-gain-on-the-running-score) covers the first block of Master Post insertion, Undo, Redo and a new opposing curve on one ordinary Score pass. Scripted tests cover unconfirmed replies and cleanup. Desktop commands, lane editing and shared playback remain separate.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
