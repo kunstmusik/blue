@@ -851,6 +851,104 @@ void checkColdStockRestoration() {
   clearLiveMixerHost(cs.get());
 }
 
+void checkColdScoreAutomation(bool instrument) {
+  constexpr uint64_t rate = 48000;
+  CsoundEngine engine;
+  require(engine.create() && engine.setOption("-+rtaudio=null -odac -b128 -B256 -d -m0"),
+          engine.getLastError());
+  // Ordinary Score has no runtime host marker, tempo map or launch grid.
+  const auto orchestra = fixture(instrument ? "cold-instrument-bank.orc" : "cold-bank.orc");
+  require(engine.compileOrc(orchestra) && engine.readScore("i1 0 -1\nf0 z") &&
+              engine.observeMaster(10 * rate) && engine.start(), engine.getLastError());
+  const auto through = [&](uint64_t frame) {
+    return test::waitForMixer([&]() -> std::optional<MixerRevisionStatus> {
+      const auto current = engine.mixerRevisionStatus();
+      require(engine.isRunning(), "Stock Score ended before the automation measurement");
+      return (current.flags & MixerReady) && current.currentFrame >= frame
+          ? std::optional(current) : std::nullopt;
+    });
+  };
+  const auto status = through(rate / 8);
+  const std::string level = "gk_InsertedGain_0";
+  // The instrument bank supplies steady audio. Give the opcode bank a steady
+  // probe too, so its sparse dry pulses cannot hide an incorrect first block.
+  const std::string definition = instrument
+      ? ";@blue-live-mixer-instr-v1\n;@blue-live-mixer-body\n"
+        "gaBlueMixerColdOut1 = gaBlueMixerColdIn1 * gk_InsertedGain_0\n"
+        "gaBlueMixerColdOut2 = gaBlueMixerColdIn2\n"
+      : "opcode InsertedGain, aa, aa\naL, aR xin\n"
+        "aProbe = 0.125 * gk_InsertedGain_0\nxout aProbe, aR\nendop\n";
+  const MixerColdDescriptor gain{0, true, "InsertedGain", definition, {{level, 0.875}}, {}};
+  const MixerChains chains = instrument ? MixerChains{{0}} : MixerChains{{0}, {}};
+  const auto store = engine.getAutomationStore();
+  const auto stage = [&](const MixerRevisionFence &fence, double start, double end) {
+    require(store->createAutomations({
+                {level, AutomationCurve::LINEAR, {{0, start}, {10, end}}, true, "-1"}}) ==
+                AutomationPrepareError::Ok,
+            "Could not stage the ordinary Score curve");
+    const auto prepared = engine.prepareMixerRevision({fence, chains, {gain}});
+    require(prepared.outcome == MixerOutcome::Prepared,
+            "Could not prepare the stock Score gain: " + prepared.detail);
+    const auto held = through(engine.mixerRevisionStatus().currentFrame + 8 * quantum);
+    require(held.audibleRevision == 0 && held.coldReserved == 1 && held.coldOwned == 0 &&
+                engine.inspectMixerRevision(fence).outcome == MixerOutcome::Prepared,
+            "An unpublished gain did not remain prepared across processing blocks");
+    return held.currentFrame;
+  };
+
+  const MixerRevisionFence cancelled{"seconds", status.engineGeneration, 1, 0, 1};
+  stage(cancelled, 0.75, 0.625);
+  require(engine.cancelMixerRevision(cancelled).outcome == MixerOutcome::Cancelled &&
+              store->deleteAutomation(level) && store->listAutomations().empty() &&
+              engine.publishMixerRevision(cancelled).outcome == MixerOutcome::Cancelled &&
+              engine.mixerRevisionStatus().coldReserved == 0 && engine.mixerRevisionStatus().coldOwned == 0,
+          "Cancelled gain retained a reservation, automation or publication");
+  through(engine.mixerRevisionStatus().currentFrame + 4 * quantum);
+
+  const MixerRevisionFence insert{"seconds", status.engineGeneration, 2, 0, 2};
+  const auto lastPrepared = stage(insert, 0.125, 0.75);
+  engine.publishMixerRevision(insert);
+  const auto applied = test::waitForMixerReceipt(engine, insert);
+  require(applied.outcome == MixerOutcome::Applied && applied.audibleRevision == 1 &&
+              applied.sampleFrame > lastPrepared && applied.sampleFrame % quantum == 0 && applied.order == 0,
+          "No matching mid-ramp Score adoption frame");
+  const MixerRevisionFence manual{"seconds", status.engineGeneration, 3, 1, 3};
+  const auto conflict = engine.writeScopedMixerControl({manual, 0, level, false, "", 0.5});
+  require(conflict.outcome == MixerOutcome::Unsupported &&
+              conflict.detail.find("automation") != std::string::npos,
+          "The adopted automated control did not reject a competing manual write: " + conflict.detail);
+  const auto end = engine.mixerRevisionStatus().currentFrame + 32 * quantum;
+  through(end);
+  engine.stop();
+  const auto capture = engine.readMaster(0, 0);
+  require(capture.closed && !capture.overflow && capture.frame == 0 &&
+              capture.samples.size() / channels >= end && end > applied.sampleFrame + quantum,
+          "Stock Score capture missed the adoption or subsequent ramp");
+  size_t edits = 0;
+  for (const auto &receipt : capture.receipts) {
+    if (!receipt.identity)
+      continue;
+    require(receipt.identity == insert.requestId && receipt.frame == applied.sampleFrame &&
+                receipt.order == applied.order, "Unexpected stock Score revision in the audio stream");
+    ++edits;
+  }
+  require(edits == 1, "Expected exactly one gain adoption in the stock Score capture");
+  // Both fixtures route the insert directly at admission. Compute elapsed
+  // seconds independently at each k boundary, including the first wet block.
+  for (size_t frame = 0; frame < end; ++frame) {
+    const auto block = frame / quantum;
+    const auto pulse = (block + 1) % 17;
+    const double dry = instrument || pulse == 1 || pulse == 2 ? 0.125 : 0;
+    const double right = instrument || pulse == 8 || pulse == 9 ? 0.25 : 0;
+    const double seconds = static_cast<double>(block * quantum) / rate;
+    const double left = frame < applied.sampleFrame ? dry : 0.125 * (0.125 + seconds / 16);
+    if (!(std::abs(capture.samples[frame * channels] - left) < 1e-14 &&
+          capture.samples[frame * channels + 1] == right))
+      throw std::runtime_error("Stock Score automation differs at frame " + std::to_string(frame) +
+                               " (adopted at " + std::to_string(applied.sampleFrame) + ")");
+  }
+}
+
 void checkColdRuntimeAutomation() {
   CsoundEngine engine;
   require(engine.create() && engine.setOption("-+rtaudio=null -odac -b128 -B256 -d -m0"),
@@ -1284,6 +1382,8 @@ int main(int argc, char **argv) {
       checkColdStockBank({}, "--omacro:M_PI=2.5", 3 * 48000);
       checkUnverifiedProjectMacros();
       checkColdStockRestoration();
+      checkColdScoreAutomation(true);
+      checkColdScoreAutomation(false);
       checkColdRuntimeAutomation();
       checkColdStandaloneClipAutomation(false);
       checkColdStandaloneClipAutomation(true);

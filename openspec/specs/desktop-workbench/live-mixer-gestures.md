@@ -158,6 +158,8 @@ Phase 307a — [Automation after a move](../desktop-workbench/evidence.md#phase-
 
 Phase 307b — [Original-clock projection](../csd-generation/evidence.md#phase-307b-project-inserted-gain-automation) covers a newly pasted single-knob gain on Master Post or source Pre. The portable proposal carries no host slot and grants no manual or playback authority.
 
+Phase 307c — [Native first-block check](../host-execution/evidence.md#phase-307c-measure-inserted-gain-adoption) covers preparation, cancellation, opposite-curve replacement and refusal of a competing manual value. This tests the stock native engine directly.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
