@@ -306,6 +306,8 @@ In managed Score, [one independent Mixer paste](specs/host-execution/evidence.md
 
 A [submitted Mixer failure](specs/host-execution/evidence.md#phase-305f7-refused-mixer-insertion-boundary) has separate scripted-host coverage for refusal, Undo and clean retry. Independent and dependent full images containing a refused processor remain blocked. Repair in place is still open.
 
+A [native Csound rejection check](specs/host-execution/evidence.md#phase-305f8-sound-during-native-mixer-rejection) keeps an active processor sounding through a failed compile and failed initializer. This is file-free master observation with a null output device. The scripted host case and automatic desktop recovery are separate.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

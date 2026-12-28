@@ -592,6 +592,38 @@ void checkColdStockBank(std::string directive = {}, const char *macroOption = nu
     });
   };
   performThrough(std::max(firstReceipt.sampleFrame + effectFrames, earliestSecondFrame));
+  // Leave FreshFilter running across both failures. The continuous reference
+  // below permits only the two successful insertions, including their tails.
+  const auto refuseWhilePlaying = [&](uint64_t desired, MixerColdDescriptor processor, std::string_view diagnostic) {
+    const MixerRevisionFence fence{"cold", status.engineGeneration, request++, 1, desired};
+    const auto declined = engine.prepareMixerRevision({fence, {{0}, {1}}, {std::move(processor)}, true});
+    require(declined.outcome == MixerOutcome::Failed && declined.failedColdSlot == 1 &&
+                declined.detail.find(diagnostic) != std::string::npos && declined.audibleRevision == 1,
+            "Expected cold preparation failure for " + std::string(diagnostic) + ": " + declined.detail);
+    // Explicitly abandon the failed attempt. A late publish must still see
+    // the terminal error and cannot apply a partially prepared processor.
+    const auto rollback = engine.cancelMixerRevision(fence);
+    const auto late = engine.publishMixerRevision(fence);
+    require(rollback.outcome == MixerOutcome::Failed && late.outcome == MixerOutcome::Failed &&
+                late.failedColdSlot == 1 && late.detail == declined.detail,
+            "Cancellation or late publication lost the failed processor receipt");
+    const auto current = engine.mixerRevisionStatus();
+    require(current.audibleRevision == 1 && current.lastApplied.requestId == first.requestId &&
+                current.activeChains == MixerChains{{0}, {}} && current.coldOwned == 1 &&
+                current.coldReserved == 0,
+            "Refusal changed the confirmed processor or retained a reservation");
+    performThrough(current.currentFrame + effectFrames);
+  };
+  // A distinct definition avoids reusing the negative cache from startup.
+  refuseWhilePlaying(9, {1, true, "ColdCompileFault",
+                         "opcode ColdCompileFault, aa, aa\naL, aR xin\n"
+                         "aWet BlueAbsentInsertPlugin aL\nxout aWet, aR\nendop\n"},
+                     "BlueAbsentInsertPlugin");
+  refuseWhilePlaying(11, {1, true, "ColdInitFault",
+                          "opcode ColdInitFault, aa, aa\naL, aR xin\n"
+                          "aWet delay aR, 0.00000002\nxout aL, aWet\nendop\n"},
+                     "illegal delay time");
+
   const MixerRevisionFence collision{"cold", status.engineGeneration, request++, 1, 13};
   const auto rejected = engine.prepareMixerRevision({collision, {{0}, {1}}, {effect(1, "FreshFilter", 0.75, "Samples/$Hall.wav")}});
   require(rejected.outcome == MixerOutcome::Unsupported && engine.mixerRevisionStatus().audibleRevision == 1,

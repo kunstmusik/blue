@@ -124,6 +124,8 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 
 The [submitted insertion check](../host-execution/evidence.md#phase-305f7-refused-mixer-insertion-boundary) requires one actual prepare request on rejection and no implicit resubmission through a move, independent paste or Undo. Restoring the exact confirmed rack allows a new paste. The host test uses simulated replies.
 
+An [audible native chain](../host-execution/evidence.md#phase-305f8-sound-during-native-mixer-rejection) survives both missing-opcode and invalid-delay failures and admits a new processor. The slot and failure outcome alone cannot select a recovery action.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
