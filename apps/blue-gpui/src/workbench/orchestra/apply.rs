@@ -375,7 +375,7 @@ fn presentation(status: &Status, busy: bool) -> (&'static str, &'static str, u32
             "",
             "",
             palette::MUTED,
-            "Start eligible Score playback to apply this instrument.",
+            "Start eligible Score or Clip playback to apply this instrument.",
         ),
         Status::Loaded => (
             "",

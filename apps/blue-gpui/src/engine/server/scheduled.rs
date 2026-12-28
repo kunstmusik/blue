@@ -9,9 +9,11 @@ use super::{
 };
 use blue_data::project::{
     CompileError, LiveEdit, LiveOrchestraPlan, ProjectDocument, ScheduledScore,
+    SharedLiveOrchestraPlan,
 };
 use blue_host::engine::{
-    DeliveryError, EngineError, EngineSession, OrchestraApplied, ScheduledTransport,
+    DeliveryError, EngineError, EngineSession, OrchestraApplied, OrchestraRollback,
+    ScheduledTransport,
 };
 use std::{
     collections::VecDeque,
@@ -27,6 +29,10 @@ use std::{
 struct State {
     /// The live Orchestra that the pass started from.
     plan: Option<Arc<LiveOrchestraPlan>>,
+    // A launcher owns only the assignment FIFO. It cannot publish scheduled
+    // Score moves, Track replacements or structural owner changes.
+    shared: Option<Arc<SharedLiveOrchestraPlan>>,
+    rollback: Option<OrchestraRollback>,
     active: bool,
     // The engine declined this schedule before publishing any revision.
     fallback: bool,
@@ -165,7 +171,7 @@ impl Schedule {
         if state.plan.as_ref().and_then(|p| p.track_owner()).is_some() {
             return Err("Track edits require explicit Apply or replay.".into());
         }
-        if !state.active || !state.observe(document) {
+        if !state.active || state.shared.is_some() || !state.observe(document) {
             return Err("Scheduled Score is no longer current.".into());
         }
         if state.pending.len() >= 8 {
@@ -201,7 +207,6 @@ impl Schedule {
         let mut applied = initial.revision;
         let mut last = initial;
         let mut run = None;
-        let mut rollback = None;
         let mut paused = false;
         let mut delivery = crate::engine::live::Delivery::default();
         while !cancelled.load(Ordering::Acquire) {
@@ -334,18 +339,10 @@ impl Schedule {
                         state.assignment.reconcile(voice.sounding_request)?;
                     }
                 }
-                if let Some(event) = snapshot.orchestra.and_then(|status| status.last_rollback)
-                    && rollback != Some(event)
-                {
-                    rollback = Some(event);
-                    state.orchestra_failure(
-                        log,
-                        format!(
-                            "Orchestra request {} failed to initialize at frame {}. The engine restored the previous definition. Use Apply to Audio to retry or Play again.",
-                            event.request, event.frame
-                        ),
-                    );
-                }
+                state.observe_rollback(
+                    snapshot.orchestra.and_then(|status| status.last_rollback),
+                    log,
+                );
                 state.next_publication(paused)
             };
             current
@@ -442,6 +439,21 @@ impl State {
         self.observe_assignment(doc, LiveEdit::ScheduledNoteMove);
         self.observed = doc.revision();
         true
+    }
+
+    fn observe_rollback(&mut self, event: Option<OrchestraRollback>, log: &Log) {
+        if let Some(event) = event
+            && self.rollback != Some(event)
+        {
+            self.rollback = Some(event);
+            self.orchestra_failure(
+                log,
+                format!(
+                    "Orchestra request {} failed to initialize at frame {}. The engine restored the previous definition. Use Apply to Audio to retry or Play again.",
+                    event.request, event.frame
+                ),
+            );
+        }
     }
 
     fn orchestra_failure(&mut self, log: &Log, message: String) {

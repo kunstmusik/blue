@@ -1949,7 +1949,7 @@ impl Workbench {
                 None => player.command_clips_for(history.document(), run, command),
             }?;
             if stale {
-                player.note_deferred();
+                player.notify_clip_deferred();
             }
             Ok((run, request))
         })

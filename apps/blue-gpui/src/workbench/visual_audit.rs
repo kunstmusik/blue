@@ -43,9 +43,10 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
     let mut args = env::args_os().skip(1);
     let command = args.next();
     let command = command.as_deref().and_then(|value| value.to_str());
+    let orchestra = command == Some("--orchestra-apply-audit");
     let assignment = command == Some("--assignment-audit");
     let (extended, moves) = match command {
-        Some("--visual-audit" | "--assignment-audit") => (false, false),
+        Some("--visual-audit" | "--assignment-audit" | "--orchestra-apply-audit") => (false, false),
         Some("--mixer-moves-audit") => (false, true),
         Some("--typography-audit") => (true, false),
         _ => return Ok(false),
@@ -59,8 +60,16 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         return Err(io::Error::other("visual audit requires an empty directory"));
     }
     let scratch = tempfile::tempdir()?;
-    let fixture = scratch.path().join("sine.blue");
-    fs::write(&fixture, if moves { mixer_moves::STUDY } else { SINE })?;
+    let (name, source) = if orchestra {
+        (
+            "scheduled-piano-roll.blue",
+            include_str!("../../../../rust/fixtures/scheduled-piano-roll.blue"),
+        )
+    } else {
+        ("sine.blue", if moves { mixer_moves::STUDY } else { SINE })
+    };
+    let fixture = scratch.path().join(name);
+    fs::write(&fixture, source)?;
     let mut manifest = tempfile::NamedTempFile::new_in(&output)?;
     writeln!(
         manifest,
@@ -167,7 +176,12 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         }
         let mut baseline_pixels = None;
         let mut visits = std::collections::BTreeSet::new();
-        let captures = if assignment {
+        let captures = if orchestra {
+            vec![
+                samples::Sample::OrchestraBody(false),
+                samples::Sample::OrchestraBody(true),
+            ]
+        } else if assignment {
             vec![
                 samples::Sample::Assignment(false),
                 samples::Sample::Assignment(true),
@@ -214,14 +228,16 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                 image.pixels().any(|pixel| pixel != image.get_pixel(0, 0)),
                 "{scenario}/{name} blank"
             );
-            if extended || assignment {
+            if extended || assignment || orchestra {
                 match sample {
                     samples::Sample::Panel(PanelKey::Score)
+                    | samples::Sample::OrchestraBody(false)
                     | samples::Sample::Assignment(false) => {
                         baseline_pixels = Some(image.as_raw().clone())
                     }
                     samples::Sample::Notification
                     | samples::Sample::Recovered
+                    | samples::Sample::OrchestraBody(true)
                     | samples::Sample::Assignment(true) => {
                         let baseline = baseline_pixels.as_ref().expect("baseline captured first");
                         let changed = image
@@ -270,12 +286,15 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
             ]) {
                 assert!(visits.contains(name), "missing visit {scenario}/{name}");
             }
-        } else if assignment {
-            assert_eq!(visits.len(), 2, "{scenario} assignment comparison");
+        } else if assignment || orchestra {
+            assert_eq!(visits.len(), 2, "{scenario} Orchestra comparison");
         } else {
             assert_eq!(visits.len(), 27, "{scenario} route count");
         }
         app.update(zoom::finish_writes);
+    }
+    if orchestra {
+        assert_eq!(fs::read_to_string(&fixture)?, source);
     }
     manifest.persist_noclobber(output.join("capture.tsv"))?;
     Ok(true)

@@ -1075,7 +1075,7 @@ impl Clips {
             let request = if let Some(run) = actual.filter(|_| !restart) {
                 let request = player.command_clips_for(document, run, command)?;
                 if joins_stale {
-                    player.note_deferred();
+                    player.notify_clip_deferred();
                 }
                 request
             } else if restart {

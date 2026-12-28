@@ -12,6 +12,7 @@ pub(super) enum Sample {
     Welcome,
     Panel(PanelKey),
     Assignment(bool),
+    OrchestraBody(bool),
     Dialog,
     Popup,
     ProjectMenu(bool),
@@ -56,6 +57,8 @@ impl Sample {
         match self {
             Self::Welcome => ("Welcome", "startup"),
             Self::Panel(key) => (key.name(), key.shortcut().unwrap_or("action")),
+            Self::OrchestraBody(false) => ("Original", "orchestra-apply"),
+            Self::OrchestraBody(true) => ("Edited", "orchestra-apply"),
             Self::Assignment(false) => ("AssignmentBaseline", "orchestra-output"),
             Self::Assignment(true) => ("AssignmentNotice", "assignment-notice"),
             Self::Dialog => ("Dialog", "converter"),
@@ -113,6 +116,10 @@ impl Sample {
             activate(app, main, &shell, key)?;
         }
         match self {
+            Self::OrchestraBody(edited) => {
+                activate(app, main, &shell, PanelKey::Orchestra)?;
+                orchestra_body(app, main, &shell, edited)?;
+            }
             Self::Assignment(notice) => {
                 activate(app, main, &shell, PanelKey::Orchestra)?;
                 activate(app, main, &shell, PanelKey::Output)?;
@@ -204,6 +211,63 @@ impl Sample {
         }
         Ok((main, None))
     }
+}
+
+// Match the stopped Electron comparison. Select through the arrangement
+// command and edit the real buffer. Never start playback or submit Apply.
+fn orchestra_body(
+    app: &mut VisualTestAppContext,
+    main: AnyWindowHandle,
+    shell: &Entity<Workbench>,
+    edited: bool,
+) -> io::Result<()> {
+    use crate::project::InstrumentTab;
+    let (project, target, original) = app.read(|cx| {
+        let super::super::Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("missing Orchestra project")
+        };
+        let rows = project.read(cx).document().unwrap().instrument_targets();
+        let [row] = rows.as_slice() else {
+            panic!("expected one instrument")
+        };
+        (project.clone(), row.id.clone(), row.text.clone().unwrap())
+    });
+    app.update_window(main, |_, window, cx| {
+        project.update(cx, |p, cx| {
+            p.request_switch(Target::Instrument(target.clone()), window, cx)
+        });
+    })
+    .map_err(io::Error::other)?;
+    app.run_until_parked();
+    let changed = original.replace("aEnv * p5,", "aEnv * p5 * 0.5,");
+    assert_ne!(original, changed);
+    app.update_window(main, |_, window, cx| {
+        project.update(cx, |p, cx| {
+            assert_eq!(p.selected_instrument(), Some(target.as_str()));
+            p.set_tab_of(&target, InstrumentTab::Body, window, cx);
+            let editor = p.instrument_editor(InstrumentTab::Body).unwrap();
+            assert_eq!(editor.read(cx).text(), original.as_str());
+            if edited {
+                editor.update(cx, |e, cx| {
+                    e.set_value(changed.clone(), window, cx);
+                    e.focus(window, cx);
+                });
+            }
+        });
+    })
+    .map_err(io::Error::other)?;
+    app.run_until_parked();
+    app.read(|cx| {
+        let p = project.read(cx);
+        assert_eq!(p.instrument_tab(), InstrumentTab::Body);
+        let body = p.instrument_editor(InstrumentTab::Body).unwrap().read(cx);
+        let expected = if edited { &changed } else { &original };
+        assert_eq!(body.text(), expected.as_str());
+        assert_eq!(p.pending(cx), edited);
+        assert_eq!(p.row_of(&target).unwrap().text.as_ref(), Some(&original));
+        assert!(!shell.read(cx).player.read(cx).active());
+    });
+    Ok(())
 }
 
 // Exercise the in-window command row even on native-menu desktops.

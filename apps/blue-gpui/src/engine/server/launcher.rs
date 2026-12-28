@@ -3,8 +3,8 @@
 mod refresh;
 use super::compiled::Compiled;
 use super::{
-    Endpoint, FailedEffects, Metering, Observation, Request, Run, SharedRequest, compile_rejected,
-    spawn_worker,
+    Endpoint, FailedEffects, Metering, Observation, Request, Run, Schedule, SharedRequest,
+    compile_rejected, spawn_worker,
 };
 use crate::{
     engine::{
@@ -1402,13 +1402,18 @@ impl Startup {
         }
         let current = Arc::<Mutex<Observation>>::default();
         let monitor = current.clone();
+        // A Clip-first launch may add assignment publication to the exact
+        // routed image it admits. Keep Score-first fallback ownership separate.
+        let shared = (self.ordinary.is_none() && !self.for_play && !handle.audio_bin)
+            .then(|| Schedule::launcher(&self.document, self.metering));
         let schedule = self
             .ordinary
             .as_ref()
             .and_then(|request| match &request.shared {
                 Some(SharedRequest::Scheduled(_, schedule, _)) => Some(schedule.clone()),
                 _ => None,
-            });
+            })
+            .or_else(|| shared.clone());
         let (pause, pause_rx) = if self
             .ordinary
             .as_ref()
@@ -1430,6 +1435,7 @@ impl Startup {
                 pause_rx,
                 monitor,
                 refresh_channel,
+                shared,
             )
         })?;
         Ok((
@@ -1459,6 +1465,7 @@ impl Startup {
         pause: Option<super::PauseEndpoint>,
         observation: Arc<Mutex<Observation>>,
         refresh_channel: Arc<ClipRefreshChannel>,
+        shared: Option<Schedule>,
     ) -> Result<(), String> {
         struct CancelOnDrop(Arc<ClipRefreshChannel>);
         impl Drop for CancelOnDrop {
@@ -1640,6 +1647,7 @@ impl Startup {
                                 .clone()
                                 .map(|pass| Pass::new(pass, observation.clone())),
                             controls.as_ref().map(|(plan, state)| Controls {
+                                orchestra: None,
                                 automated: None,
                                 plan: plan.clone(),
                                 state: state.clone(),
@@ -1700,6 +1708,9 @@ impl Startup {
                         }
                     };
                 let mut meters = meters.map(|pass| Pass::new(pass, observation.clone()));
+                if let Some(schedule) = &shared {
+                    schedule.elect_input_only(&self.log)?;
+                }
                 let mut live_delivery = if let Some((plan, state, queue)) = live_bundle {
                     hand_over.publish(plan.clone(), state, queue.clone(), None)?;
                     Some((plan, queue, crate::engine::live::Delivery::default()))
@@ -1783,6 +1794,7 @@ impl Startup {
             let (score, plan, media) = clips.map_err(LauncherError::Unavailable)?;
             let controls = if let Some(prepared) = &automated {
                 Some(Controls {
+                    orchestra: None,
                     automated: Some((&self.document, prepared)),
                     routing: Some((prepared.routing().clone(), prepared.state().clone())),
                     inserts: None,
@@ -1818,6 +1830,7 @@ impl Startup {
                     layout => layout,
                 };
                 Some(Controls {
+                    orchestra: shared.map(|schedule| (&self.document, schedule)),
                     inserts,
                     routing,
                     require_routing: mixer_score.is_some(),
@@ -2138,6 +2151,35 @@ fn capture_config(mut config: EngineConfig, path: Option<std::path::PathBuf>) ->
 
 type SharedRouting = (Arc<LiveMixerRoutingStartup>, Arc<EngineLiveState>);
 
+// A host capability refusal is guaranteed to precede performance. No
+// ambiguous failure may cause another attempt against the same output.
+fn try_voice<T>(
+    result: Result<T, EngineError>,
+    cancelled: &AtomicBool,
+) -> Result<Option<T>, EngineError> {
+    match result {
+        Err(EngineError::UnsupportedCapability(_)) if !cancelled.load(Ordering::Acquire) => {
+            Ok(None)
+        }
+        result => result.map(Some),
+    }
+}
+
+fn shared_voice(
+    doc: &ProjectDocument,
+    score: &PreparedClipScore,
+    plan: &EnginePlan,
+    layout: &LiveMixerRoutingStartup,
+) -> Result<Option<blue_data::project::SharedLiveOrchestraPlan>, EngineError> {
+    match doc.prepare_shared_live_orchestra(score, plan, layout) {
+        Ok(voice) => Ok(Some(voice)),
+        Err(error) if error.is_live_state_unavailable() => {
+            Err(EngineError::InvalidInput(error.to_string()))
+        }
+        Err(_) => Ok(None),
+    }
+}
+
 fn shared_routing(
     doc: &ProjectDocument,
     score: &PreparedClipScore,
@@ -2237,6 +2279,7 @@ fn admit_shared_layout<T>(
 
 /// The controls of a launcher startup, handed to the UI once it runs.
 struct Controls<'a> {
+    orchestra: Option<(&'a ProjectDocument, Schedule)>,
     automated: Option<(&'a ProjectDocument, &'a PreparedAutomatedLauncher)>,
     plan: Arc<EnginePlan>,
     state: EngineLiveState,
@@ -2388,6 +2431,7 @@ fn perform(
     };
     let mut routing = controls.as_ref().and_then(|c| c.routing.clone());
     let automated = controls.as_ref().and_then(|c| c.automated);
+    let mut orchestra = None;
     let mut admission = if let Some((_, prepared)) = automated {
         if !plan
             .as_ref()
@@ -2404,6 +2448,26 @@ fn perform(
     } else if let (Some(plain), Some(plan)) = (&routing, plan.as_deref()) {
         let inserts = controls.as_ref().and_then(|c| c.inserts.as_ref());
         let (admitted, result) = admit_shared_layout(plain, inserts, cancelled, |layout| {
+            // Keep the insert-capable bank first. A definite voice refusal
+            // retries this exact routing image before considering another.
+            if let Some((doc, schedule)) = controls.as_ref().and_then(|c| c.orchestra.as_ref())
+                && let Some(voice) = shared_voice(doc, &score, plan, layout)?
+                && let Some(session) = try_voice(
+                    EngineSession::prepare_clips_with_orchestra(
+                        config.clone(),
+                        &score,
+                        plan,
+                        layout,
+                        &voice,
+                        run,
+                        saved_loop,
+                    ),
+                    cancelled,
+                )?
+            {
+                orchestra = Some((schedule.clone(), voice));
+                return Ok(session);
+            }
             EngineSession::prepare_clips_with_routing(
                 config.clone(),
                 &score,
@@ -2504,6 +2568,12 @@ fn perform(
     } else {
         None
     };
+    let assignment = if let Some((schedule, voice)) = orchestra {
+        schedule.install_shared(voice)?;
+        Some(schedule)
+    } else {
+        None
+    };
     let mut last_clip_notice: Option<String> = None;
     let mut launches = VecDeque::new();
     let mut retirement_since = None;
@@ -2539,6 +2609,13 @@ fn perform(
             if let Some(pass) = &meters {
                 queue.sync_meter_routes(&pass.current)?;
             }
+        }
+        if let Some(schedule) = &assignment
+            && schedule.deliver_shared(&mut session, cancelled, log)?
+        {
+            // Compilation can outlive the transport observation. Repoll
+            // before submitting a Clip refresh, launch or audition against it.
+            continue;
         }
         if let Some(input) = &mut input {
             input.pump(&mut session, log)?;

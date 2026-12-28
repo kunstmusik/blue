@@ -4,6 +4,7 @@ use super::*;
 use crate::test_support::interleaved_pcm16;
 use blue_data::project::BlueLiveTrigger;
 
+mod orchestra;
 mod rejection;
 mod routes;
 

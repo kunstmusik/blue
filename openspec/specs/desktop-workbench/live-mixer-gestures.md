@@ -288,6 +288,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [316b shared adoption](../host-execution/evidence.md#phase-316b-apply-instrument-revisions-during-shared-playback) checks stereo samples at the publication and next attack, a failed compilation and stale request, managed input and audition after a Clip refresh.
 
+[316c desktop Apply](../desktop-workbench/evidence.md#phase-316c-apply-a-genericinstrument-during-clip-playback) distinguishes pending text, the confirmed source and a powered restart. The input-only fallback shows Next Play.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

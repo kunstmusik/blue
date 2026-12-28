@@ -1,6 +1,7 @@
-//! One admitted assignment per scheduled Score. The queue owns a detached
+//! One admitted assignment per scheduled Score or Clip launcher. The queue owns a detached
 //! snapshot. Its request survives editor changes and is fenced by Run::drop.
-//! Only the scheduled worker advances the sounding version.
+//! Only the owning playback worker advances the sounding version.
+mod shared;
 use super::*;
 use crate::engine::Player;
 use std::sync::atomic::AtomicU32;
@@ -31,6 +32,15 @@ struct Version {
 #[derive(Default)]
 pub(super) struct Assignment {
     pending: Option<Request>,
+    // A parked launcher compares committed text, never the editor draft,
+    // against the latest receipt. None retains the original startup body.
+    committed: Option<String>,
+    // A source commit can arrive before the launcher installs its voice.
+    // Keep only the single candidate's identity and original text. These
+    // are for replay comparison only and never authorize Apply.
+    launcher_startup: Option<(String, String)>,
+    // A powered fallback can accept MIDI without ever producing Clip polls.
+    input_only: bool,
     sounding: Option<Version>,
     previous: Option<Version>,
     failed: Option<(String, String)>,
@@ -94,27 +104,74 @@ impl Assignment {
 }
 
 impl State {
+    fn initial_body(&self) -> Option<&str> {
+        self.shared
+            .as_ref()
+            .map(|p| p.authored_body())
+            .or_else(|| self.plan.as_ref().map(|p| p.authored_body()))
+    }
+
+    fn matches_assignment(&self, doc: &ProjectDocument, id: &str) -> bool {
+        match &self.shared {
+            Some(voice) => voice.matches_assignment(doc, id),
+            None => self
+                .plan
+                .as_ref()
+                .is_some_and(|p| p.matches_assignment(doc, id)),
+        }
+    }
+
+    fn original_assignment(&self, doc: &ProjectDocument) -> bool {
+        let owner = self
+            .shared
+            .as_ref()
+            .map(|p| p.owner())
+            .or_else(|| self.plan.as_ref().map(|p| p.owner()));
+        owner.is_some_and(|owner| self.matches_assignment(doc, &owner.to_opaque_id()))
+    }
+
     // Keep an explicitly submitted version across further typing, but never
     // let it transfer to a newly installed instrument at the same key.
     pub(super) fn observe_assignment(&mut self, doc: &ProjectDocument, kind: LiveEdit) {
         self.observe_owner(doc);
         self.observed_state = Some(doc.history_state());
         // A gain adjustment cannot clear a worker's Next Play diagnosis.
-        let gain =
-            kind == LiveEdit::Manual && self.plan.as_ref().is_some_and(|p| p.has_live_writer());
+        let writable =
+            self.shared.is_some() || self.plan.as_ref().is_some_and(|p| p.has_live_writer());
+        let gain = kind == LiveEdit::Manual && writable;
         if (!gain && kind != LiveEdit::Stored)
             || self.observed.checked_add(1) != Some(doc.revision())
         {
             self.assignment.last_program_change = doc.revision();
         }
-        self.assignment.changed_dependencies = self.plan.as_ref().is_some_and(|plan| {
-            plan.track_owner().is_none() && !plan.matches_assignment_dependencies(doc)
-        });
+        if (matches!(kind, LiveEdit::Orchestra | LiveEdit::Compiled)
+            || self.observed.checked_add(1) != Some(doc.revision()))
+            && let Some(id) = self
+                .shared
+                .as_ref()
+                .map(|voice| voice.owner().to_opaque_id())
+                .or_else(|| {
+                    self.assignment
+                        .launcher_startup
+                        .as_ref()
+                        .map(|(id, _)| id.clone())
+                })
+        {
+            self.assignment.committed = doc
+                .instrument_targets()
+                .into_iter()
+                .find(|target| target.id == id)
+                .and_then(|target| target.text);
+        }
+        self.assignment.changed_dependencies = match &self.shared {
+            Some(voice) => !voice.matches_assignment_dependencies(doc),
+            None => self.plan.as_ref().is_some_and(|plan| {
+                plan.track_owner().is_none() && !plan.matches_assignment_dependencies(doc)
+            }),
+        };
 
         if let Some(request) = &self.assignment.pending
-            && let Some(plan) = &self.plan
-            && (!plan.matches_assignment(doc, &plan.owner().to_opaque_id())
-                || plan.has_live_writer() && self.assignment.changed_dependencies)
+            && (!self.original_assignment(doc) || writable && self.assignment.changed_dependencies)
         {
             request.token.store(!request.revision, Ordering::Release);
             if let Some(index) = self
@@ -137,10 +194,9 @@ impl State {
         if !self.active || self.document != doc.document_id() {
             return Status::Unavailable;
         }
-        let Some(plan) = self
-            .plan
-            .as_deref()
-            .filter(|p| self.orchestra && p.matches_assignment(doc, id))
+        let Some(initial) = self
+            .initial_body()
+            .filter(|_| self.orchestra && self.matches_assignment(doc, id))
         else {
             return Status::NextPlay(
                 "This instrument cannot be replaced in the running performance.".into(),
@@ -161,7 +217,16 @@ impl State {
                 "The original assignment is still retired. Play again.".into(),
             );
         }
-        self.assignment.status(plan.authored_body(), body)
+        // The UI may have observed edits before the worker installed the
+        // shared voice. Confirm the fixed layout even on that first revision.
+        if self
+            .shared
+            .as_ref()
+            .is_some_and(|voice| !voice.matches_assignment_dependencies(doc))
+        {
+            return Status::NextPlay("The running Clip program has different dependencies.".into());
+        }
+        self.assignment.status(initial, body)
     }
 
     fn enqueue_assignment(
@@ -225,10 +290,8 @@ impl State {
                             None => Version {
                                 request: 0,
                                 body: self
-                                    .plan
-                                    .as_ref()
+                                    .initial_body()
                                     .ok_or("Lost the initial Orchestra definition.")?
-                                    .authored_body()
                                     .into(),
                             },
                         });
@@ -339,36 +402,103 @@ impl Schedule {
 
 impl Player {
     fn assignment_schedule(&self) -> Option<&Schedule> {
+        if self.clips_active() {
+            // A held Clip need not have a participating Score playhead.
+            self.clips_status()?.state.as_ref()?;
+            let run = self
+                .server
+                .as_ref()
+                .filter(|run| run.accepts_publication())?;
+            return run
+                .schedule
+                .as_ref()
+                .filter(|s| s.lock().is_ok_and(|state| state.shared.is_some()));
+        }
         self.publication_run()?.schedule.as_ref()
     }
 
     pub(in crate::engine) fn observe_orchestra_edit(&self, doc: &ProjectDocument) -> bool {
-        let Some(schedule) = self.assignment_schedule() else {
+        let preparing = self.clips_status().is_some_and(|s| s.state.is_none());
+        let schedule = if preparing {
+            self.server
+                .as_ref()
+                .filter(|run| run.accepts_publication())
+                .and_then(|run| run.schedule.as_ref())
+        } else {
+            self.assignment_schedule()
+        };
+        let Some(schedule) = schedule else {
             return false;
         };
         schedule.catch_up(doc, LiveEdit::Orchestra);
         let Ok(state) = schedule.lock() else {
             return false;
         };
+        if state.document != doc.document_id()
+            || state.observed != doc.revision()
+            || state.observed_state.as_ref() != Some(&doc.history_state())
+        {
+            return false;
+        }
+        if preparing && state.shared.is_none() {
+            return !state.assignment.input_only
+                && state.assignment.launcher_startup.is_some()
+                && state.assignment.committed.is_some();
+        }
         state.active
             && state.orchestra
-            && state.document == doc.document_id()
-            && state.observed == doc.revision()
-            && state.observed_state.as_ref() == Some(&doc.history_state())
             && !state.assignment.changed_dependencies
-            && state
-                .plan
-                .as_ref()
-                .is_some_and(|plan| plan.matches_assignment(doc, &plan.owner().to_opaque_id()))
+            && state.original_assignment(doc)
     }
 
     pub(crate) fn orchestra_apply_run(&self) -> Option<Arc<AtomicBool>> {
         let state = self.assignment_schedule()?.lock().ok()?;
-        let plan = state.plan.as_ref()?;
-        if !state.active || !state.orchestra || plan.track_owner().is_some() {
+        if !state.active
+            || !state.orchestra
+            || state.initial_body().is_none()
+            || state
+                .plan
+                .as_ref()
+                .is_some_and(|p| p.track_owner().is_some())
+        {
             return None;
         }
         Some(self.server.as_ref()?.token())
+    }
+
+    // Undo can return to the startup savepoint after a successful Apply,
+    // and a late rollback can change the answer without any project edit.
+    // Keep this independent of other compiled and routing obligations.
+    pub(in crate::engine) fn shared_body_waiting(&self) -> bool {
+        if !self.clips_active() {
+            return false;
+        }
+        let Some(schedule) = self.server.as_ref().and_then(|run| run.schedule.as_ref()) else {
+            return false;
+        };
+        let Ok(state) = schedule.lock() else {
+            return true;
+        };
+        let assignment = &state.assignment;
+        let Some(initial) = state
+            .shared
+            .as_ref()
+            .map(|v| v.authored_body())
+            .or_else(|| {
+                assignment
+                    .launcher_startup
+                    .as_ref()
+                    .map(|(_, body)| body.as_str())
+            })
+        else {
+            return false;
+        };
+        assignment.pending.is_some()
+            || assignment.committed.as_deref().unwrap_or(initial)
+                != assignment
+                    .sounding
+                    .as_ref()
+                    .map_or(initial, |v| v.body.as_str())
     }
 
     pub(crate) fn orchestra_apply_busy(&self) -> bool {
@@ -383,12 +513,32 @@ impl Player {
         id: &str,
         body: &str,
     ) -> Status {
-        if self.position.is_none() || !self.active() {
+        if !self.active() {
             return Status::Unavailable;
         }
         let Some(schedule) = self.assignment_schedule() else {
+            // A transport snapshot or an elected, ready input-only pass
+            // establishes playback. Input readiness alone can precede voice
+            // admission, so a preparing launcher remains unavailable.
+            let running = match self.clips_status() {
+                Some(clips) => {
+                    clips.document == doc.document_id()
+                        && self.server.as_ref().is_some_and(|run| {
+                            run.accepts_publication()
+                                && (clips.state.is_some()
+                                    || clips.input.ready()
+                                        && run.schedule.as_ref().is_some_and(|queue| {
+                                            queue.lock().is_ok_and(|s| s.assignment.input_only)
+                                        }))
+                        })
+                }
+                None => self.position.is_some(),
+            };
+            if !running {
+                return Status::Unavailable;
+            }
             return Status::NextPlay(
-                "Apply requires a scheduled Score with live Orchestra support.".into(),
+                "Apply requires a compatible Score or Clip performance.".into(),
             );
         };
         match schedule.lock() {
@@ -412,7 +562,7 @@ impl Player {
         }
         let mut state = self
             .assignment_schedule()
-            .ok_or("The Score is no longer playing.")?
+            .ok_or("The performance is no longer playing.")?
             .lock()?;
         state.enqueue_assignment(doc, id, body)?;
         notice(

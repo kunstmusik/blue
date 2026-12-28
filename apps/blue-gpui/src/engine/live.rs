@@ -48,7 +48,8 @@ type RoutedValues = BTreeMap<u16, f64>;
 const RESTORE_LIMIT: u8 = 8;
 
 const SHARED_DEFERRED: &str = "The edit remains in the project. To retry, stop playback, turn Project Audio off and restart playback. Some automation may require ordinary Score playback.";
-const DEFERRED: &str = "Some edits cannot be applied live. They will be heard on the next Play.";
+pub(super) const DEFERRED: &str =
+    "Some edits cannot be applied live. They will be heard on the next Play.";
 pub(super) const ORCHESTRA_PENDING: &str = "The instrument was edited in the project. The running pass keeps its current source until Apply to Audio or the next Play.";
 const UNCONFIRMED: &str = "The change was sent to the running pass. If the engine cannot take it, it is heard on the next Play.";
 const SILENT_CURVE: &str = "The curve isn't playing, so this knob change isn't heard.";
@@ -1733,6 +1734,9 @@ impl Player {
         if matches!(kind, LiveEdit::ManagedInput | LiveEdit::Preference)
             && self.accept_input_revision(document, kind)
         {
+            if let Some(run) = &self.server {
+                run.catch_up(document, kind);
+            }
             if let Some(live) = self.live.as_mut()
                 && live.live_input
             {
@@ -1768,6 +1772,18 @@ impl Player {
                 if let Some(live) = &mut self.live {
                     live.advance(document);
                     self.retire_unavailable_live();
+                }
+                if self.clips_active() {
+                    self.advance_live_input_revision(document, StartupEdit::Controls);
+                    // A Score join while this body was waiting may have
+                    // announced Next Play. Undo can now match the sounding
+                    // voice without returning to the startup savepoint.
+                    if !self.shared_body_waiting()
+                        && !self.compiled_waits()
+                        && !self.clips_waiting()
+                    {
+                        self.retract_deferred();
+                    }
                 }
                 // Return a receipt for the editing client without taking focus
                 // from the composer to open Output.
@@ -1960,7 +1976,9 @@ impl Player {
         }
     }
 
-    pub(super) fn notify_clip_deferred(&mut self) {
+    /// The launcher already tracks what is waiting (a Clip refresh, source,
+    /// routing, or compilation). Joining it cannot create a second obligation.
+    pub(crate) fn notify_clip_deferred(&mut self) {
         self.log
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1971,12 +1989,7 @@ impl Player {
 
     pub(crate) fn note_deferred(&mut self) {
         self.mark_waiting();
-        self.log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .notice(DEFERRED.into());
-        self.new_notice = true;
-        self.refresh_messages();
+        self.notify_clip_deferred();
     }
 
     pub(crate) fn meter_matches(

@@ -106,6 +106,7 @@ impl Player {
     /// project has moved from the folder that its paths were resolved in.
     pub(crate) fn out_of_date(&self, directory: Option<&Path>) -> bool {
         self.clips_waiting()
+            || self.shared_body_waiting()
             || (self.compiled.as_ref()).is_some_and(|c| {
                 c.waits
                     || c.layout_wait
