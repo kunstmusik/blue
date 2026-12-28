@@ -967,23 +967,23 @@ impl LiveMixerRoutingStartup {
             .flat_map(|source| &source.chains)
             .enumerate()
         {
-            let [Entry::Send(send)] = chain.as_slice() else {
-                if !self.graph.chains[tap].is_empty() {
+            let tokens = &self.graph.chains[tap];
+            if tokens.len() != chain.len() {
+                return false;
+            }
+            for (entry, &token) in chain.iter().zip(tokens) {
+                let (Entry::Send(send), Some(route)) = (entry, compiled.next()) else {
+                    return false;
+                };
+                if token != route.token
+                    || self.startup_sends.get(&send.id) != Some(&send.enabled)
+                    || mixer
+                        .channels()
+                        .nth(usize::from(route.destination))
+                        .is_none_or(|(_, channel)| channel.name != send.target)
+                {
                     return false;
                 }
-                continue;
-            };
-            let Some(route) = compiled.next() else {
-                return false;
-            };
-            if self.graph.chains[tap] != [route.token]
-                || self.startup_sends.get(&send.id) != Some(&send.enabled)
-                || mixer
-                    .channels()
-                    .nth(usize::from(route.destination))
-                    .is_none_or(|(_, channel)| channel.name != send.target)
-            {
-                return false;
             }
         }
         compiled.next().is_none()

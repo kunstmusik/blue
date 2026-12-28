@@ -274,6 +274,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [313b reversed Track strips](../csd-generation/evidence.md#phase-313b-preserve-multiple-linked-track-owners) — Score and Clip event targets follow Track identity. Separate model fader changes and measured held-Clip mutes. The whole installed owner set must still match for live updates.
 
+314a [Same-tap Sends after reopening](../csd-generation/evidence.md#phase-314a-reopen-ordered-sends-on-a-shared-mixer-tap) — Four saved Sends to one Subchannel retain independent amounts. Checked a disabled entry and a zero-level entry, preview, enabling and Undo on both taps. Model-only capacity boundary. Score-first admission above two Pre Sends remains separate.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

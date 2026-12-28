@@ -798,7 +798,8 @@ pub(super) fn shared_delay_layout(mixer: &Mixer) -> bool {
         && post.next().is_none()
 }
 
-// Each shared source may start with one manual Send per tap.
+// Every source Send occupies its own token in authored Pre/Post order,
+// even if disabled, silent or targeting the same bus as another Send.
 // Every Subchannel must be empty and addressed by at least one Send.
 pub(super) fn shared_manual_layout(mixer: &Mixer) -> bool {
     shared_layout(mixer, None)
@@ -816,10 +817,8 @@ fn shared_layout(mixer: &Mixer, attached: Option<&str>) -> bool {
         || mixer.channels().any(|(slot, channel)| {
             channel.output != "Master"
                 || channel.automation.iter().any(|lane| lane.enabled)
-                || channel.chains.iter().any(|chain| match slot {
-                    MixerChannelSlot::Source(_) => chain.len() > 1,
-                    _ => !chain.is_empty(),
-                })
+                || (!matches!(slot, MixerChannelSlot::Source(_))
+                    && channel.chains.iter().any(|chain| !chain.is_empty()))
         })
     {
         return false;
@@ -828,12 +827,16 @@ fn shared_layout(mixer: &Mixer, attached: Option<&str>) -> bool {
         return false;
     }
     let mut addressed = [false; 2];
-    for entry in mixer
+    for (index, entry) in mixer
         .sources
         .iter()
         .flat_map(|source| &source.chains)
         .flatten()
+        .enumerate()
     {
+        if index >= usize::from(routing::SEND_OFFSET) {
+            return false;
+        }
         let Entry::Send(send) = entry else {
             return false;
         };

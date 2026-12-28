@@ -35,7 +35,7 @@ use fallback::{ReturnState, RouteEdit, Shape};
 const STEREO: u16 = 2;
 const NO_OUTPUT: u16 = u16::MAX;
 const SLOT_EPOCH: u64 = 1;
-const SEND_OFFSET: u16 = 1024;
+pub(super) const SEND_OFFSET: u16 = 1024;
 
 /// Companion to the ordinary pass. Native Ready must authenticate this graph
 /// and the host must keep the same compilation's host controls and score.
@@ -1470,7 +1470,7 @@ impl ProjectDocument {
                 ));
             }
             return Err(error(
-                "Shared routing requires the original stereo launcher with manual controls and at most one source Send per tap to empty Subchannels.",
+                "Shared routing requires the original stereo launcher with manual controls and source Sends to at most two empty Subchannels, each addressed.",
             ));
         }
         let sources = shared_source_owners(data)
@@ -1549,7 +1549,9 @@ impl ProjectDocument {
             }
             (rack, Some(image), entries)
         } else {
-            if width == 2 && super::startup_site_count(mixer, width).is_none() {
+            // Shared manual routing already qualified both taps against the
+            // dynamic Send bank. Only ordinary Score needs the fixed Pre cap.
+            if !shared && width == 2 && super::startup_site_count(mixer, width).is_none() {
                 return Err(error(
                     "This Mixer layout needs ordered processor placement.",
                 ));

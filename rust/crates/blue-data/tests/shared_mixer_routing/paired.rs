@@ -213,11 +213,6 @@ fn a_pair_does_not_admit_unused_subchannels_or_sends_outside_the_source() {
             target: source.pre[0].id.clone(),
             destination: first.id.clone(),
         },
-        MixerEdit::MoveEntry {
-            target: source.post[0].id.clone(),
-            tap: MixerTap::Pre,
-            index: 1,
-        },
         MixerEdit::AddSend {
             channel: first.id,
             tap: MixerTap::Post,
@@ -235,4 +230,44 @@ fn a_pair_does_not_admit_unused_subchannels_or_sends_outside_the_source() {
         assert_eq!(plan.playback.csd_text, score.startup.csd_text);
         doc.replay(&change.inverse).unwrap();
     }
+}
+
+#[test]
+fn moving_post_after_pre_requires_a_new_catalog_but_still_allows_score_first() {
+    let mut doc = reopened(true);
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let original = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+    let source = &doc.mixer_snapshot().channels[0];
+    let change = mix(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: source.post[0].id.clone(),
+            tap: MixerTap::Pre,
+            index: 1,
+        },
+    );
+    // Moving across the tap boundary keeps the flattened owner sequence.
+    assert_eq!(
+        original.dynamic_route_keys().unwrap(),
+        doc.dynamic_route_keys()
+    );
+    assert!(!original.matches_shared_startup_layout(&doc));
+    let saved = load(&doc.project().unwrap().save_xml());
+    let ordinary = saved.to_realtime_engine_plan().unwrap();
+    let (fresh, pass) = saved.prepare_clips(false, Default::default()).unwrap();
+    assert!(ordinary.can_share_mixer_with_launcher(&saved, &pass));
+    for startup in [
+        saved.prepare_shared_mixer_routing(&fresh, &pass).unwrap(),
+        saved
+            .prepare_shared_cold_mixer_routing(&fresh, &pass)
+            .unwrap(),
+    ] {
+        assert!(startup.matches_shared_startup_layout(&saved));
+        assert_eq!(startup.graph.chains[0], [1024, 1025]);
+        assert!(startup.graph.chains[1].is_empty());
+        assert_eq!(startup.graph.sends[0].destination, 2);
+        assert_eq!(startup.graph.sends[1].destination, 1);
+    }
+    doc.replay(&change.inverse).unwrap();
+    assert!(original.matches_shared_startup_layout(&doc));
 }

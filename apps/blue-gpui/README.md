@@ -1381,7 +1381,10 @@ and Play again if the running Mixer can no longer match its writers.
 Route each strip to Master. Leave panning off. Start with empty effect
 chains for the following layouts.
 
-Each source can reopen with one manual Pre Send and one Post Send.
+Starting with Clips, you can reopen several manual Sends on either tap
+of a source, even if they feed the same Subchannel. Each keeps its own
+amount and enabled state. For more than two Pre Sends on a source,
+start with Clips before joining the Score.
 Use up to two empty Subchannels, each receiving at least one of those
 Sends and feeding Master. Preview an amount, cancel the preview or
 edit a Send while a Clip plays. Wait for playback to start before

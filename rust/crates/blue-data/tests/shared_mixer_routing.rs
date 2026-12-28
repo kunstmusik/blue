@@ -680,24 +680,24 @@ fn pending_shared_startup_matches_the_exact_send_layout_but_not_manual_amounts()
         MixerEdit::SetPanningEnabled { enabled: true },
         MixerEdit::AddSend {
             channel: source.id.clone(),
-            // A second Send on the same tap remains unsupported.
             tap: MixerTap::Post,
             destination: sub.id.clone(),
         },
     ] {
         let supported = matches!(
             edit,
-            MixerEdit::MoveEntry { .. } | MixerEdit::SetEntryEnabled { .. }
+            MixerEdit::MoveEntry { .. }
+                | MixerEdit::SetEntryEnabled { .. }
+                | MixerEdit::AddSend { .. }
         );
         let change = mix(&mut doc, edit);
         assert!(!startup.matches_shared_startup_layout(&doc));
-        if !supported {
-            let (other, fresh) = doc.prepare_clips(false, Default::default()).unwrap();
-            assert!(doc.prepare_shared_mixer_routing(&other, &fresh).is_err());
-            assert!(
-                doc.prepare_shared_cold_mixer_routing(&other, &fresh)
-                    .is_err()
-            );
+        let (other, fresh) = doc.prepare_clips(false, Default::default()).unwrap();
+        for prepared in [
+            doc.prepare_shared_mixer_routing(&other, &fresh),
+            doc.prepare_shared_cold_mixer_routing(&other, &fresh),
+        ] {
+            assert_eq!(prepared.is_ok(), supported);
         }
         doc.replay(&change.inverse).unwrap();
         assert!(startup.matches_shared_startup_layout(&doc));
@@ -716,6 +716,7 @@ fn pending_shared_startup_matches_the_exact_send_layout_but_not_manual_amounts()
 
 mod delay;
 mod multi;
+mod ordered;
 mod paired;
 mod source;
 mod track;

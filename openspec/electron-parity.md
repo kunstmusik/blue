@@ -456,6 +456,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Phase 313b linked Track ownership](specs/csd-generation/evidence.md#phase-313b-preserve-multiple-linked-track-owners) checks two reversed Track strips with and without a numbered Orchestra writer. Two held Clip voices were measured through mute and Undo. Score-to-Clip handoff remains separate.
 
+Phase 314a [shared manual Send order](specs/csd-generation/evidence.md#phase-314a-reopen-ordered-sends-on-a-shared-mixer-tap) covers repeated destinations on the same tap. A guarded Clips-first run checked four Sends at each tap separately, both with and without meters. Larger layouts remain partially verified.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
