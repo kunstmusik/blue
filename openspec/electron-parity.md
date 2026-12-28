@@ -450,6 +450,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Phase 312b Send drags](specs/desktop-workbench/evidence.md#phase-312b-cancel-or-reject-interrupted-send-moves) verifies cancellation, stale targets and detached draft recovery with rendered mouse and keyboard events. Physical capture behavior remains a platform check.
 
+[Phase 312c live Send placement](specs/desktop-workbench/evidence.md#phase-312c-measure-live-send-tap-moves) adds a measured Alt+M Pre-to-Post move and reversal with non-unity fader, stereo alignment and phase continuity. Physical output remains separate.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

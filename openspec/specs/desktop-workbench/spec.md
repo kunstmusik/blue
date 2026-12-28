@@ -7538,3 +7538,13 @@ The desktop SHALL cancel or refuse a Send move when the gesture is abandoned or 
 - **THEN** the command cannot change that move, the selected entry or the clipboard
 - **AND** losing the left button before or after the drag threshold cannot publish a later drop
 - **AND** ordinary commands resume once the move ends and unrelated file drags do not suppress Mixer Copy
+
+### Requirement: Respect the running fader when moving a Send
+
+The desktop SHALL preserve the identity of a supported Send while changing which side of the fader it samples during playback.
+
+#### Scenario: Move across a non-unity fader and reverse the edit
+
+- **WHEN** the composer moves a running Send from Pre to Post and uses Undo and Redo
+- **THEN** the same playback pass follows the selected tap in both channels through each edit
+- **AND** the move and its reversal preserve the Send and unrelated Mixer state

@@ -268,6 +268,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [312b interrupted Send transfer](../desktop-workbench/evidence.md#phase-312b-cancel-or-reject-interrupted-send-moves) — Release after cancellation cannot publish. Stale source or destination and conflicting detached drafts remain protected. A fresh legal move succeeds and reverses.
 
+[312c Send tap audio](../desktop-workbench/evidence.md#phase-312c-measure-live-send-tap-moves) — Held Score through Room, with actual revision and sample-frame receipts for Move, Undo and Redo. Separate amount preview and cancellation capture.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
