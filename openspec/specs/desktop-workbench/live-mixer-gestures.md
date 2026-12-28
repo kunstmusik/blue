@@ -252,6 +252,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 **310d.** [Four-channel desktop routing](../desktop-workbench/evidence.md#phase-310d-deliver-four-channel-score-routes-on-the-desktop) covers a source to an existing Subchannel, Undo, Redo, incompatible insertion and recovery. Metered ordinary playback, queue-pressure protection and simulated refusal are separate observations.
 
+**310e.** [Four-channel effect widths](../csd-generation/evidence.md#phase-310e-match-four-input-and-output-lanes-at-master-post) reject stereo, 2→4 and 4→2 on an initially dry fixed ordinary Score. Master Post 4→4 installation and removal use a full-frame four-lane comparison, including negative polarity on lane four. Bypass and multiple owners are model checks.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

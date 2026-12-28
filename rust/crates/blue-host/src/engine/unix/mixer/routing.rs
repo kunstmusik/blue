@@ -54,6 +54,7 @@ fn bind_controls(owners: Option<&LiveMixerRoutingOwners>) -> DynamicControls {
 }
 
 pub(in crate::engine) struct Startup {
+    output_channels: u32,
     pub(in crate::engine) controls: DynamicControls,
     document: String,
     revision: u32,
@@ -243,8 +244,8 @@ impl Startup {
                 .matches_delay_layout(startup.cold_delay_layout())
             || startup.strip_mutes().len() != graph.strips.len()
             || startup.is_dynamic() != owners.is_some()
-            // Dynamic Subchannel meters and processor dispatch are stereo.
-            // Fixed dry graphs use only the compiled, width-aware meters.
+            // The wider fixed rack starts empty. Its width comes from the
+            // original compilation, never from a later processor request.
             || !matches!(startup.output_channels(), 2 | 4)
             || (startup.output_channels() == 4
                 && (owners.is_some()
@@ -258,6 +259,7 @@ impl Startup {
             ));
         }
         Ok(Self {
+            output_channels: startup.output_channels(),
             document: document.into(),
             revision,
             graph: graph.clone(),
@@ -275,6 +277,7 @@ impl Startup {
     pub(in crate::engine) fn fixture(graph: LiveMixerRoutingGraph) -> Self {
         assert!(graph.valid_fixed_layout());
         Self {
+            output_channels: 2,
             document: "host-test".into(),
             revision: 1,
             mutes: vec![false; graph.strips.len()],
@@ -365,6 +368,7 @@ impl Peer<'_> {
         deadline: Instant,
     ) -> Result<EngineState, EngineError> {
         let mut effect = EffectChain::startup(&startup.initial);
+        effect.output_channels = startup.output_channels;
         // The indexed path has an ordinal for every authored insert, even
         // disabled ones. Only sounding owners appear in the native rows.
         let rows = cold::placements(startup.owners.as_deref())

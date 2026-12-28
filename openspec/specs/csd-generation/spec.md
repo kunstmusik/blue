@@ -1724,3 +1724,17 @@ The ordinary routing companion SHALL retain the compiled output width for eligib
 
 - **WHEN** the layout or processor width cannot be represented by the selected profile
 - **THEN** admission refuses it without silently substituting a stereo companion or changing the running graph
+
+### Requirement: Match the running width for Master Post insertion
+
+The ordinary four-output routing companion SHALL process all four lanes in order for eligible independent Master Post gains.
+
+#### Scenario: Install and reverse matching gain
+
+- **WHEN** a matching four-input four-output gain is installed and undone on an eligible pass
+- **THEN** the same pass processes every lane with its own gain and restores each original signal
+
+#### Scenario: Decline incompatible declarations
+
+- **WHEN** either processor width differs from the running width or the program cannot assign all outputs safely
+- **THEN** the previous confirmed graph keeps playing and the refusal explains the required correction

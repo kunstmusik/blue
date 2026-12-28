@@ -376,11 +376,11 @@ impl Strips {
             return Err(LiveControlError::StaleDocument);
         }
         // Fixed stereo can retain a previous rack when the next edit is
-        // unsupported. A dry pass must never project a processor, even
-        // through plan control validation or a gate-only reconciliation.
+        // unsupported. The four-channel pass instead requires a fully
+        // qualified rack, including when only controls are requested.
         if self.output_channels != 2
             && (project.properties.channels.trim().parse() != Ok(self.output_channels)
-                || super::dry_route_site_count(&project.mixer, self.output_channels).is_none()
+                || super::four_channel_sites(&project.mixer, self.output_channels).is_none()
                 || self.assignment_layout_changed(doc)
                 || project
                     .mixer
@@ -414,13 +414,21 @@ impl Strips {
                 authored_graph(&next, false)
             })
             .map_err(|_| LiveControlError::BindingChanged)?;
-        let chain = doc
-            .qualified_post_chain(project, self.private_gain.as_ref())
-            .ok()
-            .filter(|_| rack.check_post_placement(doc).is_ok())
-            .filter(|candidate| candidate.matches_delay_layout(self.delay_layout))
-            .filter(|candidate| candidate.preserves_stateful_owners(&self.startup_rack))
-            .filter(|candidate| candidate.retains_writers(&rack));
+        let chain = if self.output_channels == 4 {
+            doc.post_chain_for_width(project, self.output_channels)
+        } else {
+            doc.qualified_post_chain(project, self.private_gain.as_ref())
+        }
+        .ok()
+        .filter(|_| rack.check_post_placement(doc).is_ok())
+        .filter(|candidate| {
+            candidate.matches_processor_layout(self.output_channels, self.delay_layout)
+        })
+        .filter(|candidate| candidate.preserves_stateful_owners(&self.startup_rack))
+        .filter(|candidate| candidate.retains_writers(&rack));
+        if self.output_channels != 2 && chain.is_none() {
+            return Err(LiveControlError::BindingChanged);
+        }
         let return_state =
             self.return_state(doc, &project.mixer, &shape, &graph, &projected, &next);
         if !return_state.parked() {
@@ -805,6 +813,11 @@ impl LiveMixerRoutingStartup {
         let mut staged = self.strips.stage(doc).map_err(|reason| match reason {
             LiveControlError::StateUnavailable => CompileError::unavailable(),
             LiveControlError::StaleDocument => error("The Mixer belongs to another project."),
+            // Recover a precise definition error on the exceptional path.
+            // A valid rack can still lose its original clock or strip binding.
+            _ if self.output_channels() == 4 => doc.post_chain_for_width(project, 4)
+                .err()
+                .unwrap_or_else(|| error("The running four-channel Mixer layout or processor bindings changed. Undo the change or replay the project.")),
             _ => error("The Mixer no longer matches the compiled graph."),
         })?;
         let _gates = self
@@ -1507,11 +1520,7 @@ impl ProjectDocument {
                 "Four-channel Score routing requires fixed strips without processors, Sends or panning.",
             ));
         }
-        let delay_layout = if width == 2 {
-            super::delay::startup_layout(project, plan)
-        } else {
-            None
-        };
+        let delay_layout = super::delay::startup_layout(project, plan);
         // The startup image describes compiled positions. Authority to install
         // arbitrary new processors is separate from emitting those positions.
         let ordered = cold || shared && super::shared_delay_layout(mixer);
@@ -1595,7 +1604,7 @@ impl ProjectDocument {
             .zip(&graph.sends)
             .map(|(key, send)| (self.mixer_entry_id(*key), send.token))
             .collect();
-        let return_state = ReturnState::startup(project, delay_layout.is_some());
+        let return_state = ReturnState::startup(project, width == 2 && delay_layout.is_some());
         let strips = Arc::new(Strips {
             output_channels: width,
             document: self.document.clone(),
@@ -1676,7 +1685,7 @@ impl ProjectDocument {
             return Err(CompileError::unavailable());
         }
         // Only the fixed stereo rack projects edits through the ordinary
-        // plan. A route-only four-channel proposal owns its own validation.
+        // plan. A four-channel proposal owns its own validation.
         // Preparing it must leave fallback control handling unchanged.
         if !dynamic && width == 2 {
             *owner = Some(startup.strips.clone());
@@ -2371,11 +2380,7 @@ fn startup_csd(
             // these inserts. Retain just the stock fader between the taps.
             let fader = if placements.is_some() { pre_end } else { start };
             output.push_str(stock.get(fader..post)?);
-            // The dry profile negotiates the host's empty bank but never
-            // dispatches its stereo-only processor rack.
-            if width == 2 {
-                emit_post(&mut output, post_site, initial);
-            }
+            emit_post(&mut output, post_site, initial, width);
             emit_output(&mut output, master_end)?;
         } else {
             // Replace both static Send spans. Preserve the stock fader

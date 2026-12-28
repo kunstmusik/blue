@@ -7,7 +7,10 @@ fn four_lane_score_mute_and_undo_preserve_compiled_outputs() {
     let (_dir, mut config) = two_tap_config();
     let capture = config.capture_path.clone().unwrap();
     let mut doc = ProjectDocument::default();
+    // At 48 kHz the ten millisecond processor ramp spans exactly 480 frames.
+    const SR: usize = 48_000;
     let fixture = STUDY
+        .replace("44100", "48000")
         .replace("<channels>2</channels>", "<channels>4</channels>")
         .replace(
             "blueMixerOut aTone, aTone * 0.5",
@@ -135,25 +138,47 @@ fn four_lane_score_mute_and_undo_preserve_compiled_outputs() {
     let master = doc
         .mixer_channel_id_at(MixerChannelKind::Master, None)
         .unwrap();
-    edit(
-        &mut doc,
-        MixerEdit::AddEffect {
-            channel: master,
-            tap: MixerTap::Post,
-            edits: vec![EffectEdit::Definition {
-                name: "Stereo gain".into(),
-                inputs: 2,
-                outputs: 2,
-                modern: true,
-                code: "aout1 = ain1 * 0.25\naout2 = ain2 * 0.5".into(),
-                comments: String::new(),
-            }],
-        },
-    );
+    let stereo = "aout1 = ain1 * 0.25\naout2 = ain2 * 0.5";
+    let quad = format!("{stereo}\naout3 = ain3 * 0.75\naout4 = ain4 * -0.25");
+    let gain = |inputs, outputs, code: &str| MixerEdit::AddEffect {
+        channel: master.clone(),
+        tap: MixerTap::Post,
+        edits: vec![EffectEdit::Definition {
+            name: "Lane gain".into(),
+            inputs,
+            outputs,
+            modern: true,
+            code: code.into(),
+            comments: String::new(),
+        }],
+    };
+    let expanded = format!("{stereo}\naout3 = ain1\naout4 = ain2");
+    for invalid in [
+        gain(2, 2, stereo),
+        gain(2, 4, &expanded),
+        gain(4, 2, stereo),
+    ] {
+        let mismatch = edit(&mut doc, invalid);
+        assert!(doc.live_mixer_routing_update(&startup).is_err());
+        let frame = run.state().unwrap().sample_frames;
+        master_windows(&mut run, frame);
+        doc.replay(&mismatch.inverse).unwrap();
+    }
 
-    assert!(doc.live_mixer_routing_update(&startup).is_err());
-    let frame = run.state().unwrap().sample_frames;
-    let retained = master_windows(&mut run, frame);
+    let insert = edit(&mut doc, gain(4, 4, &quad));
+    let applied = publish(&mut run, &doc).unwrap();
+    master_windows(&mut run, applied.sample_frame);
+    doc.replay(&insert.inverse).unwrap();
+    let removed = publish(&mut run, &doc).unwrap();
+    let final_dry = master_windows(&mut run, removed.sample_frame);
+    for receipt in [&applied, &removed] {
+        assert!(!receipt.retained_rack);
+        assert_eq!(receipt.sample_frame % QUANTUM, 0);
+        assert!(receipt.sample_frame > previous);
+        previous = receipt.sample_frame;
+    }
+    assert_eq!(applied.audible_revision, 5);
+    assert_eq!(removed.audible_revision, 6);
     assert_eq!(run.state().unwrap().pass_id, Some(pass));
     assert_eq!(run.launch_name(), launch);
     run.stop().unwrap();
@@ -162,30 +187,39 @@ fn four_lane_score_mute_and_undo_preserve_compiled_outputs() {
     assert_eq!(&pcm[..8], b"BLUEMAST");
     assert_eq!(
         u32::from_le_bytes(pcm[8..12].try_into().unwrap()),
-        RATE as u32
+        SR as u32
     );
     assert_eq!(u32::from_le_bytes(pcm[12..16].try_into().unwrap()), 4);
 
     // Each independent sinusoid completes whole periods in 50 ms.
     let base = 0.16 * 10_f64.powf(-6.0 / 20.0);
     let routed_gain = base * 10_f64.powf(-12.0 / 20.0);
-    for (frame, scale) in [
-        (dry, base),
-        (wet, routed_gain),
-        (quiet, 0.),
-        (audible, routed_gain),
-        (dry_again, base),
-        (retained, base),
+    // Check every frame from the rejected candidates through both ramps and
+    // retirement. Processor-only edits leave the topology correction idle.
+    let on = applied.sample_frame as usize;
+    let off = removed.sample_frame as usize;
+    const FADE: usize = SR / 100;
+    let ramp = |elapsed: usize| (elapsed as f64 / (FADE - 1) as f64).min(1.);
+    assert!(off > on + FADE);
+    for (frame, end, scale) in [
+        (dry, dry + SR / 20, base),
+        (wet, wet + SR / 20, routed_gain),
+        (quiet, quiet + SR / 20, 0.),
+        (audible, audible + SR / 20, routed_gain),
+        (dry_again, final_dry + SR / 20, base),
     ] {
         let start = 16 + frame * 32;
-        let window = &pcm[start..start + RATE / 20 * 32];
+        let window = &pcm[start..16 + end * 32];
         for (lane, gain) in [1., 0.75, 0.5, 0.25].into_iter().enumerate() {
             let offset = lane * 8;
             let hz = [440., 560., 680., 800.][lane];
             for (i, row) in window.chunks_exact(32).enumerate() {
                 let heard = f64::from_le_bytes(row[offset..offset + 8].try_into().unwrap());
-                let phase = std::f64::consts::TAU * hz * (frame + i) as f64 / RATE as f64;
-                let expected = scale * gain * phase.sin();
+                let phase = std::f64::consts::TAU * hz * (frame + i) as f64 / SR as f64;
+                let wet =
+                    ramp((frame + i).saturating_sub(on)) - ramp((frame + i).saturating_sub(off));
+                let processor = [0.25, 0.5, 0.75, -0.25][lane];
+                let expected = scale * gain * phase.sin() * (1. + wet * (processor - 1.));
                 assert!(
                     (heard - expected).abs() < 1e-5,
                     "frame {} lane {lane}: heard {heard}, expected {expected}",

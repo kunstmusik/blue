@@ -434,6 +434,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Desktop four-output routing](specs/desktop-workbench/evidence.md#phase-310d-deliver-four-channel-score-routes-on-the-desktop) has rendered menu and history coverage on a controlled ordinary Score with four independent signals. Capability refusal was simulated. Matching effect gestures and wider shared layouts need separate checks.
 
+[Matching four-channel insertion](specs/csd-generation/evidence.md#phase-310e-match-four-input-and-output-lanes-at-master-post) checks both effect widths, including disabled entries. The host verifies a direct Master Post gain and Undo in one pass. This is a restricted independent-lane program.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

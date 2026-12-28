@@ -137,8 +137,8 @@ impl Owner {
     }
 }
 
-#[derive(Default)]
 struct EffectChain {
+    output_channels: u32,
     owners: Vec<Owner>,
     next_slot: u16,
     delay_layout: Option<(u32, u32)>,
@@ -195,6 +195,12 @@ impl EffectProposal {
     }
 }
 
+impl Default for EffectChain {
+    fn default() -> Self {
+        Self::startup(&LiveMixerCandidate::default())
+    }
+}
+
 impl EffectChain {
     fn startup(initial: &LiveMixerCandidate) -> Self {
         // Warm tokens follow authored ordinals. Initially bypassed entries
@@ -212,6 +218,7 @@ impl EffectChain {
             .collect();
         Self {
             owners,
+            output_channels: 2,
             next_slot: initial.processors.len() as u16,
             delay_layout: None,
         }
@@ -276,6 +283,7 @@ impl EffectChain {
         if processors.len() > MAX_LIVE_MIXER_PROCESSORS
             || processors.iter().enumerate().any(|(i, processor)| {
                 processor.key.is_empty()
+                    || processor.output_channels() != self.output_channels
                     || processor.lanes.iter().any(|lane| !lane.gain.is_finite())
                     || processors[..i]
                         .iter()
@@ -298,7 +306,7 @@ impl EffectChain {
                     .map(|o| o.processor.clone())
                     .collect::<Vec<_>>(),
             );
-            if !candidate.matches_delay_layout(self.delay_layout)
+            if !candidate.matches_processor_layout(self.output_channels, self.delay_layout)
                 || replacement != routing::Replacement::FilterCutoff
                     && !candidate.preserves_stateful_owners(&audible)
             {
@@ -776,6 +784,24 @@ mod tests {
                 .map(|i| entry(&format!("effect-{i}"), true))
                 .collect::<Vec<_>>(),
         )
+    }
+
+    #[test]
+    fn wider_rack_rejects_a_stereo_descriptor_before_reserving_a_slot() {
+        let chain = EffectChain {
+            output_channels: 4,
+            delay_layout: Some((48000, 64)),
+            ..EffectChain::default()
+        };
+        for enabled in [true, false] {
+            let incompatible = LiveMixerCandidate::from(vec![entry("wrong width", enabled)]);
+            assert!(matches!(
+                chain.propose(incompatible),
+                Err(DeliveryError::InvalidInput(_))
+            ));
+        }
+        assert_eq!(chain.fresh_slot(0).unwrap(), 0);
+        assert!(chain.owners.is_empty());
     }
 
     #[test]

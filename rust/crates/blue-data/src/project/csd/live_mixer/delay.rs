@@ -192,6 +192,7 @@ enum Program {
         macro_gain: Option<f64>,
     },
     StereoLowPass([f64; 2]),
+    FourChannelGain([f64; 4]),
     StockPi,
     Sample {
         selector: crate::project::bsb::WidgetIdentity,
@@ -304,6 +305,67 @@ impl NumericSource {
 }
 
 impl LiveMixerStateful {
+    pub(super) fn output_channels(&self) -> u32 {
+        match self.program {
+            Program::FourChannelGain(_) => 4,
+            _ => 2,
+        }
+    }
+
+    // No stereo fallback. Each assignment must consume exactly its own
+    // input, and even a bypassed owner must describe all four signals.
+    pub(super) fn four_channel_gain(project: &BlueData, fx: &Effect) -> Option<Self> {
+        if !fx.modern
+            || fx.inputs != 4
+            || fx.outputs != 4
+            || !fx.parameters.is_empty()
+            || fx.opcodes.len() != 0
+            || fx.interface.requires_string_channels()
+        {
+            return None;
+        }
+        let (sample_rate, block_size) = Self::clock_for_width(project, 4)?;
+        let mut gains = [None; 4];
+        for line in fx.code.lines() {
+            let line = line.split(';').next()?.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let (output, expression) = line.split_once('=')?;
+            let (lane, input) = match output.trim() {
+                "aout1" => (0, "ain1"),
+                "aout2" => (1, "ain2"),
+                "aout3" => (2, "ain3"),
+                "aout4" => (3, "ain4"),
+                _ => return None,
+            };
+            let gain = if expression.trim() == input {
+                1.
+            } else {
+                let (a, b) = expression.split_once('*')?;
+                let literal = if a.trim() == input {
+                    b.trim()
+                } else if b.trim() == input {
+                    a.trim()
+                } else {
+                    return None;
+                };
+                match literal.strip_prefix('-') {
+                    Some(value) => -decimal(value)?,
+                    None => decimal(literal)?,
+                }
+            };
+            if gain.abs() > 16. || gains[lane].replace(gain).is_some() {
+                return None;
+            }
+        }
+        Some(Self {
+            program: Program::FourChannelGain([gains[0]?, gains[1]?, gains[2]?, gains[3]?]),
+            sample_rate,
+            block_size,
+        })
+    }
+
     pub(super) fn requires_isolation(&self) -> bool {
         matches!(
             self.program,
@@ -535,6 +597,17 @@ impl LiveMixerStateful {
                 writeln!(out, "gaBlueMixerColdOut1 butterlp gaBlueMixerColdIn1, {cutoff}\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2").unwrap();
                 return Some("blueRustMixerFilter");
             }
+            Program::FourChannelGain(gains) => {
+                for (lane, gain) in (1..).zip(gains) {
+                    writeln!(
+                        out,
+                        "gaBlueMixerColdOut{lane} = gaBlueMixerColdIn{lane} * {}",
+                        super::number(*gain)
+                    )
+                    .unwrap();
+                }
+                return Some("blueRustMixerLane");
+            }
             Program::StereoLowPass(cutoffs) => {
                 for (lane, cutoff) in (1..=2).zip(cutoffs) {
                     writeln!(
@@ -595,9 +668,14 @@ impl LiveMixerStateful {
     }
 
     fn clock(project: &BlueData) -> Option<(u32, u32)> {
+        Self::clock_for_width(project, 2)
+    }
+
+    fn clock_for_width(project: &BlueData, width: u32) -> Option<(u32, u32)> {
         if !project.mixer.enabled
             || project.mixer.panning
-            || crate::project::properties::channel_count(&project.properties.channels) != Some(2)
+            || crate::project::properties::channel_count(&project.properties.channels)
+                != Some(width)
         {
             return None;
         }
@@ -733,13 +811,24 @@ impl LiveMixerCandidate {
 
     /// A live processor cannot change its clock or turn into a lane program.
     pub fn matches_delay_layout(&self, layout: Option<(u32, u32)>) -> bool {
-        self.processors.iter().all(|p| {
-            p.stateful.as_ref().is_none_or(|delay| {
-                Some((delay.sample_rate, delay.block_size)) == layout
-                    && p.binding.is_none()
-                    && p.lanes == super::LiveMixerGain::lanes()
+        self.matches_processor_layout(2, layout)
+    }
+
+    /// Even disabled processors must match the width of the running rack.
+    pub fn matches_processor_layout(
+        &self,
+        output_channels: u32,
+        layout: Option<(u32, u32)>,
+    ) -> bool {
+        matches!(output_channels, 2 | 4)
+            && self.processors.iter().all(|p| {
+                p.output_channels() == output_channels
+                    && p.stateful.as_ref().is_none_or(|delay| {
+                        Some((delay.sample_rate, delay.block_size)) == layout
+                            && p.binding.is_none()
+                            && p.lanes == super::LiveMixerGain::lanes()
+                    })
             })
-        })
     }
 
     /// New identities can enter and old ones can retire. A surviving key

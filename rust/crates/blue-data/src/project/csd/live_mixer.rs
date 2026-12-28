@@ -350,7 +350,7 @@ pub struct LiveMixerProcessor {
     /// A compiled writer or a qualified, owner-local cold control.
     /// A bound processor cannot emit a generic cold lane definition.
     pub binding: Option<LiveMixerGain>,
-    /// A stateful program owns private memory and cannot use the identity lanes.
+    /// A closed program supplies the complete definition. Stereo lanes must stay neutral.
     pub stateful: Option<LiveMixerStateful>,
 }
 
@@ -417,6 +417,13 @@ impl LiveMixerCandidate {
 }
 
 impl LiveMixerProcessor {
+    /// Width of the compiled program, independent of bypass and placement.
+    pub fn output_channels(&self) -> u32 {
+        self.stateful
+            .as_ref()
+            .map_or(2, LiveMixerStateful::output_channels)
+    }
+
     /// Enablement is the gate on an owner, not part of its definition.
     pub fn matches_owner(&self, other: &Self) -> bool {
         self.key == other.key
@@ -435,7 +442,7 @@ impl LiveMixerProcessor {
     }
 
     /// Opcode field and body for the native cold descriptor. The engine owns
-    /// the private rack slot and rewrites the two input/output bus aliases.
+    /// the private rack slot and rewrites the input/output bus aliases.
     pub fn cold_definition(&self) -> Option<(String, String)> {
         if self.binding.is_some() {
             return None;
@@ -689,12 +696,20 @@ impl ProjectDocument {
     }
 
     fn master_post_chain(&self, project: &BlueData) -> Result<LiveMixerCandidate, CompileError> {
+        self.post_chain_for_width(project, 2)
+    }
+
+    fn post_chain_for_width(
+        &self,
+        project: &BlueData,
+        width: u32,
+    ) -> Result<LiveMixerCandidate, CompileError> {
         let mixer = &project.mixer;
         let tap = MixerTap::Post;
         let chain = &mixer.master.chains[tap.slot()];
         if chain.len() > MAX_LIVE_MIXER_PROCESSORS {
             return Err(error(format!(
-                "Live Master Post supports up to {MAX_LIVE_MIXER_PROCESSORS} stereo processors. Replay to hear this chain."
+                "Live Master Post supports up to {MAX_LIVE_MIXER_PROCESSORS} processors. Replay to hear this chain."
             )));
         }
         let keys = self
@@ -707,7 +722,12 @@ impl ProjectDocument {
             let Entry::Effect(fx) = entry else {
                 return Err(error("Live Master Post supports effects only."));
             };
-            let stateful = LiveMixerDelay::qualify(project, fx);
+            let stateful = match width {
+                2 => LiveMixerDelay::qualify(project, fx),
+                4 => Some(LiveMixerStateful::four_channel_gain(project, fx)
+                    .ok_or_else(|| error(FOUR_CHANNEL_GAIN_REQUIRED))?),
+                _ => return Err(error("Unsupported Mixer processor width.")),
+            };
             let (lanes, binding) = if stateful.is_some() {
                 (LiveMixerGain::lanes(), None)
             } else {
@@ -729,7 +749,7 @@ impl ProjectDocument {
         let chain = LiveMixerCandidate::from(processors);
         if chain.has_delay() && !delay::independent_sources(project) {
             return Err(error(
-                "Live delays require independent instrument and effect definitions. Replay to hear this edit.",
+                "Live Mixer processing requires independent instrument and effect definitions. Replay to hear this edit.",
             ));
         }
         Ok(chain)
@@ -823,17 +843,28 @@ fn bare_panned_mixer(mixer: &Mixer) -> bool {
         })
 }
 
-// Ordinary Score only. Keep the processor and shared launcher profiles
-// separate: they require their own DSP and control bindings.
+const FOUR_CHANNEL_GAIN_REQUIRED: &str = "Keep fixed four-channel routing and use only Master Post effects with 4 inputs and 4 outputs. Assign each aout1 through aout4 once from its matching input, optionally multiplied by a literal gain between -16 and 16. Replay for other layouts.";
+
+// Ordinary Score only. A pass must start dry. Only the running projection
+// may have Master Post entries, each independently checked before publication.
 pub(super) fn dry_route_site_count(mixer: &Mixer, count: u32) -> Option<usize> {
+    if !mixer.master.chains[MixerTap::Post.slot()].is_empty() {
+        return None;
+    }
+    four_channel_sites(mixer, count)
+}
+
+fn four_channel_sites(mixer: &Mixer, count: u32) -> Option<usize> {
     let sites = 2 * (mixer.sources.len() + mixer.subs.len() + 1);
     (count == 4
         && sites <= MAX_SITES
         && mixer.enabled
         && !mixer.panning
         && !mixer.subs.is_empty()
-        && mixer.channels().all(|(_, channel)| {
-            channel.chains.iter().all(Vec::is_empty)
+        && mixer.channels().all(|(slot, channel)| {
+            channel.chains[MixerTap::Pre.slot()].is_empty()
+                && (slot == MixerChannelSlot::Master
+                    || channel.chains[MixerTap::Post.slot()].is_empty())
                 && channel.automation.iter().all(|lane| !lane.enabled)
         }))
     .then_some(sites)
@@ -1055,7 +1086,7 @@ fn build_startup(
     initial.emit_bind(&mut output, plan, has_pre)?;
     output.push_str("kBlueSmoothTopology blueMixerTopologyChanged\n");
     output.push_str(stock.get(bind..post_start)?);
-    emit_post(&mut output, post_site, initial);
+    emit_post(&mut output, post_site, initial, 2);
     output.push_str(stock.get(post_end..output_bus)?);
     smooth_master(&mut output, MASTER_BUS, layout.output_channels);
     output.push_str(stock.get(output_bus..complete)?);
@@ -1112,7 +1143,7 @@ fn emit_bank(out: &mut String, rows: &[Vec<u16>], output_channels: u32) {
     }
 }
 
-fn emit_post(out: &mut String, site: usize, initial: &LiveMixerCandidate) {
+fn emit_post(out: &mut String, site: usize, initial: &LiveMixerCandidate, width: u32) {
     writeln!(
         out,
         "kMixCount blueMixerCount {site}\n\
@@ -1128,7 +1159,7 @@ fn emit_post(out: &mut String, site: usize, initial: &LiveMixerCandidate) {
     } else {
         "if"
     };
-    emit_cold_mix(out, branch, MASTER_BUS);
+    emit_cold_mix(out, branch, MASTER_BUS, width);
     out.push_str("kMixOrdinal += 1\nod\n");
 }
 
@@ -1144,11 +1175,11 @@ fn emit_cold_opcode(out: &mut String) {
         kMixColdStatus = 0\n\
         kMixColdOk = 1\n",
     );
-    emit_cold_mix(out, "if", "aMixBus");
+    emit_cold_mix(out, "if", "aMixBus", 2);
     out.push_str("xout aMixBus_0, aMixBus_1, kMixColdOk\nendop\n");
 }
 
-fn emit_cold_mix(out: &mut String, branch: &str, bus: &str) {
+fn emit_cold_mix(out: &mut String, branch: &str, bus: &str, width: u32) {
     let last = COLD_INSTRUMENT_OFFSET - COLD_SLOTS as isize + 1;
     writeln!(
         out,
@@ -1158,20 +1189,17 @@ fn emit_cold_mix(out: &mut String, branch: &str, bus: &str) {
     .unwrap();
     for slot in 0..COLD_SLOTS {
         let branch = if slot == 0 { "if" } else { "elseif" };
-        writeln!(
-            out,
-            "{branch} kMixColdSlot == {slot} then\n\
-            gaBlueMixerColdIn1_{slot} = {bus}_0\n\
-            gaBlueMixerColdIn2_{slot} = {bus}_1\n\
-            kMixColdStatus perf blueMixerColdInstr{slot}\n\
-            aMixWet1 = gaBlueMixerColdOut1_{slot}\n\
-            aMixWet2 = gaBlueMixerColdOut2_{slot}"
-        )
-        .unwrap();
+        writeln!(out, "{branch} kMixColdSlot == {slot} then").unwrap();
+        for lane in 0..width {
+            writeln!(out, "gaBlueMixerColdIn{}_{slot} = {bus}_{lane}", lane + 1).unwrap();
+        }
+        writeln!(out, "kMixColdStatus perf blueMixerColdInstr{slot}").unwrap();
+        for signal in 1..=width {
+            writeln!(out, "aMixWet{signal} = gaBlueMixerColdOut{signal}_{slot}").unwrap();
+        }
     }
     // The engine returns -1 for a drained entry still in the current render row.
-    writeln!(
-        out,
+    out.push_str(
         "endif\n\
         elseif kMixEntry != -1 then\n\
         kMixColdStatus = -1\n\
@@ -1179,17 +1207,21 @@ fn emit_cold_mix(out: &mut String, branch: &str, bus: &str) {
         if kMixColdStatus != 0 then\n\
         kMixColdOk = 0\n\
         elseif kMixEntry != -1 then\n\
-        if kMixMode == 0 then\n\
-        {bus}_0 = aMixWet1\n\
-        {bus}_1 = aMixWet2\n\
-        else\n\
-        aMixGain blueMixerGain kMixMode, kMixElapsed, kMixHeldGain\n\
-        {bus}_0 += (aMixWet1 - {bus}_0) * aMixGain\n\
-        {bus}_1 += (aMixWet2 - {bus}_1) * aMixGain\n\
-        endif\n\
-        endif",
-    )
-    .unwrap();
+        if kMixMode == 0 then\n",
+    );
+    for lane in 0..width {
+        writeln!(out, "{bus}_{lane} = aMixWet{}", lane + 1).unwrap();
+    }
+    out.push_str("else\naMixGain blueMixerGain kMixMode, kMixElapsed, kMixHeldGain\n");
+    for lane in 0..width {
+        writeln!(
+            out,
+            "{bus}_{lane} += (aMixWet{} - {bus}_{lane}) * aMixGain",
+            lane + 1
+        )
+        .unwrap();
+    }
+    out.push_str("endif\nendif\n");
 }
 
 fn smooth_master(out: &mut String, bus: &str, output_channels: u32) {
