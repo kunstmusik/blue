@@ -322,6 +322,8 @@ A [pending Mixer warning](specs/desktop-workbench/evidence.md#phase-305h-keep-th
 
 **Phase 305f11.** [Live Undo and Redo of a partial removal](specs/host-execution/evidence.md#phase-305f11-replay-a-pending-mixer-removal) now preserve the last heard placement while another edit is pending. Verified one settled replay sequence in captured Score playback. Unsettled changes still defer.
 
+**Phase 306b.** [Installed gain preview](specs/host-execution/evidence.md#phase-306b-preview-an-installed-mixer-gain) is verified through the host on an ordinary Score, including cancellation, release and refused stale handles. The host checks for an ordered-preview capability. Desktop gesture evidence is separate.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

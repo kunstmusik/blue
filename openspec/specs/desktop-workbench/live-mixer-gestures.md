@@ -140,6 +140,8 @@ The [superseding removal proof](../project-editing/evidence.md#phase-305f9-super
 
 **Phase 305f11.** [Replay one confirmed removal](../host-execution/evidence.md#phase-305f11-replay-a-pending-mixer-removal) on an ordinary Score while two moves wait on an unresolved effect. The restored effect reappears in the heard Pre chain. Redo removes it again. This proof does not cover every partial edit.
 
+**Phase 306b.** [Host numeric previews](../host-execution/evidence.md#phase-306b-preview-an-installed-mixer-gain) can follow an adopted manual Master Post owner. Captured stereo over preview, cancel, commit and restoration after bypass. Verified queue order and failed publication separately at the native block boundary.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

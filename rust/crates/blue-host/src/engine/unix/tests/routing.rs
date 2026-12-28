@@ -26,6 +26,11 @@ pub(super) fn capabilities(mode: &str) -> Vec<u8> {
     if mode == "routing-dynamic-automation" {
         features.push("live-mixer-route-automation-handoff-v1".into());
     }
+    if mode == "routing-gain-decline-manual"
+        || (mode.starts_with("routing-gain-preview") && mode != "routing-gain-preview-legacy")
+    {
+        features.push("ordered-mixer-preview-v1".into());
+    }
     if mode != "routing-old" {
         features.push("live-mixer-routing-v1".into());
     }
@@ -92,6 +97,7 @@ pub(super) struct Script {
     effect: bool,
     controls: usize,
     restored: capacity::status::Restored,
+    gain_revision: u64,
     ordered: ordered::Recovery,
 }
 
@@ -206,7 +212,8 @@ impl Script {
                 capacity::check_request(request, &fence[34..]);
             } else if mode.starts_with("routing-gain-") {
                 let (rows, definitions) = fence[34..].split_at(1026);
-                let manual = mode == "routing-gain-decline-manual";
+                let manual = mode == "routing-gain-decline-manual"
+                    || mode.starts_with("routing-gain-preview");
                 assert_eq!(rows, warm_rows(if manual { 3 } else { 0 }));
                 assert_eq!(definitions.is_empty(), request != 1);
                 if manual && request == 1 {
@@ -282,6 +289,25 @@ impl Script {
             let port = b"gk_blueRustMixerGain_0";
             assert_eq!(&fence[32..36], &[0, 0, port.len() as u8, 0]);
             assert_eq!(&fence[36..36 + port.len()], port);
+            if mode.starts_with("routing-gain-preview") {
+                assert_eq!(&fence[36 + port.len()..], &0.5_f64.to_le_bytes());
+                assert_eq!(revision, self.gain_revision);
+                let outcome = match request {
+                    2 => 2, // Pending, queued for the callback.
+                    3 => 8, // Capacity. Explicit refusal.
+                    4 if mode.ends_with("-stale") => {
+                        return control_receipt(5, base + 1, request, revision);
+                    }
+                    4 if mode.ends_with("-ended") => {
+                        let mut body = control_receipt(9, base, request, revision);
+                        body[1..9].copy_from_slice(&(GENERATION + 1).to_le_bytes());
+                        return body;
+                    }
+                    4 => 1, // Prepared belongs to staging only. Retire this pass.
+                    _ => panic!("unexpected gain request {request}"),
+                };
+                return control_receipt(outcome, self.audible, request, revision);
+            }
             assert_eq!(&fence[36 + port.len()..], &0.25_f64.to_le_bytes());
         } else {
             assert_eq!(fence.len(), 32);
@@ -347,6 +373,11 @@ impl Script {
                     thread::sleep(Duration::from_millis(100));
                 }
                 1
+            }
+            0x49 if mode.starts_with("routing-gain-preview") => {
+                self.gain_revision = revision;
+                self.audible += 1;
+                3
             }
             0x49 if mode.starts_with("routing-ordered-") => {
                 self.audible += 1;
@@ -1734,8 +1765,61 @@ fn scoped_gain_needs_both_flags_and_a_distinct_staging_receipt() {
 
 #[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
-fn declined_manual_gain_cancels_without_replacing_the_confirmed_value_or_owner() {
-    use blue_data::project::{BsbEdit, EffectEdit, MixerEdit, MixerTap, ProjectDocument};
+fn manual_preview_retires_on_inconsistent_replies_and_requires_ordering() {
+    for mode in [
+        "routing-gain-preview",
+        "routing-gain-preview-stale",
+        "routing-gain-preview-ended",
+        "routing-gain-preview-legacy",
+    ] {
+        let private = Private::new().unwrap();
+        let (config, trace) = scripted(&private, mode);
+        let (mut doc, startup, mut run) = cold_session(config);
+        assert!(run.confirmed_manual_gain().is_none());
+        insert_manual_gain(&mut doc);
+        let image = doc.live_mixer_routing_update(&startup).unwrap();
+        let desired = Arc::new(AtomicU32::new(doc.revision()));
+        run.publish_current_routing_and_effect(image, desired)
+            .unwrap()
+            .unwrap();
+        if mode.ends_with("-legacy") {
+            assert!(run.confirmed_manual_gain().is_none());
+            drop(run);
+            assert_reaped(&trace);
+            continue;
+        }
+        let control = run.confirmed_manual_gain().unwrap();
+        for bad in [-0.01, 1.01, f64::INFINITY, f64::NAN] {
+            assert!(matches!(
+                run.write_manual_gain(&control, bad),
+                Err(DeliveryError::InvalidInput(_))
+            ));
+        }
+        run.write_manual_gain(&control, 0.5).unwrap();
+        assert_eq!(run.confirmed_manual_gain().unwrap().amount(), 0.75);
+
+        assert!(matches!(
+            run.write_manual_gain(&control, 0.5),
+            Err(DeliveryError::Rejected(_))
+        ));
+        assert!(matches!(
+            run.write_manual_gain(&control, 0.5),
+            Err(DeliveryError::Unresolved(_))
+        ));
+        assert!(run.confirmed_manual_gain().is_none());
+        assert!(run.write_manual_gain(&control, 0.5).is_err());
+        assert_reaped(&trace);
+        let writes: Vec<_> = fs::read(trace)
+            .unwrap()
+            .into_iter()
+            .filter(|code| matches!(code, 0x46 | 0x48..=0x4a))
+            .collect();
+        assert_eq!(writes, [0x48, 0x49, 0x46, 0x46, 0x46]);
+    }
+}
+
+fn insert_manual_gain(doc: &mut blue_data::project::ProjectDocument) {
+    use blue_data::project::{MixerEdit, MixerTap, ProjectDocument};
     // Use the study's Master Post knob without its unrelated private UDO.
     let xml = include_str!("../../../../../../fixtures/mixer-insert-study.blue");
     let (head, opcodes) = xml.rsplit_once("<opcodeList>").unwrap();
@@ -1748,16 +1832,23 @@ fn declined_manual_gain_cancels_without_replacing_the_confirmed_value_or_owner()
     );
     let master = study.mixer_snapshot().channels.pop().unwrap();
     let effect = study.copy_effect(&master.post[0].id).unwrap();
-    let private = Private::new().unwrap();
-    let (config, trace) = scripted(&private, "routing-gain-decline-manual");
-    let (mut doc, startup, mut run) = cold_session(config);
     let paste = MixerEdit::PasteEffect {
         channel: doc.mixer_snapshot().channels.pop().unwrap().id,
         tap: MixerTap::Post,
         after: None,
         effect: doc.detached_effect_transfer(&effect.xml()).unwrap(),
     };
-    capacity::edit(&mut doc, paste);
+    capacity::edit(doc, paste);
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn declined_manual_gain_cancels_without_replacing_the_confirmed_value_or_owner() {
+    use blue_data::project::{BsbEdit, EffectEdit, MixerEdit, ProjectDocument};
+    let private = Private::new().unwrap();
+    let (config, trace) = scripted(&private, "routing-gain-decline-manual");
+    let (mut doc, startup, mut run) = cold_session(config);
+    insert_manual_gain(&mut doc);
     let target = doc.mixer_snapshot().channels.pop().unwrap().post[0]
         .id
         .clone();
@@ -1767,13 +1858,22 @@ fn declined_manual_gain_cancels_without_replacing_the_confirmed_value_or_owner()
     let initial = doc.live_mixer_routing_update(&startup).unwrap();
     let (binding, value) = initial.cold_manual_gain().unwrap();
     assert_eq!(value, 0.75);
-    let mut publish = |doc: &ProjectDocument, value| {
+    let publish = |run: &mut EngineSession, doc: &ProjectDocument, value| {
         let next = doc.live_mixer_routing_update(&startup).unwrap();
         assert_eq!(next.cold_manual_gain(), Some((binding, value)));
         assert_eq!(next.effect(), initial.effect());
         run.publish_current_routing_and_effect(next, Arc::new(AtomicU32::new(doc.revision())))
     };
-    assert_eq!(publish(&doc, 0.75).unwrap().unwrap().audible_revision, 1);
+    assert_eq!(
+        publish(&mut run, &doc, 0.75)
+            .unwrap()
+            .unwrap()
+            .audible_revision,
+        1
+    );
+    let handle = run.confirmed_manual_gain().unwrap();
+    assert_eq!(handle.binding(), binding);
+    assert_eq!(handle.owner(), initial.effect().processors[0].key);
     let change = capacity::edit(
         &mut doc,
         MixerEdit::EditEffect {
@@ -1787,15 +1887,29 @@ fn declined_manual_gain_cancels_without_replacing_the_confirmed_value_or_owner()
         },
     );
     assert!(matches!(
-        publish(&doc, 0.25),
+        publish(&mut run, &doc, 0.25),
         Err(DeliveryError::Rejected(_))
     ));
+    let retained = run.confirmed_manual_gain().unwrap();
+    assert!(Arc::ptr_eq(&retained.0, &handle.0));
+    assert_eq!(retained.amount(), 0.75);
     // Undo must already match the confirmed owner and scalar. Only the
     // subsequent fresh request can stage the declined value again.
     let redo = doc.replay(&change.inverse).unwrap();
-    assert!(publish(&doc, 0.75).unwrap().is_none());
+    assert!(publish(&mut run, &doc, 0.75).unwrap().is_none());
     doc.replay(&redo.inverse).unwrap();
-    assert_eq!(publish(&doc, 0.25).unwrap().unwrap().audible_revision, 2);
+    assert_eq!(
+        publish(&mut run, &doc, 0.25)
+            .unwrap()
+            .unwrap()
+            .audible_revision,
+        2
+    );
+    assert_eq!(run.confirmed_manual_gain().unwrap().amount(), 0.25);
+    assert!(matches!(
+        run.write_manual_gain(&handle, 0.1),
+        Err(DeliveryError::Fenced)
+    ));
     run.stop().unwrap();
     assert_reaped(&trace);
     let writes: Vec<_> = fs::read(trace)

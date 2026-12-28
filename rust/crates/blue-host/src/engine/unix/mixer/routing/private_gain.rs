@@ -143,8 +143,11 @@ pub(super) fn manual(
         initial_gain: None,
         gain_write: None,
     };
-    if let Some((_, previous)) = old {
-        proposal.gain_write = (previous != value).then_some((slot, value));
+    if let Some((owner, previous)) = old {
+        // Bypass changes the incarnation and can fence a queued restoration.
+        // Re-arm the authored scalar even when it did not change on disk.
+        let resume = processor.enabled && !owner.processor.enabled;
+        proposal.gain_write = (resume || previous != value).then_some((slot, value));
     } else {
         proposal.definitions.push((
             slot,
@@ -154,6 +157,79 @@ pub(super) fn manual(
         proposal.initial_gain = Some(value);
     }
     Ok(proposal)
+}
+
+/// Pending only confirms enqueue. A gate can open before a queued restore
+/// reaches the callback, so stage the baseline in the adoption itself.
+/// Called after no-op detection. Removal and bypass have no active port.
+pub(super) fn staged_write(
+    effect: &EffectProposal,
+    handle: Option<&ManualGainControl>,
+    preview_queued: bool,
+) -> Option<(u16, f64)> {
+    effect.gain_write.or_else(|| {
+        let handle = handle?;
+        let [next] = effect.next.as_slice() else {
+            return None;
+        };
+        (preview_queued
+            && next.processor.enabled
+            && next.slot == handle.0.slot
+            && next.processor.key == handle.owner()
+            && next.processor.binding.as_ref() == Some(handle.binding()))
+        .then_some((next.slot, handle.amount()))
+    })
+}
+
+/// Startup bindings use their compiled writers. Mint this authority only
+/// after the worker has adopted the cold rack and its matching owner image.
+pub(super) fn bind(
+    owners: Option<&LiveMixerRoutingOwners>,
+    chain: &EffectChain,
+) -> Option<ManualGainControl> {
+    let (binding, amount) = owners?.cold_manual_gain()?;
+    let [owner] = chain.owners.as_slice() else {
+        return None;
+    };
+    if !owner.processor.enabled || owner.processor.binding.as_ref() != Some(binding) {
+        return None;
+    }
+    Some(ManualGainControl(Arc::new(
+        crate::engine::ManualGainBinding {
+            owner: owner.processor.key.clone(),
+            binding: binding.clone(),
+            amount,
+            slot: owner.slot,
+        },
+    )))
+}
+
+pub(super) fn confirmed_slot(
+    current: Option<&ManualGainControl>,
+    handle: &ManualGainControl,
+    owners: Option<&LiveMixerRoutingOwners>,
+    chain: &EffectChain,
+    value: f64,
+) -> Result<u16, DeliveryError> {
+    let [owner] = chain.owners.as_slice() else {
+        return Err(DeliveryError::Fenced);
+    };
+    if !current.is_some_and(|active| Arc::ptr_eq(&active.0, &handle.0))
+        || !owner.processor.enabled
+        || owner.slot != handle.0.slot
+        || owner.processor.key != handle.0.owner
+        || owner.processor.binding.as_ref() != Some(handle.binding())
+        || owners.and_then(LiveMixerRoutingOwners::cold_manual_gain)
+            != Some((handle.binding(), handle.amount()))
+    {
+        return Err(DeliveryError::Fenced);
+    }
+    if !(0.0..=1.0).contains(&value) {
+        return Err(DeliveryError::InvalidInput(
+            "Manual gain must be between zero and one.".into(),
+        ));
+    }
+    Ok(owner.slot)
 }
 
 fn validate(
@@ -229,6 +305,46 @@ mod tests {
         );
         chain.reserve(&fresh);
         chain.adopt(fresh);
+        let handle = bind(Some(&confirmed), &chain).unwrap();
+        let slot = |active, owners, chain: &EffectChain, amount| {
+            confirmed_slot(active, &handle, owners, chain, amount)
+        };
+        for amount in [0., 0.5, 1.] {
+            assert_eq!(
+                slot(Some(&handle), Some(&confirmed), &chain, amount).unwrap(),
+                1
+            );
+        }
+        let mut retained = chain.propose_routed(None).unwrap();
+        assert_eq!(staged_write(&retained, Some(&handle), false), None);
+        assert_eq!(
+            staged_write(&retained, Some(&handle), true),
+            Some((1, value))
+        );
+        retained.next[0].processor.enabled = false;
+        assert_eq!(staged_write(&retained, Some(&handle), true), None);
+        retained.next.clear();
+        assert_eq!(staged_write(&retained, Some(&handle), true), None);
+        let clone = handle.clone();
+        assert!(slot(Some(&clone), Some(&confirmed), &chain, 0.5).is_ok());
+        let foreign = bind(Some(&confirmed), &chain).unwrap();
+        assert!(slot(Some(&foreign), Some(&confirmed), &chain, 0.5).is_err());
+        assert!(slot(None, Some(&confirmed), &chain, 0.5).is_err());
+        assert!(slot(Some(&handle), Some(&empty), &chain, 0.5).is_err());
+        for change in 0..5 {
+            let mut bad = EffectChain {
+                owners: chain.owners.clone(),
+                ..EffectChain::default()
+            };
+            match change {
+                0 => bad.owners[0].processor.enabled = false,
+                1 => bad.owners[0].processor.key.push('x'),
+                2 => bad.owners[0].processor.binding = None,
+                3 => bad.owners[0].slot += 1,
+                _ => bad.owners.push(chain.owners[0].clone()),
+            }
+            assert!(slot(Some(&handle), Some(&confirmed), &bad, 0.5).is_err());
+        }
         assert!(chain.unchanged(&manual(&chain, rack, post, &confirmed, &confirmed).unwrap()));
         for change in 0..4 {
             let mut bad = rack.clone();
@@ -241,6 +357,13 @@ mod tests {
             assert!(manual(&chain, &bad, post, &confirmed, &confirmed).is_err());
         }
         assert_eq!(chain.owners[0].token(), 1);
+        let mut bypassed = EffectChain {
+            owners: chain.owners.clone(),
+            ..EffectChain::default()
+        };
+        bypassed.owners[0].processor.enabled = false;
+        let resumed = manual(&bypassed, rack, post, &confirmed, &confirmed).unwrap();
+        assert_eq!(resumed.gain_write, Some((1, value)));
         let change = MixerEdit::EditEffect {
             target: processor.key.clone(),
             edits: vec![EffectEdit::Widget {
@@ -257,7 +380,9 @@ mod tests {
         let mut update = doc.live_mixer_routing_update(&pass).unwrap();
         let pending = update.resolve_dynamic(&confirmed, 256, 1024).unwrap();
         let write = manual(&chain, update.effect(), post, &confirmed, &pending).unwrap();
+        assert!(slot(Some(&handle), Some(&pending), &chain, 0.5).is_err());
         assert_eq!(write.gain_write, Some((1, 0.25)));
+        assert_eq!(staged_write(&write, Some(&handle), true), Some((1, 0.25)));
         assert!(!chain.unchanged(&write));
         assert!(write.definitions.is_empty());
         assert_eq!(confirmed.cold_manual_gain().unwrap().1, 0.75);

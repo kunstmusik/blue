@@ -455,19 +455,26 @@ void MixerRevisionPublication::applyScoped(const ScopedValue &value, ScopedValue
   }
 }
 
+// Only the audio thread touches this fence. Keep it with the actual port:
+// the next topology edit may replace the plan before the preview queue drains.
+uint64_t &MixerRevisionPublication::stagedRequest(const ScopedValue &value) noexcept {
+  if (value.string)
+    return (value.rack < 0 ? strings_ : coldPorts_[value.rack].strings)[value.index].stagedRequest;
+  return (value.rack < 0 ? controls_ : coldPorts_[value.rack].numeric)[value.index].stagedRequest;
+}
+
 void MixerRevisionPublication::consumeScopedWrite() noexcept {
   const auto read = scopedRead_.load(std::memory_order_relaxed);
   if (read == scopedWrite_.load(std::memory_order_acquire))
     return;
   const auto &value = scopedWrites_[read % scopedCapacity];
-  if (active_->incarnations[value.slot] == value.incarnation) {
-    const auto replaced = std::any_of(
-        active_->initialControls.begin(), active_->initialControls.end(), [&](const auto &newValue) {
-          return value.string == newValue.string && value.rack == newValue.rack && value.index == newValue.index &&
-                 value.request < newValue.request;
-        });
-    if (!replaced)
-      applyScoped(value);
+  if (active_->incarnations[value.slot] == value.incarnation && value.request >= stagedRequest(value)) {
+    applyScoped(value);
+  } else if (adopting_) {
+    // The staged owner or value may still roll back. Only retire a
+    // superseded write once the mixer has actually performed this block.
+    discardScopedOnCommit_ = true;
+    return;
   }
   scopedRead_.store(read + 1, std::memory_order_release);
 }
@@ -858,6 +865,7 @@ void MixerRevisionPublication::beginBlock(uint64_t frame) noexcept {
   observedFrame_.store(frame, std::memory_order_release);
   mixerVisited_ = false;
   controlsPrepared_ = false;
+  discardScopedOnCommit_ = false;
   if (frame_ >= nextExpiry_)
     refreshDrains();
   if (stage_.load(std::memory_order_acquire) == Stage::Pending) {
@@ -907,8 +915,14 @@ void MixerRevisionPublication::adopt() noexcept {
   automationPlan_.store(active_, std::memory_order_release);
   if (!active_->automationPorts.empty() || !beforeAdoption_->automationPorts.empty())
     bindingEpoch_.fetch_add(1, std::memory_order_release);
-  for (size_t index = 0; index < pending_->initialControls.size(); ++index)
-    applyScoped(pending_->initialControls[index], &priorControls_[index]);
+  for (size_t index = 0; index < pending_->initialControls.size(); ++index) {
+    const auto &value = pending_->initialControls[index];
+    auto &prior = priorControls_[index];
+    auto &request = stagedRequest(value);
+    prior.request = request;
+    request = std::max(request, value.request);
+    applyScoped(value, &prior);
+  }
   refreshDrains();
   adopting_ = true;
 }
@@ -1007,8 +1021,11 @@ uint64_t MixerRevisionPublication::completeBlock(bool performed) noexcept {
       automationPlan_.store(active_, std::memory_order_release);
       if (!declined->automationPorts.empty() || !active_->automationPorts.empty())
         bindingEpoch_.fetch_add(1, std::memory_order_release);
-      for (size_t index = 0; index < pending_->initialControls.size(); ++index)
-        applyScoped(priorControls_[index]);
+      for (size_t index = 0; index < pending_->initialControls.size(); ++index) {
+        const auto &prior = priorControls_[index];
+        stagedRequest(prior) = prior.request;
+        applyScoped(prior);
+      }
       for (const auto token : pending_->attach)
         owners_[token] = previousOwners_[token];
       for (const auto token : pending_->detach)
@@ -1039,6 +1056,8 @@ uint64_t MixerRevisionPublication::completeBlock(bool performed) noexcept {
     return 0;
   }
   adopting_ = false;
+  if (discardScopedOnCommit_)
+    scopedRead_.store(scopedRead_.load(std::memory_order_relaxed) + 1, std::memory_order_release);
   released_ += pending_->discard.size();
   // A bypass fade can finish after preparing deletion, while the previous
   // revision still keeps the processor. Discard that held state on commit.

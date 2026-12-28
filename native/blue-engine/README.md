@@ -411,6 +411,20 @@ and verification workflow, see
 the [Orchestra engine contract](../../specs/131-dynamic-orchestra-crud/contracts/engine.md)
 and [developer guide](../../docs/blue-engine.md#how-live-instrument-edits-reach-csound).
 
+### Ordered Mixer previews
+
+The optional `ordered-mixer-preview-v1` feature qualifies transient scoped
+writes across consecutive adoptions. It uses the existing numeric and
+string messages. Pending means the write is queued. The audio callback
+consumes one entry per block and retains the latest staged request on each
+port across moves. A failed adoption restores the previous fence and leaves
+a suppressed cancellation queued. Callers use increasing request IDs for
+both publications and transient writes and restore the confirmed value
+before unrelated changes. An inactive processor cannot receive a restore.
+Include the baseline in the next live publication while a preview could
+still be queued, and restage the committed value on re-enable. Older engines can still process
+committed Mixer edits without offering this preview capability.
+
 ### Verify a routed mixer
 
 Check both the [negotiated feature](../../docs/blue-engine.md#negotiate-routing-at-startup)

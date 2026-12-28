@@ -62,6 +62,96 @@ void testFirstEligibleStereoMove() {
           status.highWater == 3, "a pure move replaced or retired a processor");
 }
 
+// A later placement can replace the active plan while the knob backlog
+// still contains older values. Only the superseded port should be silenced.
+void testQueuedPreviewAcrossAdoptions(bool complete) {
+  MixerStartup startup;
+  startup.chains = {{0, 1}};
+  startup.controls[0] = {"gain", "other"};
+  startup.strings[0] = {"label"};
+  auto mixer = std::make_unique<MixerRevisionPublication>(32, std::move(startup));
+  double gain = 0.75, other = 1;
+  char buffer[128] = "start";
+  char *data = buffer;
+  const size_t capacity = sizeof(buffer);
+  require(mixer->start(48000, [&](const auto &name) { return name == "gain" ? &gain : &other; },
+                       [&](const auto &) { return MixerStringChannel{&data, &capacity}; }) &&
+          mixer->bind(), "could not bind the preview fixture");
+  uint64_t frame = 0;
+  const auto block = [&](bool visited = true) {
+    mixer->beginBlock(frame);
+    mixer->prepareControls();
+    if (visited)
+      mixer->markMixerComplete();
+    frame += 64;
+    return mixer->completeBlock(true);
+  };
+  block();
+  const auto enqueue = [&](uint64_t request, const char *port, double value, const char *text = nullptr) {
+    const MixerRevisionFence fence{"preview", 32, request, 0, request};
+    require(mixer->writeControl({fence, 0, port, text != nullptr, text ? text : "", value}).outcome ==
+                MixerOutcome::Pending, "could not queue preview");
+  };
+  if (!complete) {
+    enqueue(1, "gain", 0.25);
+    block();
+    require(gain == 0.25, "the preview did not sound before cancellation");
+    enqueue(2, "gain", 0.75);
+    const MixerRevisionFence decline{"preview", 32, 3, 0, 3};
+    require(mixer->prepare({decline, {{1, 0}}}).outcome == MixerOutcome::Prepared &&
+            mixer->writeControl({decline, 0, "gain", false, "", 0.5}).outcome == MixerOutcome::Prepared &&
+            mixer->publish(decline).outcome == MixerOutcome::Pending, "could not stage the declined gain");
+    block(false);
+    require(mixer->inspect(decline).outcome == MixerOutcome::Unsupported && gain == 0.25,
+            "the declined gain did not roll back");
+    block();
+    require(gain == 0.75, "failed adoption consumed a queued cancellation");
+    return;
+  }
+  enqueue(1, "other", 0.625);
+  enqueue(2, "gain", 0.125);
+  enqueue(3, "label", 0, "older");
+  enqueue(4, "gain", 0.375);
+  const MixerRevisionFence change{"preview", 32, 5, 0, 5};
+  require(mixer->prepare({change, {{1, 0}}}).outcome == MixerOutcome::Prepared &&
+          mixer->writeControl({change, 0, "gain", false, "", 0.5}).outcome == MixerOutcome::Prepared &&
+          mixer->writeControl({change, 0, "label", true, "current"}).outcome == MixerOutcome::Prepared &&
+          mixer->publish(change).outcome == MixerOutcome::Pending, "could not stage gain and label");
+  block();
+  require(other == 0.625, "an unrelated queued control was dropped");
+  require(mixer->inspect(change).outcome == MixerOutcome::Applied && gain == 0.5 &&
+          std::string(data) == "current", "prepared values were not applied");
+  const MixerRevisionFence move{"preview", 32, 6, 1, 6};
+  require(mixer->prepare({move, {{0, 1}}}).outcome == MixerOutcome::Prepared &&
+          mixer->publish(move).outcome == MixerOutcome::Pending, "could not move the confirmed effect");
+  for (int i = 0; i < 3; ++i) {
+    block();
+    require(gain == 0.5 && std::string(data) == "current",
+            "an obsolete queued preview overwrote the confirmed value after a move");
+  }
+  const MixerRevisionFence next{"preview", 32, 7, 2, 7};
+  require(mixer->writeControl({next, 0, "gain", false, "", 0.25}).outcome == MixerOutcome::Pending,
+          "could not queue the new preview");
+  block();
+  require(gain == 0.25, "a current preview was dropped after a move");
+
+  // A gate can open on the first block, before the queued cancellation
+  // drains. Stage its baseline even though the authored scalar is unchanged.
+  for (uint64_t request = 8; request <= 10; ++request) {
+    const MixerRevisionFence drag{"preview", 32, request, 2, request};
+    require(mixer->writeControl({drag, 0, "gain", false, "", request == 10 ? 0.5 : 0.9}).outcome ==
+                MixerOutcome::Pending, "could not queue the gesture and its cancellation");
+  }
+  const MixerRevisionFence restore{"preview", 32, 11, 2, 11};
+  require(mixer->prepare({restore, {{0, 1}}}).outcome == MixerOutcome::Prepared &&
+          mixer->writeControl({restore, 0, "gain", false, "", 0.5}).outcome == MixerOutcome::Prepared &&
+          mixer->publish(restore).outcome == MixerOutcome::Pending, "could not stage the restoration");
+  for (int i = 0; i < 3; ++i) {
+    block();
+    require(gain == 0.5, "the first audible block exposed a cancelled preview");
+  }
+}
+
 void testFencesAndFade() {
   MixerStartup startup;
   startup.chains = {{0, 1, MixerSendOffset, 2}, {}};
@@ -926,6 +1016,8 @@ int main() {
   testRoutingAutomationHandoff();
   testRoutingReturnRemoval();
   testFirstEligibleStereoMove();
+  testQueuedPreviewAcrossAdoptions(false);
+  testQueuedPreviewAcrossAdoptions(true);
   testFencesAndFade();
   testBypassedColdStorageAndFreshUndo();
   testOccupiedColdRacks();

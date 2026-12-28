@@ -2,8 +2,9 @@
 //! The route image follows blue-engine's MIT MixerRoutingProtocol contract.
 use super::{EffectChain, EffectProposal, RevisionRequests, wire};
 use crate::engine::{
-    DeliveryError, DynamicControls, DynamicMixerControl, EngineError, EngineState, MixerApplied,
-    MixerRouteControlKind, RouteControl, RoutedMixerEdit, RoutingReply,
+    DeliveryError, DynamicControls, DynamicMixerControl, EngineError, EngineState,
+    ManualGainControl, MixerApplied, MixerRouteControlKind, RouteControl, RoutedMixerEdit,
+    RoutingReply,
     unix::{Peer, Request, TICK},
 };
 use blue_data::project::{
@@ -321,6 +322,8 @@ pub(in crate::engine::unix) struct Session {
     return_transferred: bool,
     effect: EffectChain,
     scoped_numeric: bool,
+    manual_gain: Option<ManualGainControl>,
+    preview_queued: bool,
     capacity: RackCapacity,
     automation: automation::Lanes,
 }
@@ -411,6 +414,8 @@ impl Peer<'_> {
                     route_automation
                 };
                 self.routing = Some(Session {
+                    manual_gain: None,
+                    preview_queued: false,
                     scoped_numeric,
                     audible: startup.graph.clone(),
                     retired_strip: None,
@@ -460,7 +465,13 @@ impl Peer<'_> {
             && matches!(&edit, RoutedMixerEdit::Qualified(candidate) if !candidate.gates_only());
         let result = session
             .publish(self, revision, edit, desired, deadline)
-            .map(|applied| (applied, session.startup.controls.clone()));
+            .map(|applied| {
+                (
+                    applied,
+                    session.startup.controls.clone(),
+                    session.manual_gain.clone(),
+                )
+            });
         // Consume a definitive refusal even before a wire request. Undoing
         // just a concurrent edit must not retry a switch, removal or restore.
         // The caller checked the binding before enqueueing this proposal.
@@ -1105,7 +1116,7 @@ impl Session {
             .mixer_transaction(
                 ROUTING,
                 &candidate,
-                effect.gain_write,
+                private_gain::staged_write(&effect, self.manual_gain.as_ref(), self.preview_queued),
                 desired,
                 &fence,
                 deadline,
@@ -1206,6 +1217,10 @@ impl Session {
         self.retired_strip = retired_strip;
         self.audible = graph;
         self.effect.adopt(effect);
+        self.preview_queued = false;
+        if peer.ordered_mixer_preview {
+            self.manual_gain = private_gain::bind(self.startup.owners.as_deref(), &self.effect);
+        }
         if rack.is_some() && !retained_rack {
             self.capacity.0 = None;
         }
@@ -1268,6 +1283,9 @@ impl Session {
         deadline: Instant,
     ) -> Result<(), DeliveryError> {
         let (token, kind, incarnation) = match control {
+            RouteControl::ManualGain(handle) => {
+                return self.preview_gain(peer, &handle, value, deadline);
+            }
             RouteControl::Fixed(token, kind) => {
                 if self.startup.owners.is_some() {
                     return Err(DeliveryError::Unsupported);
@@ -1294,6 +1312,62 @@ impl Session {
             }
         };
         self.write_confirmed(peer, token, kind, incarnation, value, deadline)
+    }
+
+    fn preview_gain(
+        &mut self,
+        peer: &mut Peer<'_>,
+        handle: &ManualGainControl,
+        value: f64,
+        deadline: Instant,
+    ) -> Result<(), DeliveryError> {
+        let slot = private_gain::confirmed_slot(
+            self.manual_gain.as_ref(),
+            handle,
+            self.startup.owners.as_deref(),
+            &self.effect,
+            value,
+        )?;
+        let request = self
+            .request
+            .checked_add(1)
+            .ok_or(DeliveryError::Unresolved(malformed()))?;
+        let fence = wire::Fence {
+            document: &self.startup.document,
+            generation: self.generation,
+            request,
+            base: self.base,
+            desired: self.startup.revision,
+        };
+        let payload = wire::gain_write(&fence.encode(), slot, value);
+        self.request = request;
+        let reply = peer
+            .send(Request::MixerNumeric, &payload, deadline)
+            .map_err(DeliveryError::Unresolved)?;
+        // A Prepared reply belongs to a transaction, never a live write.
+        // Even Applied would be inconsistent with this queue-only operation.
+        let receipt = wire::control_receipt(reply, &fence).map_err(DeliveryError::Unresolved)?;
+        match receipt.outcome {
+            wire::Outcome::Pending => {
+                self.preview_queued = true;
+                Ok(())
+            }
+            // A local handle mismatch is fenced before dispatch. A remote
+            // disagreement invalidates the whole confirmed pass.
+            wire::Outcome::Stale | wire::Outcome::Ended => {
+                Err(DeliveryError::Unresolved(malformed()))
+            }
+            wire::Outcome::Unsupported | wire::Outcome::Failed | wire::Outcome::Capacity
+                if receipt.audible == fence.base =>
+            {
+                Err(DeliveryError::Rejected(if receipt.detail.is_empty() {
+                    "The running mixer refused the gain preview.".into()
+                } else {
+                    receipt.detail
+                }))
+            }
+            _ => Err(DeliveryError::Unresolved(malformed())),
+        }
     }
 
     fn write_confirmed(

@@ -45,6 +45,7 @@ constexpr const char* BLUE_ENGINE_LIVE_MIXER_ROUTE_AUTOMATION_HANDOFF_FEATURE = 
 constexpr const char* BLUE_ENGINE_LIVE_MIXER_STARTUP_SEND_AUTOMATION_FEATURE = "live-mixer-startup-send-automation-v1";
 constexpr const char* BLUE_ENGINE_QUALIFIED_LIVE_MIXER_START_FEATURE = "qualified-live-mixer-start-v1";
 constexpr const char* BLUE_ENGINE_LIVE_MIXER_FEATURE = "live-mixer-v2";
+constexpr const char* BLUE_ENGINE_ORDERED_MIXER_PREVIEW_FEATURE = "ordered-mixer-preview-v1";
 constexpr const char* BLUE_ENGINE_LIVE_MIXER_INSTR_FEATURE = "live-mixer-instr-v1";
 constexpr const char* BLUE_ENGINE_LIVE_MIXER_FAILURE_FEATURE = "live-mixer-failure-v1";
 constexpr const char* BLUE_ENGINE_LIVE_MIXER_CAPACITY_FEATURE = "live-mixer-capacity-v1";

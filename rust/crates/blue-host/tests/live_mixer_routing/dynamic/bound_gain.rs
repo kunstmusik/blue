@@ -142,12 +142,11 @@ fn moving_a_bound_gain_preserves_its_writer_and_held_voice() {
     audio.verify();
 }
 
-#[test]
-#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
-fn inserted_manual_gain_follows_committed_values_and_undo_in_one_pass() {
-    let mut doc = held(false);
-    let dry = level(-6.);
-    let mut audio = Capture::start_with(&doc, dry, false, true);
+fn install_manual_gain(
+    doc: &mut ProjectDocument,
+    audio: &mut Capture,
+    dry: f64,
+) -> (String, String) {
     let library = study();
     let original = library.mixer_snapshot().channels.last().unwrap().post[0]
         .id
@@ -160,14 +159,25 @@ fn inserted_manual_gain_follows_committed_values_and_undo_in_one_pass() {
         after: None,
         effect: doc.detached_effect_transfer(&effect.xml()).unwrap(),
     };
-    edit(&mut doc, paste);
+    edit(doc, paste);
     let target = doc.mixer_snapshot().channels.last().unwrap().post[0]
         .id
         .clone();
     let widget = doc.effect_snapshot(&target).unwrap().interface.widgets[1]
         .id
         .clone();
-    audio.adopt(&doc, "install", dry * 0.75);
+    audio.adopt(doc, "install", dry * 0.75);
+
+    (target, widget)
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn inserted_manual_gain_follows_committed_values_and_undo_in_one_pass() {
+    let mut doc = held(false);
+    let dry = level(-6.);
+    let mut audio = Capture::start_with(&doc, dry, false, true);
+    let (target, widget) = install_manual_gain(&mut doc, &mut audio, dry);
 
     let change = edit(
         &mut doc,
@@ -232,6 +242,144 @@ fn inserted_manual_gain_follows_committed_values_and_undo_in_one_pass() {
                         sample(frame)
                     );
                 }
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn inserted_knob_previews_cancel_and_release_without_stale_writes() {
+    let mut doc = held(false);
+    let dry = level(-6.);
+    let mut audio = Capture::start_with(&doc, dry, false, true);
+    let (target, widget) = install_manual_gain(&mut doc, &mut audio, dry);
+    let installed = audio.run.confirmed_manual_gain().unwrap();
+    assert_eq!(installed.owner(), target);
+    assert_eq!(installed.amount(), 0.75);
+
+    // Preview writes have no graph receipt. Keep their windows separate
+    // so Capture still checks the exact audible revision on each adoption.
+    let mut windows = Vec::new();
+    let mut listen = |audio: &mut Capture, name, gain| {
+        let state = audio.run.state().unwrap();
+        assert_eq!(state.pass_id, Some(audio.pass));
+        let window = master_windows(&mut audio.run, state.sample_frames);
+        windows.push((name, window, dry * gain));
+        window
+    };
+    audio.run.write_manual_gain(&installed, 0.25).unwrap();
+    listen(&mut audio, "preview", 0.25);
+    let cancel = audio.run.confirmed_manual_gain().unwrap();
+    assert_eq!(cancel.amount(), 0.75);
+    audio
+        .run
+        .write_manual_gain(&cancel, cancel.amount())
+        .unwrap();
+    listen(&mut audio, "cancel", 0.75);
+    audio.run.write_manual_gain(&installed, 0.4).unwrap();
+    listen(&mut audio, "second preview", 0.4);
+
+    edit(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target: target.clone(),
+            edits: vec![EffectEdit::Widget {
+                edit: BsbEdit::SetValue { widget, value: 0.3 },
+            }],
+        },
+    );
+    for value in [0.85, 0.1, 0.6, 0.4] {
+        audio.run.write_manual_gain(&installed, value).unwrap();
+    }
+    audio.adopt(&doc, "release", dry * 0.3);
+    let release = audio.changes.last().unwrap().1 + RATE / 20 - RATE / 8;
+    let committed = audio.run.confirmed_manual_gain().unwrap();
+    assert_eq!(committed.amount(), 0.3);
+    assert!(matches!(
+        audio.run.write_manual_gain(&installed, 0.9),
+        Err(DeliveryError::Fenced)
+    ));
+    let end = listen(&mut audio, "after stale write", 0.3) + RATE / 20;
+
+    // A gate change advances the graph revision without changing the
+    // committed scalar. Restore the confirmed value before handing off.
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    let mute = edit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: source,
+            muted: Some(true),
+            solo: None,
+        },
+    );
+    for value in [0.8, 0.2, 0.5, committed.amount()] {
+        audio.run.write_manual_gain(&committed, value).unwrap();
+    }
+    audio.adopt(&doc, "mute source", 0.);
+    assert!(matches!(
+        audio.run.write_manual_gain(&committed, 0.9),
+        Err(DeliveryError::Fenced)
+    ));
+    doc.replay(&mute.inverse).unwrap();
+    audio.adopt(&doc, "unmute source", dry * 0.3);
+    let active = audio.run.confirmed_manual_gain().unwrap();
+    audio.run.write_manual_gain(&active, 0.5).unwrap();
+    listen(&mut audio, "current handle", 0.5);
+
+    audio
+        .run
+        .write_manual_gain(&active, active.amount())
+        .unwrap();
+    let bypass = edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: target.clone(),
+            enabled: false,
+        },
+    );
+    audio.adopt(&doc, "bypass", dry);
+    assert!(audio.run.confirmed_manual_gain().is_none());
+    assert!(matches!(
+        audio.run.write_manual_gain(&active, 0.9),
+        Err(DeliveryError::Fenced)
+    ));
+    doc.replay(&bypass.inverse).unwrap();
+    audio.adopt(&doc, "resume", dry * 0.3);
+    let resumed = audio.run.confirmed_manual_gain().unwrap();
+    let removal = edit(&mut doc, MixerEdit::RemoveEntry { target });
+    audio.adopt(&doc, "remove", dry);
+    assert!(audio.run.confirmed_manual_gain().is_none());
+    assert!(matches!(
+        audio.run.write_manual_gain(&resumed, 0.9),
+        Err(DeliveryError::Fenced)
+    ));
+    doc.replay(&removal.inverse).unwrap();
+    audio.adopt(&doc, "reinstall", dry * 0.3);
+    assert!(matches!(
+        audio.run.write_manual_gain(&resumed, 0.9),
+        Err(DeliveryError::Fenced)
+    ));
+    let restored = audio.run.confirmed_manual_gain().unwrap();
+    audio.run.write_manual_gain(&restored, 0.6).unwrap();
+    listen(&mut audio, "restored handle", 0.6);
+
+    // From the end of the 10 ms ramp through the stale write, neither
+    // stereo lane may rebound, even for a single block between windows.
+    let first = audio.changes[0].1;
+    audio.changes.extend(windows);
+    audio.verify_with(|pcm| {
+        for frame in release + RATE / 100..end {
+            let reference = first + (frame - first) % (RATE / 20);
+            for lane in 0..2 {
+                let sample = |index: usize| {
+                    let offset = 16 + index * 16 + lane * 8;
+                    f64::from_le_bytes(pcm[offset..offset + 8].try_into().unwrap())
+                };
+                assert!(
+                    (sample(frame) - sample(reference) * 0.3).abs() < 1e-5,
+                    "release rebound at frame {frame}, lane {lane}"
+                );
             }
         }
     });

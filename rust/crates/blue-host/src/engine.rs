@@ -640,12 +640,53 @@ fn dynamic_balance_cannot_borrow_the_fader_domain_on_the_same_slot() {
     }
 }
 
+/// Authority for one adopted, enabled cold manual gain. Only clones of
+/// the current receipt can write. A new adoption invalidates old previews.
+#[derive(Clone)]
+pub struct ManualGainControl(Arc<ManualGainBinding>);
+
+struct ManualGainBinding {
+    owner: String,
+    binding: blue_data::project::LiveMixerGain,
+    amount: f64,
+    slot: u16,
+}
+
+impl fmt::Debug for ManualGainControl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ManualGainControl")
+            .field("owner", &self.owner())
+            .field("amount", &self.amount())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ManualGainControl {
+    pub fn owner(&self) -> &str {
+        &self.0.owner
+    }
+
+    pub fn binding(&self) -> &blue_data::project::LiveMixerGain {
+        &self.0.binding
+    }
+
+    /// Last confirmed scalar, independent of transient writes.
+    pub fn amount(&self) -> f64 {
+        self.0.amount
+    }
+}
+
 type DynamicControls = Option<Arc<[DynamicMixerControl]>>;
-type RoutingReply = (Option<MixerApplied>, DynamicControls);
+type RoutingReply = (
+    Option<MixerApplied>,
+    DynamicControls,
+    Option<ManualGainControl>,
+);
 
 enum RouteControl {
     Fixed(u16, MixerRouteControlKind),
     Dynamic(DynamicMixerControl),
+    ManualGain(ManualGainControl),
 }
 
 enum RoutedMixerEdit {
@@ -759,6 +800,7 @@ pub struct EngineSession {
     manual_panners: std::collections::HashMap<String, &'static [f64]>,
     routing_binding: Option<blue_data::project::LiveMixerRoutingBinding>,
     dynamic_controls: DynamicControls,
+    manual_gain: Option<ManualGainControl>,
     /// Routed Sends take graph snapshots and never a channel write.
     routed_channels: HashSet<String>,
     worker: Option<JoinHandle<Result<(), EngineError>>>,
@@ -824,6 +866,7 @@ fn test_engine_session(commands: SyncSender<Command>) -> EngineSession {
         manual_panners: Default::default(),
         routing_binding: None,
         dynamic_controls: None,
+        manual_gain: None,
         routed_channels: Default::default(),
         worker: None,
         dropped: Arc::default(),
@@ -1693,6 +1736,7 @@ impl EngineSession {
             manual_panners: Default::default(),
             routing_binding: None,
             dynamic_controls: None,
+            manual_gain: None,
             routed_channels: HashSet::new(),
             dropped,
             automated_launch: None,
@@ -2091,6 +2135,22 @@ impl EngineSession {
         self.write_route_control(RouteControl::Dynamic(control.clone()), value)
     }
 
+    /// Refresh after every routing publication. A refused proposal leaves
+    /// the previous handle available to restore a preview.
+    pub fn confirmed_manual_gain(&self) -> Option<ManualGainControl> {
+        self.manual_gain.clone()
+    }
+
+    /// Queue an owner-scoped preview or restore its confirmed amount.
+    /// Success means queued. This does not publish a project revision.
+    pub fn write_manual_gain(
+        &mut self,
+        control: &ManualGainControl,
+        value: f64,
+    ) -> Result<(), DeliveryError> {
+        self.write_route_control(RouteControl::ManualGain(control.clone()), value)
+    }
+
     /// Write one transient routed mixer control against the audible revision.
     /// A `StaleBase` reply refreshes routing status and retries once.
     ///
@@ -2149,7 +2209,8 @@ impl EngineSession {
         if matches!(result, Err(DeliveryError::Unresolved(_))) {
             let _ = self.join();
         }
-        let (applied, controls) = result?;
+        let (applied, controls, manual_gain) = result?;
+        self.manual_gain = manual_gain;
         self.dynamic_controls = controls;
         Ok(applied)
     }
@@ -2539,6 +2600,7 @@ impl EngineSession {
 
     fn join(&mut self) -> Result<(), EngineError> {
         self.dynamic_controls = None;
+        self.manual_gain = None;
         if let Some(worker) = self.worker.take() {
             worker.join().map_err(|_| EngineError::Worker)??;
         }
