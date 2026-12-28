@@ -117,8 +117,10 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           set -o pipefail
-          cargo test --locked -p blue-host --lib --no-default-features --features physical-midi -- engine:: paths:: media::waveform::tests::reads_signed_stereo_peaks_and_binds_the_selected_reference_to_its_grant \
+          cargo test --locked -p blue-host --lib --no-default-features --features physical-midi -- engine:: paths:: media::waveform::tests:: \
             | tee "$RUNNER_TEMP/engine-tests.log"
+          grep -F "picker_temp_spelling_and_conventional_project_share_one_canonical_grant ... ok" "$RUNNER_TEMP/engine-tests.log"
+          grep -F "reads_signed_stereo_peaks_and_binds_the_selected_reference_to_its_grant ... ok" "$RUNNER_TEMP/engine-tests.log"
           grep -F "loopback_tcp_allocates_distinct_non_zero_ports_and_formats_endpoints ... ok" "$RUNNER_TEMP/engine-tests.log"
           grep -F "loopback_tcp_bound_probes_both_ports_before_reporting_ready ... ok" "$RUNNER_TEMP/engine-tests.log"
 

@@ -338,7 +338,7 @@ export function checkDesktopWorkflow(name, workflow) {
           /^cargo test --locked -p blue-host --lib --no-default-features --features physical-midi midi::$/m,
         ],
         [
-          /^cargo test --locked -p blue-host --lib --no-default-features --features physical-midi -- engine:: paths:: /m,
+          /^cargo test --locked -p blue-host --lib --no-default-features --features physical-midi -- engine:: paths:: media::waveform::tests:: /m,
           windows,
         ],
       ],

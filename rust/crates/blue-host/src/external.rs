@@ -8,7 +8,7 @@ use std::{
     hash::{BuildHasher, Hasher},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, Instant, SystemTime},
@@ -274,7 +274,7 @@ pub(crate) fn build_macos_path(
 }
 
 #[cfg(unix)]
-fn terminate_process_group(child: &mut Child) {
+fn terminate_process_group(child: &mut std::process::Child) {
     let pid = child.id();
     if pid > 0 && pid <= i32::MAX as u32 {
         unsafe extern "C" {

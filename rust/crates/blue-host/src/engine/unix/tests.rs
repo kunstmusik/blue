@@ -1882,12 +1882,13 @@ fn loopback_tcp_allocates_distinct_non_zero_ports_and_formats_endpoints() {
     assert_ne!(control_port, pub_port);
 
     let private = Private::with_transport(EngineTransport::LoopbackTcp).unwrap();
-    let EndpointKind::LoopbackTcp {
-        control_port: private_control,
-        pub_port: private_pub,
-    } = private.endpoints
-    else {
-        panic!("expected loopback TCP endpoints");
+    let (private_control, private_pub) = match private.endpoints {
+        EndpointKind::LoopbackTcp {
+            control_port,
+            pub_port,
+        } => (control_port, pub_port),
+        #[cfg(unix)]
+        EndpointKind::Ipc { .. } => panic!("expected loopback TCP endpoints"),
     };
     assert_ne!(private_control, 0);
     assert_ne!(private_pub, 0);

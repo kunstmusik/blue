@@ -282,7 +282,7 @@ impl Private {
                 }
             }
         };
-        let mut builder = DirBuilder::new();
+        let builder = &mut DirBuilder::new();
         #[cfg(unix)]
         builder.mode(0o700);
         builder

@@ -144,6 +144,15 @@ test('required checks cannot be dropped or made optional while keeping setup ste
   }
 });
 
+test('Windows host coverage includes the native picker and waveform suite', () => {
+  rejected(checks, 'DESKTOP_CHECKS', (draft) => {
+    const step = draft.jobs['physical-midi'].steps.find((step) =>
+      step.run?.includes('engine:: paths::'),
+    );
+    step.run = step.run.replace('media::waveform::tests::', 'media::waveform::tests::reads_signed');
+  });
+});
+
 test('Linux and Windows lint all default targets and the Blue zoom probe binary', () => {
   const probe = '--bin Blue --features zoom-probe,gpui-kit/test-support';
   for (const platform of ['Linux', 'Windows']) {

@@ -97,6 +97,11 @@ pub fn select_track_audio_open(
             "Choose an absolute audio path.",
         ));
     }
+    #[cfg(windows)]
+    let path = {
+        options.check().map_err(io::Error::other)?;
+        selected_windows_path(path, options)?
+    };
     let (path, file, header) = open_audio(path, options)?;
     let project_dir = project_file.and_then(Path::parent).and_then(|dir| {
         let dir = if dir.as_os_str().is_empty() {
@@ -122,6 +127,38 @@ pub fn select_track_audio_open(
         _ => &path,
     };
     Ok((track_audio_file(reference, &header, options)?, file))
+}
+
+// A native picker can return a short ancestor (e.g. RUNNER~1) or a case
+// variant. Only check a local directory prefix at grant depth. Never probe
+// aliases supplied by project text or SFDIR.
+#[cfg(windows)]
+fn selected_windows_path(path: &Path, options: &Options) -> io::Result<PathBuf> {
+    use std::path::{Component, Prefix};
+
+    let Some(root) = &options.audio_root else {
+        return Ok(path.to_owned());
+    };
+    let selected = crate::conventional_path(path);
+    let granted = crate::conventional_path(root);
+    if let Some(Component::Prefix(prefix)) = selected.components().next()
+        && matches!(prefix.kind(), Prefix::Disk(_))
+        && granted.components().next() == Some(Component::Prefix(prefix))
+        && !selected.starts_with(&granted)
+    {
+        let mut parts = selected.components();
+        let parent: PathBuf = parts.by_ref().take(granted.components().count()).collect();
+        if parts.next().is_some()
+            && parent
+                .canonicalize()
+                .is_ok_and(|resolved| resolved == *root)
+        {
+            // Resolve the actual selection, not a suffix joined to the grant.
+            // The ordinary search still rechecks both root and final target.
+            return path.canonicalize();
+        }
+    }
+    Ok(path.to_owned())
 }
 
 fn track_audio_file(
@@ -384,6 +421,62 @@ mod tests {
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             assert!(error.to_string().contains("non-finite WAV samples"));
         }
+    }
+
+    #[test]
+    fn picker_temp_spelling_and_conventional_project_share_one_canonical_grant() {
+        let root = Directory::new();
+        let project_dir = crate::conventional_path(&root.0);
+        let project = project_dir.join("study.blue");
+        let options = Options {
+            audio_root: Some(root.0.clone()),
+            project_dir: Some(project_dir.clone()),
+            ..Options::default()
+        };
+        // Preserve the operating system's picker spelling (including 8.3
+        // ancestors on Windows runners) instead of deriving it from the grant.
+        #[cfg(windows)]
+        let temp = std::env::temp_dir();
+        #[cfg(not(windows))]
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let picked = temp.join(root.0.file_name().unwrap()).join("take 1.wav");
+        let canonical = root.0.join("take 1.wav");
+        fs::write(&canonical, stereo_wav()).unwrap();
+        for path in [picked, project_dir.join("take 1.wav"), canonical] {
+            let selected = select_track_audio(&path, Some(&project), &options).unwrap();
+            assert_eq!(selected.path, "take 1.wav");
+            assert!(read_track_waveform(&selected.path, &options).is_ok());
+        }
+        #[cfg(windows)]
+        {
+            let alias =
+                project_dir.with_file_name(project_dir.file_name().unwrap().to_ascii_uppercase());
+            // Windows also supports case-sensitive directories. Only a proven
+            // alias of this grant can exercise the picker-only normalization.
+            if alias
+                .canonicalize()
+                .is_ok_and(|resolved| resolved == root.0)
+            {
+                let path = alias.join("take 1.wav");
+                let pick = select_track_audio(&path, Some(&project), &options).unwrap();
+                assert_eq!(pick.path, "take 1.wav");
+                assert_eq!(
+                    inspect_project_audio(path.to_str().unwrap(), &options)
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::PermissionDenied
+                );
+            }
+        }
+        let outside = Directory::new();
+        let foreign = temp.join(outside.0.file_name().unwrap()).join("take 1.wav");
+        fs::write(&foreign, stereo_wav()).unwrap();
+        assert_eq!(
+            select_track_audio(&foreign, Some(&project), &options)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
     }
 
     #[test]

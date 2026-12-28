@@ -33,12 +33,12 @@ pub(in crate::engine) struct Startup {
     pre_owner: Option<String>,
     initial: LiveMixerCandidate,
     delay_layout: Option<(u32, u32)>,
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     transport_fixture: bool,
 }
 
 impl Startup {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(in crate::engine) fn into_transport_fixture(mut self) -> Self {
         self.transport_fixture = true;
         self
@@ -50,7 +50,7 @@ impl Startup {
         candidate: &LiveMixerCandidate,
         chain: &EffectChain,
     ) -> Result<(), DeliveryError> {
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         if self.transport_fixture {
             return Ok(());
         }
@@ -96,7 +96,7 @@ impl Startup {
             pre_owner,
             initial,
             delay_layout,
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             transport_fixture: false,
         })
     }

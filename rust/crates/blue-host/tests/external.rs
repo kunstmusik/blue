@@ -1,17 +1,21 @@
+#[cfg(unix)]
 use blue_data::project::{BlueLiveTrigger, ProjectDocument};
-use blue_host::{
-    EXTERNAL_DISABLED, Options, compile, prepare_blue_live_trigger, prepare_clips,
-    run_external_score_command, test_external_score_object,
-};
+use blue_host::{EXTERNAL_DISABLED, Options, run_external_score_command};
+#[cfg(unix)]
+use blue_host::{compile, prepare_blue_live_trigger, prepare_clips, test_external_score_object};
 use std::{
     fs,
     path::{Path, PathBuf},
+    thread,
+    time::Duration,
+};
+#[cfg(unix)]
+use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 fn temp_dir(label: &str) -> PathBuf {
@@ -44,6 +48,7 @@ fn enabled(dir: &Path) -> Options {
     }
 }
 
+#[cfg(unix)]
 fn load(xml: &str) -> ProjectDocument {
     let mut doc = ProjectDocument::default();
     let report = doc.load_xml(xml, "ext.blue", "ext");

@@ -22,7 +22,9 @@ fn capture() -> (Private, Options, PreparedMixerSample) {
     root.remember_recording(path.clone(), &File::open(&path).unwrap())
         .unwrap();
     let options = Options {
-        audio_root: Some(root.dir.clone()),
+        // Private uses the conventional spelling for Csound. Capture the
+        // native canonical grant just as the desktop folder picker does.
+        audio_root: Some(root.dir.canonicalize().unwrap()),
         ..Options::default()
     };
     let sample = prepare_mixer_sample(NAME, &options, RATE).unwrap();
@@ -56,12 +58,19 @@ fn only_the_canonical_payload_reaches_the_private_reader() {
         .stage_mixer_sample(&sample, later(), || Ok(()))
         .unwrap();
     assert_ne!(staged, second);
+    // With the original identity pinned, a Windows delete can leave the
+    // name unavailable until the last handle closes. Move it aside instead.
+    #[cfg(windows)]
+    fs::rename(path, path.with_extension("original")).unwrap();
+    #[cfg(unix)]
     fs::remove_file(path).unwrap();
     fs::write(path, b"replacement").unwrap();
     drop(private);
     assert!(!Path::new(&second).exists());
     assert_eq!(fs::read(path).unwrap(), b"replacement");
     fs::remove_file(path).unwrap();
+    #[cfg(windows)]
+    fs::remove_file(path.with_extension("original")).unwrap();
     fs::remove_dir(path.parent().unwrap()).unwrap();
 }
 

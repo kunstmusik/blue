@@ -689,7 +689,7 @@ impl Session {
                             })
                     })
             }
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             RoutedMixerEdit::Fixture { .. } => false,
         }
     }
@@ -819,7 +819,7 @@ impl Session {
                     candidate.transferred_after_receipt(self.return_transferred),
                 )
             }
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             RoutedMixerEdit::Fixture { graph, effect } => {
                 private = false;
                 recording = None;

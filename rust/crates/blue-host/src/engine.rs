@@ -719,7 +719,7 @@ enum RoutedMixerEdit {
         Box<blue_data::project::LiveMixerRoutingCandidate>,
         Option<Arc<crate::PreparedMixerSample>>,
     ),
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     Fixture {
         graph: blue_data::project::LiveMixerRoutingGraph,
         effect: Option<blue_data::project::LiveMixerCandidate>,
