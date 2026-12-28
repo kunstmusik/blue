@@ -372,6 +372,8 @@ Phase 307e — [Host automation for a pasted gain](specs/host-execution/evidence
 
 [Previewing the released Score gain in the detached window](specs/desktop-workbench/evidence.md#phase-307h7b-drag-a-released-private-score-gain) has real stereo evidence from simulated GPUI motion, Escape and mouse-up. Rapid replacement by a keyboard or history edit is covered in the deterministic queue.
 
+[Pasted STEP gain automation](specs/host-execution/evidence.md#phase-307i-follow-authored-steps-on-inserted-score-gains) follows held levels during an ordinary Score. Both channels were measured in the host on Master Post, including restoration after manual editing. The shape came from effect XML. No new curve chooser.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

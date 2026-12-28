@@ -7,15 +7,19 @@ fn paste(doc: &mut ProjectDocument, from: f64, to: f64) -> ProjectChange {
 }
 
 fn paste_ramp(doc: &mut ProjectDocument, from: f64, to: f64, seconds: f64) -> ProjectChange {
-    let study = study_with(&INSERT.replace(
-        r#"bdresolution="-1"/>"#,
+    paste_parameter(
+        doc,
         &format!(
             r#"bdresolution="-1" automationEnabled="true">
            <line version="2" min="0" max="1">
            <linePoint x="0" y="{from}"/><linePoint x="{seconds}" y="{to}"/>
            </line></parameter>"#
         ),
-    ));
+    )
+}
+
+fn paste_parameter(doc: &mut ProjectDocument, parameter: &str) -> ProjectChange {
+    let study = study_with(&INSERT.replace(r#"bdresolution="-1"/>"#, parameter));
     let master = study.mixer_snapshot().channels.pop().unwrap();
     let effect = study.copy_effect(&master.post[0].id).unwrap();
     let channel = doc.mixer_snapshot().channels.last().unwrap().id.clone();
@@ -119,6 +123,23 @@ fn inserted_gain_curve_edit_and_undo_replace_an_already_completed_writer() {
     check_curve_edit(0.1, 1);
 }
 
+fn replace_curve(doc: &ProjectDocument, audio: &mut Capture) -> (usize, usize) {
+    let handle = audio.run.confirmed_inserted_gain().unwrap().clone();
+    let candidate = doc
+        .live_mixer_routing_with_inserted_gain(&audio.startup, &audio.plan)
+        .unwrap();
+    let before = audio.run.state().unwrap().sample_frames;
+    audio
+        .run
+        .replace_inserted_gain_curve(&handle, candidate)
+        .unwrap();
+    let after = audio.run.state().unwrap();
+    assert_eq!(after.pass_id, Some(audio.pass));
+    assert!(audio.run.confirmed_manual_gains().is_empty());
+    master_windows(&mut audio.run, after.sample_frames);
+    (before as usize, after.sample_frames as usize)
+}
+
 fn check_curve_edit(seconds: f64, index: usize) {
     use blue_data::project::{AutomationEdit, ProjectOperation};
 
@@ -154,26 +175,10 @@ fn check_curve_edit(seconds: f64, index: usize) {
         },
     );
 
-    let replace = |doc: &ProjectDocument, audio: &mut Capture| {
-        let handle = audio.run.confirmed_inserted_gain().unwrap().clone();
-        let candidate = doc
-            .live_mixer_routing_with_inserted_gain(&audio.startup, &audio.plan)
-            .unwrap();
-        let before = audio.run.state().unwrap().sample_frames;
-        audio
-            .run
-            .replace_inserted_gain_curve(&handle, candidate)
-            .unwrap();
-        let after = audio.run.state().unwrap();
-        assert_eq!(after.pass_id, Some(audio.pass));
-        assert!(audio.run.confirmed_manual_gains().is_empty());
-        master_windows(&mut audio.run, after.sample_frames);
-        (before as usize, after.sample_frames as usize)
-    };
-    let edit_window = replace(&doc, &mut audio);
+    let edit_window = replace_curve(&doc, &mut audio);
     assert_ne!(audio.run.confirmed_inserted_gain().unwrap().lane(), &lane);
     doc.replay(&moved.inverse).unwrap();
-    let undo_window = replace(&doc, &mut audio);
+    let undo_window = replace_curve(&doc, &mut audio);
     assert_eq!(audio.run.confirmed_inserted_gain().unwrap().lane(), &lane);
 
     // Retirement must still be the second graph change in this pass.
@@ -243,8 +248,15 @@ fn released_gain_preview_cancel_and_commit_preserve_stereo_until_undo_restores_t
     check_released_gain(Release::Preview);
 }
 
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn inserted_stepped_gain_holds_edits_and_resumes_the_elapsed_plateau_after_preview() {
+    check_released_gain(Release::SteppedPreview);
+}
+
 #[derive(PartialEq)]
 enum Release {
+    SteppedPreview,
     ModeOnly,
     Commit,
     Preview,
@@ -257,7 +269,24 @@ fn check_released_gain(action: Release) {
     let mut audio = Capture::start_with(&doc, level(-6.), false, true);
     let first = audio.changes[0].1;
     // Even the highest point on this curve is below the authored knob.
-    let pasted = paste(&mut doc, 0.375, 0.125);
+    // At 44.1 kHz, 3.2 seconds is an exact block boundary. Allow
+    // scheduling headroom for the preview and history round trips.
+    const LAST_STEP: usize = 16 * RATE / 5;
+    let stepped = action == Release::SteppedPreview;
+    let preview = matches!(action, Release::Preview | Release::SteppedPreview);
+    let pasted = if stepped {
+        paste_parameter(
+            &mut doc,
+            r#"bdresolution="-1" automationEnabled="true" curve="STEP">
+               <line version="2" min="0" max="1">
+               <linePoint x="0" y="0.375"/><linePoint x="0.0625" y="0.25"/>
+               <linePoint x="0.5" y="0.125"/><linePoint x="1" y="0.3125"/>
+               <linePoint x="3.2" y="0.1875"/>
+               </line></parameter>"#,
+        )
+    } else {
+        paste(&mut doc, 0.375, 0.125)
+    };
     let install = adopt(&doc, &mut audio, 1, true);
     let lane = audio.run.confirmed_inserted_gain().unwrap().lane().clone();
     let layer = doc.automation_snapshot().layers[0].id.clone();
@@ -276,6 +305,29 @@ fn check_released_gain(action: Release) {
             enable: true,
         },
     );
+    // Wait on the engine clock so the second plateau boundary is heard
+    // before editing its point. Undo the edit before releasing ownership.
+    let point_windows = if stepped {
+        assert!(install >= RATE / 16 && install + RATE / 100 < RATE / 2);
+        master_windows(&mut audio.run, RATE as u64 / 2);
+        let moved = change(
+            &mut doc,
+            AutomationEdit::MovePoint {
+                owner: lane.owner.clone(),
+                id: id.clone(),
+                index: 2,
+                time: 0.5,
+                value: 0.5,
+            },
+        );
+        let edited = replace_curve(&doc, &mut audio);
+        doc.replay(&moved.inverse).unwrap();
+        let undone = replace_curve(&doc, &mut audio);
+        assert_eq!(audio.run.confirmed_inserted_gain().unwrap().lane(), &lane);
+        Some((edited, undone))
+    } else {
+        None
+    };
     let removed = change(
         &mut doc,
         AutomationEdit::Remove {
@@ -317,7 +369,7 @@ fn check_released_gain(action: Release) {
     let mut changes = vec![(release_window, fixed)];
     let released = audio.run.confirmed_inserted_gain().unwrap().clone();
     let value = 0.5;
-    if action == Release::Preview {
+    if preview {
         let revision = doc.revision();
         for amount in [Some(0.25), None, Some(0.625), Some(value)] {
             let before = audio.run.state().unwrap().sample_frames;
@@ -364,15 +416,18 @@ fn check_released_gain(action: Release) {
             let window = publish(&doc, &mut audio, Some(target), true);
             // A matching commit must stay at the preview level throughout
             // delivery. Any brief return to the fixed amount fails the PCM scan.
-            if action != Release::Preview || step != 0 {
+            if !preview || step != 0 {
                 changes.push((window, target));
             }
         }
     }
+    if stepped {
+        master_windows(&mut audio.run, RATE as u64);
+    }
     doc.replay(&removed.inverse).unwrap();
     let restore_window = publish(&doc, &mut audio, None, false);
     assert_eq!(audio.run.confirmed_inserted_gain().unwrap().lane(), &lane);
-    if action == Release::Preview {
+    if preview {
         for amount in [Some(0.875), None] {
             assert!(matches!(
                 audio.run.preview_inserted_gain_amount(&released, amount),
@@ -383,6 +438,9 @@ fn check_released_gain(action: Release) {
         assert_eq!(state.pass_id, Some(audio.pass));
         master_windows(&mut audio.run, state.sample_frames);
     }
+    if stepped {
+        master_windows(&mut audio.run, (LAST_STEP) as u64);
+    }
     doc.replay(&assigned.inverse).unwrap();
     doc.replay(&pasted.inverse).unwrap();
     let retired = adopt(&doc, &mut audio, 2, false);
@@ -390,8 +448,20 @@ fn check_released_gain(action: Release) {
     audio.verify_with(|pcm| {
         let block = QUANTUM as usize;
         let ramp = RATE / 100;
-        let curve =
-            |frame: usize| 0.375 - 0.25 * (frame - frame % block) as f64 / (4 * RATE) as f64;
+        let authored = |frame: usize| {
+            let k = frame - frame % block;
+            if !stepped {
+                0.375 - 0.25 * k as f64 / (4 * RATE) as f64
+            } else if k < RATE / 2 {
+                0.25
+            } else if k < RATE {
+                0.125
+            } else if k < LAST_STEP {
+                0.3125
+            } else {
+                0.1875
+            }
+        };
         let sample = |frame: usize, lane: usize| {
             let i = 16 + frame * 16 + lane * 8;
             f64::from_le_bytes(pcm[i..i + 8].try_into().unwrap())
@@ -409,7 +479,26 @@ fn check_released_gain(action: Release) {
                 .unwrap_or_else(|| panic!("missing gain change near {before}..{after}"))
         };
         assert!(install + ramp < release_window.0);
-        assert!(restore_window.1 + block < retired && retired < 3 * RATE);
+        assert!(restore_window.1 + block < retired && retired < if stepped { 4 } else { 3 } * RATE);
+        // 0.5 s falls inside a block. The old plateau must last until
+        // the first block at or beyond that point, with no interpolation.
+        let edited_range = point_windows.map(|(edited, undone)| {
+            let start = locate(edited, &authored);
+            let end = locate(undone, &|_| 0.5);
+            assert!((RATE / 2).next_multiple_of(block) < start && start < end);
+            assert!(end + block < release_window.0 && restore_window.0 > RATE);
+            start..end
+        });
+        let curve = |frame: usize| {
+            if edited_range
+                .as_ref()
+                .is_some_and(|range| range.contains(&frame))
+            {
+                0.5
+            } else {
+                authored(frame)
+            }
+        };
         let mut transitions = Vec::new();
         let mut prior = None;
         for (window, target) in changes {
@@ -420,6 +509,9 @@ fn check_released_gain(action: Release) {
         }
         let restore = locate(restore_window, &|_| fixed);
         let release = transitions[0].0;
+        if stepped {
+            assert!(restore + block < LAST_STEP && LAST_STEP + block < retired);
+        }
         for (i, &(start, _, _)) in transitions.iter().enumerate() {
             let end = transitions.get(i + 1).map_or(restore, |change| change.0);
             assert!(start + ramp < end, "{transitions:?}, restore at {restore}");

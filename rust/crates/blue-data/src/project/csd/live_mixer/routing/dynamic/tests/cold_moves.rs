@@ -284,3 +284,79 @@ fn a_stateless_master_program_can_change_in_place_but_cannot_move_in_that_same_p
 
 mod occupied;
 mod private;
+
+#[test]
+fn an_installed_step_cannot_be_reinterpreted_as_a_linear_point_edit() {
+    use crate::project::mixer::Curve;
+    const INSERT: &str =
+        include_str!("../../../../../../../../../fixtures/mixer-insert-study.blue");
+    let mut xml = INSERT.replace("<mixer>", r#"<mixer panningEnabled="false">"#);
+    let start = xml.rfind("<opcodeList>").unwrap();
+    xml.replace_range(
+        start..xml.rfind("</opcodeList>").unwrap() + "</opcodeList>".len(),
+        "",
+    );
+    let mut doc = load(&xml);
+    let master = doc.mixer_snapshot().channels.pop().unwrap();
+    let post =
+        &xml[xml.rfind("<effect>").unwrap()..xml.rfind("</effect>").unwrap() + "</effect>".len()];
+    let effect = post.replace(
+        r#"bdresolution="-1"/>"#,
+        r#"bdresolution="-1" automationEnabled="true" curve="STEP">
+        <line version="2" min="0" max="1"><linePoint x="0" y="0.75"/>
+        <linePoint x="0.25" y="0.25"/></line></parameter>"#,
+    );
+    let effect = doc.detached_effect_transfer(&effect).unwrap();
+    for entry in master.pre.iter().chain(&master.post) {
+        edit(
+            &mut doc,
+            MixerEdit::RemoveEntry {
+                target: entry.id.clone(),
+            },
+        );
+    }
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    edit(
+        &mut doc,
+        MixerEdit::PasteEffect {
+            channel: master.id.clone(),
+            tap: MixerTap::Post,
+            after: None,
+            effect,
+        },
+    );
+    let active = doc
+        .live_mixer_routing_with_inserted_gain(&startup, &plan)
+        .unwrap()
+        .resolve_dynamic(&startup.dynamic_owners().unwrap(), 16, 16)
+        .unwrap();
+    edit(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target: master.id,
+            level: -3.,
+        },
+    );
+    let candidate =
+        |doc: &ProjectDocument| doc.live_mixer_inserted_gain_curve(&startup, &plan).unwrap();
+    active
+        .with_inserted_gain_curve(candidate(&doc), 16, 16)
+        .unwrap();
+
+    // Inject only a different curve kind on the same owner and revision.
+    // A real replacement would also change the widget identity.
+    let master = &mut doc.current.as_mut().unwrap().mixer.master;
+    let Entry::Effect(effect) = &mut master.chains[1][0] else {
+        panic!()
+    };
+    let line = &mut effect.parameters[0].automation;
+    let (kind, resolution) = line.stored_curve();
+    assert_eq!(kind, Curve::Step);
+    line.swap_line_metadata(&mut true, &mut Curve::Linear, &mut resolution.clone());
+    assert!(
+        active
+            .with_inserted_gain_curve(candidate(&doc), 16, 16)
+            .is_err()
+    );
+}

@@ -156,7 +156,39 @@ fn projection_refuses_a_foreign_pass_changed_tempo_bypass_or_second_processor() 
 }
 
 #[test]
-fn manual_stepped_quantized_or_non_gain_effects_have_no_inserted_curve() {
+fn pasted_step_holds_at_the_cut_and_matches_the_reopened_score_without_a_tempo_knot() {
+    let (mut doc, _) = empty(&study());
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    let xml = automated(&doc, &manual_gain_study()).xml();
+    let stepped = xml.replace(r#"curve="LINEAR""#, r#"curve="STEP""#);
+    let effect = doc.detached_effect_transfer(&stepped).unwrap();
+    let insert = paste(&mut doc, effect);
+    let lane = cold.project_inserted_gain_automation(&plan, &doc).unwrap();
+    assert_eq!(lane.automation.curve, EngineCurve::Step);
+    assert_eq!(lane.automation.points, [(0., 0.75), (2., 0.25)]);
+
+    let saved = doc.project().unwrap().save_xml();
+    let reopened = load(&saved, "cold-gain");
+    let fresh = reopened.to_realtime_engine_plan().unwrap();
+    let writer = fresh
+        .controls
+        .iter()
+        .find(|c| c.parameter_id == lane.binding.parameter_id())
+        .unwrap();
+    assert_eq!(writer.automation.as_ref(), Some(&lane.automation));
+
+    let redo = doc.replay(&insert.inverse).unwrap();
+    assert!(cold.project_inserted_gain_automation(&plan, &doc).is_none());
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(
+        cold.project_inserted_gain_automation(&plan, &doc),
+        Some(lane)
+    );
+}
+
+#[test]
+fn manual_exponential_quantized_or_non_gain_effects_have_no_inserted_curve() {
     let (mut doc, plain) = empty(&manual_gain_study());
     let plan = doc.to_realtime_engine_plan().unwrap();
     let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
@@ -177,7 +209,9 @@ fn manual_stepped_quantized_or_non_gain_effects_have_no_inserted_curve() {
     doc.replay(&second.inverse).unwrap();
     doc.replay(&manual.inverse).unwrap();
     for input in [
-        xml.replace(r#"curve="LINEAR""#, r#"curve="STEP""#),
+        xml.replace(r#"curve="LINEAR""#, r#"curve="EXPONENTIAL""#),
+        xml.replace(r#"curve="LINEAR""#, r#"curve="STEP""#)
+            .replace(r#"bdresolution="-1""#, r#"bdresolution="0.25""#),
         xml.replace(r#"bdresolution="-1""#, r#"bdresolution="0.25""#),
         xml.replace("ain2 *", "ain1 *"),
     ] {

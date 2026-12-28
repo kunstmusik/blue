@@ -1534,9 +1534,10 @@ still hold a position, and the engine also limits cumulative compilation. Try `(
 as the two output expressions. Replay for unsupported processor or automation changes.
 
 On an ordinary Score pass that starts with empty stereo chains, you can
-also paste one compatible gain with continuous linear automation into
+also paste one compatible gain with linear or STEP automation into
 **Master → Post** or **Source → Pre** while the original routing is unchanged.
-The gain follows the current playback time. Undo removes it and Redo of
+STEP holds each level until the next point. Both shapes follow the current
+playback time. Undo removes the inserted gain and Redo of
 the latest eligible paste follows the curve at the later time. Its knob stays
 locked to automation. After the paste takes effect, assign the parameter to a
 Score layer and move a point. Point edits, Undo and Redo follow the current

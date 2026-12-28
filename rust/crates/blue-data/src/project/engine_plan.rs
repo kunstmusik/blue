@@ -177,6 +177,7 @@ impl EnginePlan {
         project: &super::BlueData,
         parameter: &AutomationParameter,
     ) -> Option<EngineAutomation> {
+        let curve = EngineCurve::from_name(&parameter.curve)?;
         if self.live_only
             || self.shared_mixer.is_some()
             || !self.same_score_clock(project)
@@ -191,7 +192,7 @@ impl EnginePlan {
             || !parameter.live
             || !parameter.enabled
             || parameter.policy != "continuous"
-            || parameter.curve != "LINEAR"
+            || !matches!(curve, EngineCurve::Linear | EngineCurve::Step)
             || exact_resolution(&parameter.resolution)?.value > 0.0
             || (parameter.min, parameter.max) != (0.0, 1.0)
             || parameter.points.len() < 2
@@ -208,7 +209,7 @@ impl EnginePlan {
         project_automation(
             parameter.into(),
             initial,
-            EngineCurve::Linear,
+            curve,
             false,
             &self.clock,
             (self.render_start, self.render_end),

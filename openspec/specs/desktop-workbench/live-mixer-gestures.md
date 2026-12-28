@@ -190,6 +190,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Detached gain drag and Escape](../desktop-workbench/evidence.md#phase-307h7b-drag-a-released-private-score-gain) — For a confirmed released gain on the ordinary Score, the current gesture may preview, cancel or hand its value to the committed edit. A Master Post capture checks stereo across mouse-up. Reassignment ends that authority.
 
+[Authored STEP on inserted gain](../host-execution/evidence.md#phase-307i-follow-authored-steps-on-inserted-score-gains) — Paste a compatible two-channel gain carrying a stepped line. The native Master Post test covers adoption partway through the line, point update and Undo, manual preview and return at elapsed time. Numeric resolution is independent.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

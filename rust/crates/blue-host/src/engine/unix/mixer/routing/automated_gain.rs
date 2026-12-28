@@ -41,7 +41,10 @@ fn validate(
         || left.gain != 1.0
         || right.gain != 1.0
         || !owners.cold_manual_processors().is_empty()
-        || lane.automation.curve != EngineCurve::Linear
+        || !matches!(
+            lane.automation.curve,
+            EngineCurve::Linear | EngineCurve::Step
+        )
         || lane.automation.points.first().is_none_or(|p| p.0 != 0.0)
         || lane
             .automation
