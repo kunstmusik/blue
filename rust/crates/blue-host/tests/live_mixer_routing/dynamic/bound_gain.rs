@@ -384,3 +384,112 @@ fn inserted_knob_previews_cancel_and_release_without_stale_writes() {
         }
     });
 }
+
+// Distinguish ownership by isolating each processor as well as measuring
+// their product. Swapping two scalar gains would otherwise sound identical.
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn independent_installed_copies_restore_a_sibling_preview_on_commit() {
+    let mut doc = held(false);
+    let dry = level(-6.);
+    let mut audio = Capture::start_with(&doc, dry, false, true);
+    let (first, widget) = install_manual_gain(&mut doc, &mut audio, dry);
+    edit(
+        &mut doc,
+        MixerEdit::DuplicateEffect {
+            target: first.clone(),
+        },
+    );
+    let second = doc.mixer_snapshot().channels.last().unwrap().post[1]
+        .id
+        .clone();
+    let copy_widget = doc.effect_snapshot(&second).unwrap().interface.widgets[1]
+        .id
+        .clone();
+    assert_ne!(widget, copy_widget);
+    audio.adopt(&doc, "duplicate", dry * 0.75 * 0.75);
+    assert!(audio.run.confirmed_manual_gain().is_none());
+
+    let change = |target: &str, id: &str, value| MixerEdit::EditEffect {
+        target: target.into(),
+        edits: vec![EffectEdit::Widget {
+            edit: BsbEdit::SetValue {
+                widget: id.into(),
+                value,
+            },
+        }],
+    };
+    let bypass = |target: &str| MixerEdit::SetEntryEnabled {
+        target: target.into(),
+        enabled: false,
+    };
+    edit(&mut doc, change(&first, &widget, 0.4));
+    audio.adopt(&doc, "first changes", dry * 0.4 * 0.75);
+
+    let mut windows = Vec::new();
+    let mut listen = |audio: &mut Capture, name, gain| {
+        let state = audio.run.state().unwrap();
+        assert_eq!(state.pass_id, Some(audio.pass));
+        let start = master_windows(&mut audio.run, state.sample_frames);
+        windows.push((name, start, dry * gain));
+    };
+    let gains = audio.run.confirmed_manual_gains();
+    assert_eq!(gains.len(), 2);
+    let a = gains[0].clone();
+    let b = gains[1].clone();
+    assert_eq!((a.owner(), b.owner()), (first.as_str(), second.as_str()));
+    audio.run.write_manual_gain(&a, 0.2).unwrap();
+    listen(&mut audio, "first preview", 0.2 * 0.75);
+    audio.run.write_manual_gain(&b, 0.6).unwrap();
+    listen(&mut audio, "both previews", 0.2 * 0.6);
+    let changed = edit(&mut doc, change(&second, &copy_widget, 0.5));
+    audio.adopt(&doc, "restore first and commit second", dry * 0.4 * 0.5);
+    for old in [&a, &b] {
+        assert!(matches!(
+            audio.run.write_manual_gain(old, 1.),
+            Err(DeliveryError::Fenced)
+        ));
+    }
+    let mute_first = edit(&mut doc, bypass(&first));
+    audio.adopt(&doc, "second alone", dry * 0.5);
+    assert_eq!(audio.run.confirmed_manual_gain().unwrap().owner(), second);
+    doc.replay(&mute_first.inverse).unwrap();
+    audio.adopt(&doc, "restore first", dry * 0.4 * 0.5);
+    let mute_second = edit(&mut doc, bypass(&second));
+    audio.adopt(&doc, "first alone", dry * 0.4);
+    assert_eq!(audio.run.confirmed_manual_gain().unwrap().owner(), first);
+    doc.replay(&mute_second.inverse).unwrap();
+    audio.adopt(&doc, "restore second", dry * 0.4 * 0.5);
+    doc.replay(&changed.inverse).unwrap();
+    audio.adopt(&doc, "undo second value", dry * 0.4 * 0.75);
+    let first = audio.changes[0].1;
+    let (_, window, _) = audio
+        .changes
+        .iter()
+        .find(|(name, ..)| *name == "restore first and commit second")
+        .unwrap();
+    let adoption = *window + RATE / 20 - RATE / 8;
+    audio.changes.extend(windows);
+    // Both processors retarget on the same receipt. A single block of
+    // skew would be invisible in the settled windows.
+    audio.verify_with(|pcm| {
+        let last = RATE / 100 - 1;
+        for lane in 0..2 {
+            let sample = |frame: usize| {
+                let i = 16 + frame * 16 + lane * 8;
+                f64::from_le_bytes(pcm[i..i + 8].try_into().unwrap())
+            };
+            for i in 0..=last {
+                let frame = adoption + i;
+                let reference = first + (frame - first) % (RATE / 20);
+                let t = i as f64 / last as f64;
+                let expected = sample(reference) * (0.2 + 0.2 * t) * (0.6 - 0.1 * t);
+                assert!(
+                    (sample(frame) - expected).abs() < 1e-5,
+                    "sibling adoption lane {lane} frame {frame}: {} vs {expected}",
+                    sample(frame)
+                );
+            }
+        }
+    });
+}

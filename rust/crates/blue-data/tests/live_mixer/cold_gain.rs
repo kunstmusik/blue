@@ -395,3 +395,239 @@ fn a_held_disabled_paste_cannot_be_rebased_into_an_installed_owner_removal() {
     let reopened = open.resolve_dynamic(&closed, 16, 16).unwrap();
     assert_eq!(reopened.cold_manual_gain(), muted.cold_manual_gain());
 }
+
+#[test]
+fn same_name_gains_keep_their_own_values_and_previews_across_duplicate_paste_and_history() {
+    let (mut doc, copy) = empty(&manual_gain_study());
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    paste(&mut doc, copy.clone());
+    let mut single = doc.live_mixer_routing_update(&cold).unwrap();
+    let initial = single
+        .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
+        .unwrap();
+    let first = single.effect().processors[0].key.clone();
+    edit(
+        &mut doc,
+        MixerEdit::DuplicateEffect {
+            target: first.clone(),
+        },
+    );
+    let mut pair = doc.live_mixer_routing_update(&cold).unwrap();
+    let installed = pair.resolve_dynamic(&initial, 16, 16).unwrap();
+    let gains = installed.cold_manual_gains();
+    let [(a, left, _), (b, right, _)] = gains[..] else {
+        panic!("expected two gains")
+    };
+    assert_eq!(a, first);
+    assert_ne!(a, b);
+    assert_ne!(left.parameter_id(), right.parameter_id());
+    let source = doc.effect_snapshot(a).unwrap();
+    let duplicate = doc.effect_snapshot(b).unwrap();
+    assert_eq!(source.name, duplicate.name);
+    assert_ne!(
+        source.interface.widgets[1].id,
+        duplicate.interface.widgets[1].id
+    );
+    assert_eq!(pair.cold_manual_gains(), gains);
+    assert!(pair.cold_manual_gain().is_none() && installed.cold_manual_gain().is_none());
+    let before = cold.installed_controls(&plan, &doc).unwrap();
+    set(&mut doc, a, 0.125);
+    let changed = set(&mut doc, b, 0.5);
+    let after = cold.installed_controls(&plan, &doc).unwrap();
+    let update = before.update_to(&after).unwrap();
+    assert!(update.values.is_empty() && update.deferred.is_none());
+    for (key, binding, fixed, other) in [(a, left, 0.125, right), (b, right, 0.5, left)] {
+        assert_eq!(
+            after.manual_gain_preview(key, binding.parameter_id(), 0.3),
+            Some((binding, fixed))
+        );
+        assert!(
+            after
+                .manual_gain_preview(key, other.parameter_id(), 0.3)
+                .is_none()
+        );
+        assert!(
+            after
+                .manual_preview(key, binding.parameter_id(), 0.3)
+                .is_err()
+        );
+    }
+    let mut next = doc.live_mixer_routing_update(&cold).unwrap();
+    assert_eq!(next.effect(), pair.effect());
+    assert!(!installed.matches_cold_inserts(&next));
+    let heard = next.resolve_dynamic(&installed, 16, 16).unwrap();
+    assert_eq!(
+        heard.cold_manual_gains(),
+        [(a, left, 0.125), (b, right, 0.5)]
+    );
+    doc.replay(&changed.inverse).unwrap();
+    let undone = doc
+        .live_mixer_routing_update(&cold)
+        .unwrap()
+        .resolve_dynamic(&heard, 16, 16)
+        .unwrap();
+    assert_eq!(
+        undone.cold_manual_gains(),
+        [(a, left, 0.125), (b, right, 0.75)]
+    );
+    let removal = edit(&mut doc, MixerEdit::RemoveEntry { target: a.into() });
+    let remaining = doc
+        .live_mixer_routing_update(&cold)
+        .unwrap()
+        .resolve_dynamic(&undone, 16, 16)
+        .unwrap();
+    assert_eq!(remaining.cold_manual_gain(), Some((right, 0.75)));
+    doc.replay(&removal.inverse).unwrap();
+    let restored = doc
+        .live_mixer_routing_update(&cold)
+        .unwrap()
+        .resolve_dynamic(&remaining, 16, 16)
+        .unwrap();
+    assert_eq!(restored.cold_manual_gains(), undone.cold_manual_gains());
+    edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: b.into(),
+            tap: MixerTap::Post,
+            index: 0,
+        },
+    );
+    let moved = doc
+        .live_mixer_routing_update(&cold)
+        .unwrap()
+        .resolve_dynamic(&restored, 16, 16)
+        .unwrap();
+    assert_eq!(
+        moved.cold_manual_gains(),
+        [(b, right, 0.75), (a, left, 0.125)]
+    );
+    for _ in 0..4 {
+        paste(&mut doc, copy.clone());
+    }
+    let bank = doc
+        .live_mixer_routing_update(&cold)
+        .unwrap()
+        .resolve_dynamic(&moved, 16, 16)
+        .unwrap();
+    let gains = bank.cold_manual_gains();
+    assert_eq!(gains.len(), 6);
+    let mut ids = std::collections::HashSet::new();
+    for (key, gain, _) in gains {
+        assert!(ids.insert(gain.parameter_id()));
+        assert_eq!(doc.effect_snapshot(key).unwrap().name, source.name);
+    }
+    let patch = doc.automation_patch(
+        doc.automation_snapshot().layers[0].id.clone(),
+        AutomationEdit::Assign {
+            owner: a.into(),
+            id: left.parameter_id().into(),
+            enable: true,
+        },
+    );
+    doc.submit(ProjectOperation::Automation(patch))
+        .unwrap()
+        .unwrap();
+    assert!(doc.live_mixer_routing_update(&cold).is_err());
+    assert!(
+        doc.live_mixer_routing_with_automation(&cold, &plan)
+            .is_err()
+    );
+}
+
+#[test]
+fn bypass_defers_only_the_disabled_owners_and_never_masks_a_replacement() {
+    let (mut doc, copy) = empty(&manual_gain_study());
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    paste(&mut doc, copy.clone());
+    paste(&mut doc, copy.clone());
+    let pair = doc
+        .live_mixer_routing_update(&cold)
+        .unwrap()
+        .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
+        .unwrap();
+    let gains = pair.cold_manual_gains();
+    let [(a, left, _), (b, right, _)] = gains[..] else {
+        panic!("expected two gains")
+    };
+    let enable = |target: &str, enabled| MixerEdit::SetEntryEnabled {
+        target: target.into(),
+        enabled,
+    };
+    edit(&mut doc, enable(a, false));
+    let muted = doc
+        .live_mixer_routing_update(&cold)
+        .unwrap()
+        .resolve_dynamic(&pair, 16, 16)
+        .unwrap();
+    set(&mut doc, a, 0.25);
+    set(&mut doc, b, 0.5);
+    paste(&mut doc, copy.clone());
+    let third = doc
+        .mixer_snapshot()
+        .channels
+        .pop()
+        .unwrap()
+        .post
+        .into_iter()
+        .find(|entry| entry.id != a && entry.id != b)
+        .unwrap()
+        .id;
+    edit(&mut doc, enable(&third, false));
+    let controls = cold.installed_controls(&plan, &doc).unwrap();
+    assert!(
+        controls
+            .manual_gain_preview(a, left.parameter_id(), 0.3)
+            .is_none()
+    );
+    assert_eq!(
+        controls.manual_gain_preview(b, right.parameter_id(), 0.3),
+        Some((right, 0.5))
+    );
+    let mut gates = doc.live_mixer_routing_gates(&cold).unwrap();
+    assert!(gates.cold_manual_gains().is_empty());
+    assert!(gates.resolve_dynamic(&muted, 16, 16).is_err());
+    let mut pending = doc.live_mixer_routing_update(&cold).unwrap();
+    assert!(pending.hold_bypassed_gain(&muted));
+    assert!(!pending.hold_bypassed_gain(&muted));
+    assert_eq!(pending.effect().processors.len(), 2);
+    assert_eq!(
+        pending.cold_manual_gains(),
+        [(a, left, 0.75), (b, right, 0.5)]
+    );
+    assert!(pending.resolve_dynamic(&pair, 16, 16).is_err());
+    let heard = pending.resolve_dynamic(&muted, 16, 16).unwrap();
+    assert_eq!(heard.cold_manual_gains(), pending.cold_manual_gains());
+    let gated = doc
+        .live_mixer_routing_gates(&cold)
+        .unwrap()
+        .resolve_dynamic(&heard, 16, 16)
+        .unwrap();
+    assert_eq!(gated.cold_manual_gains(), heard.cold_manual_gains());
+    edit(&mut doc, enable(a, true));
+    edit(&mut doc, enable(&third, true));
+    let mut active = doc.live_mixer_routing_update(&cold).unwrap();
+    assert!(!active.hold_bypassed_gain(&gated));
+    let all = active.resolve_dynamic(&gated, 16, 16).unwrap();
+    assert!(all.cold_manual_gains().contains(&(a, left, 0.25)));
+    assert_eq!(all.cold_manual_gains().len(), 3);
+    edit(&mut doc, MixerEdit::RemoveEntry { target: b.into() });
+    paste(&mut doc, copy);
+    let mut replacement = doc.live_mixer_routing_update(&cold).unwrap();
+    assert!(replacement.resolve_dynamic(&all, 16, 16).is_err());
+    let key = replacement
+        .effect()
+        .processors
+        .iter()
+        .find(|p| p.key != a && p.key != third)
+        .unwrap()
+        .key
+        .clone();
+    edit(&mut doc, enable(&key, false));
+    let mut replacement = doc.live_mixer_routing_update(&cold).unwrap();
+    assert!(!replacement.hold_bypassed_gain(&all));
+    assert!(replacement.resolve_dynamic(&all, 16, 16).is_err());
+    add(&mut doc, MixerTap::Post, GAIN);
+    assert!(doc.live_mixer_routing_update(&cold).is_err());
+}

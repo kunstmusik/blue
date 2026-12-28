@@ -322,8 +322,8 @@ pub(in crate::engine::unix) struct Session {
     return_transferred: bool,
     effect: EffectChain,
     scoped_numeric: bool,
-    manual_gain: Option<ManualGainControl>,
-    preview_queued: bool,
+    manual_gains: Vec<ManualGainControl>,
+    preview_slots: Vec<u16>,
     capacity: RackCapacity,
     automation: automation::Lanes,
 }
@@ -414,8 +414,8 @@ impl Peer<'_> {
                     route_automation
                 };
                 self.routing = Some(Session {
-                    manual_gain: None,
-                    preview_queued: false,
+                    manual_gains: Vec::new(),
+                    preview_slots: Vec::new(),
                     scoped_numeric,
                     audible: startup.graph.clone(),
                     retired_strip: None,
@@ -469,7 +469,7 @@ impl Peer<'_> {
                 (
                     applied,
                     session.startup.controls.clone(),
-                    session.manual_gain.clone(),
+                    session.manual_gains.clone(),
                 )
             });
         // Consume a definitive refusal even before a wire request. Undoing
@@ -653,13 +653,13 @@ impl Session {
                             usize::from(self.limits.sends),
                         )
                         .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
-                    // Only a full rack attests a numeric value. Gate projections
-                    // must retain exactly the acknowledged binding and scalar.
-                    if proposed.cold_manual_gain()
+                    // Only a full rack attests numeric values. Gate projections
+                    // must retain exactly all acknowledged bindings and scalars.
+                    if proposed.cold_manual_gains()
                         != if gates_only {
-                            owners.cold_manual_gain()
+                            owners.cold_manual_gains()
                         } else {
-                            candidate.cold_manual_gain()
+                            candidate.cold_manual_gains()
                         }
                     {
                         return Err(DeliveryError::Unsupported);
@@ -914,7 +914,7 @@ impl Session {
             && [self.startup.owners.as_deref(), next_owners.as_deref()]
                 .into_iter()
                 .flatten()
-                .any(|o| o.cold_manual_gain().is_some());
+                .any(|o| !o.cold_manual_gains().is_empty());
         let (mut effect, retained_rack) = if manual {
             if private || !self.scoped_numeric || !self.startup.initial.processors.is_empty() {
                 return Err(DeliveryError::Unsupported);
@@ -965,7 +965,7 @@ impl Session {
                     "Restore the confirmed Mixer inserts before applying further changes.".into(),
                 ));
             }
-            // The manual path independently requires a single, immovable
+            // The manual path independently requires the same fixed
             // Master Post site. The generic bank must still reject bindings.
             if !manual {
                 moved = cold::validate_movement(
@@ -1109,7 +1109,7 @@ impl Session {
         // same physical row including the retained token.
         let candidate = encode(&fence, &graph, &rows, &effect)
             .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
-        private_gain::restore_preview(&mut effect, self.manual_gain.as_ref(), self.preview_queued);
+        private_gain::restore_preview(&mut effect, &self.manual_gains, &self.preview_slots);
         let batch = effect.batch()?;
         self.request = request;
         self.startup.revision = revision;
@@ -1212,9 +1212,9 @@ impl Session {
         self.retired_strip = retired_strip;
         self.audible = graph;
         self.effect.adopt(effect);
-        self.preview_queued = false;
+        self.preview_slots.clear();
         if peer.ordered_mixer_preview {
-            self.manual_gain = private_gain::bind(self.startup.owners.as_deref(), &self.effect);
+            self.manual_gains = private_gain::bind(self.startup.owners.as_deref(), &self.effect);
         }
         if rack.is_some() && !retained_rack {
             self.capacity.0 = None;
@@ -1317,7 +1317,7 @@ impl Session {
         deadline: Instant,
     ) -> Result<(), DeliveryError> {
         let slot = private_gain::confirmed_slot(
-            self.manual_gain.as_ref(),
+            &self.manual_gains,
             handle,
             self.startup.owners.as_deref(),
             &self.effect,
@@ -1344,7 +1344,9 @@ impl Session {
         let receipt = wire::control_receipt(reply, &fence).map_err(DeliveryError::Unresolved)?;
         match receipt.outcome {
             wire::Outcome::Pending => {
-                self.preview_queued = true;
+                if !self.preview_slots.contains(&slot) {
+                    self.preview_slots.push(slot);
+                }
                 Ok(())
             }
             // A local handle mismatch is fenced before dispatch. A remote

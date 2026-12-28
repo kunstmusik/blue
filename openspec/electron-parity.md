@@ -328,6 +328,8 @@ Phase 306c verified [drag, Escape, release and Undo](specs/desktop-workbench/evi
 
 Phase 306d adds [atomic staging of numeric writes](specs/host-execution/evidence.md#phase-306d-stage-mixer-numeric-batches) at the host boundary. Scripted exchanges cover two controls. The new transaction alone does not establish audible control of two effects.
 
+Phase 306e verifies [independent same-name installed gains](specs/host-execution/evidence.md#phase-306e-control-independent-installed-gains) in a gain-only Master Post chain during ordinary Score playback. The model and host cover more than two owners. Silent stereo and desktop interaction checks cover two. Mixed processor families, automation and other placements remain separate.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

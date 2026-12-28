@@ -192,7 +192,7 @@ impl Startup {
             .collect();
         Ok(LiveMixerRoutingCandidate {
             dynamic: Some(Box::new(Projection {
-                held_bypass: false,
+                held_bypass: None,
                 warm,
                 delay_absent,
                 // Unknown or pending processors may close, never open,
@@ -447,10 +447,10 @@ impl Startup {
         };
         if !effect.matches_delay_layout(strips.delay_layout)
             || !effect.preserves_stateful_owners(&strips.startup_rack)
-            // Ordered startup excludes every bound processor. Its sole
-            // manual insert has a private control, never a startup writer.
+            // Only the empty-start manual bank can add bindings. Every
+            // insert has its own private control and no startup writer.
             || !effect.retains_writers(&strips.startup_rack)
-                && cold.as_ref().is_none_or(|image| image.manual_gain().is_none())
+                && !cold.as_ref().is_some_and(cold::Image::manual_bank)
         {
             return Err(error(
                 "The Master Post dependencies changed. Replay to update the rack.",
@@ -464,7 +464,7 @@ impl Startup {
             .filter(|placement| keys.strips.contains(&placement.strip));
         Ok(LiveMixerRoutingCandidate {
             dynamic: Some(Box::new(Projection {
-                held_bypass: false,
+                held_bypass: None,
                 keys,
                 cold,
                 delay_absent: self.saved_delay() && processor.is_none(),
@@ -535,7 +535,7 @@ enum GatePolicy {
 #[derive(Clone, Debug)]
 pub(super) struct Projection {
     // A held proposal is meaningful only against its projected cold receipt.
-    held_bypass: bool,
+    held_bypass: Option<cold::Image>,
     delay_absent: bool,
     cold: Option<cold::Image>,
     warm: Option<warm::Placement>,
@@ -1290,7 +1290,10 @@ impl LiveMixerRoutingCandidate {
             return Err(error("Expected a dynamic Mixer candidate."));
         };
         if projection.resolved
-            || projection.held_bypass && projection.cold != owners.confirmed.cold
+            || projection
+                .held_bypass
+                .as_ref()
+                .is_some_and(|base| Some(base) != owners.confirmed.cold.as_ref())
             || !self.matches_binding(&owners.binding)
             || self.revision < owners.revision
             || max_strips > MAX_SITES / 2

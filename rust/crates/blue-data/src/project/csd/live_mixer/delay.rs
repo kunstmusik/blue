@@ -21,7 +21,7 @@ pub(super) fn uses_private_gain_port(code: &str) -> bool {
 
 // A channel name can be assembled at performance time. Restrict only
 // the numeric cold profile, checking authored sources rather than Blue's
-// own generated channel exports. The sole effect is separately parsed.
+// own generated channel exports. Each qualified effect is separately parsed.
 pub(super) fn private_gain_ports_clear(project: &BlueData) -> bool {
     source_ports_clear(project, |code| {
         !uses_private_gain_port(code)

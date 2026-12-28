@@ -149,7 +149,7 @@ pub struct EngineLiveState {
     /// Only Subchannels added during playback use these native writers.
     routed_levels: HashMap<String, String>,
     // Committed amounts still travel with the route image, even during bypass.
-    routed_gain: Option<(String, LiveMixerGain, f64)>,
+    routed_gains: HashMap<String, (LiveMixerGain, f64)>,
     // Only position has a native writer. Width, left and right are
     // stored for inactive modes on this qualified Balance owner.
     routed_pans: HashMap<String, [String; 4]>,
@@ -453,7 +453,7 @@ impl EnginePlan {
             waiting_rack: None,
             routed_sends: None,
             routed_levels: HashMap::new(),
-            routed_gain: None,
+            routed_gains: HashMap::new(),
             routed_pans: HashMap::new(),
             dynamic_routes: DynamicRoutes::None,
             guarded_gain: self.guarded_gain.clone(),
@@ -741,15 +741,14 @@ impl EngineLiveState {
         parameter_id: &str,
         value: f64,
     ) -> Option<(&LiveMixerGain, f64)> {
-        let (key, binding, fixed) = self.routed_gain.as_ref()?;
+        let (binding, fixed) = self.routed_gains.get(owner)?;
         if !matches!(
             self.dynamic_routes,
             DynamicRoutes::Ordinary {
                 publishable: true,
                 ..
             }
-        ) || key != owner
-            || binding.parameter_id() != parameter_id
+        ) || binding.parameter_id() != parameter_id
             || !(0.0..=1.0).contains(&value)
         {
             return None;
@@ -1006,9 +1005,10 @@ impl EngineLiveState {
                 continue;
             }
             if after.routed_levels.get(&current.owner) == Some(&current.id)
-                || after.routed_gain.as_ref().is_some_and(|(owner, gain, _)| {
-                    *owner == current.owner && gain.parameter_id() == current.id
-                })
+                || after
+                    .routed_gains
+                    .get(&current.owner)
+                    .is_some_and(|(gain, _)| gain.parameter_id() == current.id)
                 || after
                     .routed_pans
                     .get(&current.owner)
@@ -1163,13 +1163,11 @@ impl EngineLiveState {
         };
         self.routed_levels = levels;
         self.routed_pans = pans;
-        self.routed_gain = candidate.cold_manual_gain().map(|(gain, fixed)| {
-            (
-                candidate.effect().processors[0].key.clone(),
-                gain.clone(),
-                fixed,
-            )
-        });
+        self.routed_gains = candidate
+            .cold_manual_gains()
+            .into_iter()
+            .map(|(key, gain, fixed)| (key.to_owned(), (gain.clone(), fixed)))
+            .collect();
         let inserts = !candidate.retain_effect() && !candidate.effect().processors.is_empty();
         // The route projection validates every non-Master effect before
         // taking responsibility for its switch. Keep all other diagnostics.

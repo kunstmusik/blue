@@ -31,7 +31,7 @@ pub(super) struct Routes {
     private_gain: Option<LiveMixerPrivateGainOwner>,
     // The rack identifies the binding. Its committed value can change
     // while the binding, topology and bypass state are all identical.
-    manual_gain_value: Option<f64>,
+    manual_gain_values: Vec<(String, f64)>,
     parked: bool,
     return_decision: Option<Box<LiveMixerRoutingCandidate>>,
     pinned_taps: Vec<usize>,
@@ -80,7 +80,11 @@ fn project_routes(
         transfer: candidate.warm_transfer(),
         cold: candidate.cold_placements(),
         private_gain: candidate.cold_private_gain_owner(),
-        manual_gain_value: candidate.cold_manual_gain().map(|(_, value)| value),
+        manual_gain_values: candidate
+            .cold_manual_gains()
+            .into_iter()
+            .map(|(key, _, value)| (key.to_owned(), value))
+            .collect(),
         dynamic_keys: candidate.is_dynamic().then(|| doc.dynamic_route_keys()),
         parked: candidate.parked_return(),
         pinned_taps: candidate.pinned_send_taps().to_vec(),
@@ -171,7 +175,7 @@ fn same_routes(a: &Routes, b: &Routes) -> bool {
         && a.transfer == b.transfer
         && a.cold == b.cold
         && a.private_gain == b.private_gain
-        && a.manual_gain_value == b.manual_gain_value
+        && a.manual_gain_values == b.manual_gain_values
         && a.parked == b.parked
         && a.return_decision
             .as_ref()
@@ -1089,7 +1093,7 @@ impl Live {
                     .as_ref()
                     .is_some_and(|old| same_graph(old, copy.graph(), layout.graph.strips.len()))
                     || previous.controls() != resolved.controls()
-                    || previous.cold_manual_gain() != resolved.cold_manual_gain()
+                    || previous.cold_manual_gains() != resolved.cold_manual_gains()
                     || !previous.same_switches(&resolved))
             {
                 return None;
@@ -1271,31 +1275,37 @@ impl Live {
     }
 }
 
-// A refused gate has no receipt. Keep the last handle behind the
-// pending-switch guard until Undo resolves it. A gate can refresh a
-// handle, but only a full receipt can establish a missing binding.
-fn gain_after_receipt<T>(previous: Option<T>, gate: bool, receipt: Option<Option<T>>) -> Option<T> {
-    match (gate, previous, receipt) {
-        (true, None, _) => None,
-        (true, old, None) => old,
-        (_, _, next) => next.flatten(),
+// A clean refusal or no-op leaves the sounding controls intact. A gate
+// adoption rotates handles but cannot grant authority to a revoked owner.
+fn gains_after_receipt<T>(
+    previous: Vec<T>,
+    gates_only: bool,
+    confirmed: Option<Vec<T>>,
+    same_gain: impl Fn(&T, &T) -> bool,
+) -> Vec<T> {
+    let Some(mut next) = confirmed else {
+        return previous;
+    };
+    if gates_only {
+        next.retain(|new| previous.iter().any(|old| same_gain(old, new)));
     }
+    next
 }
 
-// The native gain port keeps its last override through unrelated adoptions.
-// Only a new enabled scalar on this very owner replaces it at the boundary.
-fn replaces_gain(
+// A retained port changes or restores its queued preview in the host
+// transaction. Sending an earlier restore can expose a block with the
+// old sibling value. A disappearing port has no such destination.
+fn carries_gain(
     candidate: &LiveMixerRoutingCandidate,
     owner: &str,
     binding: &blue_data::project::LiveMixerGain,
-    committed: f64,
 ) -> bool {
-    !candidate.retain_effect()
-        && matches!(candidate.effect().processors.as_slice(), [processor]
-            if processor.enabled && processor.key == owner && processor.binding.as_ref() == Some(binding))
-        && candidate
-            .cold_manual_gain()
-            .is_some_and(|(next, value)| next == binding && value != committed)
+    candidate.retain_effect()
+        || candidate.effect().processors.iter().any(|processor| {
+            processor.enabled
+                && processor.key == owner
+                && processor.binding.as_ref() == Some(binding)
+        })
 }
 
 fn delivery_failure(reason: String) -> DeliveryError {
@@ -1541,7 +1551,7 @@ impl Queue {
                     .map(|owners| owners.cold_placements().to_vec())
                     .unwrap_or_default(),
                 private_gain: None,
-                manual_gain_value: None,
+                manual_gain_values: Vec::new(),
                 parked: false,
                 return_decision: None,
                 pinned_taps: vec![],
@@ -1721,7 +1731,7 @@ impl Queue {
         let mut gates_only = update.decision.as_ref().is_some_and(|c| c.gates_only());
         let revision = update.document.revision();
         let mut confirmed_controls = None;
-        let mut confirmed_gain = None;
+        let mut confirmed_gains = None;
         let mut gain = update.gain_preview.take();
         let restore = |gain: &mut Option<super::Drag<super::PreviewControl>>,
                        session: &mut EngineSession| {
@@ -1735,12 +1745,7 @@ impl Queue {
             gates_only = candidate.gates_only();
             if let Some(drag) = &gain
                 && let super::PreviewControl::Gain(control) = &drag.control
-                && !replaces_gain(
-                    &candidate,
-                    control.owner(),
-                    control.binding(),
-                    drag.committed,
-                )
+                && !carries_gain(&candidate, control.owner(), control.binding())
             {
                 restore(&mut gain, session)?;
                 self.delivery_check()?;
@@ -1748,7 +1753,9 @@ impl Queue {
             let receipt = session.publish_current_routing_and_effect(candidate, desired)?;
             adoption = receipt.as_ref().map(|r| r.audible_revision);
             confirmed_controls = session.confirmed_dynamic_routes();
-            confirmed_gain = Some(session.confirmed_manual_gain());
+            // A full no-op also confirms the bindings after Undo of a
+            // deferred edit. A refusal never reaches this assignment.
+            confirmed_gains = Some(session.confirmed_manual_gains().to_vec());
             Ok(receipt)
         })?;
         // A declined proposal can return normally with the old mix still
@@ -1783,8 +1790,16 @@ impl Queue {
                     state.dynamic_controls = confirmed_controls;
                 }
                 if fresh {
-                    state.manual_gain =
-                        gain_after_receipt(state.manual_gain.take(), gates_only, confirmed_gain);
+                    state.manual_gains = gains_after_receipt(
+                        std::mem::take(&mut state.manual_gains),
+                        gates_only,
+                        confirmed_gains,
+                        |old, new| {
+                            old.owner() == new.owner()
+                                && old.binding() == new.binding()
+                                && old.amount() == new.amount()
+                        },
+                    );
                 }
                 state.dynamic_pending = state
                     .pending
@@ -1962,7 +1977,7 @@ impl Queue {
             && owners
                 .as_ref()
                 .zip(candidate.as_ref().ok())
-                .is_some_and(|(old, next)| old.cold_manual_gain() != next.cold_manual_gain());
+                .is_some_and(|(old, next)| old.cold_manual_gains() != next.cold_manual_gains());
         // Classify the unrestricted switch on a detached copy. A blocked
         // unmute must still let a corrected attenuation through, but a mixed
         // close/open is indivisible. The host alone admits the actual write.
@@ -2042,7 +2057,7 @@ impl Queue {
                             same_graph(graph, &confirmed_graph, layout.graph.strips.len())
                                 && state.gate_owners.as_ref().is_some_and(|old| {
                                     old.controls() == next.controls()
-                                        && old.cold_manual_gain() == next.cold_manual_gain()
+                                        && old.cold_manual_gains() == next.cold_manual_gains()
                                         && old.same_switches(next)
                                 })
                         })

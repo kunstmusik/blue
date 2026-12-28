@@ -219,7 +219,7 @@ struct Desired {
     dynamic_lanes: dynamic_automation::Lanes,
     parallel_origin: Option<Arc<mixer::ParallelOrigin>>,
     dynamic_controls: Option<Arc<[DynamicMixerControl]>>,
-    manual_gain: Option<ManualGainControl>,
+    manual_gains: Vec<ManualGainControl>,
     dynamic_pending: bool,
     // Compiled fader channels outlive their strips. Each startup Subchannel
     // keeps its own last unconfirmed membership change, including Undo.
@@ -380,7 +380,7 @@ impl Queue {
         desired.readback = None;
         desired.shared_routes = None;
         desired.dynamic_controls = None;
-        desired.manual_gain = None;
+        desired.manual_gains.clear();
         desired.dynamic_lanes = Default::default();
         desired.parallel_origin = None;
         desired.epoch = desired.epoch.checked_add(1).ok_or("Loop epoch exhausted")?;
@@ -851,7 +851,7 @@ impl Live {
                 desired.dynamic_lanes.restrict();
             }
             desired.dynamic_controls = None;
-            desired.manual_gain = None;
+            desired.manual_gains.clear();
             desired.routed_queued = None;
         }
         let message = if desired.shared_routes.is_some() {
@@ -1232,7 +1232,7 @@ impl Live {
             desired.dynamic_lanes.defer_manual(doc.revision());
             desired.dynamic_floor = doc.revision();
             desired.dynamic_controls = None;
-            desired.manual_gain = None;
+            desired.manual_gains.clear();
             desired.routed_queued = None;
         }
         // Without an admitted route owner its parts wait.
@@ -1478,7 +1478,10 @@ impl Player {
                 return None;
             }
             let (control, committed) = if let Some((binding, committed)) = gain {
-                let handle = desired.manual_gain.as_ref()?;
+                let handle = desired
+                    .manual_gains
+                    .iter()
+                    .find(|control| control.owner() == owner)?;
                 if live.live_input
                     || !Arc::ptr_eq(routing.as_ref()?, desired.routing.as_ref()?)
                     || !desired.pending.is_empty()
@@ -1488,11 +1491,13 @@ impl Player {
                     || desired.blocked_warm_switch
                     || !desired.declined_bypasses.is_empty()
                     || !matches!(desired.mixer, mixer::Mailbox::Active(None))
-                    || handle.owner() != owner
                     || handle.binding() != binding
                     || handle.amount() != committed
-                    || desired.gate_owners.as_ref()?.cold_manual_gain()
-                        != Some((binding, committed))
+                    || !desired
+                        .gate_owners
+                        .as_ref()?
+                        .cold_manual_gains()
+                        .contains(&(owner.as_str(), binding, committed))
                 {
                     return None;
                 }

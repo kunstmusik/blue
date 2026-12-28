@@ -680,7 +680,7 @@ type DynamicControls = Option<Arc<[DynamicMixerControl]>>;
 type RoutingReply = (
     Option<MixerApplied>,
     DynamicControls,
-    Option<ManualGainControl>,
+    Vec<ManualGainControl>,
 );
 
 enum RouteControl {
@@ -800,7 +800,7 @@ pub struct EngineSession {
     manual_panners: std::collections::HashMap<String, &'static [f64]>,
     routing_binding: Option<blue_data::project::LiveMixerRoutingBinding>,
     dynamic_controls: DynamicControls,
-    manual_gain: Option<ManualGainControl>,
+    manual_gains: Vec<ManualGainControl>,
     /// Routed Sends take graph snapshots and never a channel write.
     routed_channels: HashSet<String>,
     worker: Option<JoinHandle<Result<(), EngineError>>>,
@@ -866,7 +866,7 @@ fn test_engine_session(commands: SyncSender<Command>) -> EngineSession {
         manual_panners: Default::default(),
         routing_binding: None,
         dynamic_controls: None,
-        manual_gain: None,
+        manual_gains: Vec::new(),
         routed_channels: Default::default(),
         worker: None,
         dropped: Arc::default(),
@@ -1736,7 +1736,7 @@ impl EngineSession {
             manual_panners: Default::default(),
             routing_binding: None,
             dynamic_controls: None,
-            manual_gain: None,
+            manual_gains: Vec::new(),
             routed_channels: HashSet::new(),
             dropped,
             automated_launch: None,
@@ -2137,8 +2137,16 @@ impl EngineSession {
 
     /// Refresh after every routing publication. A refused proposal leaves
     /// the previous handle available to restore a preview.
+    pub fn confirmed_manual_gains(&self) -> &[ManualGainControl] {
+        &self.manual_gains
+    }
+
+    /// Compatibility accessor for a single enabled manual gain.
     pub fn confirmed_manual_gain(&self) -> Option<ManualGainControl> {
-        self.manual_gain.clone()
+        match self.confirmed_manual_gains() {
+            [only] => Some(only.clone()),
+            _ => None,
+        }
     }
 
     /// Queue an owner-scoped preview or restore its confirmed amount.
@@ -2209,8 +2217,8 @@ impl EngineSession {
         if matches!(result, Err(DeliveryError::Unresolved(_))) {
             let _ = self.join();
         }
-        let (applied, controls, manual_gain) = result?;
-        self.manual_gain = manual_gain;
+        let (applied, controls, manual_gains) = result?;
+        self.manual_gains = manual_gains;
         self.dynamic_controls = controls;
         Ok(applied)
     }
@@ -2600,7 +2608,7 @@ impl EngineSession {
 
     fn join(&mut self) -> Result<(), EngineError> {
         self.dynamic_controls = None;
-        self.manual_gain = None;
+        self.manual_gains.clear();
         if let Some(worker) = self.worker.take() {
             worker.join().map_err(|_| EngineError::Worker)??;
         }

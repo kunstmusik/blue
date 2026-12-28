@@ -1578,7 +1578,10 @@ supported stereo gain with one manual knob into Master Post. Once Blue
 confirms the effect, drag the knob in its active interface to preview.
 Press Escape to restore the sound or release to commit one edit. Older
 engines without ordered previews apply the value on release. This path
-does not install automation during playback.
+does not install automation during playback. You can duplicate the gain or
+paste another supported gain in the same Master Post chain. Each knob
+controls its own effect, even when the names match. Bypass one to hear
+the other in isolation.
 
 A stereo Master Post gain can also use a single manual knob already in
 the effect when Play starts. For a knob named `gain`, the two lines are

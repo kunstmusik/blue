@@ -451,14 +451,14 @@ fn an_authored_gain_and_a_rack_receipt_do_not_grant_preview_without_a_host_handl
 }
 
 #[test]
-fn only_a_changed_enabled_scalar_on_the_same_owner_can_replace_the_override() {
+fn a_surviving_gain_hands_its_preview_to_the_same_adoption() {
     let (mut doc, mut live, key) = inserted();
     let queue = live.queue();
     let owners = queue.lock().gate_owners.clone().unwrap();
-    let (binding, amount) = owners.cold_manual_gain().unwrap();
+    let (binding, _) = owners.cold_manual_gain().unwrap();
     let layout = queue.routing().unwrap();
     let unchanged = doc.live_mixer_routing_update(&layout).unwrap();
-    assert!(!replaces_gain(&unchanged, &key, binding, amount));
+    assert!(carries_gain(&unchanged, &key, binding));
     let change = knob(&doc, &key, 0.25);
     let mute = MixerEdit::SetChannelGates {
         target: doc.mixer_snapshot().channels[0].id.clone(),
@@ -472,9 +472,9 @@ fn only_a_changed_enabled_scalar_on_the_same_owner_can_replace_the_override() {
     let remove = MixerEdit::RemoveEntry {
         target: key.clone(),
     };
-    for (edit_kind, replaces) in [
+    for (edit_kind, carries) in [
         (change, true),
-        (mute, false),
+        (mute, true),
         (bypass, false),
         (remove, false),
     ] {
@@ -484,8 +484,14 @@ fn only_a_changed_enabled_scalar_on_the_same_owner_can_replace_the_override() {
         queue
             .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
                 published = true;
-                assert_eq!(replaces_gain(&candidate, &key, binding, amount), replaces);
-                assert!(!replaces_gain(&candidate, "unrelated", binding, amount));
+                assert_eq!(carries_gain(&candidate, &key, binding), carries);
+                if candidate.retain_effect() {
+                    // A gate-only image carries the entire confirmed rack.
+                    // The host resolves the actual queued ports itself.
+                    assert!(candidate.gates_only());
+                } else {
+                    assert!(!carries_gain(&candidate, "unrelated", binding));
+                }
                 gain_receipt(candidate.revision(), u64::from(candidate.revision()))
             })
             .unwrap();
@@ -495,14 +501,106 @@ fn only_a_changed_enabled_scalar_on_the_same_owner_can_replace_the_override() {
 
 #[test]
 fn a_refused_gate_and_its_no_op_undo_keep_the_current_preview_binding() {
-    let refused = gain_after_receipt(Some(1), true, None);
-    assert_eq!(refused, Some(1));
-    let undone = gain_after_receipt(refused, true, Some(Some(1)));
-    assert_eq!(undone, Some(1));
-    assert_eq!(gain_after_receipt(undone, true, Some(Some(2))), Some(2));
-    assert_eq!(gain_after_receipt(undone, true, Some(None)), None);
-    let revoked = gain_after_receipt(undone, false, None);
-    assert_eq!(revoked, None);
-    assert_eq!(gain_after_receipt(revoked, true, Some(Some(2))), None);
-    assert_eq!(gain_after_receipt(revoked, false, Some(Some(2))), Some(2));
+    // (owner, current token). Both enabled owners rotate on publication.
+    let receipt = |previous, gates, next| {
+        gains_after_receipt(previous, gates, next, |a: &(u8, u8), b| a.0 == b.0)
+    };
+    let both = vec![(1, 1), (2, 2)];
+    for gate in [true, false] {
+        let refused = receipt(both.clone(), gate, None);
+        assert_eq!(refused, both);
+        let undone = receipt(refused, true, Some(both.clone()));
+        assert_eq!(undone, both);
+    }
+    let rotated = vec![(2, 3), (1, 4)];
+    assert_eq!(receipt(both.clone(), true, Some(rotated.clone())), rotated);
+    let bypassed = receipt(both, false, Some(vec![(2, 3)]));
+    let refreshed = receipt(bypassed, true, Some(rotated.clone()));
+    assert_eq!(refreshed, [(2, 3)]);
+    let revoked = receipt(refreshed, true, Some(vec![]));
+    assert!(receipt(revoked, true, Some(rotated.clone())).is_empty());
+    assert_eq!(receipt(Vec::new(), false, Some(rotated.clone())), rotated);
+}
+
+#[test]
+fn duplicate_gains_require_separate_committed_images_for_each_knob() {
+    let (mut doc, mut live, first) = inserted();
+    let queue = live.queue();
+    let layout = queue.routing().unwrap();
+    let kind = edit(
+        &mut doc,
+        MixerEdit::DuplicateEffect {
+            target: first.clone(),
+        },
+    );
+    assert!(!live.commit(&doc, kind));
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
+            assert_eq!(candidate.cold_manual_gains().len(), 2);
+            gain_receipt(candidate.revision(), 2)
+        })
+        .unwrap();
+    assert_eq!(queue.take_notice(), None);
+    let owners = queue.lock().gate_owners.clone().unwrap();
+    let gains = owners.cold_manual_gains();
+    let [(a, left, x), (b, right, y)] = gains[..] else {
+        panic!("expected two adopted gains");
+    };
+    assert_eq!(a, first);
+    assert_ne!(a, b);
+    assert_ne!(left.parameter_id(), right.parameter_id());
+    assert_eq!((x, y), (0.75, 0.75));
+    let before = routes(&queue, &layout, &doc).unwrap();
+    let update = knob(&doc, b, 0.25);
+    let kind = edit(&mut doc, update);
+    let after = routes(&queue, &layout, &doc).unwrap();
+    assert!(!same_routes(&before, &after));
+    assert!(!live.commit(&doc, kind));
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
+            // A preview on the unchanged sibling must also be carried to
+            // the host. It must not receive a separate restore first.
+            assert!(carries_gain(&candidate, a, left));
+            assert!(!carries_gain(&candidate, a, right));
+            assert!(!carries_gain(&candidate, b, left));
+            assert!(carries_gain(&candidate, b, right));
+            Err(DeliveryError::Rejected("declined sibling".into()))
+        })
+        .unwrap();
+    assert!(queue.take_notice().is_some());
+    assert_eq!(
+        queue
+            .lock()
+            .gate_owners
+            .as_ref()
+            .unwrap()
+            .cold_manual_gains(),
+        gains
+    );
+    let restore = knob(&doc, b, 0.75);
+    let kind = edit(&mut doc, restore);
+    assert!(!live.commit(&doc, kind));
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |_, _| Ok(None))
+        .unwrap();
+    assert!(queue.lock().cold_delivery_refusal.is_none());
+    let update = knob(&doc, a, 0.5);
+    let kind = edit(&mut doc, update);
+    assert!(!live.commit(&doc, kind));
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
+            assert!(carries_gain(&candidate, a, left));
+            assert!(carries_gain(&candidate, b, right));
+            gain_receipt(candidate.revision(), 3)
+        })
+        .unwrap();
+    assert_eq!(
+        queue
+            .lock()
+            .gate_owners
+            .as_ref()
+            .unwrap()
+            .cold_manual_gains(),
+        [(a, left, 0.5), (b, right, y)]
+    );
 }

@@ -132,12 +132,19 @@ struct EffectChain {
     delay_layout: Option<(u32, u32)>,
 }
 
-struct EffectProposal {
+struct ColdDefinition {
+    slot: u16,
+    opcode: String,
+    source: String,
     initial_gain: Option<f64>,
+}
+
+#[derive(Default)]
+struct EffectProposal {
     numeric: Vec<wire::NumericWrite>,
     next: Vec<Owner>,
     tokens: Vec<u16>,
-    definitions: Vec<(u16, String, String)>,
+    definitions: Vec<ColdDefinition>,
 }
 
 impl EffectProposal {
@@ -151,14 +158,12 @@ impl EffectProposal {
     }
 
     fn cold(&self) -> impl ExactSizeIterator<Item = wire::Cold<'_>> {
-        self.definitions
-            .iter()
-            .map(|(slot, opcode, source)| wire::Cold {
-                initial_gain: self.initial_gain,
-                opcode,
-                source,
-                slot: *slot,
-            })
+        self.definitions.iter().map(|definition| wire::Cold {
+            initial_gain: definition.initial_gain,
+            opcode: &definition.opcode,
+            source: &definition.source,
+            slot: definition.slot,
+        })
     }
 }
 
@@ -202,13 +207,30 @@ impl EffectChain {
             // A previously projected chain may have been coalesced, fenced
             // or refused. Only an acknowledged proposal changes these owners.
             None => Ok(EffectProposal {
-                initial_gain: None,
                 numeric: Vec::new(),
                 next: self.owners.clone(),
                 tokens: self.owners.iter().map(Owner::token).collect(),
                 definitions: Vec::new(),
             }),
         }
+    }
+
+    // Native Prepare checks physical racks (including bypassed, reserved
+    // and draining owners) and the per-session compilation budget.
+    fn fresh_slot(&self, count: usize) -> Result<u16, DeliveryError> {
+        if count >= usize::from(wire::MAX_COLD_STAGES) {
+            return Err(DeliveryError::Rejected(format!(
+                "Install at most {} new Mixer processors at once, or replay the project.",
+                wire::MAX_COLD_STAGES
+            )));
+        }
+        let slot = self.next_slot + count as u16;
+        if slot >= wire::MAX_SLOTS {
+            return Err(DeliveryError::Rejected(
+                "This performance exhausted its live effect owners. Replay to continue.".into(),
+            ));
+        }
+        Ok(slot)
     }
 
     fn propose(&self, candidate: LiveMixerCandidate) -> Result<EffectProposal, DeliveryError> {
@@ -260,38 +282,26 @@ impl EffectChain {
         let mut next = Vec::new();
         let mut definitions = Vec::new();
         for processor in candidate.processors {
-            let (slot, numeric_ports) = if let Some(current) =
-                self.owners.iter().find(|owner| owner.matches(&processor))
-            {
-                (current.slot, current.numeric_ports)
-            } else if !processor.enabled && processor.binding.is_none() {
-                continue;
-            } else {
-                // A descriptor is needed only for a new installation.
-                // Native Prepare checks the remaining physical racks,
-                // including bypassed, reserved and draining instances,
-                // and owns the per-session compilation budget.
-                if definitions.len() == usize::from(wire::MAX_COLD_STAGES) {
-                    return Err(DeliveryError::Rejected(format!(
-                        "Install at most {} new Mixer processors at once, or replay the project.",
-                        wire::MAX_COLD_STAGES
-                    )));
-                }
-                let (opcode, source) = processor.cold_definition().ok_or_else(|| {
-                    DeliveryError::InvalidInput(
-                        "A bound live gain must be present when playback starts.".into(),
-                    )
-                })?;
-                let slot = self.next_slot + definitions.len() as u16;
-                if slot >= wire::MAX_SLOTS {
-                    return Err(DeliveryError::Rejected(
-                        "This performance exhausted its live effect owners. Replay to continue."
-                            .into(),
-                    ));
-                }
-                definitions.push((slot, opcode, source));
-                (slot, 0)
-            };
+            let (slot, numeric_ports) =
+                if let Some(current) = self.owners.iter().find(|owner| owner.matches(&processor)) {
+                    (current.slot, current.numeric_ports)
+                } else if !processor.enabled && processor.binding.is_none() {
+                    continue;
+                } else {
+                    let slot = self.fresh_slot(definitions.len())?;
+                    let (opcode, source) = processor.cold_definition().ok_or_else(|| {
+                        DeliveryError::InvalidInput(
+                            "A bound live gain must be present when playback starts.".into(),
+                        )
+                    })?;
+                    definitions.push(ColdDefinition {
+                        slot,
+                        opcode,
+                        source,
+                        initial_gain: None,
+                    });
+                    (slot, 0)
+                };
             next.push(Owner {
                 processor,
                 slot,
@@ -300,7 +310,6 @@ impl EffectChain {
         }
         let tokens = next.iter().map(Owner::token).collect();
         Ok(EffectProposal {
-            initial_gain: None,
             numeric: Vec::new(),
             next,
             tokens,
@@ -804,7 +813,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(correction.definitions.len(), 16);
-        assert_eq!(correction.definitions[0].0, 3);
+        assert_eq!(correction.definitions[0].slot, 3);
     }
 
     #[test]

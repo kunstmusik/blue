@@ -8,16 +8,32 @@ use gpui_kit::{point, px};
 
 #[gpui::test]
 fn installed_gain_drag_history(cx: &mut TestAppContext) {
-    exercise(cx, false);
+    exercise(cx, false, Target::Original);
 }
 
 #[gpui::test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7; paced null audio and temporary capture only"]
 fn installed_gain_drag_playback(cx: &mut TestAppContext) {
-    exercise(cx, true);
+    exercise(cx, true, Target::Original);
 }
 
-fn exercise(cx: &mut TestAppContext, play: bool) {
+#[gpui::test]
+fn duplicate_gain_drag_history(cx: &mut TestAppContext) {
+    exercise(cx, false, Target::Duplicate);
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7; paced null audio and temporary capture only"]
+fn duplicate_gain_drag_playback(cx: &mut TestAppContext) {
+    exercise(cx, true, Target::Duplicate);
+}
+
+enum Target {
+    Original,
+    Duplicate,
+}
+
+fn exercise(cx: &mut TestAppContext, play: bool, target: Target) {
     // Restore the fixture's full pulse alongside its independently held ramp.
     let xml = insertion::empty_study().replace("i1 0 4 0.5 0", "i1 0 4 1 0");
     assert!(xml.contains("i1 0 4 1 0"));
@@ -47,15 +63,75 @@ fn exercise(cx: &mut TestAppContext, play: bool) {
     let path = dir.path().join("manual-gain.pcm");
     let playing = play.then(|| Performance::start(&shell, &mut main, &path));
     insertion::command(&mut main, "mixer-chain-1-post", "mixer-paste");
-    let target = mixer(cx, &project).channels[1].post[0].id.clone();
+    let mut samples = Vec::new();
+    let paste = "Paste Project Effect";
+    let edit = "Edit Project Effect";
+    let first = mixer(cx, &project).channels[1].post[0].id.clone();
+    if let Some(pass) = &playing {
+        pass.wait(&mut main, base + 1, 1);
+        samples.push(sample_window(pass, &mut main, "paste", 0.75));
+    }
+    let (row, owner, initial, prior, sibling) = match target {
+        Target::Original => (FIRST, first.clone(), 1_u32, paste, None),
+        Target::Duplicate => {
+            assert_history(cx, &project, true, Some(paste));
+            insertion::command(&mut main, FIRST, "mixer-duplicate");
+            assert_history(cx, &project, true, Some("Duplicate Project Effect"));
+            let pair = mixer(cx, &project);
+            let [original, copy] = pair.channels[1].post.as_slice() else {
+                panic!("expected exactly two gains");
+            };
+            assert_eq!(original.id, first);
+            assert_ne!(original.id, copy.id);
+            assert_eq!(original.name, copy.name);
+            if let Some(pass) = &playing {
+                pass.wait(&mut main, base + 2, 2);
+                samples.push(sample_window(pass, &mut main, "duplicate", 0.75 * 0.75));
+            }
+            // Equal amounts would hide a preview routed to the wrong writer.
+            // Give the first owner a different committed value before dragging
+            // its copy, and check its entire authored interface at each step.
+            let mut source = open_knob(cx, &shell, &mut main, FIRST, &first);
+            let top = windows::dial_top(&mut source);
+            source.simulate_click(top, Modifiers::default());
+            source.run_until_parked();
+            assert_history(cx, &project, true, Some(edit));
+            let fixed = windows::snapshot(cx, &project, &first);
+            let duplicate = windows::snapshot(cx, &project, &copy.id);
+            let left = &fixed.interface.widgets[1];
+            let right = &duplicate.interface.widgets[1];
+            assert_ne!(left.id, right.id);
+            let BsbKind::Knob { value, binding, .. } = &left.kind else {
+                panic!("expected the original knob");
+            };
+            assert!((*value - 0.5).abs() < 1e-6);
+            let BsbKind::Knob { binding: other, .. } = &right.kind else {
+                panic!("expected the duplicate knob");
+            };
+            assert!(binding.parameter_id.is_some());
+            assert_ne!(binding.parameter_id, other.parameter_id);
+            if let Some(pass) = &playing {
+                pass.wait(&mut main, base + 3, 3);
+                samples.push(sample_window(pass, &mut main, "original", 0.5 * 0.75));
+            }
+            main.update(|window, _| window.activate_window());
+            (SECOND, copy.id.clone(), 3, edit, Some(fixed))
+        }
+    };
+    let scale = if sibling.is_some() { 0.5 } else { 1. };
+    let cursor = initial as usize;
+    let committed = cursor + 1;
     let check = |step: u32, cursor, label, expected: f64| {
         assert_history(cx, &project, true, Some(label));
         let position = cx.read(|cx| project.read(cx).history().unwrap().position());
         assert_eq!(
             (position.cursor, position.len, position.revision),
-            (cursor, step.min(2) as usize, base + step)
+            (cursor, (step as usize).min(committed), base + step)
         );
-        let effect = windows::snapshot(cx, &project, &target);
+        if let Some(fixed) = &sibling {
+            assert_eq!(&windows::snapshot(cx, &project, &first), fixed);
+        }
+        let effect = windows::snapshot(cx, &project, &owner);
         let BsbKind::Knob { value, binding, .. } = &effect.interface.widgets[1].kind else {
             panic!("missing pasted knob");
         };
@@ -66,20 +142,8 @@ fn exercise(cx: &mut TestAppContext, play: bool) {
             "expected {expected}, got {value}"
         );
     };
-    let paste = "Paste Project Effect";
-    check(1, 1, paste, 0.75);
-    let mut samples = Vec::new();
-    if let Some(pass) = &playing {
-        pass.wait(&mut main, base + 1, 1);
-        samples.push(sample_window(pass, &mut main, "paste", 0.75));
-    }
-    insertion::command(&mut main, FIRST, "mixer-open-effect");
-    let mut child = windows::effect_window(cx, windows::handle(cx, &shell, &target));
-    // Creating a simulated detached frame does not activate it. Only an
-    // active interface can acquire a sounding preview on pointer down.
-    child.update(|window, _| window.activate_window());
-    child.run_until_parked();
-    assert!(child.update(|window, _| window.is_window_active()));
+    check(initial, cursor, prior, 0.75);
+    let mut child = open_knob(cx, &shell, &mut main, row, &owner);
     let top = windows::dial_top(&mut child);
     let zoom = child.update(|window, _| f32::from(window.rem_size()) / 16.);
     // 36 px origin, 16 px caption, 30 px radius. Straight left selects 1/6.
@@ -91,44 +155,66 @@ fn exercise(cx: &mut TestAppContext, play: bool) {
         child.run_until_parked();
         child.simulate_mouse_move(top, Some(button), mods);
         child.run_until_parked();
-        check(1, 1, paste, 0.75);
+        check(initial, cursor, prior, 0.75);
         if let Some(pass) = &playing {
-            samples.push(sample_window(pass, &mut child, "drag", 0.5));
+            samples.push(sample_window(pass, &mut child, "drag", scale * 0.5));
         }
         if cancel {
             key(&mut child, "escape");
-            check(1, 1, paste, 0.75);
+            check(initial, cursor, prior, 0.75);
             if let Some(pass) = &playing {
-                samples.push(sample_window(pass, &mut child, "Escape", 0.75));
+                samples.push(sample_window(pass, &mut child, "Escape", scale * 0.75));
             }
             child.simulate_mouse_up(top, button, mods);
             child.run_until_parked();
-            check(1, 1, paste, 0.75);
+            check(initial, cursor, prior, 0.75);
         } else {
             child.simulate_mouse_move(left, Some(button), mods);
             child.run_until_parked();
-            check(1, 1, paste, 0.75);
+            check(initial, cursor, prior, 0.75);
             if let Some(pass) = &playing {
-                samples.push(sample_window(pass, &mut child, "before release", 1. / 6.));
+                samples.push(sample_window(
+                    pass,
+                    &mut child,
+                    "before release",
+                    scale * 1. / 6.,
+                ));
             }
             child.simulate_mouse_up(left, button, mods);
             child.run_until_parked();
         }
     }
-    check(2, 2, "Edit Project Effect", 1. / 6.);
+    check(initial + 1, committed, edit, 1. / 6.);
     if let Some(pass) = &playing {
-        pass.wait(&mut main, base + 2, 2);
-        samples.push(sample_window(pass, &mut main, "release", 1. / 6.));
+        pass.wait(&mut main, base + initial + 1, initial + 1);
+        samples.push(sample_window(pass, &mut main, "release", scale * 1. / 6.));
     }
     child.dispatch_action(crate::UndoProject);
     child.run_until_parked();
-    check(3, 1, paste, 0.75);
+    check(initial + 2, cursor, prior, 0.75);
     if let Some(pass) = playing {
-        pass.wait(&mut main, base + 3, 3);
-        samples.push(sample_window(&pass, &mut main, "Undo", 0.75));
+        pass.wait(&mut main, base + initial + 2, initial + 2);
+        samples.push(sample_window(&pass, &mut main, "Undo", scale * 0.75));
         pass.finish(&mut main, 6.1);
         verify(&path, samples);
     }
+}
+
+fn open_knob(
+    cx: &TestAppContext,
+    shell: &Entity<Workbench>,
+    main: &mut VisualTestContext,
+    row: &'static str,
+    target: &str,
+) -> VisualTestContext {
+    insertion::command(main, row, "mixer-open-effect");
+    let mut child = windows::effect_window(cx, windows::handle(cx, shell, target));
+    // Creating a simulated detached frame does not activate it. Only an
+    // active interface can acquire a sounding preview on pointer down.
+    child.update(|window, _| window.activate_window());
+    child.run_until_parked();
+    assert!(child.update(|window, _| window.is_window_active()));
+    child
 }
 
 // Leave the knob held while audio progresses through each observation.

@@ -984,7 +984,7 @@ The managed scheduler SHALL qualify each explicit Orchestra assignment request a
 
 ### Requirement: Preserve bound Master Post owners during live changes
 
-The managed Score session SHALL retain each startup-bound Master Post processor and its compiled writer through qualified bypass, reorder and route updates. A new runtime processor MUST NOT introduce or take over a compiled writer. The only permitted new parameterized processor is one qualified manual stereo gain installed in an empty rack on Master Post using the host's isolated numeric port.
+The managed Score session SHALL retain each startup-bound Master Post processor and its compiled writer through qualified bypass, reorder and route updates. A new runtime processor MUST NOT introduce or take over a compiled writer. In an eligible initially empty rack the host MAY install qualified manual stereo gains in a Master Post chain, each with its own isolated numeric port.
 
 #### Scenario: Bypass and reorder around a held note
 
@@ -1773,7 +1773,7 @@ The ordinary managed Score session SHALL isolate a removal of the first waiting 
 
 ### Requirement: Adopt a newly bound manual Mixer gain
 
-An eligible Score host SHALL initialize a single recognized manual stereo gain on Master Post with its authored scalar during adoption and SHALL reconcile a committed value change only for the exact confirmed processor and binding.
+An eligible Score host SHALL initialize each recognized manual stereo gain on Master Post with its authored scalar during adoption and SHALL reconcile a committed value change only for the exact confirmed processor and binding.
 
 #### Scenario: Apply and undo a manual value change
 
@@ -1784,6 +1784,17 @@ An eligible Score host SHALL initialize a single recognized manual stereo gain o
 
 - **WHEN** a retained write addresses a different entry, definition, widget or parameter
 - **THEN** the host does not apply the write to the sounding processor or claim the proposed owner was adopted
+
+#### Scenario: Control two same-name gains
+
+- **WHEN** the composer installs independent copies and changes one gain
+- **THEN** only its own confirmed binding receives the new value, even across bypass, re-enable and Undo
+- **AND** an outstanding preview on a sibling is restored in the same adoption if displaced by the edit
+
+#### Scenario: Refuse stale ownership
+
+- **WHEN** a removed or superseded control handle attempts to write
+- **THEN** it cannot change the sibling or a new occupant of the released position
 
 ### Requirement: Replay the exact confirmed superseding Mixer removal
 

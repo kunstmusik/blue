@@ -1291,7 +1291,7 @@ impl ProjectDocument {
     }
 
     /// Share ordered placement between startup and new stereo processors.
-    /// An empty ordinary rack also accepts one isolated manual Master Post gain.
+    /// An empty ordinary rack also accepts a bank of independent manual Master Post gains.
     /// Startup Sends keep their own identities and remain routing entries.
     pub fn prepare_cold_mixer_routing(
         &self,

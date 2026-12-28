@@ -146,6 +146,8 @@ Phase 306c — [Installed gain interface](../desktop-workbench/evidence.md#phase
 
 Phase 306d — [Host numeric staging](../host-execution/evidence.md#phase-306d-stage-mixer-numeric-batches). The fixed and routed dispatch tests share one fence per batch. A second-write refusal cannot publish the first. Audio coverage here remains one installed knob.
 
+Phase 306e — [Duplicate a manual gain while playing](../host-execution/evidence.md#phase-306e-control-independent-installed-gains). Paste, Duplicate, edit in two detached frames, Escape, release and Undo use distinct effect, parameter and widget identities. A host capture checks both ramps from one receipt. The desktop checks the carry decision separately.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

@@ -58,38 +58,79 @@ impl Image {
         }
     }
 
-    pub(super) fn manual_gain(&self) -> Option<(&LiveMixerGain, f64)> {
+    // walk() rules out mixed banks and duplicate authored owners.
+    pub(super) fn manual_bank(&self) -> bool {
+        self.0
+            .first()
+            .is_some_and(|entry| entry.manual_value.is_some())
+    }
+
+    fn manual_gains(&self) -> Vec<(&str, &LiveMixerGain, f64)> {
+        self.0
+            .iter()
+            .filter_map(|entry| {
+                Some((
+                    entry.processor.key.as_str(),
+                    entry.processor.binding.as_ref()?,
+                    entry.manual_value?,
+                ))
+            })
+            .collect()
+    }
+
+    fn manual_gain(&self) -> Option<(&LiveMixerGain, f64)> {
         let [only] = self.0.as_slice() else {
             return None;
         };
         Some((only.processor.binding.as_ref()?, only.manual_value?))
     }
 
-    // Full requests and gate-only safety checks must agree about
-    // which bypassed changes can wait without changing the signal path.
-    pub(super) fn can_hold_bypass(&self, old: &Self) -> bool {
-        let [new] = self.0.as_slice() else {
-            return false;
-        };
-        if new.processor.enabled || new.manual_value.is_none() {
-            return false;
+    // Authored keys are unique in both images. All common keys must
+    // retain the entire binding, and a retire-and-replace needs a removal
+    // receipt first, even when other owners survive unchanged.
+    fn preserves_manual_owners(&self, old: &Self) -> bool {
+        if self.0.is_empty() || old.0.is_empty() {
+            return true;
         }
-        match old.0.as_slice() {
-            // A new disabled paste has no installed token or control.
-            [] => true,
-            [installed]
-                if !installed.processor.enabled
-                    && installed.processor.matches_owner(&new.processor)
-                    && installed.manual_value.is_some()
-                    && installed.manual_value != new.manual_value
-                    && installed.strip == new.strip
-                    && installed.tap == new.tap
-                    && installed.before == new.before =>
-            {
-                true
+        let shared = self
+            .0
+            .iter()
+            .filter(|new| {
+                old.0
+                    .iter()
+                    .any(|prior| prior.processor.matches_owner(&new.processor))
+            })
+            .count();
+        shared == self.0.len().min(old.0.len())
+    }
+
+    // Keep unrelated edits. A new disabled owner has no token, while
+    // a previously installed one still owns its last confirmed scalar.
+    fn holding_bypass(&self, old: &Self) -> Option<Self> {
+        if !self.manual_bank()
+            || self.0.iter().all(|insert| insert.processor.enabled)
+            || !self.preserves_manual_owners(old)
+        {
+            return None;
+        }
+        let mut effective = self.clone();
+        effective.0.retain_mut(|new| {
+            if new.processor.enabled {
+                return true;
             }
-            _ => false,
-        }
+            let Some(prior) = old.0.iter().find(|p| p.processor.key == new.processor.key) else {
+                return false;
+            };
+            new.manual_value = prior.manual_value;
+            true
+        });
+        (effective != *self).then_some(effective)
+    }
+
+    // Gate-only openings may disregard pending bypass values, but never
+    // an unrelated scalar, reorder, removal or enabled-state change.
+    pub(super) fn can_hold_bypass(&self, old: &Self) -> bool {
+        self.holding_bypass(old).as_ref() == Some(old)
     }
 
     fn same_private_site(&self, next: &Self) -> bool {
@@ -140,10 +181,7 @@ impl Image {
                 "The private gain owner changed. Replay to hear this effect.",
             ));
         }
-        if !previous.0.is_empty()
-            && !self.0.is_empty()
-            && (previous.manual_gain().is_some() || self.manual_gain().is_some())
-            && !previous.0[0].processor.matches_owner(&self.0[0].processor)
+        if (previous.manual_bank() || self.manual_bank()) && !self.preserves_manual_owners(previous)
         {
             return Err(error(
                 "Remove the installed gain before changing its control owner.",
@@ -254,10 +292,11 @@ fn walk<'a>(
 ) -> Result<(Image, Vec<&'a Entry>), CompileError> {
     let refusal = || {
         error(
-            "Cold Mixer inserts require independent stereo lanes, an isolated gain or a private delay.",
+            "Cold Mixer inserts require independent stereo lanes, manual Master Post gains, an isolated UDO or a private delay.",
         )
     };
     let mut image = Image::default();
+    let mut parameters = None;
     let mut entries = Vec::new();
     for (slot, channel) in project.mixer.channels() {
         for tap in [MixerTap::Pre, MixerTap::Post] {
@@ -300,19 +339,21 @@ fn walk<'a>(
                         if !allow_manual
                             || slot != MixerChannelSlot::Master
                             || tap != MixerTap::Post
-                            || chain.len() != 1
-                            || !entries.is_empty()
                         {
                             return Err(refusal());
                         }
                         // The widget proves a local binding. The project inventory
                         // additionally rejects ambiguous IDs across owners.
-                        if !doc.automation_parameters().iter().any(|p| {
-                            p.owner == key
-                                && p.id == gain.parameter_id()
-                                && p.eligible
-                                && !p.enabled
-                        }) {
+                        if !parameters
+                            .get_or_insert_with(|| doc.automation_parameters())
+                            .iter()
+                            .any(|p| {
+                                p.owner == key
+                                    && p.id == gain.parameter_id()
+                                    && p.eligible
+                                    && !p.enabled
+                            })
+                        {
                             return Err(refusal());
                         }
                         manual_value = Some(gain.cold_value(fx).ok_or_else(refusal)?);
@@ -320,6 +361,9 @@ fn walk<'a>(
                     }
                     lanes
                 };
+                if !image.0.is_empty() && image.manual_bank() != manual_value.is_some() {
+                    return Err(refusal());
+                }
                 entries.push(entry);
                 image.0.push(Insert {
                     private,
@@ -342,9 +386,16 @@ fn walk<'a>(
             }
         }
     }
+    // Gate-only projections also walk this bank without qualifying the
+    // Send graph. Master Post must contain only the gains just collected.
+    if image.manual_bank()
+        && image.0.len() != project.mixer.master.chains[MixerTap::Post.slot()].len()
+    {
+        return Err(refusal());
+    }
     // Both numeric profiles use the same native ports. Check current
     // sources and the original pass even if its code has since changed.
-    if (image.private_owner().is_some() || image.manual_gain().is_some())
+    if (image.private_owner().is_some() || image.manual_bank())
         && (layout.is_none() || !private_ports_clear || !delay::private_gain_ports_clear(project))
     {
         return Err(refusal());
@@ -360,6 +411,14 @@ fn walk<'a>(
 }
 
 impl LiveMixerRoutingOwners {
+    /// Confirmed manual processors in authored order, including bypassed owners.
+    pub fn cold_manual_gains(&self) -> Vec<(&str, &LiveMixerGain, f64)> {
+        self.confirmed
+            .cold
+            .as_ref()
+            .map_or_else(Vec::new, Image::manual_gains)
+    }
+
     /// The last resolved manual binding and its value. A gate-only update
     /// preserves these even when newer authored values are still pending.
     pub fn cold_manual_gain(&self) -> Option<(&LiveMixerGain, f64)> {
@@ -404,8 +463,8 @@ impl LiveMixerRoutingOwners {
 
 impl LiveMixerRoutingCandidate {
     /// A bypassed manual gain has no active destination for a scalar write.
-    /// Keep the confirmed processor image while publishing independent Sends
-    /// and switches. Never borrow a scalar across passes or replacement owners.
+    /// Defer only that owner’s pending write or disabled insertion.
+    /// Publish independent edits. Never borrow a scalar across passes or replacement owners.
     pub fn hold_bypassed_gain(&mut self, owners: &LiveMixerRoutingOwners) -> bool {
         if self.gates_only() || !self.matches_binding(&owners.binding) {
             return false;
@@ -413,20 +472,30 @@ impl LiveMixerRoutingCandidate {
         let Some(projection) = self
             .dynamic
             .as_mut()
-            .filter(|p| !p.resolved && !p.held_bypass)
+            .filter(|p| !p.resolved && p.held_bypass.is_none())
         else {
             return false;
         };
         let Some((next, old)) = projection.cold.as_mut().zip(owners.confirmed.cold.as_ref()) else {
             return false;
         };
-        if !next.can_hold_bypass(old) {
+        let Some(effective) = next.holding_bypass(old) else {
             return false;
-        }
-        projection.held_bypass = true;
-        next.clone_from(old);
-        self.effect = old.rack();
+        };
+        projection.held_bypass = Some(old.clone());
+        *next = effective;
+        self.effect = next.rack();
         true
+    }
+
+    /// Proposed manual processors in authored order. A gate-only proposal
+    /// carries no control updates, even when confirmed owners still exist.
+    pub fn cold_manual_gains(&self) -> Vec<(&str, &LiveMixerGain, f64)> {
+        self.dynamic
+            .as_ref()
+            .filter(|_| !self.gates_only())
+            .and_then(|projection| projection.cold.as_ref())
+            .map_or_else(Vec::new, Image::manual_gains)
     }
 
     /// Owner-local numeric port for the sole Master Post processor. A gate
