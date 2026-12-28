@@ -462,6 +462,8 @@ Phase 314b [shared output routing](specs/csd-generation/evidence.md#phase-314b-r
 
 Phase 314c [shared nested Sends](specs/csd-generation/evidence.md#phase-314c-reopen-nested-subchannel-sends-in-shared-playback) extends manual startup to parallel contributions from source and Subchannel taps. One metered Clips-first capture verified separate previews plus Post bypass and Undo. The automated startup profile still requires the original single source path.
 
+Phase 315a [writer protection across Save As](specs/desktop-workbench/evidence.md#phase-315a-protect-named-subchannel-writers-across-save-as) uses headless GPUI for named and raw references. An independent silent performance with a named writer kept the old Subchannel audible during save. The corrected copy played through Master on a new run.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

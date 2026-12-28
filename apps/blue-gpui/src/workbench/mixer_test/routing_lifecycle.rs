@@ -256,3 +256,113 @@ fn offline_mixer_route_through_a_quarter_gain_survives_rename_and_replays_after_
     project_key(&mut view, "shift-z");
     assert_eq!(current(cx), dry);
 }
+
+#[gpui::test]
+fn named_writer_protects_the_subchannel_until_corrected_and_saved_as(cx: &mut TestAppContext) {
+    check_writer(cx, r#"blueMixerOut "Bus", aTone, aTone"#);
+}
+
+#[gpui::test]
+fn raw_writer_protects_the_subchannel_until_corrected_and_saved_as(cx: &mut TestAppContext) {
+    check_writer(cx, "ga_bluesub_Bus_0 += aTone");
+}
+
+fn check_writer(cx: &mut TestAppContext, writer: &str) {
+    use blue_data::project::{InstrumentEdit, ProjectEdit, ProjectOperation};
+
+    const OUTPUT: &str = "blueMixerOut aTone, aTone";
+    let xml = STUDY.replace(OUTPUT, writer);
+    let (dir, shell, project, mut view) = setup_with_xml(cx, &xml);
+    let source = dir.path().join("score.blue");
+    let original = std::fs::read(&source).unwrap();
+    let before = mixer(cx, &project);
+    let bus = &before.channels[1];
+    assert_eq!(bus.name, "Bus");
+    let disk = |editor: &ProjectEditor| editor.document().unwrap().to_disk_csd().unwrap();
+    let initial = cx.read(|cx| disk(project.read(cx)));
+    assert!(initial.contains("ga_bluesub_Bus_0 +="));
+
+    // Correct the instrument first, then undo. A rejected removal must
+    // preserve the redo branch containing the correction.
+    view.update(|window, cx| {
+        let doc = project.read(cx).document().unwrap();
+        let voice = doc.instrument_targets().remove(0);
+        let edit = ProjectEdit {
+            instrument: Some(InstrumentEdit {
+                target: voice.id,
+                text: voice.text.unwrap().replace(writer, OUTPUT),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let op = ProjectOperation::Text(doc.patch(None, edit));
+        assert!(shell.update(cx, |shell, cx| shell.apply_project_command(
+            op.into(),
+            window,
+            cx
+        )));
+    });
+    view.run_until_parked();
+    project_key(&mut view, "z");
+    assert_history(cx, &project, false, None);
+    let revision = cx.read(|cx| project.read(cx).document().unwrap().revision());
+    remove(cx, &mut view);
+    assert!(cx.has_pending_prompt());
+    cx.read(|cx| {
+        let editor = project.read(cx);
+        assert!(
+            editor.message.contains("Csound writer"),
+            "{}",
+            editor.message
+        );
+        assert_eq!(editor.document().unwrap().revision(), revision);
+        assert_eq!(disk(editor), initial);
+    });
+    cx.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    assert_eq!(mixer(cx, &project), before);
+    assert_history(cx, &project, false, None);
+    project_key(&mut view, "shift-z");
+    let corrected = cx.read(|cx| disk(project.read(cx)));
+    assert!(corrected.contains("ga_bluemix_0_0 +=  aTone"));
+    assert!(!corrected.contains("ga_bluesub_Bus_0 +="));
+
+    remove(cx, &mut view);
+    assert_history(cx, &project, true, Some("Remove Subchannel"));
+    let removed = mixer(cx, &project);
+    assert_eq!(removed.channels.len(), 2);
+    assert_eq!(removed.channels[0].output, "Master");
+    project_key(&mut view, "z");
+    assert_eq!(mixer(cx, &project), before);
+    assert_eq!(cx.read(|cx| disk(project.read(cx))), corrected);
+    project_key(&mut view, "shift-z");
+    assert_eq!(mixer(cx, &project), removed);
+
+    let copy = dir.path().join("corrected.blue");
+    view.update(|window, cx| shell.update(cx, |shell, cx| shell.save_as(window, cx)));
+    view.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    view.run_until_parked();
+    assert_history(cx, &project, false, Some("Remove Subchannel"));
+    assert_eq!(std::fs::read(source).unwrap(), original);
+
+    let reopened = ProjectEditor::open(copy, true);
+    let history = reopened.history().unwrap();
+    assert!(!history.dirty());
+    assert_eq!(history.undo_label(), None);
+    let routing = history.document().mixer_snapshot();
+    assert_eq!(routing.channels.len(), 2);
+    assert_eq!(routing.channels[0].output, "Master");
+    assert_eq!(routing.channels[1].name, "Master");
+    assert!(
+        reopened.instruments()[0]
+            .text
+            .as_ref()
+            .unwrap()
+            .contains(OUTPUT)
+    );
+    let csd = disk(&reopened);
+    assert!(csd.contains("ga_bluemix_0_0 +=  aTone"));
+    assert!(!csd.contains("ga_bluesub_Bus_"));
+}

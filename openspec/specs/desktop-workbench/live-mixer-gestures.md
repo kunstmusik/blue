@@ -280,6 +280,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 314c [Subchannel Send taps](../csd-generation/evidence.md#phase-314c-reopen-nested-subchannel-sends-in-shared-playback) — Active and dormant edges must all run forward. Verified a held Clip with independently adjusted Pre and Post Sends on a Subchannel, the 10 ms Master correction after bypass and the 5 ms reopening gate on Undo.
 
+315a [Named writer across Save As](../desktop-workbench/evidence.md#phase-315a-protect-named-subchannel-writers-across-save-as) — Reject a removal that would orphan authored code. After source correction, removal and save leave the installed writer intact until replay. Verified by a held stereo note and a fresh performance from the saved copy.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
