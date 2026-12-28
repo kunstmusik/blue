@@ -151,6 +151,31 @@ fn same_routes(a: &Routes, b: &Routes) -> bool {
         )
 }
 
+// Redirecting a Send whose destination was removed belongs to the
+// strip transition. Only a surviving destination can be retargeted here.
+fn changed_saved_send(
+    startup: &LiveMixerRoutingGraph,
+    old: &LiveMixerRoutingGraph,
+    next: &LiveMixerRoutingGraph,
+) -> bool {
+    let site = |graph: &LiveMixerRoutingGraph, token| {
+        graph.chains.iter().position(|chain| chain.contains(&token))
+    };
+    old.sends.iter().any(|before| {
+        startup.sends.iter().any(|seed| seed.token == before.token)
+            && next.sends.iter().any(|after| {
+                after.token == before.token
+                    && after.incarnation == before.incarnation
+                    && (after.amount != before.amount
+                        || after.enabled != before.enabled
+                        || site(old, before.token) != site(next, after.token)
+                        || after.destination != before.destination
+                            && next.strips.iter().any(|s| s.slot == before.destination)
+                            && old.strips.iter().any(|s| s.slot == after.destination))
+            })
+    })
+}
+
 /// Whether the two graphs open and close the same routes.
 fn same_gates(a: &LiveMixerRoutingGraph, b: &LiveMixerRoutingGraph) -> bool {
     let strips = |g: &LiveMixerRoutingGraph| g.strips.iter().map(|s| s.gate).collect::<Vec<_>>();
@@ -275,9 +300,19 @@ impl MixerStartup {
                 .chain(&strip.post)
                 .any(|entry| entry.kind == MixerEntryKind::Effect)
         });
-        // Prefer one ordered projection when an effect is present. Keep
-        // pre-existing Send-only profiles on their own delivery contracts.
-        if dynamic || occupied {
+        // Preserve fixed Send previews on cascaded main outputs.
+        // Qualify independent Subchannels here and let the ordered
+        // graph check their Send dependencies, including outgoing Pre.
+        let ordered_sends = mixer.channels.last().is_some_and(|master| {
+            let mut subs = mixer
+                .channels
+                .iter()
+                .filter(|strip| strip.kind == MixerChannelKind::Submix);
+            subs.clone()
+                .all(|strip| strip.output_target.as_ref() == Some(&master.id))
+                && (subs.clone().nth(1).is_some() || subs.any(|strip| !strip.pre.is_empty()))
+        });
+        if dynamic || occupied || ordered_sends {
             match doc.prepare_cold_mixer_routing(plan) {
                 Ok(routing) => return Self::routed(doc, plan, routing, fixed),
                 Err(error) if error.is_live_state_unavailable() => return Err(error.to_string()),
@@ -1762,7 +1797,11 @@ impl Queue {
                                 })
                         })
                     {
-                        let detail = if levels { "levels" } else { "routing" };
+                        let detail = if levels {
+                            "levels and Send settings"
+                        } else {
+                            "routing"
+                        };
                         return Err(DeliveryError::Rejected(format!(
                             "Restore the confirmed Mixer {detail} before changing routes."
                         )));
@@ -1933,9 +1972,23 @@ impl Queue {
         if !matches!(outcome, Err(DeliveryError::Unresolved(_))) {
             self.delivery_check()?;
         }
-        if saved_amount && (outcome.is_err() || gates_only) {
+        if (saved_amount && (outcome.is_err() || gates_only))
+            || (!shared && !gates_only && outcome.is_err() && !layout.graph.sends.is_empty())
+        {
             let mut state = self.desired().map_err(delivery_failure)?;
-            if state.epoch == epoch
+            // Compare physical receipts on the ordered Score path. The
+            // startup bank reserves each saved Send token across removal.
+            let ordered_change = state
+                .gate_owners
+                .as_ref()
+                .is_some_and(|old| old.supports_cold_placements())
+                && state
+                    .audible_graph
+                    .as_ref()
+                    .zip(resolved.as_ref())
+                    .is_some_and(|(old, (_, next))| changed_saved_send(&layout.graph, old, next));
+            if (saved_amount || ordered_change)
+                && state.epoch == epoch
                 && state
                     .routing
                     .as_ref()

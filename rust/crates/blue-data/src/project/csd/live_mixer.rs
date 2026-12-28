@@ -828,16 +828,36 @@ pub(super) fn ordered_site_count(mixer: &Mixer, count: u32) -> Option<usize> {
         && mixer.enabled
         && !mixer.panning
         && sites <= MAX_SITES
-        && mixer.channels().any(|(_, c)| {
+        && (mixer.channels().any(|(_, c)| {
             c.chains
                 .iter()
                 .flatten()
                 .any(|e| matches!(e, Entry::Effect(_)))
-        }))
+        }) || ordered_subchannel_sends(mixer)))
     .then_some(sites)
 }
 
 const MAX_SOURCE_PRE_SENDS: usize = 2;
+
+// A Subchannel can feed another before its own fader. The ordered
+// companion walks these sites even when there are no processors. Keep
+// fixed admission unchanged and let the graph check gates and feedback.
+fn ordered_subchannel_sends(mixer: &Mixer) -> bool {
+    let pre = MixerTap::Pre.slot();
+    mixer.subs.iter().any(|c| !c.chains[pre].is_empty())
+        && mixer.channels().all(|(slot, c)| {
+            let max = match slot {
+                MixerChannelSlot::Source(_) => MAX_SOURCE_PRE_SENDS,
+                MixerChannelSlot::Submix(_) => 1,
+                MixerChannelSlot::Master => 0,
+            };
+            c.chains[pre].len() <= max
+                && c.chains
+                    .iter()
+                    .flatten()
+                    .all(|e| matches!(e, Entry::Send(s) if !s.automation.enabled))
+        })
+}
 
 // Source Pre Sends share a site. Routing checks automation separately.
 fn fixed_taps(slot: MixerChannelSlot, channel: &Channel) -> bool {

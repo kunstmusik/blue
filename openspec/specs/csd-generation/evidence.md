@@ -822,3 +822,7 @@ Electron’s ordered Pre and Post dispatch in `packages/blue-data/src/blue-data/
 Original Rust within the existing GPL-3.0-or-later scope. No added dependency, permission, XML, desktop layout or native protocol change.
 
 Independent adversarial review covered both startup and host row reconstruction. On macOS, `pnpm rust:verify` passed 1,023 XML and 644 CSD comparisons per native, Node WASM and Chromium WASM target. All 77 originals reopened across 134 paths. `pnpm rust:ui:verify` passed 2,676 tests with 192 opt-in cases skipped. Targeted runs passed 52 model, 28 host and 153 desktop tests. Guarded silent runs passed 16 host receipt, five launcher, six Score, two desktop Score and six held Clips cases. `pnpm lint` passed.
+
+## Phase 304a Ordinary Send sites
+
+The ordered Score profile can use captured sites for an unautomated outgoing Subchannel Pre Send without an effect. Fixed admission still refuses it. The numeric limits in this case are two Pre Sends per source, one per Subchannel and none on Master. Model tests reject a third source Pre and recover on Undo. Desktop tests exercise refusal for a second Subchannel Pre, a capability decline, and committed removal through the actual queue with simulated receipts for both incoming-only and outgoing chains. The existing fixed tests keep cascaded main outputs. See [measured host checks](../host-execution/evidence.md#phase-304a-subchannel-send-and-output-ownership).

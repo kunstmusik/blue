@@ -409,6 +409,7 @@ fn dynamic_return_keeps_the_compiled_master_post_site() {
 mod bound_gain;
 mod cold;
 mod controls;
+mod edges;
 mod private_gain;
 
 mod meters;

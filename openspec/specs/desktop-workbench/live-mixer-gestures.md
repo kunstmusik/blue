@@ -94,6 +94,8 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 
 [Whole Subchannel deletion](../desktop-workbench/evidence.md#phase-304-removing-a-sounding-subchannel) — One enabled saved Pre delay and a manual incoming Post Send on the shared path. Deletion preserves the Send at Master, and Undo gives the restored delay and meter independent state. The ordinary Score edge matrix and a bypassed startup processor alongside a live insertion need separate evidence.
 
+[Score removal with multiple Sends](../host-execution/evidence.md#phase-304a-subchannel-send-and-output-ownership) compares both channels around each adoption on live and saved strips. An independent Post path stays connected, disabled incoming and outgoing paths can be enabled after Undo, and the former runtime controls remain invalid. Cascaded main outputs retain their existing profile.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

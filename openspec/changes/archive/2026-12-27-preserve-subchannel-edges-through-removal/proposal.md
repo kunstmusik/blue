@@ -10,6 +10,8 @@ Exercise the running Score path on separate main output, incoming Pre and Post, 
 
 ### Modified Capabilities
 
+- `csd-generation` — Keep the fixed profile closed to Subchannel Pre Sends and preserve the ordered path for eligible saved Send chains.
+
 - `host-execution` — Preserve Send and output ownership through Subchannel removal
 
 ## Impact

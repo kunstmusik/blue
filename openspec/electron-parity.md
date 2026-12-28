@@ -276,6 +276,8 @@ The shared delay and Score use the same placement rules where qualified. The sav
 
 [Delete and restore a saved Subchannel](specs/desktop-workbench/evidence.md#phase-304-removing-a-sounding-subchannel) during held Clips with one independent stereo Pre delay. Simulated confirmation, saved and reopened routes, repeated Undo, stale faders, meter readings and actual stereo samples are covered. Other combinations remain partial.
 
+[Score Subchannel routing](specs/host-execution/evidence.md#phase-304a-subchannel-send-and-output-ownership) covers six typed cases with captured stereo output before and after reopening. Cases include disabled Sends, a parallel unaffected destination and two Subchannels with main outputs to Master. Processor retirement, automated ownership and UI gestures have separate checks.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

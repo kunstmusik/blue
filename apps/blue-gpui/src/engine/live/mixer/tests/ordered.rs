@@ -543,3 +543,99 @@ fn undo_restores_solo_on_the_confirmed_graph_while_another_source_is_missing() {
             .same_switches(&original)
     );
 }
+
+fn saved_subchannels(outgoing: bool) -> ProjectDocument {
+    let xml = include_str!("../../../../../../../rust/fixtures/live-terminal-return.blue");
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(xml, "room.blue", "room").ok);
+    edit(&mut doc, MixerEdit::AddSubchannel {});
+    let [_, room, hall, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    if outgoing {
+        for tap in [MixerTap::Pre, MixerTap::Post] {
+            edit(
+                &mut doc,
+                MixerEdit::AddSend {
+                    channel: room.id.clone(),
+                    tap,
+                    destination: hall.id.clone(),
+                },
+            );
+        }
+    }
+    let xml = doc.project().unwrap().checked_save_xml().unwrap();
+    let mut saved = ProjectDocument::default();
+    assert!(saved.load_xml(&xml, "saved.blue", "saved").ok);
+    saved
+}
+
+#[test]
+fn saved_subchannel_removal_reaches_the_ordered_queue_and_undo_restores_its_edges() {
+    for outgoing in [false, true] {
+        let saved = saved_subchannels(outgoing);
+        let target = saved.mixer_snapshot().channels[1].id.clone();
+        let plan = Arc::new(saved.to_realtime_engine_plan().unwrap());
+        let startup = MixerStartup::prepare(&saved, &plan).unwrap();
+        let MixerStartup::Routing(route, _, state) = &startup else {
+            panic!("expected an ordered Score")
+        };
+        assert!(route.dynamic_owners().unwrap().supports_cold_placements());
+        let mut live = Live::new(plan, state.as_ref().clone());
+        let mut history = ProjectHistory::new(saved);
+        let queue = live.queue();
+        queue.activate_mixer(&startup);
+        commit(
+            &mut history,
+            &mut live,
+            MixerEdit::RemoveSubchannel { target },
+        );
+        assert!(history.dirty());
+        let reduced = dispatch(&queue, false);
+        assert_eq!(reduced.strips.len(), 3);
+        let master = route.graph.strips.last().unwrap();
+        assert_eq!(reduced.strips.last(), Some(master));
+        assert_eq!(reduced.strips[0].output, master.slot);
+        assert_eq!(reduced.sends.len(), 1);
+        assert_eq!(reduced.sends[0].destination, master.slot);
+        history.travel(false).unwrap().unwrap();
+        assert!(!live.commit(history.document(), history.live_change(true).unwrap()));
+        let restored = dispatch(&queue, false);
+        assert_eq!(restored.strips.len(), 4);
+        assert_eq!(restored.strips.last(), Some(master));
+        assert_eq!(restored.sends.len(), if outgoing { 3 } else { 1 });
+        assert_eq!(restored.strips[0].output, restored.strips[1].slot);
+        assert_eq!(restored.sends[0].destination, restored.strips[1].slot);
+        assert!(!history.dirty());
+        assert_eq!(queue.take_notice(), None);
+    }
+}
+
+#[test]
+fn saved_outgoing_subchannel_send_negotiates_ordered_score_or_keeps_stock() {
+    let mut saved = saved_subchannels(true);
+    let plan = saved.to_realtime_engine_plan().unwrap();
+    let mut startup = MixerStartup::prepare(&saved, &plan).unwrap();
+    let MixerStartup::Routing(route, None, _) = &startup else {
+        panic!("expected ordered routing only")
+    };
+    assert!(route.dynamic_owners().unwrap().supports_cold_placements());
+    assert_eq!(route.graph.sends.len(), 3);
+    let queue = Queue::default();
+    let result = startup.admit::<()>(&queue, &Default::default(), |_| {
+        Err(EngineError::UnsupportedCapability("ordered"))
+    });
+    assert!(matches!(result, Err(EngineError::UnsupportedCapability(_))));
+    assert!(queue.lock().gate_owners.is_none());
+    let [_, room, hall, _] = saved.mixer_snapshot().channels.try_into().unwrap();
+    edit(
+        &mut saved,
+        MixerEdit::AddSend {
+            channel: room.id,
+            tap: MixerTap::Pre,
+            destination: hall.id,
+        },
+    );
+    let stock = saved.to_realtime_engine_plan().unwrap();
+    assert!(MixerStartup::prepare(&saved, &stock).is_none());
+}
+
+mod rejection;

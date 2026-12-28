@@ -13,3 +13,9 @@ The running Score Mixer SHALL remove a qualified Subchannel with its outgoing Se
 
 - **WHEN** the composer undoes removal of a Subchannel that fed a second Subchannel
 - **THEN** the original ordered edges and gates return, with new runtime ownership for the recreated strip, and stale or cyclic edits cannot change them
+
+#### Scenario: Refuse a manual Send on the ordered Score path
+
+- **WHEN** the engine declines a saved Send amount, explicit destination, enable or tap change and a sibling revision is already queued
+- **THEN** the queued graph cannot silently apply that refused edit
+- **AND** restoring the confirmed routes and levels through Undo allows a new correction while ordinary safety closures remain available

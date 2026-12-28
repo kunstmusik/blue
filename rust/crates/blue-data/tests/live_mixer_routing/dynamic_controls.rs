@@ -617,3 +617,5 @@ fn dormant_return_pan_values_have_no_route_write_preview_or_automation_exception
             .dynamic_preview(&room, &position, 0.4)
     );
 }
+
+mod edges;
