@@ -304,6 +304,8 @@ Phase 305f adds a [portable placement proof](specs/project-editing/evidence.md#p
 
 In managed Score, [one independent Mixer paste](specs/host-execution/evidence.md#phase-305f6-independent-insertion-during-blocked-score-edits) on a separate chain can sound while an excluded effect, move and group wait. The independent processor survives correction or removal. This covers the local exclusion path. Recovery from a submitted installation failure, shared playback and other interleavings remain partial.
 
+A [submitted Mixer failure](specs/host-execution/evidence.md#phase-305f7-refused-mixer-insertion-boundary) has separate scripted-host coverage for refusal, Undo and clean retry. Independent and dependent full images containing a refused processor remain blocked. Repair in place is still open.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

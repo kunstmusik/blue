@@ -12,6 +12,13 @@ pub(super) const STALE: &str = "routing-paste-stale";
 pub(super) const FAILED: &str = "routing-paste-failed";
 pub(super) const CANCELLED: &str = "routing-paste-cancelled";
 
+pub(super) const UNSUPPORTED: &str = "routing-paste-unsupported";
+const INSTALL_FAILED: &str = "routing-paste-install-failed";
+
+pub(super) fn single_refusal(mode: &str) -> bool {
+    matches!(mode, UNSUPPORTED | INSTALL_FAILED)
+}
+
 fn tap(mode: &str) -> MixerTap {
     if mode == PRE {
         MixerTap::Pre
@@ -64,7 +71,7 @@ fn study(mode: &str) -> (ProjectDocument, LiveMixerRoutingStartup) {
 pub(super) fn image(mode: &str, audible: u64) -> LiveMixerRoutingGraph {
     static START: std::sync::OnceLock<LiveMixerRoutingGraph> = std::sync::OnceLock::new();
     let mut graph = START.get_or_init(|| study(mode).1.graph).clone();
-    if audible == 1 || audible == 3 {
+    if !single_refusal(mode) && (audible == 1 || audible == 3) {
         graph.sends.insert(
             0,
             LiveMixerRouteSend {
@@ -100,6 +107,19 @@ pub(super) fn snapshot_rows(mode: &str, audible: u64) -> Vec<u8> {
 }
 
 pub(super) fn check_request(mode: &str, request: u64, bytes: &[u8]) {
+    if single_refusal(mode) {
+        // An explicit new request consumes a fresh processor token.
+        let slot = match request {
+            1 => 2,
+            2 => 3,
+            _ => panic!("unexpected processor retry {request}"),
+        };
+        let expected = rows(mode, &[0, slot, 1024]);
+        let (actual, definitions) = bytes.split_at(expected.len());
+        assert_eq!(actual, expected);
+        assert_eq!(&definitions[..4], &[1, slot as u8, 0, 1]);
+        return;
+    }
     if request == 2 && !matches!(mode, FAILED | CANCELLED) {
         assert_eq!(bytes, rows(mode, &[0, 1024]));
         return;
@@ -232,6 +252,111 @@ fn mixed_paste_uses_one_receipt_and_never_retries_a_partial_group() {
         assert_eq!(active[1].target(), original);
         expected.extend([0x48, 0x49]);
         assert_eq!(requests(), expected);
+        run.stop().unwrap();
+        assert_reaped(&trace);
+    }
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+// The scripted peer refuses a model-qualified descriptor. This boundary
+// does not infer compiler versus initializer provenance from diagnostic text.
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn a_refused_anchor_cannot_travel_with_a_dependent_move_or_a_disjoint_paste() {
+    let private = Private::new().unwrap();
+    for mode in [UNSUPPORTED, INSTALL_FAILED] {
+        let (config, trace) = scripted(&private, mode);
+        let (mut doc, startup) = study(mode);
+        let mut run = start_session(config, &doc, &startup);
+        let [source, _, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+        let controls = run.confirmed_dynamic_routes().unwrap();
+        assert_eq!(controls.len(), 1);
+        let send = controls[0].target();
+        assert_eq!(send.owner, source.post[1].id);
+        let writes = || {
+            let trace = fs::read(&trace).unwrap();
+            trace
+                .into_iter()
+                .filter(|b| (0x48..=0x4c).contains(b))
+                .collect::<Vec<_>>()
+        };
+        let check_send = |run: &mut EngineSession| {
+            let confirmed = run.confirmed_dynamic_routes().unwrap();
+            assert_eq!(confirmed.len(), 1);
+            assert_eq!(confirmed[0].target(), send);
+        };
+        let blocked = |run: &mut EngineSession, doc: &ProjectDocument| {
+            let result = publish(run, doc, &startup);
+            assert!(
+                matches!(&result, Err(DeliveryError::Rejected(_))),
+                "{mode}: {result:?}"
+            );
+            check_send(run);
+            assert_eq!(writes(), [0x48], "{mode}");
+        };
+        let effect = doc.copy_effect(&master.post[0].id).unwrap();
+        let paste = edit(
+            &mut doc,
+            MixerEdit::PasteEffect {
+                channel: source.id.clone(),
+                tap: MixerTap::Post,
+                after: Some(source.post[0].id.clone()),
+                effect,
+            },
+        );
+        // The refusal must be the first actual submission, not a local
+        // exclusion followed by a retry on the next placement.
+        blocked(&mut run, &doc);
+        let movement = edit(
+            &mut doc,
+            MixerEdit::MoveEntryTo {
+                target: master.post[0].id.clone(),
+                channel: source.id.clone(),
+                tap: MixerTap::Post,
+                index: 1,
+            },
+        );
+        blocked(&mut run, &doc);
+        doc.replay(&movement.inverse).unwrap();
+        blocked(&mut run, &doc);
+        // Offer the disjoint paste without the movement. Rejecting the
+        // move alone must not be sufficient to pass this case.
+        let effect = doc.copy_effect(&source.post[0].id).unwrap();
+        let sibling = edit(
+            &mut doc,
+            MixerEdit::PasteEffect {
+                channel: master.id.clone(),
+                tap: MixerTap::Pre,
+                after: None,
+                effect,
+            },
+        );
+        blocked(&mut run, &doc);
+        // Each Undo still contains the failed descriptor until the anchor
+        // itself is gone. The confirmed graph requires no native write.
+        doc.replay(&sibling.inverse).unwrap();
+        blocked(&mut run, &doc);
+        doc.replay(&paste.inverse).unwrap();
+        assert!(publish(&mut run, &doc, &startup).unwrap().is_none());
+        assert_eq!(writes(), [0x48], "{mode}");
+        check_send(&mut run);
+        let effect = doc.copy_effect(&master.post[0].id).unwrap();
+        edit(
+            &mut doc,
+            MixerEdit::PasteEffect {
+                channel: source.id,
+                tap: MixerTap::Post,
+                after: Some(source.post[0].id.clone()),
+                effect,
+            },
+        );
+        let proof = publish(&mut run, &doc, &startup).unwrap().unwrap();
+        assert_eq!(
+            (proof.revision, proof.audible_revision),
+            (doc.revision(), 1)
+        );
+        assert_eq!(writes(), [0x48, 0x48, 0x49], "{mode}");
+        check_send(&mut run);
         run.stop().unwrap();
         assert_reaped(&trace);
     }

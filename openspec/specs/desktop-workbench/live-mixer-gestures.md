@@ -122,6 +122,8 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 
 [Independent insertion during a blocked sequence](../host-execution/evidence.md#phase-305f6-independent-insertion-during-blocked-score-edits) establishes a disjoint Master Pre effect before removing or correcting an unavailable Source Post effect. A confirmed manual Send can close and a channel can mute. A changed Send site cannot authorize closure. The real captures use one independent paste after the whole group.
 
+The [submitted insertion check](../host-execution/evidence.md#phase-305f7-refused-mixer-insertion-boundary) requires one actual prepare request on rejection and no implicit resubmission through a move, independent paste or Undo. Restoring the exact confirmed rack allows a new paste. The host test uses simulated replies.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

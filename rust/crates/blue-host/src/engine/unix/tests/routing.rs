@@ -283,6 +283,12 @@ impl Script {
             0x46 if mode == "routing-gain-decline" && request == 2 => 6,
             0x46 if mode == "routing-gain-decline" && request == 3 => 1,
             0x4a if mode == "routing-gain-decline" && request == 2 => 4,
+            0x48 if paste::single_refusal(mode) && request == 1 => {
+                let outcome = if mode == paste::UNSUPPORTED { 6 } else { 7 };
+                let mut body = receipt(outcome, base, request, revision);
+                body[41] = 3; // New processor token 2 plus one.
+                return body;
+            }
             0x48 if mode == paste::FAILED && request == 1 => {
                 let mut body = receipt(7, base, request, revision);
                 body[41] = 4; // Second descriptor failed, slot 3 plus one.
