@@ -162,7 +162,7 @@ fn exercise(cx: &mut TestAppContext, tap: MixerTap, play: bool) {
         pass.finish(&mut view, 10.1);
         reference::creation::verify(&path, tap == MixerTap::Pre, &frames);
     }
-    let disk = save_reopen_disk(cx, &project, &mut view, dir.path(), CUT);
+    let (disk, _) = save_reopen_disk(cx, &project, &mut view, dir.path(), CUT);
     if play {
         // The final Cut leaves trim, one delay and Send on the source.
         reference::disk::chain(&disk, tap == MixerTap::Pre, 1);

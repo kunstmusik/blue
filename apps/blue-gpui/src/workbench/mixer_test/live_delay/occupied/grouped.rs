@@ -110,7 +110,7 @@ fn exercise(cx: &mut TestAppContext, tap: MixerTap, play: bool) {
         pass.finish(&mut view, 10.1);
         reference::grouped::verify(&path, tap == MixerTap::Pre, frames);
     }
-    let disk = save_reopen_disk(cx, &project, &mut view, dir.path(), "Paste Mixer Entries");
+    let (disk, _) = save_reopen_disk(cx, &project, &mut view, dir.path(), "Paste Mixer Entries");
     if play {
         reference::grouped::verify_disk(&disk, tap == MixerTap::Pre);
     }

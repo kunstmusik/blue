@@ -1,7 +1,7 @@
 //! Drive the same local clipboard commands before and during ordinary Score playback.
 mod creation;
 mod grouped;
-mod reference;
+pub(super) mod reference;
 
 use super::*;
 use blue_data::project::{
@@ -18,7 +18,7 @@ fn chain(snapshot: &MixerSnapshot, tap: MixerTap) -> &[MixerEntry] {
     }
 }
 
-fn study(tap: MixerTap) -> String {
+pub(super) fn study(tap: MixerTap) -> String {
     // Use the first delay and trim. Allow plenty of transport time between
     // receipts and preserve two seconds of silence to measure the final tail.
     let (start, rest) = STUDY.rsplit_once("<effect>").unwrap();
@@ -78,7 +78,7 @@ fn trim(tap: MixerTap) -> &'static str {
 }
 
 // Observe at least three 40 ms echo taps before the next publication.
-fn settled_frame(
+pub(super) fn settled_frame(
     pass: &Performance,
     view: &mut VisualTestContext,
     revision: u32,
@@ -217,29 +217,29 @@ fn exercise_paste(cx: &mut TestAppContext, tap: MixerTap, play: bool) {
         pass.finish(&mut view, 10.1);
         reference::verify(&path, tap == MixerTap::Pre, &frames);
     }
-    let disk = save_reopen_disk(cx, &project, &mut view, dir.path(), MOVE);
+    let (disk, _) = save_reopen_disk(cx, &project, &mut view, dir.path(), MOVE);
     if play {
         // The final move leaves the copied delay after the saved Send.
         reference::disk::chain(&disk, tap == MixerTap::Pre, 4);
     }
 }
 
-fn save_reopen_disk(
+pub(super) fn save_reopen_disk(
     cx: &TestAppContext,
     project: &Entity<ProjectEditor>,
     view: &mut VisualTestContext,
     dir: &Path,
     label: &str,
-) -> String {
+) -> (String, blue_data::project::MixerSnapshot) {
+    // Disk CSD alone cannot detect a dropped or exchanged bypassed sibling.
+    let canonical = |doc: &ProjectDocument| doc.project().unwrap().checked_save_xml().unwrap();
+    let before = cx.read(|cx| canonical(project.read(cx).history().unwrap().document()));
     project_key(view, "s");
     assert_history(cx, project, false, Some(label));
     let reopened = ProjectEditor::open(dir.join("score.blue"), true);
-    let disk = reopened
-        .history()
-        .unwrap()
-        .document()
-        .to_disk_csd()
-        .unwrap();
+    let restored = reopened.history().unwrap().document();
+    assert_eq!(canonical(restored), before);
+    let disk = restored.to_disk_csd().unwrap();
     assert_eq!(
         disk,
         cx.read(|cx| project
@@ -250,7 +250,7 @@ fn save_reopen_disk(
             .to_disk_csd()
             .unwrap())
     );
-    disk
+    (disk, restored.mixer_snapshot())
 }
 
 #[gpui::test]

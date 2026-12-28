@@ -2,6 +2,7 @@
 pub(super) mod creation;
 pub(super) mod disk;
 pub(super) mod grouped;
+pub(in super::super) mod silent;
 use std::collections::VecDeque;
 
 type Pair = [f64; 2];
@@ -38,6 +39,10 @@ impl Delay {
 }
 
 fn input(n: usize) -> Pair {
+    input_with_ramp(n, (n % 1024) as f64 / (1024. * 256.), -1.)
+}
+
+fn input_with_ramp(n: usize, ramp: f64, right_sign: f64) -> Pair {
     if n >= RELEASE {
         return [0.; 2];
     }
@@ -46,8 +51,7 @@ fn input(n: usize) -> Pair {
     } else {
         0.03125
     };
-    let ramp = (n % 1024) as f64 / (1024. * 256.);
-    [pulse + ramp, pulse * 0.5 - ramp]
+    [pulse + ramp, pulse * 0.5 + right_sign * ramp]
 }
 
 #[derive(Clone)]

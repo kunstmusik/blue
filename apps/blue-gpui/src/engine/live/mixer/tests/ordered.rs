@@ -680,3 +680,20 @@ fn an_initial_bypass_is_uninstalled_but_still_part_of_the_authored_origin() {
     assert!(doc.mixer_snapshot().channels[0].post[0].send.is_some());
     assert!(!matches(&doc));
 }
+
+impl crate::engine::Player {
+    // Equal definitions can sound identical even if the wrong copy owns
+    // the slot. Read the confirmed rack, independent of the editor snapshot.
+    pub(crate) fn installed_mixer_processors(&self) -> Vec<(String, bool)> {
+        let queue = self.live.as_ref().unwrap().queue();
+        let state = queue.lock();
+        state
+            .audible_rack
+            .as_ref()
+            .unwrap()
+            .processors
+            .iter()
+            .map(|processor| (processor.key.clone(), processor.enabled))
+            .collect()
+    }
+}

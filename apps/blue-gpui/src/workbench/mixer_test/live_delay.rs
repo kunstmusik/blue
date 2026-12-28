@@ -2,6 +2,7 @@
 //! end of the chain contains an identically named processor.
 mod insertion;
 mod occupied;
+mod silent;
 use super::{
     ProjectEditor, Workbench, assert_history, click, key, menu, mixer, project_key,
     setup_with_xml_focus,

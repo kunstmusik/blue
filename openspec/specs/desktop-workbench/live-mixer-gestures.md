@@ -108,6 +108,8 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 
 **305d, ordinary Score.** [New, drop, Duplicate and Cut](../desktop-workbench/evidence.md#phase-305d-occupied-score-effect-authoring) on populated Pre and Post chains include Cancel, keyboard history through the savepoint and a fresh disk render. This exercises after-row drop. The separate marker before the first row is tracked in 305g.
 
+**305e, ordinary Score.** [Silent Subchannel and first input](../desktop-workbench/evidence.md#phase-305e-effects-on-silent-subchannels) exercise a disabled copy on Pre and Post. Activation precedes a unity Send, bypass suspends processing after its final fade block, and resumption preserves memory. Identity, enabled flags, resolved routing, stopped history and fresh rendering after reopen are checked separately.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
