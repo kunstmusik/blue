@@ -280,6 +280,7 @@ struct Request {
     runtime: Runtime,
     shared: Option<SharedRequest>,
     mixer: Option<MixerStartup>,
+    sample_audio: Option<blue_host::Options>,
     /// The shared pass installs the plan's catalog and writes `queue`.
     shared_writer: bool,
     queue: live::Queue,
@@ -555,7 +556,17 @@ impl Request {
         #[cfg(not(test))]
         let null_capture = false;
         let mut pass = 1u64;
+        // Bind the grant to this worker's Stop token, not the earlier
+        // compilation job. A shared startup fallback cannot acquire it.
         let mut delivery = live::Delivery::default();
+        if self.shared.is_none()
+            && !self.looping
+            && self.mixer.is_some()
+            && let Some(mut audio) = self.sample_audio.take()
+        {
+            audio.cancelled = cancelled.clone();
+            delivery.sample_audio = Some(Arc::new(audio));
+        }
         let mut machines = super::machine_apply::Sender::default();
         // The plan the passes are built and repeated from.
         let mut base = self.plan.clone();
@@ -1067,6 +1078,7 @@ impl Run {
                 runtime: Runtime::default(),
                 shared: None,
                 mixer: None,
+                sample_audio: None,
                 shared_writer: false,
                 queue: Default::default(),
                 plan: Arc::new(plan),
@@ -1269,7 +1281,7 @@ impl Player {
                 Runtime::capture(crate::settings::runtime_preferences(cx)),
             ),
             (None, None),
-            cwd,
+            (cwd, None),
             false,
             None,
             cx,
@@ -1283,7 +1295,7 @@ impl Player {
         &mut self,
         (mixer, plan, runtime): (Option<MixerStartup>, Arc<EnginePlan>, Runtime),
         bindings: (Option<EngineLiveState>, Option<SharedScore>),
-        cwd: Option<&Path>,
+        (cwd, sample_audio): (Option<&Path>, Option<blue_host::Options>),
         looping: bool,
         meters: Option<MeterLayout>,
         cx: &mut Context<Self>,
@@ -1295,7 +1307,8 @@ impl Player {
         self.reset_messages();
         let bindings = (bindings.0, bindings.1, mixer);
         let compiled = Compiled::new(&plan.document, plan.source_state(), cwd);
-        let (request, live) = self.plan_request(plan, bindings, cwd, looping, meters, runtime);
+        let (mut request, live) = self.plan_request(plan, bindings, cwd, looping, meters, runtime);
+        request.sample_audio = sample_audio;
         match Run::start(request, self.generation.clone()) {
             Ok(run) => {
                 self.compiled = Some(compiled);
@@ -1345,6 +1358,7 @@ impl Player {
         let request = Request {
             runtime,
             shared_writer: shared.is_some() && live.is_some(),
+            sample_audio: None,
             shared,
             mixer,
             queue: live.as_ref().map(live::Live::queue).unwrap_or_default(),
@@ -1876,6 +1890,7 @@ mod tests {
             runtime: Runtime::default(),
             shared: None,
             mixer: None,
+            sample_audio: None,
             shared_writer: false,
             queue: Default::default(),
             plan: Arc::new(plan),
@@ -2040,6 +2055,7 @@ mod tests {
                 runtime: Runtime::default(),
                 shared: Some(SharedRequest::Stock(stock.clone())),
                 mixer: None,
+                sample_audio: None,
                 shared_writer: false,
                 queue: Default::default(),
                 plan: plan.clone(),
@@ -2123,6 +2139,7 @@ mod tests {
                     runtime: Runtime::default(),
                     shared,
                     mixer: None,
+                    sample_audio: None,
                     shared_writer: false,
                     queue: Default::default(),
                     plan: plan.clone(),

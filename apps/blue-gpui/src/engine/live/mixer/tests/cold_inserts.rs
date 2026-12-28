@@ -922,6 +922,7 @@ mod automated_gain;
 mod manual_gain;
 mod private_filter;
 mod private_gain;
+mod sample;
 mod selector;
 
 #[test]

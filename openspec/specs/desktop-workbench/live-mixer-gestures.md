@@ -242,6 +242,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [309i](../host-execution/evidence.md#phase-309i-stage-a-private-sample-for-live-mixer-publication) measured the fixed Master Pre sample reader through insertion and removal after three refusals. A replaced file and superseding revision after preparation both cancel before adoption. Conflicting receipts retire the pass.
 
+[Master Pre sample correction](../desktop-workbench/evidence.md#phase-309j-apply-a-mixer-sample-during-ordinary-score-playback) — Real GPUI actions and controlled PCM with a preauthorized folder. A missing WAV leaves the Score running. Undo and corrected Redo install a private copy. Changing an installed reader, shared playback and arbitrary reader programs remain outside this check.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

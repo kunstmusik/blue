@@ -1533,6 +1533,10 @@ serve new processors across the Mixer. A bypassed or fading processor can
 still hold a position, and the engine also limits cumulative compilation. Try `(ain1 + ain2) * 0.5` and `(ain1 - ain2) * 0.5`
 as the two output expressions. Replay for unsupported processor or automation changes.
 
+For the [Master Pre sample study](../../rust/fixtures/live-mixer-sample.blue), use a disposable project copy and start Blue with `--audio-root PATH` for a folder containing a mono WAV named `present.wav` at 48 kHz. Extend the tone and its Score duration for the exercise. Cut the reader before Play. With panning and looping off and the stereo rack empty, start ordinary Score playback and paste it back on **Master → Pre**. The left channel mixes the recording into the tone. The right channel keeps the original tone.
+
+If the file is missing, Undo the paste, put the recording in the authorized folder and Redo. The performance uses a private copy once the reader starts. This exercise covers the study's specific looped reader. It does not enable arbitrary file-reading code or saved reader startup.
+
 On a compatible ordinary Score pass that starts with ordered routing and no
 effects, paste one gain with linear or STEP automation into **Pre** or
 **Post** on a Source, Subchannel or Master. Keep the original routing.

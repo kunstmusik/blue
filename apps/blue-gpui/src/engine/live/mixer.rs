@@ -16,6 +16,7 @@ use std::sync::{
 
 pub(super) mod curve;
 mod dependency;
+mod sample;
 pub(super) use dependency::{
     Dependencies, INSERTION_APPLIED, REMOVAL_APPLIED, RESTORATION_APPLIED,
 };
@@ -1998,6 +1999,7 @@ impl Queue {
         mut update: RoutingUpdate,
         session: &mut EngineSession,
         log: &Log,
+        audio: Option<&blue_host::Options>,
     ) -> Result<(), DeliveryError> {
         let epoch = update.epoch;
         let handoff = update
@@ -2028,7 +2030,12 @@ impl Queue {
                 restore(&mut gain, session)?;
                 self.delivery_check()?;
             }
-            let receipt = session.publish_current_routing_and_effect(candidate, desired)?;
+            let receipt = match self.prepare_reader(&candidate, audio, &desired, epoch, &layout)? {
+                Some(recording) => {
+                    session.publish_current_routing_with_sample(candidate, recording, desired)
+                }
+                None => session.publish_current_routing_and_effect(candidate, desired),
+            }?;
             adoption = receipt.as_ref().map(|r| r.audible_revision);
             confirmed_controls = session.confirmed_dynamic_routes();
             // A full no-op also confirms the bindings after Undo of a
@@ -2379,6 +2386,7 @@ impl Queue {
             }
         }
         self.delivery_check()?;
+        let mut reader = false;
         let outcome = candidate
             .map_err(|error| DeliveryError::InvalidInput(error.to_string()))
             .and_then(|mut candidate| {
@@ -2556,12 +2564,21 @@ impl Queue {
                         "Mixer gates cannot open because a control value was declined.".into(),
                     ));
                 }
-                if !self
-                    .desired()
-                    .map_err(delivery_failure)?
-                    .owns_routing(epoch, &layout)
                 {
-                    return Err(DeliveryError::Fenced);
+                    let mut state = self.desired().map_err(delivery_failure)?;
+                    if !state.owns_routing(epoch, &layout) {
+                        return Err(DeliveryError::Fenced);
+                    }
+                    reader = sample::request(&candidate, &state).is_some();
+                    if reader {
+                        // Cover both Undo while queued and Undo after capture starts.
+                        // The host checks this same revision again after Prepare.
+                        if state.sample_revision > revision {
+                            desired.store(state.sample_revision, Ordering::Release);
+                            return Err(DeliveryError::Fenced);
+                        }
+                        state.preparing_sample = Arc::downgrade(&desired);
+                    }
                 }
                 publish(candidate, desired.clone())
                     .and_then(|receipt| confirmed(revision, receipt))
@@ -2766,6 +2783,18 @@ impl Queue {
                 }
                 return Ok(());
             }
+        }
+        // The saved reader deliberately cannot compile at startup. Retrying
+        // Play with the same insert would not correct a declined admission.
+        if reader
+            && let Err(error) = &outcome
+            && !matches!(error, DeliveryError::Unresolved(_))
+        {
+            let mut state = self.desired().map_err(delivery_failure)?;
+            if state.owns_routing(epoch, &layout) && desired.load(Ordering::Acquire) == revision {
+                state.wait_for_mixer(revision, sample::correction(error));
+            }
+            return Ok(());
         }
         self.report_mixer(revision, outcome, log, dependency.as_ref(), gates_only)
     }

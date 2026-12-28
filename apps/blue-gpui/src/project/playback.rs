@@ -79,6 +79,21 @@ impl PlaybackSnapshot {
         self.host.as_ref()
     }
 
+    /// Only the explicit audio grant travels to the ordinary Score reader.
+    /// Keep the launch snapshot's search hints and revocation identity.
+    pub(crate) fn mixer_audio(&self) -> Option<blue_host::Options> {
+        let host = self.host()?;
+        Some(
+            blue_host::Options {
+                audio_root: Some(host.audio_root.clone()?),
+                audio_revoked: host.audio_revoked.clone(),
+                project_dir: host.project_dir.clone(),
+                ..Default::default()
+            }
+            .with_project_media(&self.document),
+        )
+    }
+
     pub(crate) fn document(&self) -> &ProjectDocument {
         &self.document
     }

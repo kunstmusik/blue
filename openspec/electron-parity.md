@@ -424,6 +424,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Phase 309i](specs/host-execution/evidence.md#phase-309i-stage-a-private-sample-for-live-mixer-publication) verifies the host’s actual reader on one ordinary stereo Score through refusal, correction and removal with a silent child. No desktop action or general sample replacement is claimed.
 
+[Authorized Master Pre recording](specs/desktop-workbench/evidence.md#phase-309j-apply-a-mixer-sample-during-ordinary-score-playback) — GPUI Cut, Play, Paste, missing file, Undo and repaired Redo with silent stereo capture. Explicit folder setup, one reader and ordinary playback only.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

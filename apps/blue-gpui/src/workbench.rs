@@ -2037,6 +2037,7 @@ impl Workbench {
             // The plan belongs to this, whatever is edited meanwhile.
             let compiled = snapshot.document().clone();
             // Scripts run only as approved now, whatever is edited meanwhile.
+            let sample_audio = snapshot.mixer_audio();
             let needs = crate::script_permission::play_needs(&compiled);
             let host = snapshot.host().cloned().unwrap_or_default();
             let pending_runs = crate::script_permission::runs_flags(&needs, &host);
@@ -2091,7 +2092,7 @@ impl Workbench {
                                     player.start_plan(
                                         (mixer, plan, runtime),
                                         (live, candidate),
-                                        scope.directory(),
+                                        (scope.directory(), sample_audio),
                                         scope.looping(),
                                         meters,
                                         cx,

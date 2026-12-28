@@ -3,6 +3,7 @@
 mod insertion;
 mod manual_gain;
 mod occupied;
+mod sample;
 mod silent;
 use super::{
     ProjectEditor, Workbench, assert_history, click, key, menu, mixer, project_key,

@@ -1261,7 +1261,14 @@ impl Player {
                     || !plan.controls.is_empty()
                     || plan.playback.mixer_gate_bindings.is_some()))
         {
-            self.start_plan((None, plan, runtime), bindings, cwd, looping, meters, cx);
+            self.start_plan(
+                (None, plan, runtime),
+                bindings,
+                (cwd, None),
+                looping,
+                meters,
+                cx,
+            );
             return;
         }
         self.failed = false;

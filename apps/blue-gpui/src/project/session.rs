@@ -553,6 +553,7 @@ impl ProjectSession {
 
     pub(super) fn grant_audio_folder(&mut self, root: PathBuf) {
         // Save As may have revoked a previous grant. Never re-enable its workers.
+        self.audio_revoked.store(true, Ordering::Release);
         self.audio_revoked = Arc::default();
         self.audio_from_launch = false;
         self.audio_root = Some(root);

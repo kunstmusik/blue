@@ -229,6 +229,10 @@ struct Desired {
     // keeps its own last unconfirmed membership change, including Undo.
     compiled_subchannels: BTreeMap<String, Weak<std::sync::atomic::AtomicU32>>,
     // The last ordered barrier that may replace the confirmed inserts.
+    // Sample file preparation is cancellable even across ordered rack
+    // barriers. Other publications keep their own audible order.
+    sample_revision: u32,
+    preparing_sample: std::sync::Weak<std::sync::atomic::AtomicU32>,
     pending_inserts: std::sync::Weak<std::sync::atomic::AtomicU32>,
     // Retain no proposal after delivery. A deferred edit may discard
     // routed_queued while this exact paste is still in flight.
@@ -622,10 +626,28 @@ impl Live {
     /// Whatever the pass cannot take stays in the project with a notice.
     /// Returns whether this edit raised one.
     fn commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> bool {
+        let replaced_reader = matches!(kind, LiveEdit::Compiled | LiveEdit::Mixed { .. })
+            && self.queue.reader_replaced(doc);
         let (mut earlier, cancelled, delivery_kind) = {
             let Ok(mut desired) = self.queue.desired() else {
                 return false;
             };
+            if doc.document_id() == self.plan.document
+                && doc.revision() > self.revision
+                && (replaced_reader
+                    || matches!(
+                        kind,
+                        LiveEdit::MixerStructure
+                            | LiveEdit::MixerEffects
+                            | LiveEdit::MixerRouting
+                            | LiveEdit::Bypass
+                    ))
+            {
+                desired.sample_revision = doc.revision();
+                if let Some(active) = desired.preparing_sample.upgrade() {
+                    active.store(doc.revision(), Ordering::Release);
+                }
+            }
             // Capture the warning category before a failed handoff consumes
             // the proof. Editing code outside Master Post normally uses Compiled.
             let delivery_kind = if kind == LiveEdit::Compiled
@@ -2070,6 +2092,7 @@ impl Player {
 
 #[derive(Default)]
 pub(super) struct Delivery {
+    pub(super) sample_audio: Option<Arc<blue_host::Options>>,
     dynamic: Option<Drag<PreviewControl>>,
     confirmed_dynamic: BTreeMap<String, dynamic_automation::Change>,
     failed_dynamic_releases: automation::Group,
@@ -2140,6 +2163,7 @@ impl Delivery {
         session: &mut EngineSession,
         log: &super::Log,
     ) -> Result<(), String> {
+        let audio = self.sample_audio.clone();
         self.drain(plan, queue, |request| match request {
             Write::InsertedCurve(change) => change.replace(session),
             Write::Delete(channel) => session.delete_automation(channel),
@@ -2158,7 +2182,7 @@ impl Delivery {
             Write::Automation(entries) => session.update_automations(entries),
             Write::Create(entries) => session.create_automations(entries),
             Write::Controls(values) => session.write_controls(values),
-            Write::Routing(update) => queue.deliver_routing(update, session, log),
+            Write::Routing(update) => queue.deliver_routing(update, session, log, audio.as_deref()),
             Write::Dynamic(control, value) => control.write(session, value),
             Write::RoutingControl(token, value) => session.write_mixer_routing_control(
                 token,

@@ -2074,6 +2074,7 @@ fn launcher_score_refusal_reuses_the_ordinary_worker() {
         runtime: Runtime::default(),
         shared: None,
         mixer: None,
+        sample_audio: None,
         shared_writer: false,
         queue: Default::default(),
         plan,
