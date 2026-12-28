@@ -37,6 +37,12 @@ pub struct EngineManualValue {
     generation: Arc<()>,
 }
 
+impl EngineManualValue {
+    pub(in crate::project) fn belongs_to(&self, generation: &Arc<()>) -> bool {
+        Arc::ptr_eq(&self.generation, generation)
+    }
+}
+
 #[derive(Debug)]
 pub struct EngineLiveUpdate {
     pub values: Vec<EngineManualValue>,

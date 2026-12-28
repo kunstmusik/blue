@@ -23,6 +23,7 @@ mod automation;
 mod cold;
 mod private_gain;
 mod rows;
+mod transition;
 use rows::Layout;
 
 const VERSION: u8 = 1;
@@ -103,7 +104,11 @@ fn saved_delay_site(
 /// Compare the admitted startup against an already validated, resolved graph.
 /// The new Subchannel precedes Master in authored order but cannot take its
 /// physical slot. Likewise a new Pre Send can precede the saved Post Send.
-fn preserves_saved_delay(start: &LiveMixerRoutingGraph, next: &LiveMixerRoutingGraph) -> bool {
+fn preserves_saved_delay(
+    start: &LiveMixerRoutingGraph,
+    next: &LiveMixerRoutingGraph,
+    incarnation: u64,
+) -> bool {
     let ([saved], Some((master, compiled)), Some((terminal, current))) = (
         start.sends.as_slice(),
         start.strips.split_last(),
@@ -113,7 +118,11 @@ fn preserves_saved_delay(start: &LiveMixerRoutingGraph, next: &LiveMixerRoutingG
     };
     let same = |a: &LiveMixerRouteStrip, b: &LiveMixerRouteStrip| {
         a.slot == b.slot
-            && a.incarnation == b.incarnation
+            && (if a.role == 1 {
+                incarnation
+            } else {
+                a.incarnation
+            }) == b.incarnation
             && a.role == b.role
             && a.output == b.output
     };
@@ -305,6 +314,8 @@ pub(in crate::engine::unix) struct Session {
     rate: u32,
     last_applied: Option<wire::Applied>,
     audible: LiveMixerRoutingGraph,
+    // Only a receipt may retire this identity or authorize a fresh one.
+    retired_strip: Option<LiveMixerRouteStrip>,
     refusal: Refusal,
     return_transferred: bool,
     effect: EffectChain,
@@ -401,6 +412,7 @@ impl Peer<'_> {
                 self.routing = Some(Session {
                     scoped_numeric,
                     audible: startup.graph.clone(),
+                    retired_strip: None,
                     refusal: Refusal::None,
                     return_transferred: false,
                     startup,
@@ -556,7 +568,7 @@ impl Session {
         };
         match edit {
             RoutedMixerEdit::Qualified(candidate) => {
-                if owners.warm_placement().is_none()
+                if (owners.warm_placement().is_none() && owners.saved_delay_present().is_none())
                     || !candidate.is_dynamic()
                     || candidate.gates_only()
                     || candidate.retain_effect()
@@ -693,27 +705,29 @@ impl Session {
         let placement = next_owners
             .as_deref()
             .and_then(LiveMixerRoutingOwners::warm_placement);
-        if placement.is_some() != confirmed.is_some() || (gates_only && placement != confirmed) {
+        let saved_delay = self.startup.initial_site != self.startup.post_site;
+        let strip_change = placement.is_some() != confirmed.is_some();
+        if (strip_change && !saved_delay) || (gates_only && placement != confirmed) {
             return Err(DeliveryError::Unsupported);
         }
-        let saved_delay = self.startup.initial_site != self.startup.post_site;
         let master = Some((self.startup.post_site, 0));
         let mut retirement = None;
         if saved_delay {
             let saved = Some((self.startup.initial_site, 0));
-            if (confirmed != saved && confirmed != master)
-                || (placement != saved && placement != master)
-                || !preserves_saved_delay(&self.startup.graph, &graph)
-            {
-                return Err(DeliveryError::Unsupported);
-            }
             let old = DelayOwner::confirmed(self.startup.owners.as_deref())?;
             let new = DelayOwner::confirmed(next_owners.as_deref())?;
+            let valid_site = |site: Option<(usize, usize)>, owner| {
+                site == saved || site == master || (site.is_none() && owner == DelayOwner::Absent)
+            };
+            if !valid_site(confirmed, old) || !valid_site(placement, new) {
+                return Err(DeliveryError::Unsupported);
+            }
             if old != DelayOwner::Original || new != DelayOwner::Original {
-                if ((confirmed != saved || placement != saved)
+                if ((confirmed == master || placement == master)
                     && (old != DelayOwner::Restored || new != DelayOwner::Restored))
                     || !old.permits(new)
                     || !old.matches(&self.effect.owners, &self.startup.initial)
+                    || (strip_change && old == new)
                     || (old != new && (gates_only || self.refusal != Refusal::None))
                     || (!gates_only
                         && !rack
@@ -724,14 +738,25 @@ impl Session {
                 }
                 retirement = Some((old, new));
             }
-            // A parallel path or retarget is only supported while the delay
-            // stays at the original Subchannel Pre site.
-            if (placement == master || confirmed == master || retirement.is_some())
-                && (graph.strips.len() != self.startup.graph.strips.len()
-                    || !graph.sends[0].enabled
-                    || graph.sends[0].destination != self.startup.graph.sends[0].destination)
-            {
-                return Err(DeliveryError::Unsupported);
+            if !strip_change && confirmed.is_some() {
+                let sub = self
+                    .audible
+                    .strips
+                    .iter()
+                    .find(|strip| usize::from(strip.slot) * 2 == self.startup.initial_site)
+                    .ok_or(DeliveryError::Unsupported)?;
+                if !preserves_saved_delay(&self.startup.graph, &graph, sub.incarnation) {
+                    return Err(DeliveryError::Unsupported);
+                }
+                // Only an original processor at home may have a parallel path
+                // or retarget. Otherwise preserve the admitted Send destination.
+                if (placement == master || confirmed == master || retirement.is_some())
+                    && (graph.strips.len() != self.startup.graph.strips.len()
+                        || !matches!((self.startup.graph.sends.as_slice(), graph.sends.as_slice()),
+                            ([before], [after]) if after.enabled && before.destination == after.destination))
+                {
+                    return Err(DeliveryError::Unsupported);
+                }
             }
         }
         // An ordinary Master Post rack can otherwise change in place. A
@@ -758,6 +783,7 @@ impl Session {
                 _ => return Err(DeliveryError::Unsupported),
             }
         }
+        let mut retired_strip = self.retired_strip;
         if next_owners.is_some() {
             // Compiled faders retain their Csound channels. Only the new
             // Subchannels read graph levels. Do not issue a receipt for a stock
@@ -767,7 +793,26 @@ impl Session {
                     strip.level_db = compiled.level_db;
                 }
             }
-            if saved_delay
+            if strip_change {
+                let current = (&self.audible, self.startup.mutes.as_slice());
+                let next = (&graph, mutes.as_slice());
+                let site = self.startup.initial_site;
+                if placement.is_none() {
+                    retired_strip = Some(transition::retiring_strip(site, current, next)?);
+                } else {
+                    let restored = transition::retiring_strip(site, next, current)?;
+                    if !retired_strip
+                        .take()
+                        .is_some_and(|old| transition::restores(old, restored))
+                    {
+                        return Err(DeliveryError::Unsupported);
+                    }
+                }
+            } else if saved_delay && placement.is_none() {
+                if self.retired_strip.is_none() || !transition::same_routes(&self.audible, &graph) {
+                    return Err(DeliveryError::Unsupported);
+                }
+            } else if saved_delay
                 && (placement != confirmed || retirement.is_some_and(|(old, new)| old != new))
                 && (graph != self.audible || mutes != self.startup.mutes)
             {
@@ -863,46 +908,17 @@ impl Session {
             if !self.effect.unchanged(&effect) || !effect.definitions.is_empty() {
                 return Err(DeliveryError::Unsupported);
             }
-            if placement != confirmed {
-                let (site, _) = confirmed.ok_or(DeliveryError::Unsupported)?;
-                let observed = peer
-                    .send(Request::RouteStatus, &[], deadline)
-                    .and_then(status)
-                    .map_err(DeliveryError::Unresolved)?;
-                let snapshot = observed
-                    .mixer
-                    .snapshot
-                    .as_ref()
-                    .ok_or(DeliveryError::Unresolved(malformed()))?;
-                if observed.limits != self.limits
-                    || !observed.mixer.ready
-                    || !observed.mixer.cold
-                    || observed.epoch != self.audible.ingress_epoch
-                    || observed.mixer.generation != self.generation
-                    || observed.mixer.audible != self.base
-                    || observed.strips != self.audible.strips
-                    || observed.sends != self.audible.sends
-                    || snapshot.document != self.startup.document
-                    || snapshot.rate != self.rate
-                    || Some(snapshot.applied) != self.last_applied
-                    || snapshot.chains
-                        != Layout::Rack(site)
-                            .materialize(&self.audible, &self.effect.owners)
-                            .map_err(|_| DeliveryError::Unresolved(malformed()))?
-                {
-                    return Err(DeliveryError::Unresolved(malformed()));
-                }
-                if !snapshot.single_cold {
-                    return Err(DeliveryError::Rejected(
-                        "Undo the move and wait for the previous delay to finish fading before trying again.".into(),
-                    ));
-                }
-                if desired.load(Ordering::Acquire) != revision {
-                    return Err(DeliveryError::Fenced);
-                }
-            }
         } else if saved_delay && placement == master && effect.tokens.as_slice() != [0] {
             return Err(DeliveryError::Unsupported);
+        }
+        if strip_change
+            || (retirement == Some((DelayOwner::Restored, DelayOwner::Restored))
+                && placement != confirmed)
+        {
+            self.check_transition(peer, Layout::dedicated(confirmed)?, strip_change, deadline)?;
+            if desired.load(Ordering::Acquire) != revision {
+                return Err(DeliveryError::Fenced);
+            }
         }
         // Only a full restoration to the confirmed rack can clear a refused
         // switch or presence change. A gate-only receipt is not proof.
@@ -935,6 +951,7 @@ impl Session {
             ));
         }
         if next_owners.is_some()
+            && !strip_change
             && graph.strips.len() < self.audible.strips.len()
             && !self.effect.unchanged(&effect)
         {
@@ -945,8 +962,7 @@ impl Session {
         let layout = if let Some(positions) = proposed {
             Layout::Ordered(positions)
         } else if retirement.is_some() {
-            // Absent or restored delays reserve the approved exclusive site.
-            Layout::Rack(placement.ok_or(DeliveryError::Unsupported)?.0)
+            Layout::dedicated(placement)?
         } else if let Some((site, offset)) = placement.filter(|&position| away(position)) {
             Layout::Warm(site, offset)
         } else {
@@ -1103,6 +1119,7 @@ impl Session {
         if !gates_only {
             self.refusal = Refusal::None;
         }
+        self.retired_strip = retired_strip;
         self.audible = graph;
         self.effect.adopt(effect);
         if rack.is_some() && !retained_rack {
@@ -1802,6 +1819,75 @@ mod tests {
     }
 
     #[test]
+    fn retirement_requires_the_exact_surviving_owners_and_a_fresh_restoration() {
+        let mut full = saved_delay_graph();
+        full.strips[1].slot = 7;
+        full.sends[0].destination = 7;
+        let mut reduced = full.clone();
+        let retired = reduced.strips.remove(1);
+        reduced.sends[0].destination = 2;
+        let compare = |next: &LiveMixerRoutingGraph| {
+            transition::retiring_strip(14, (&full, &[false; 3]), (next, &[false; 2]))
+        };
+        assert_eq!(compare(&reduced).unwrap(), retired);
+        let mut wrong = reduced.clone();
+        wrong.sends[0].amount += 0.125;
+        assert!(compare(&wrong).is_err());
+        assert!(transition::same_routes(&reduced, &wrong));
+        wrong.sends[0].incarnation += 1;
+        assert!(!transition::same_routes(&reduced, &wrong));
+        let mut wrong = reduced.clone();
+        wrong.strips[0].incarnation += 1;
+        assert!(compare(&wrong).is_err());
+        assert!(!transition::same_routes(&reduced, &wrong));
+        let mut wrong = reduced.clone();
+        wrong.chains.swap(0, 1);
+        assert!(compare(&wrong).is_err());
+        let mut wrong = reduced.clone();
+        wrong.strips[0].gate = 0.;
+        assert!(compare(&wrong).is_err());
+        assert!(transition::same_routes(&reduced, &wrong));
+        assert!(!transition::restores(retired, retired));
+        let fresh = LiveMixerRouteStrip {
+            incarnation: 3,
+            ..retired
+        };
+        assert!(transition::restores(retired, fresh));
+        assert!(!transition::restores(fresh, retired));
+        assert!(!transition::restores(
+            retired,
+            LiveMixerRouteStrip { slot: 6, ..fresh }
+        ));
+        let owner = [delay_owner(5, true)];
+        assert_eq!(
+            Layout::dedicated(None)
+                .unwrap()
+                .materialize(&reduced, &[])
+                .unwrap(),
+            reduced.chains
+        );
+        assert!(
+            Layout::dedicated(None)
+                .unwrap()
+                .materialize(&reduced, &owner)
+                .is_err()
+        );
+        assert_eq!(
+            Layout::dedicated(Some((14, 0)))
+                .unwrap()
+                .materialize(&full, &owner)
+                .unwrap()[14],
+            [5]
+        );
+        assert!(
+            Layout::dedicated(Some((14, 0)))
+                .unwrap()
+                .materialize(&reduced, &[])
+                .is_err()
+        );
+    }
+
+    #[test]
     fn closure_changes_only_one_installed_send_switch_and_gate() {
         let current = saved_delay_graph();
         let mut next = current.clone();
@@ -1841,7 +1927,7 @@ mod tests {
         let start = saved_delay_graph();
         let accepts = |graph: &LiveMixerRoutingGraph| {
             assert!(graph.valid_dynamic_layout());
-            preserves_saved_delay(&start, graph)
+            preserves_saved_delay(&start, graph, start.strips[1].incarnation)
         };
         let mut next = start.clone();
         next.strips.insert(
@@ -1925,7 +2011,10 @@ mod tests {
             base: 0,
             desired: 4,
         };
-        let recovered = |chains| {
+        let recover = |desired: &LiveMixerRoutingGraph,
+                       expected: &[Vec<u16>],
+                       actual: &LiveMixerRoutingGraph,
+                       chains| {
             let observed = Status {
                 epoch: 1,
                 limits: Limits {
@@ -1941,7 +2030,8 @@ mod tests {
                     generation: 7,
                     audible: 1,
                     snapshot: Some(wire::Snapshot {
-                        single_cold: false,
+                        frame: 6400,
+                        settled_cold: Some(0),
                         rate: 48000,
                         document: "delay",
                         chains,
@@ -1953,11 +2043,12 @@ mod tests {
                         },
                     }),
                 },
-                strips: graph.strips.clone(),
-                sends: graph.sends.clone(),
+                strips: actual.strips.clone(),
+                sends: actual.sends.clone(),
             };
-            exact_snapshot(observed, &fence, &graph, 48000, &rows)
+            exact_snapshot(observed, &fence, desired, 48000, expected)
         };
+        let recovered = |chains| recover(&graph, &rows, &graph, chains);
         assert!(recovered(rows.clone()).is_some());
         let mut wrong = rows.clone();
         wrong.swap(2, 5);
@@ -1968,6 +2059,25 @@ mod tests {
         let mut wrong = rows.clone();
         wrong[2][0] = wire::BYPASS;
         assert!(recovered(wrong).is_none());
+
+        let mut reduced = graph.clone();
+        reduced.strips.remove(1);
+        let empty = Layout::dedicated(None)
+            .unwrap()
+            .materialize(&reduced, &[])
+            .unwrap();
+        assert!(recover(&reduced, &empty, &reduced, empty.clone()).is_some());
+        assert!(recover(&reduced, &empty, &graph, empty.clone()).is_none());
+        assert!(recover(&reduced, &empty, &reduced, rows.clone()).is_none());
+        let mut restored = saved_delay_graph();
+        restored.strips[1].incarnation += 1;
+        let fresh = Layout::dedicated(Some((2, 0)))
+            .unwrap()
+            .materialize(&restored, &[delay_owner(5, true)])
+            .unwrap();
+        assert!(recover(&restored, &fresh, &restored, fresh.clone()).is_some());
+        assert!(recover(&restored, &fresh, &saved_delay_graph(), fresh.clone()).is_none());
+        assert!(recover(&restored, &fresh, &restored, rows).is_none());
     }
 
     #[test]

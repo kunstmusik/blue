@@ -37,9 +37,9 @@ impl Placement {
         }
     }
 
-    pub(super) fn physical(self, strips: &Bank) -> (usize, usize) {
-        let slot = strips[&self.strip].slot;
-        (usize::from(slot) * 2 + self.tap.slot(), self.before)
+    pub(super) fn physical(self, strips: &Bank) -> Option<(usize, usize)> {
+        let slot = strips.get(&self.strip)?.slot;
+        Some((usize::from(slot) * 2 + self.tap.slot(), self.before))
     }
 }
 
@@ -47,7 +47,7 @@ impl LiveMixerRoutingOwners {
     /// Compare stable strip identity, tap and preceding Sends even before
     /// assigning physical slots to a newly proposed graph.
     pub fn matches_warm_placement(&self, candidate: &LiveMixerRoutingCandidate) -> bool {
-        self.confirmed.warm.is_some()
+        (self.confirmed.warm.is_some() || self.retired.is_some())
             && candidate.matches_binding(&self.binding)
             && candidate
                 .dynamic
@@ -81,7 +81,18 @@ impl Startup {
         };
         let sources = mixer.sources.len();
         let master = keys.strips.last().copied();
-        if !(1..=2).contains(&mixer.subs.len())
+        if mixer.subs.is_empty() {
+            let mut corrected = saved.site.clone();
+            let Some(master) = master else {
+                return false;
+            };
+            corrected.destination = master;
+            return mixer.channels().all(|(_, ch)| ch.output == "Master")
+                && keys.sends.len() == 1
+                && matches!(bindings, [b] if !b.automated && b.site == corrected
+                    && b.owner == saved.owner && b.parameter_id == saved.parameter_id);
+        }
+        if mixer.subs.len() > 2
             || mixer.channels().any(|(_, ch)| ch.output != "Master")
             || !(1..=mixer.subs.len()).contains(&keys.sends.len())
             || bindings.len() != keys.sends.len() + mixer.subs.len() - 1
@@ -134,8 +145,17 @@ impl Startup {
         let initial = &startup.strips.startup_rack.processors[0];
         if self.saved_delay() {
             let mixer = &project.mixer;
+            let vacant = || {
+                mixer.subs.len() <= 1
+                    && mixer.master.chains.iter().all(Vec::is_empty)
+                    && matches!(
+                        doc.resolve_mixer_entry(&initial.key),
+                        Err(crate::project::EditError::MissingMixerEntryTarget)
+                    )
+                    && delay::independent_sources(project)
+            };
             let Some(sub) = mixer.subs.first() else {
-                return Err(refusal());
+                return vacant().then_some(None).ok_or_else(refusal);
             };
             // Even away from home the original receiving strip must survive.
             let home = MixerChannelSlot::Submix(0);
@@ -149,16 +169,7 @@ impl Startup {
                 mixer.master.chains[MixerTap::Post.slot()].as_slice(),
             ) {
                 ([entry], []) => (home, MixerTap::Pre, entry),
-                ([], [])
-                    if mixer.subs.len() == 1
-                        && matches!(
-                            doc.resolve_mixer_entry(&initial.key),
-                            Err(crate::project::EditError::MissingMixerEntryTarget)
-                        )
-                        && delay::independent_sources(project) =>
-                {
-                    return Ok(None);
-                }
+                ([], []) if vacant() => return Ok(None),
                 ([], [entry]) if mixer.subs.len() == 1 => {
                     (MixerChannelSlot::Master, MixerTap::Post, entry)
                 }
@@ -315,8 +326,12 @@ impl LiveMixerRoutingOwners {
             return Ok(None);
         };
         let refusal = || error("Apply the saved delay change separately on its original path.");
+        // With no physical tap, the whole-strip comparison in check_removal
+        // proves the processor change together with the route correction.
+        let whole_strip = self.confirmed.warm.is_none() || projection.warm.is_none();
         let changed = !self.confirmed.matches_warm(projection);
         if changed
+            && !whole_strip
             && (!self.matches_routed_graph(self.confirmed.graph.clone(), graph)
                 || self.confirmed.switches != projection.switches
                 || candidate.retain_effect)
@@ -330,7 +345,10 @@ impl LiveMixerRoutingOwners {
         } else {
             current
         };
-        if next != SavedDelay::Original {
+        if whole_strip && candidate.retain_effect {
+            return Err(refusal());
+        }
+        if !whole_strip && next != SavedDelay::Original {
             // Removal and installation must happen at home. Once the host
             // confirms the fresh instance, placement may change without a
             // second installation. The host verifies its physical token.

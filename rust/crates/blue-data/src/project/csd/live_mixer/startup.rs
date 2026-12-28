@@ -87,7 +87,7 @@ pub(super) fn ordered_bind(
     let mut id = 0;
     for strip in &positions.strips {
         let bus = buses.get(strip.slot)?;
-        let [start, pre_end, post, post_end, _] = strip.dsp;
+        let [start, pre_end, post, post_end, ..] = strip.dsp;
         for (tap, span) in [start..pre_end, post..post_end].into_iter().enumerate() {
             let calls = plan.playback.csd_text.get(span)?;
             for (slot, (_, site, _)) in sites.iter().enumerate() {

@@ -2198,9 +2198,10 @@ fn startup_csd(
         while kBlueRouteOrdinal < kBlueRouteCount do\n\
         kBlueRouteSlot blueMixerRouteSlot kBlueRouteOrdinal\n",
     );
+    let mut meter_id = 0;
     for (ordinal, position) in positions.strips.iter().enumerate() {
         let slot = position.slot;
-        let [start, pre_end, post_start, post_end, end] = position.dsp;
+        let [start, pre_end, post_start, post_end, meter_start, end] = position.dsp;
         let gate = position.gate;
         let branch = if ordinal == 0 { "if" } else { "elseif" };
         let bus = buses.get(slot)?;
@@ -2218,6 +2219,28 @@ fn startup_csd(
             )
             .unwrap();
         }
+        // Shared PUB sends the Csound channel values directly. Ordinary
+        // Score normalizes in native MeterTaps, so retain those taps as-is.
+        // Only replace the bounded generated meter span, never authored DSP.
+        let mut emit_output = |output: &mut String, from| -> Option<()> {
+            output.push_str(stock.get(from..meter_start)?);
+            if !plan.is_score_writer()
+                && let Some(map) = &plan.playback.meter_binding_map
+            {
+                let signals = std::array::from_fn::<_, { STEREO as usize }, _>(|lane| {
+                    format!("({bus}_{lane} / 0dbfs)")
+                });
+                super::super::meters::emit_taps(
+                    output,
+                    &map.entries.get(slot)?.csd_key,
+                    &signals,
+                    &mut meter_id,
+                );
+            } else {
+                output.push_str(stock.get(meter_start..end)?);
+            }
+            Some(())
+        };
         if strip.role == 2 {
             // Keep the full Master rack and its cold runners. The same
             // initialized token can move back here without a second bind.
@@ -2229,7 +2252,7 @@ fn startup_csd(
             let fader = if placements.is_some() { pre_end } else { start };
             output.push_str(stock.get(fader..post)?);
             emit_post(&mut output, post_site, initial);
-            output.push_str(stock.get(master_end..end)?);
+            emit_output(&mut output, master_end)?;
         } else {
             // Replace both static Send spans. Preserve the stock fader
             // between them and the output gate and meters after Post.
@@ -2244,7 +2267,15 @@ fn startup_csd(
             } else {
                 emit_sends(&mut output, graph, slot, MixerTap::Post, bus)?;
             }
-            output.push_str(stock.get(post_end..end)?);
+            emit_output(&mut output, post_end)?;
+            // The stock meter accumulator belongs to the startup lifetime.
+            // A removed branch stops running, retaining partial sums. Keep an
+            // incarnation-aware tap for Undo, just like a new Subchannel.
+            if dynamic && strip.role == 1 && plan.playback.meter_binding_map.is_some() {
+                for lane in 0..STEREO {
+                    writeln!(output, "blueMixerRouteMeter kBlueRouteSlot, {lane}, ({bus}_{lane} / 0dbfs), kMeterTrig").unwrap();
+                }
+            }
             output.push_str("kBlueRouteDestination blueMixerRouteOutput kBlueRouteSlot\n");
             for lane in 0..STEREO {
                 writeln!(

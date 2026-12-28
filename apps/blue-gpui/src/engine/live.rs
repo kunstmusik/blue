@@ -135,6 +135,9 @@ struct Desired {
     parallel_origin: Option<Arc<mixer::ParallelOrigin>>,
     dynamic_controls: Option<Arc<[DynamicMixerControl]>>,
     dynamic_pending: bool,
+    // Compiled fader channels outlive their strips. Each startup Subchannel
+    // keeps its own last unconfirmed membership change, including Undo.
+    compiled_subchannels: BTreeMap<String, Weak<std::sync::atomic::AtomicU32>>,
     // The last ordered barrier that may replace the confirmed inserts.
     pending_inserts: std::sync::Weak<std::sync::atomic::AtomicU32>,
     /// Only a successful native adoption supersedes an active override.
@@ -894,6 +897,30 @@ impl Live {
             drop(desired);
             return self.try_commit_with_routing(doc, original, Some(admitted));
         }
+        // A compiled address can already exist while the restored strip is
+        // still awaiting publication. Never replay a withheld gesture on a
+        // successor through the next unrelated control delta. Keep grouped
+        // edits atomic and leave other manual controls independently live.
+        if delta
+            .values
+            .iter()
+            .any(|value| desired.waiting_for_strip(&value.owner))
+        {
+            if kind != LiveEdit::Manual {
+                return Err("A Subchannel is waiting for its audio owner.".into());
+            }
+            delta
+                .values
+                .retain(|value| !desired.waiting_for_strip(&value.owner));
+            desired.notice = Some(
+                if self.live_input {
+                    SHARED_DEFERRED
+                } else {
+                    DEFERRED
+                }
+                .into(),
+            );
+        }
         // The next loop pass takes the same queue.
         self.epoch = desired.epoch;
         let mut edits = Vec::new();
@@ -1225,7 +1252,11 @@ impl Player {
             resolve(&live.queue, state, routing.as_deref(), targets)?
         };
         let mut desired = live.queue.desired().ok()?;
-        if desired.epoch != live.epoch {
+        if desired.epoch != live.epoch
+            || values
+                .values()
+                .any(|value| desired.waiting_for_strip(&value.owner))
+        {
             return None;
         }
         let dynamic = if let Some((owner, id, value)) = dynamic {
@@ -1870,6 +1901,7 @@ impl Delivery {
                         || self.blocks_opening()
                         || !self.declined.is_empty()
                         || update.changes_topology() && self.unresolved_group();
+                    update.capture_faders(&self.committed);
                     // The native block uses overrides only at their original
                     // audible revision. Restoring before adoption would
                     // momentarily play the starting volume on fader release.

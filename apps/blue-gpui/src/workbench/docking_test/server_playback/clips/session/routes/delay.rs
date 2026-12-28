@@ -2,6 +2,7 @@
 //! qualified shared routing companion, must match until the Send moves.
 mod movement;
 mod parallel;
+mod removal;
 mod retirement;
 use super::*;
 fn saved_delay(routed: bool) -> String {

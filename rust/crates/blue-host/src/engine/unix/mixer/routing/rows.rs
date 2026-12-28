@@ -14,6 +14,16 @@ pub(super) enum Layout<'a> {
 }
 
 impl<'a> Layout<'a> {
+    /// An empty dedicated rack still has a site. Deleting the strip
+    /// removes the site as well, so only the Send rows may survive.
+    pub(super) fn dedicated(placement: Option<(usize, usize)>) -> Result<Self, DeliveryError> {
+        match placement {
+            Some((site, 0)) => Ok(Self::Rack(site)),
+            None => Ok(Self::Ordered(&[])),
+            _ => Err(DeliveryError::Unsupported),
+        }
+    }
+
     pub(super) fn materialize(
         self,
         graph: &LiveMixerRoutingGraph,

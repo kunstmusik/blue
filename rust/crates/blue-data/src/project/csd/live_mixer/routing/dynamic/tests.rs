@@ -321,6 +321,46 @@ fn removal_does_not_adopt_a_refused_send_or_gate_change() {
 }
 
 #[test]
+fn active_subchannels_report_authored_order_and_each_confirmed_lifetime() {
+    let mut doc = load(STUDY);
+    let layout = startup(&doc);
+    let initial = layout.dynamic_owners().unwrap();
+    let room = bus(&doc, 0);
+    let delay = bus(&doc, 1);
+    assert_eq!(
+        initial.active_subchannels().collect::<Vec<_>>(),
+        [
+            (room.as_str(), 1, SLOT_EPOCH),
+            (delay.as_str(), 2, SLOT_EPOCH),
+        ]
+    );
+    assert!(initial.fresh_returns().next().is_none());
+    let removal = edit(
+        &mut doc,
+        MixerEdit::RemoveSubchannel {
+            target: room.clone(),
+        },
+    );
+    let (_, reduced) = resolve(&doc, &layout, &initial);
+    assert_eq!(
+        reduced.active_subchannels().collect::<Vec<_>>(),
+        [(delay.as_str(), 2, SLOT_EPOCH)]
+    );
+    doc.replay(&removal.inverse).unwrap();
+    let (graph, restored) = resolve(&doc, &layout, &reduced);
+    let fresh = graph.strips[1].incarnation;
+    assert!(fresh > SLOT_EPOCH);
+    assert_eq!(
+        restored.active_subchannels().collect::<Vec<_>>(),
+        [(room.as_str(), 1, fresh), (delay.as_str(), 2, SLOT_EPOCH),]
+    );
+    assert_eq!(
+        restored.fresh_returns().collect::<Vec<_>>(),
+        [(room.as_str(), 1, fresh)]
+    );
+}
+
+#[test]
 fn removal_retires_only_the_return_and_its_own_taps() {
     let mut doc = load(STUDY);
     let startup = startup(&doc);

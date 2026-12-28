@@ -141,9 +141,57 @@ pub(crate) enum MeterObservation {
 #[derive(Default)]
 struct Samples {
     returns: Returns,
+    owners: std::sync::Weak<blue_data::project::LiveMixerRoutingOwners>,
+    projection: Option<Arc<Projection>>,
     sequence: u64,
     invalidated_through: u64,
     lanes: Vec<MeterLane>,
+}
+
+// The engine keeps the original manifest and physical lane order for
+// the life of the performance. Only the visible rows and clear keys change.
+struct Projection {
+    layout: Arc<MeterLayout>,
+    physical: Vec<usize>,
+}
+
+impl Samples {
+    fn visible<'a>(&'a self, base: &'a Arc<MeterLayout>) -> &'a Arc<MeterLayout> {
+        self.projection.as_ref().map_or(base, |view| &view.layout)
+    }
+
+    // Stock lanes can retire but never return in the same pass. Undo
+    // installs the replacement through the incarnation-keyed PUB stream.
+    fn retire(
+        &mut self,
+        base: &Arc<MeterLayout>,
+        keep: impl Fn(&str) -> bool,
+    ) -> Result<(), String> {
+        let previous = self.visible(base);
+        let (physical, strips): (Vec<_>, Vec<_>) = base
+            .strips
+            .iter()
+            .enumerate()
+            .filter(|(_, strip)| keep(&strip.strip_id))
+            .map(|(i, strip)| (i, strip.clone()))
+            .unzip();
+        if previous.strips.len() == strips.len() {
+            return Ok(());
+        }
+        let make = |strips| {
+            MeterLayout::new(base.document.clone(), base.revision, base.nchnls, strips)
+                .map(Arc::new)
+                .ok_or_else(|| "Invalid compiled Subchannel meter layout.".to_string())
+        };
+        let layout = make(strips)?;
+        if let Some(old) = &self.returns.layout {
+            let mut combined = layout.strips.clone();
+            combined.extend_from_slice(&old.strips[previous.strips.len()..]);
+            self.returns.layout = Some(make(combined)?);
+        }
+        self.projection = Some(Arc::new(Projection { layout, physical }));
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -282,14 +330,60 @@ impl MeterPass {
         &self.layout
     }
 
+    pub(super) fn bind_compiled(
+        &self,
+        owners: &Arc<blue_data::project::LiveMixerRoutingOwners>,
+        compiled: impl Fn(&str) -> bool,
+    ) -> Result<(), String> {
+        let mut samples = self
+            .samples
+            .lock()
+            .map_err(|_| "Meter reader is unavailable")?;
+        let next = Arc::downgrade(owners);
+        if samples.owners.ptr_eq(&next) {
+            return Ok(());
+        }
+        let mut active: HashSet<_> = owners.active_subchannels().map(|(id, _, _)| id).collect();
+        let bindings = owners
+            .fresh_returns()
+            .map(|(id, token, incarnation)| {
+                active.remove(id);
+                DynamicMeterBinding {
+                    owner: id.to_owned(),
+                    token,
+                    incarnation,
+                }
+            })
+            .collect();
+        samples.retire(&self.layout, |id| !compiled(id) || active.contains(id))?;
+        // Retire stale key/clear pairs at acknowledgement even if the next
+        // PUB packet has not arrived. Keep independent surviving lanes.
+        let base = samples.visible(&self.layout).clone();
+        samples.returns.publish(
+            &base,
+            &DynamicMeters {
+                bindings,
+                window: None,
+                unavailable: false,
+            },
+        )?;
+        samples.owners = next;
+        Ok(())
+    }
+
     pub(super) fn next(&self) -> Option<Self> {
+        let samples = self.samples.lock().ok()?;
         Some(Self {
             layout: self.layout.clone(),
             id: MeterPassId {
                 run: self.id.run,
                 pass: self.id.pass.checked_add(1)?,
             },
-            samples: Arc::default(),
+            samples: Arc::new(Mutex::new(Samples {
+                owners: samples.owners.clone(),
+                projection: samples.projection.clone(),
+                ..Samples::default()
+            })),
         })
     }
 
@@ -309,15 +403,17 @@ impl MeterPass {
         samples.lanes.resize(count, MeterLane::default());
         accumulate(&mut samples.lanes, window);
         samples.sequence = window.sequence;
+
         Ok(())
     }
 
     pub(super) fn publish_dynamic(&self, update: &DynamicMeters) -> Result<(), String> {
-        self.samples
+        let mut samples = self
+            .samples
             .lock()
-            .map_err(|_| "Meter reader is unavailable")?
-            .returns
-            .publish(&self.layout, update)
+            .map_err(|_| "Meter reader is unavailable")?;
+        let base = samples.visible(&self.layout).clone();
+        samples.returns.publish(&base, update)
     }
 
     pub(super) fn read(&self, mut pipe: impl Read) {
@@ -393,10 +489,23 @@ impl MeterPass {
     // and each consume transfers the independent lane maxima accumulated since
     // the preceding consume. Repeated reads of one sequence add no peak.
     pub(super) fn consume(&self) -> MeterObservation {
-        if let Ok(mut samples) = self.samples.lock()
-            && !samples.lanes.is_empty()
-        {
-            let mut lanes = samples.lanes.clone();
+        if let Ok(mut samples) = self.samples.lock() {
+            let layout = samples.visible(&self.layout).clone();
+            if samples.lanes.is_empty() {
+                return MeterObservation::Unavailable {
+                    pass: self.id,
+                    layout,
+                };
+            }
+            let mut lanes = if let Some(view) = &samples.projection {
+                let width = layout.nchnls as usize;
+                view.physical
+                    .iter()
+                    .flat_map(|&i| samples.lanes[i * width..(i + 1) * width].iter().copied())
+                    .collect()
+            } else {
+                samples.lanes.clone()
+            };
             let returns = &mut samples.returns;
             lanes.extend_from_slice(&returns.lanes);
             for lane in &mut returns.lanes {
@@ -405,16 +514,13 @@ impl MeterPass {
             let result = MeterFrame {
                 dynamic: returns.layout.as_ref().map(|_| {
                     (
-                        self.layout.strips.len(),
+                        layout.strips.len(),
                         returns.sequence,
                         returns.invalidated_through,
                     )
                 }),
                 pass: self.id,
-                layout: returns
-                    .layout
-                    .clone()
-                    .unwrap_or_else(|| self.layout.clone()),
+                layout: returns.layout.clone().unwrap_or(layout),
                 sequence: samples.sequence,
                 invalidated_through: samples.invalidated_through,
                 lanes,
@@ -433,7 +539,7 @@ impl MeterPass {
     #[cfg(test)]
     pub(super) fn return_key(&self, strip_id: &str) -> Option<String> {
         let samples = self.samples.lock().ok()?;
-        samples.returns.layout.as_ref()?.strips[self.layout.strips.len()..]
+        samples.returns.layout.as_ref()?.strips[samples.visible(&self.layout).strips.len()..]
             .iter()
             .find(|s| s.strip_id == strip_id)
             .map(|s| s.csd_key.clone())
@@ -452,7 +558,7 @@ impl MeterPass {
         }
         let mut samples = self.samples.lock().ok()?;
         if let Some(layout) = &samples.returns.layout
-            && let Some(strip) = layout.strips[self.layout.strips.len()..]
+            && let Some(strip) = layout.strips[samples.visible(&self.layout).strips.len()..]
                 .iter()
                 .position(|s| s.strip_id == strip_id && s.csd_key == csd_key)
         {
@@ -461,11 +567,15 @@ impl MeterPass {
             }
             return Some(samples.returns.sequence);
         }
-        let strip = self
-            .layout
+        let visible = samples
+            .visible(&self.layout)
             .strips
             .iter()
             .position(|s| s.strip_id == strip_id && s.csd_key == csd_key)?;
+        let strip = samples
+            .projection
+            .as_ref()
+            .map_or(visible, |view| view.physical[visible]);
         let width = self.layout.nchnls as usize;
         if let Some(lanes) = samples.lanes.get_mut(strip * width..(strip + 1) * width) {
             for lane in lanes {
@@ -550,6 +660,51 @@ mod tests {
             }),
             unavailable: false,
         }
+    }
+
+    #[test]
+    fn compiled_subchannel_rebind_preserves_survivors_and_rejects_retired_clears() {
+        let pass = MeterPass::new(layout(&["source", "old", "other", "master"], 2).unwrap(), 7);
+        let packet = |sequence, peak| blue_host::engine::MeterWindow {
+            sequence,
+            lanes: vec![[peak; 3]; 8],
+        };
+        pass.publish(&packet(1, 0.9)).unwrap();
+        pass.publish_dynamic(&returns(&[("extra", 8, 2)], 1, &[0.6, 0.7]))
+            .unwrap();
+        pass.samples
+            .lock()
+            .unwrap()
+            .retire(&pass.layout, |id| id != "1")
+            .unwrap();
+        assert_eq!(pass.clear_peaks(pass.id, "1", "old"), None);
+        let reduced = data(&pass);
+        assert_eq!(reduced.dynamic, Some((3, 1, 0)));
+        assert_eq!(reduced.layout.strips[1].strip_id, "2");
+        assert_eq!(reduced.lanes.len(), 8);
+        assert_eq!(reduced.lanes[7].peak, 0.7);
+        pass.publish(&packet(2, 1.2)).unwrap();
+        let bindings = [("1", 1, 9), ("extra", 8, 2)];
+        pass.publish_dynamic(&returns(&bindings, 0, &[])).unwrap();
+        let waiting = data(&pass);
+        assert_eq!(waiting.dynamic, Some((3, 1, 0)));
+        assert_eq!(waiting.layout.strips[1].strip_id, "2");
+        assert_eq!(waiting.lanes[2].max_peak, 1.2);
+        assert_eq!(pass.clear_peaks(pass.id, "1", "route_1_9"), None);
+        let mut stock = packet(3, 0.1);
+        stock.lanes[2] = [1.4; 3]; // stale startup sample
+        pass.publish(&stock).unwrap();
+        pass.publish_dynamic(&returns(&bindings, 2, &[0., 0., 0.3, 0.4]))
+            .unwrap();
+        let restored = data(&pass);
+        assert_eq!(restored.dynamic, Some((3, 2, 0)));
+        assert_eq!(restored.lanes[6].max_peak, 0.);
+        assert_eq!(restored.lanes[2].max_peak, 0.1);
+        assert_eq!(pass.clear_peaks(pass.id, "1", "old"), None);
+        assert_eq!(pass.clear_peaks(pass.id, "1", "route_1_9"), Some(2));
+        let next = pass.next().unwrap();
+        assert_eq!(next.clear_peaks(next.id, "1", "old"), None);
+        assert_eq!(next.clear_peaks(next.id, "1", "route_1_9"), None);
     }
 
     #[test]

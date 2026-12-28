@@ -4,7 +4,14 @@ use blue_data::project::EffectEdit;
 use blue_host::engine::{Curve, CurveKind};
 
 fn study_delay(rate: u32) -> ProjectDocument {
-    let xml = study_xml().replace("48000", &rate.to_string());
+    study_delay_at_reference(rate, 1)
+}
+
+fn study_delay_at_reference(rate: u32, full_scale: u32) -> ProjectDocument {
+    let xml = study_xml().replace("48000", &rate.to_string()).replace(
+        "<zeroDbFS>1</zeroDbFS>",
+        &format!("<zeroDbFS>{full_scale}</zeroDbFS>"),
+    );
     let mut doc = ProjectDocument::default();
     assert!(doc.load_xml(&xml, "delay.blue", "delay").ok);
     let mut doc = save_mix(doc, MixerTap::Post);
@@ -247,9 +254,17 @@ fn launch_delay(
     plan: &blue_data::project::EnginePlan,
     startup: &blue_data::project::LiveMixerRoutingStartup,
 ) -> (EngineSession, PreparedClip, ClipEffect) {
+    let mut config = root.config(path);
+    if let Some(map) = &score.startup.meter_binding_map {
+        let keys = map
+            .entries
+            .iter()
+            .map(|e| e.csd_key.as_str())
+            .collect::<Vec<_>>();
+        config.shared_meters = Some(format!("1:2:{}", keys.join(",")));
+    }
     let mut session =
-        EngineSession::prepare_clips_with_routing(root.config(path), score, plan, startup, 1, None)
-            .unwrap();
+        EngineSession::prepare_clips_with_routing(config, score, plan, startup, 1, None).unwrap();
     let low = score.clips.iter().find(|c| c.clip_id == "low").unwrap();
     let ticket = session
         .reserve_clips(
@@ -752,5 +767,324 @@ fn refused_delay_removal_or_restore_requires_returning_to_confirmed_presence() {
         );
         check_held(&state_after(&mut session, at + 6400), &initial, &low);
         session.stop().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn restored_subchannel_meter_never_inherits_the_removed_peak() {
+    for reference in [1, 8] {
+        check_restored_meter(reference);
+    }
+}
+
+fn check_restored_meter(reference: u32) {
+    let root = Capture::new();
+    let mut doc = study_delay_at_reference(RATE, reference);
+    let (score, plan) = doc.prepare_clips(true, Default::default()).unwrap();
+    let startup = doc
+        .prepare_shared_delay_mixer_routing(&score, &plan)
+        .unwrap();
+    let [source, sub, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let level = doc.mixer_control_parameter_id(&source.id, None).unwrap();
+    let channel = &plan
+        .controls
+        .iter()
+        .find(|c| c.parameter_id == level)
+        .unwrap()
+        .channel;
+    let (mut session, low, initial) = launch_delay(&root, "rekey.pcm", &score, &plan, &startup);
+    // Both lanes have the same absolute wet gain after the asymmetric
+    // source and delay. The source runs at -3 dB and the Subchannel at -6.
+    let expected = 0.12_f32 * 10_f32.powf(-9. / 20.) * 0.5 * 0.125 / reference as f32;
+    let calibrated = |lanes: &[[f32; 3]]| {
+        lanes.iter().all(|lane| {
+            (lane[1] / expected - 1.).abs() < 0.02
+                && (lane[0] / expected - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.05
+        })
+    };
+    let sounding = wait(&mut session, |state| {
+        (state.frame >= frame(&initial) + 6400 && state.meters.is_some()).then_some(state)
+    });
+    check_held(&sounding, &initial, &low);
+    let initial_meter = &sounding.meters.as_ref().unwrap().lanes[2..4];
+    assert!(
+        calibrated(initial_meter),
+        "reference {reference}, expected peak {expected}, observed {initial_meter:?}"
+    );
+    let deletion = apply_edit(
+        &mut doc,
+        MixerEdit::RemoveSubchannel {
+            target: sub.id.clone(),
+        },
+    );
+    let off = adopt(
+        &mut session,
+        &doc,
+        doc.live_mixer_routing_update(&startup).unwrap(),
+        1,
+    );
+    // Silence the source while the compiled branch is absent. A stock
+    // accumulator may retain the last loud sample across the entire gap.
+    session
+        .write_controls(vec![(channel.clone(), -96.)])
+        .unwrap();
+    state_after(&mut session, off + 9600);
+    doc.replay(&deletion.inverse).unwrap();
+    adopt(
+        &mut session,
+        &doc,
+        doc.live_mixer_routing_update(&startup).unwrap(),
+        2,
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut windows = 0;
+    let mut hearing_again = false;
+    while !hearing_again {
+        let (state, extra) = session.observe_clips_with_meters().unwrap();
+        check_held(&state, &initial, &low);
+        let extra = extra.expect("missing Subchannel binding");
+        assert_eq!(extra.bindings.len(), 1);
+        assert_eq!(extra.bindings[0].owner, sub.id);
+        assert!(extra.bindings[0].incarnation > startup.graph.strips[1].incarnation);
+        if let Some(window) = extra.window {
+            assert_eq!(window.lanes.len(), 2);
+            if windows < 4 {
+                assert!(
+                    window.lanes.iter().flatten().all(|v| *v < 0.00001),
+                    "{window:?}"
+                );
+                windows += 1;
+                if windows == 4 {
+                    session
+                        .write_controls(vec![(channel.clone(), source.level)])
+                        .unwrap();
+                }
+            } else {
+                hearing_again = calibrated(&window.lanes);
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "only {windows} quiet windows or signal never returned"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    session.stop().unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn saved_send_preview_before_first_routing_receipt_allows_removal() {
+    let root = Capture::new();
+    let mut doc = study_delay(RATE);
+    let (score, plan) = doc.prepare_clips(true, Default::default()).unwrap();
+    let startup = doc
+        .prepare_shared_delay_mixer_routing(&score, &plan)
+        .unwrap();
+    let (mut session, low, initial) = launch_delay(&root, "preview.pcm", &score, &plan, &startup);
+    let controls = session.confirmed_dynamic_routes().unwrap();
+    let [send] = controls.as_ref() else { panic!() };
+    session.write_dynamic_mixer_control(send, 0.25).unwrap();
+    session
+        .write_dynamic_mixer_control(send, startup.graph.sends[0].amount)
+        .unwrap();
+    let target = doc.mixer_snapshot().channels[1].id.clone();
+    apply_edit(&mut doc, MixerEdit::RemoveSubchannel { target });
+    let at = adopt(
+        &mut session,
+        &doc,
+        doc.live_mixer_routing_update(&startup).unwrap(),
+        1,
+    );
+    let state = wait(&mut session, |state| {
+        (state.frame >= at + 3200).then_some(state)
+    });
+    check_held(&state, &initial, &low);
+    session.stop().unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn removing_the_sounding_subchannel_retargets_its_send_and_undo_starts_empty() {
+    let root = Capture::new();
+    let path = "subchannel.pcm";
+    let mut doc = study_delay(RATE);
+    let (score, plan) = doc.prepare_clips(true, Default::default()).unwrap();
+    let startup = doc
+        .prepare_shared_delay_mixer_routing(&score, &plan)
+        .unwrap();
+    let (mut session, low, initial) = launch_delay(&root, path, &score, &plan, &startup);
+    let start = frame(&initial);
+    state_after(&mut session, start + 6400);
+    let original = doc.mixer_snapshot();
+    let [source, sub, master] = original.channels.as_slice() else {
+        panic!()
+    };
+    let remove = || MixerEdit::RemoveSubchannel {
+        target: sub.id.clone(),
+    };
+    let publish = |session: &mut EngineSession, doc: &ProjectDocument| {
+        session.publish_current_routing_and_effect(
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            Arc::new(AtomicU32::new(doc.revision())),
+        )
+    };
+    // An unrelated edit cannot ride the retarget. Undo all the way back
+    // before issuing a fresh removal.
+    let deletion = apply_edit(&mut doc, remove());
+    let amount = apply_edit(
+        &mut doc,
+        MixerEdit::SetSendAmount {
+            target: source.post[0].id.clone(),
+            amount: 0.75,
+        },
+    );
+    assert!(matches!(
+        publish(&mut session, &doc),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    doc.replay(&amount.inverse).unwrap();
+    assert!(matches!(
+        publish(&mut session, &doc),
+        Err(DeliveryError::Unsupported)
+    ));
+    doc.replay(&deletion.inverse).unwrap();
+    assert!(publish(&mut session, &doc).unwrap().is_none());
+
+    let change = |session: &mut EngineSession, doc: &ProjectDocument, revision| {
+        let old = session.confirmed_dynamic_routes().unwrap();
+        let at = adopt(
+            session,
+            doc,
+            doc.live_mixer_routing_update(&startup).unwrap(),
+            revision,
+        );
+        assert_eq!(at % BLOCK, 0);
+        let current = session.confirmed_dynamic_routes().unwrap();
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].target(), old[0].target());
+        assert!(matches!(
+            session.write_dynamic_mixer_control(&old[0], 0.125),
+            Err(DeliveryError::Fenced)
+        ));
+        let state = wait(session, |state| {
+            (state.frame >= at + 6400 && state.meters.is_some()).then_some(state)
+        });
+        check_held(&state, &initial, &low);
+        assert_eq!(state.meters.unwrap().lanes.len(), 6);
+        at as usize
+    };
+    let mut cycles = [(0, 0); 2];
+    let mut removal = apply_edit(&mut doc, remove());
+    for (i, pair) in cycles.iter_mut().enumerate() {
+        let reduced = doc.mixer_snapshot();
+        assert_eq!(reduced.channels.len(), 2);
+        let send = &reduced.channels[0].post[0];
+        assert_eq!(send.id, source.post[0].id);
+        assert_eq!(
+            send.send.as_ref().unwrap().destination.as_ref(),
+            Some(&master.id)
+        );
+        let off = change(&mut session, &doc, 2 * i as u64 + 1);
+        let redo = doc.replay(&removal.inverse).unwrap();
+        assert_eq!(doc.mixer_snapshot(), original);
+        let on = change(&mut session, &doc, 2 * i as u64 + 2);
+        *pair = (off, on);
+        if i == 0 {
+            removal = doc.replay(&redo.inverse).unwrap();
+        }
+    }
+    let muted = apply_edit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: sub.id.clone(),
+            muted: Some(true),
+            solo: None,
+        },
+    );
+    let closed = change(&mut session, &doc, 5);
+    doc.replay(&muted.inverse).unwrap();
+    let reopened = change(&mut session, &doc, 6);
+    session.stop().unwrap();
+    check_subchannel(&root.0.join(path), start as usize, cycles, closed, reopened);
+}
+
+fn check_subchannel(
+    path: &Path,
+    start: usize,
+    cycles: [(usize, usize); 2],
+    closed: usize,
+    reopened: usize,
+) {
+    let bytes = fs::read(path).unwrap();
+    assert_eq!(&bytes[..8], b"BLUEMAST");
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), RATE);
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 2);
+    let frames = bytes[16..].as_chunks::<16>().0;
+    assert!(frames.len() >= reopened + 3200 && reopened >= closed + 3200);
+    assert!(cycles[1].0 > cycles[0].1 + 3200);
+    // The source fader is -3 dB and Master is -6 dB. Only the
+    // original wet path also passes the -6 dB Subchannel fader.
+    let sub = 10f64.powf(-6. / 20.);
+    for (lane, scale, lag, gain) in [(0usize, 1., 624, 0.125), (1, 0.5, 912, -0.25)] {
+        let direct = |n: usize| {
+            let phase = std::f64::consts::TAU * 220. * (n - start) as f64 / f64::from(RATE);
+            0.12 * scale * 10f64.powf(-9. / 20.) * phase.sin()
+        };
+        let sample =
+            |n: usize| f64::from_le_bytes(frames[n][lane * 8..lane * 8 + 8].try_into().unwrap());
+        let wet = |n| direct(n - lag) * 0.5 * sub * gain;
+        let ramp = |age: usize| age.min(479) as f64 / 479.;
+        // The rejected compound edit and its recovery must leave the
+        // original wet signal uninterrupted right up to adoption.
+        for n in start + lag..cycles[0].0 {
+            assert!(
+                (sample(n) - direct(n) - wet(n)).abs() < 1e-4,
+                "lane {lane} at {n}"
+            );
+        }
+        for (off, on) in cycles {
+            assert!(off > start + lag + 1024 && on > off + 3200 && closed > on + 3200);
+            let raw = |n| {
+                if n < off || n >= on + lag {
+                    direct(n) + wet(n)
+                } else if n < on {
+                    // No remaining Subchannel tail. The Post Send now adds
+                    // half the source directly to the Master input.
+                    direct(n) * 1.5
+                } else {
+                    // The new delay fades from unprocessed input into
+                    // silence, then emits its own first stereo echoes.
+                    direct(n) * (1. + 0.5 * sub * (1. - ramp(n - on)))
+                }
+            };
+            for n in off - 1024..on + 3200 {
+                let mut expected = raw(n);
+                for boundary in [off, on] {
+                    if (boundary..boundary + 480).contains(&n) {
+                        expected += (raw(boundary - 1) - raw(boundary)) * (1. - ramp(n - boundary));
+                    }
+                }
+                assert!(
+                    (sample(n) - expected).abs() < 1e-4,
+                    "lane {lane} at {n} ({off}, {on}): {} vs {expected}",
+                    sample(n)
+                );
+            }
+            let first = (on + 480..on + lag + 8)
+                .find(|&n| (sample(n) - direct(n)).abs() > 1e-4)
+                .unwrap();
+            assert!(
+                (on + lag..=on + lag + 6).contains(&first),
+                "lane {lane} first echo at {} after Undo, expected {lag}",
+                first - on
+            );
+        }
+        for age in 1024..3200 {
+            assert!((sample(closed + age) - direct(closed + age)).abs() < 1e-4);
+            let n = reopened + age;
+            assert!((sample(n) - direct(n) - wet(n)).abs() < 1e-4);
+        }
     }
 }

@@ -933,6 +933,9 @@ impl Request {
                     self.queue
                         .flush_mixer(startup, &delivery, &mut session, &self.log)?;
                 }
+                if let Some(pass) = &self.meters {
+                    self.queue.sync_meter_routes(pass)?;
+                }
                 machines.send(&base, &self.queue, &mut session);
                 self.queue.check()?;
                 if cancelled.load(Ordering::Acquire) {

@@ -477,6 +477,7 @@ pub(super) struct RoutingUpdate {
     declined_bypasses: DeclinedBypasses,
     cold_refusal: Option<u32>,
     decision: Option<Box<LiveMixerRoutingCandidate>>,
+    confirmed_levels: Vec<super::EngineManualValue>,
     pub(super) block_open: bool,
     layout: Arc<LiveMixerRoutingStartup>,
     document: Box<ProjectDocument>,
@@ -486,6 +487,16 @@ pub(super) struct RoutingUpdate {
 }
 
 impl RoutingUpdate {
+    pub(super) fn capture_faders(&mut self, committed: &super::Values) {
+        if !self.block_open
+            && self.changes_topology()
+            && self.layout.startup_warm_transfer().is_some()
+        {
+            self.confirmed_levels
+                .extend(committed.values().filter(|value| value.level).cloned());
+        }
+    }
+
     pub(super) fn changes_topology(&self) -> bool {
         self.layout.is_dynamic() && !self.decision.as_ref().is_some_and(|c| c.gates_only())
     }
@@ -497,6 +508,17 @@ impl RoutingUpdate {
 }
 
 impl super::Desired {
+    pub(super) fn waiting_for_strip(&self, owner: &str) -> bool {
+        self.compiled_subchannels.get(owner).is_some_and(|pending| {
+            pending.upgrade().is_some()
+                || !self.gate_owners.as_ref().is_some_and(|confirmed| {
+                    confirmed
+                        .active_subchannels()
+                        .any(|(key, _, _)| key == owner)
+                })
+        })
+    }
+
     fn bound_gain(&self) -> bool {
         self.routing.as_ref().is_some_and(|layout| {
             layout.is_dynamic()
@@ -748,6 +770,20 @@ impl super::Desired {
                     None
                 };
             }
+            if !gates_only && !self.compiled_subchannels.is_empty() {
+                // Coalescing is disabled for dynamic routes. A removal may
+                // already be with the worker when Undo proposes the same keys
+                // as today's receipt. Keep both sides behind the later fence.
+                let proposed = document.dynamic_route_keys();
+                for (key, pending) in &mut self.compiled_subchannels {
+                    let active = self.gate_owners.as_ref().is_some_and(|confirmed| {
+                        confirmed.active_subchannels().any(|(id, _, _)| id == key)
+                    });
+                    if pending.upgrade().is_some() || active != proposed.contains(key) {
+                        *pending = Arc::downgrade(&fence);
+                    }
+                }
+            }
             self.dynamic_pending = true;
             self.dynamic_lanes.topology_pending |= !gates_only;
         }
@@ -765,6 +801,7 @@ impl super::Desired {
             declined_bypasses: self.declined_bypasses.clone(),
             cold_refusal: self.blocked_cold_inserts,
             decision,
+            confirmed_levels: Vec::new(),
             block_open: false,
             layout,
             document,
@@ -1281,6 +1318,12 @@ impl Queue {
         state.routing = Some(route.clone());
         state.audible_graph = Some(route.graph.clone());
         state.gate_owners = route.dynamic_owners().map(Arc::new);
+        state.compiled_subchannels = state
+            .gate_owners
+            .iter()
+            .flat_map(|owners| owners.active_subchannels())
+            .map(|(key, _, _)| (key.to_owned(), Default::default()))
+            .collect();
         state.declined_bypasses = Default::default();
         state.bypasses_confirmed_at = 0;
         state.blocked_warm_switch = false;
@@ -1333,6 +1376,7 @@ impl Queue {
                     declined_bypasses: state.declined_bypasses.clone(),
                     cold_refusal: state.blocked_cold_inserts,
                     decision: Some(Box::new(switch)),
+                    confirmed_levels: Vec::new(),
                     block_open: false,
                     layout: route.clone(),
                     desired: Arc::new(AtomicU32::new(document.revision())),
@@ -1535,6 +1579,7 @@ impl Queue {
             desired,
             gate,
             block_open,
+            confirmed_levels,
             ..
         } = update;
         let revision = document.revision();
@@ -1562,6 +1607,9 @@ impl Queue {
             Some(proposal) => Ok(*proposal),
             None => self.compiled(document.live_mixer_routing_update(&layout)),
         };
+        if let Ok(proposal) = &mut candidate {
+            proposal.confirm_compiled_faders(&document, &confirmed_levels);
+        }
         // A rejected saved Send must not be retried by an unrelated
         // queued graph, even without an automation writer. Record intent
         // before an attenuation failure can reduce the request to gates.

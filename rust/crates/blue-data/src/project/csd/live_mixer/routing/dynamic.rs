@@ -6,6 +6,7 @@ use crate::project::{BlueData, mixer::compiled_writer_targets};
 
 mod closure;
 pub(super) mod cold;
+mod removal;
 pub(super) mod warm;
 
 pub(super) fn qualify(
@@ -39,8 +40,19 @@ pub(super) fn qualify(
     Ok(())
 }
 
+fn subchannels(doc: &ProjectDocument, mixer: &Mixer) -> Arc<[(NodeId, String)]> {
+    (0..mixer.subs.len())
+        .map(|index| {
+            doc.identities
+                .mixer_channel_key(MixerChannelSlot::Submix(index))
+        })
+        .map(|key| (key, doc.mixer_channel_id(key)))
+        .collect()
+}
+
 #[derive(Debug)]
 pub(super) struct Startup {
+    subchannels: Arc<[(NodeId, String)]>,
     cold: Option<cold::Image>,
     gain_channel: Option<String>,
     delay_code: Option<String>,
@@ -95,6 +107,7 @@ impl Startup {
             ));
         }
         Ok(Self {
+            subchannels: subchannels(doc, mixer),
             delay_code: if delay {
                 let [Entry::Effect(fx)] = mixer.subs[0].chains[MixerTap::Pre.slot()].as_slice()
                 else {
@@ -164,7 +177,7 @@ impl Startup {
             }
             if self.saved_delay() {
                 delay_absent = true;
-                return Some(home);
+                return (!mixer.subs.is_empty()).then_some(home);
             }
             let strips = &startup.strips;
             let rack = doc.qualified_post_chain(project, strips.private_gain.as_ref()).ok()?;
@@ -197,7 +210,8 @@ impl Startup {
                 switches: switches(mixer),
                 gates: GatePolicy::Only,
                 bindings: Vec::new(),
-                fresh_returns: Arc::default(),
+                subchannels: Arc::default(),
+                confirmed_levels: Vec::new(),
                 resolved: false,
             })),
             fallback: None,
@@ -437,22 +451,23 @@ impl Startup {
                 "The Master Post dependencies changed. Replay to update the rack.",
             ));
         }
+        // A vacant tap remains reserved while its strip exists. Never
+        // project a physical site for a strip absent from this proposal.
+        let warm = processor
+            .map(|(placement, _)| placement)
+            .or(self.warm)
+            .filter(|placement| keys.strips.contains(&placement.strip));
         Ok(LiveMixerRoutingCandidate {
             dynamic: Some(Box::new(Projection {
                 keys,
                 cold,
                 delay_absent: self.saved_delay() && processor.is_none(),
-                warm: processor.map(|(placement, _)| placement).or(self.warm),
+                warm,
                 switches: switches(mixer),
                 gates: GatePolicy::Routes,
                 bindings,
-                fresh_returns: mixer
-                    .channels()
-                    .filter(|(slot, _)| matches!(slot, MixerChannelSlot::Submix(_)))
-                    .map(|(slot, _)| doc.identities.mixer_channel_key(slot))
-                    .filter(|key| !strips.strip_keys.contains(key))
-                    .map(|key| (key, doc.mixer_channel_id(key)))
-                    .collect(),
+                subchannels: subchannels(doc, mixer),
+                confirmed_levels: Vec::new(),
                 resolved: false,
             })),
             fallback: None,
@@ -517,7 +532,8 @@ pub(super) struct Projection {
     switches: Vec<(bool, bool)>,
     gates: GatePolicy,
     bindings: Vec<Binding>,
-    fresh_returns: Arc<[(NodeId, String)]>,
+    subchannels: Arc<[(NodeId, String)]>,
+    confirmed_levels: Vec<(NodeId, f64)>,
     resolved: bool,
 }
 
@@ -744,11 +760,12 @@ pub struct LiveMixerRoutingOwners {
     strips: Bank,
     sends: Bank,
     confirmed: Arc<Confirmed>,
+    retired: Option<removal::RetiredStrip>,
     controls: Arc<[DynamicMixerTarget]>,
     required: Arc<[DynamicMixerTarget]>,
     sites: Arc<HashMap<String, Site>>,
     startup_sites: Arc<HashMap<String, Site>>,
-    fresh_returns: Arc<[(NodeId, String)]>,
+    subchannels: Arc<[(NodeId, String)]>,
     revision: u32,
     last_incarnation: u64,
 }
@@ -916,12 +933,14 @@ impl LiveMixerRoutingStartup {
                 Arc::default()
             },
             sites,
-            fresh_returns: Arc::default(),
+            subchannels: profile.subchannels.clone(),
+            retired: None,
             strips,
             sends,
             confirmed: Arc::new(Confirmed {
                 cold: profile.cold.clone(),
                 warm: profile.warm,
+                warm_enabled: profile.warm.is_some(),
                 delay: profile.saved_delay().then_some(warm::SavedDelay::Original),
                 graph: self.graph.clone(),
                 switches: profile.switches.clone(),
@@ -937,6 +956,7 @@ impl LiveMixerRoutingStartup {
 /// produce identical gates. Neither a preview nor a proposal changes this.
 #[derive(Clone, Debug)]
 struct Confirmed {
+    warm_enabled: bool,
     delay: Option<warm::SavedDelay>,
     cold: Option<cold::Image>,
     warm: Option<warm::Placement>,
@@ -951,16 +971,23 @@ impl LiveMixerRoutingOwners {
     pub fn warm_placement(&self) -> Option<(usize, usize)> {
         self.confirmed
             .warm
-            .map(|placement| placement.physical(&self.strips))
+            .and_then(|placement| placement.physical(&self.strips))
     }
 
-    /// Stable channel ID, physical slot and incarnation of each Subchannel without
-    /// a compiled meter. A missing manual fader binding does not hide a tap.
-    pub fn fresh_returns(&self) -> impl Iterator<Item = (&str, u16, u64)> {
-        self.fresh_returns.iter().map(|(key, id)| {
+    /// Every confirmed Subchannel in authored order, including startup
+    /// owners. Undo preserves the authored ID but starts a new incarnation.
+    pub fn active_subchannels(&self) -> impl Iterator<Item = (&str, u16, u64)> {
+        self.subchannels.iter().map(|(key, id)| {
             let owner = self.strips[key];
             (id.as_str(), owner.slot, owner.incarnation)
         })
+    }
+
+    /// Meters whose startup accumulators cannot be used. A restored
+    /// Subchannel has a reserved slot but a new native meter incarnation.
+    pub fn fresh_returns(&self) -> impl Iterator<Item = (&str, u16, u64)> {
+        self.active_subchannels()
+            .filter(|(_, _, incarnation)| *incarnation != SLOT_EPOCH)
     }
 
     /// A wire-identical gate update can still change a Solo or masked mute.
@@ -1018,78 +1045,6 @@ impl LiveMixerRoutingOwners {
             && site
                 .send
                 .is_none_or(|(source, _, _, enabled)| enabled && same_strip(source))
-    }
-
-    fn check_removal(
-        &self,
-        strips: &Bank,
-        next: &LiveMixerRoutingGraph,
-        projection: &Projection,
-    ) -> Result<(), CompileError> {
-        let mut removed = self
-            .strips
-            .iter()
-            .filter(|(key, _)| !strips.contains_key(*key));
-        let Some((_, owner)) = removed.next() else {
-            return Ok(());
-        };
-        let refusal = || {
-            error(
-                "Removing a Subchannel requires the confirmed routes and gates. Restore the Subchannel and apply other edits separately.",
-            )
-        };
-        if removed.next().is_some()
-            || strips.len() + 1 != self.strips.len()
-            || self.confirmed.warm != projection.warm
-            || self.confirmed.cold != projection.cold
-            || projection
-                .warm
-                .is_some_and(|placement| !strips.contains_key(&placement.strip))
-        {
-            return Err(refusal());
-        }
-        // Allocation preserves every surviving key and reserves every current
-        // physical address. An identical-looking replacement therefore cannot
-        // substitute for a surviving owner in this comparison.
-        let mut expected = self.confirmed.graph.clone();
-        let master = expected.strips.last().ok_or_else(refusal)?.slot;
-        let at = expected
-            .strips
-            .iter()
-            .position(|strip| strip.slot == owner.slot)
-            .ok_or_else(refusal)?;
-        let retired = expected.strips.remove(at);
-        let mut remaining = self.confirmed.switches.clone();
-        if retired.role != 1
-            || retired.output != master
-            || retired.gate == 0.
-            || remaining.remove(at) != (false, false)
-            || remaining != projection.switches
-        {
-            return Err(refusal());
-        }
-        let site = usize::from(retired.slot) * 2;
-        let retired_tokens: HashSet<_> = expected.chains[site..site + 2]
-            .iter_mut()
-            .flat_map(|chain| chain.drain(..))
-            .collect();
-        expected
-            .sends
-            .retain(|send| !retired_tokens.contains(&send.token));
-        for send in &mut expected.sends {
-            if send.destination == retired.slot {
-                send.destination = master;
-            }
-        }
-        for strip in &mut expected.strips {
-            if strip.output == retired.slot {
-                strip.output = master;
-            }
-        }
-        if !self.matches_routed_graph(expected, next) {
-            return Err(refusal());
-        }
-        Ok(())
     }
 
     fn matches_routed_graph(
@@ -1400,7 +1355,6 @@ impl LiveMixerRoutingCandidate {
             return Err(error("Invalid physical Mixer routing layout."));
         }
         let delay = owners.resolve_saved_delay(self, projection, &graph)?;
-        owners.check_removal(&strips, &graph, projection)?;
         let cold_sites = if let Some(image) = &projection.cold {
             image.resolve(&strips, owners)?
         } else {
@@ -1430,13 +1384,18 @@ impl LiveMixerRoutingCandidate {
             .map(|b| (b.parameter_id.clone(), b.site.clone()))
             .collect();
         let confirmed = Arc::new(Confirmed {
+            warm_enabled: projection.warm.is_some()
+                && !self.retain_effect
+                && matches!(self.effect.processors.as_slice(), [processor] if processor.enabled),
             cold: projection.cold.clone(),
             warm: projection.warm,
             delay,
             graph: graph.clone(),
             switches: projection.switches.clone(),
         });
-        let fresh_returns = projection.fresh_returns.clone();
+        let retired =
+            owners.check_removal(&strips, &confirmed, &sites, &projection.confirmed_levels)?;
+        let subchannels = projection.subchannels.clone();
         self.graph = graph;
         self.dynamic.as_mut().unwrap().resolved = true;
         Ok(LiveMixerRoutingOwners {
@@ -1447,7 +1406,8 @@ impl LiveMixerRoutingCandidate {
             controls,
             required,
             sites: Arc::new(sites),
-            fresh_returns,
+            subchannels,
+            retired,
             strips,
             sends,
             confirmed,

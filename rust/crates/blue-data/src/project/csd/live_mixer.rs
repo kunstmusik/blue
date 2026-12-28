@@ -246,8 +246,8 @@ pub(super) struct RoutingPositions {
 pub(super) struct StripPositions {
     pub(super) slot: usize,
     pub(super) gate: usize,
-    /// Boundaries of Pre, fader, Post and the gated strip output.
-    pub(super) dsp: [usize; 5],
+    /// Boundaries of Pre, fader, Post, gated strip output and meter taps.
+    pub(super) dsp: [usize; 6],
 }
 
 impl RoutingPositions {

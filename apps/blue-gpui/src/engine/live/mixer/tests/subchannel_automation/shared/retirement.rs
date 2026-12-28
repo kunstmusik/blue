@@ -309,3 +309,214 @@ fn restored_delay_moves_only_after_confirmation_and_retires_again_at_home() {
     assert_eq!(score.history.document().mixer_snapshot().channels, initial);
     assert!(queue.lock().pending.is_empty());
 }
+
+#[test]
+fn saved_strip_fader_waits_for_the_restored_audio_owner() {
+    for (accept, pending_trim) in [(true, false), (true, true), (false, true)] {
+        let mut score = start();
+        let queue = score.live.queue();
+        let initial = score.history.document().mixer_snapshot().channels;
+        let owner = &initial[1].id;
+        let original = queue.lock().audible_graph.clone().unwrap();
+        let parameter = score
+            .history
+            .document()
+            .mixer_control_parameter_id(owner, None)
+            .unwrap()
+            .to_owned();
+        let channel = score
+            .live
+            .plan
+            .controls
+            .iter()
+            .find(|c| &c.owner == owner && c.parameter_id == parameter)
+            .unwrap()
+            .channel
+            .clone();
+        compiled_edit(
+            &mut score,
+            MixerEdit::RemoveSubchannel {
+                target: owner.clone(),
+            },
+        );
+        let removal = pop(&queue);
+        // The authored keys are back before either engine answer has arrived.
+        travel(&mut score, false);
+        let restoration = pop(&queue);
+        assert_eq!(score.history.document().mixer_snapshot().channels, initial);
+        assert!(!score.history.dirty());
+        let trim = |score: &mut Score, level| {
+            compiled_edit(
+                score,
+                MixerEdit::SetChannelLevel {
+                    target: owner.clone(),
+                    level,
+                },
+            )
+        };
+        if pending_trim {
+            // The old audio owner is still present. The edit addresses its successor.
+            trim(&mut score, -15.);
+        }
+        queue
+            .deliver_routing_with(removal, &Log::default(), |c, _| {
+                assert!(c.effect().processors.is_empty());
+                gain_receipt(c.revision(), 1)
+            })
+            .unwrap();
+        let removed = queue.lock().audible_graph.clone().unwrap();
+        assert_eq!(removed.strips, [original.strips[0], original.strips[2]]);
+        assert_eq!(removed.sends.len(), 1);
+        assert_eq!(removed.chains[0..2], original.chains[0..2]);
+        let mut corrected = original.sends[0];
+        corrected.destination = removed.strips[1].slot;
+        assert_eq!(removed.sends[0], corrected);
+        assert!(
+            queue
+                .lock()
+                .audible_rack
+                .as_ref()
+                .unwrap()
+                .processors
+                .is_empty()
+        );
+        queue
+            .deliver_routing_with(restoration, &Log::default(), |c, _| {
+                assert_eq!(c.effect().processors[0].key, initial[1].pre[0].id);
+                if accept {
+                    gain_receipt(c.revision(), 2)
+                } else {
+                    Err(DeliveryError::Rejected("Strip not ready".into()))
+                }
+            })
+            .unwrap();
+        if accept {
+            let state = queue.lock();
+            let fresh = state.audible_graph.as_ref().unwrap();
+            assert_eq!(fresh.strips.len(), 3);
+            assert_eq!(fresh.chains[0..2], original.chains[0..2]);
+            assert_eq!(fresh.sends.len(), 1);
+            let mut restored = original.sends[0];
+            restored.destination = fresh.strips[1].slot;
+            assert_eq!(fresh.sends[0], restored);
+            assert_eq!(fresh.strips[0], original.strips[0]);
+            assert_eq!(fresh.strips[2], original.strips[2]);
+            assert_ne!(
+                (fresh.strips[1].slot, fresh.strips[1].incarnation),
+                (original.strips[1].slot, original.strips[1].incarnation)
+            );
+        } else {
+            assert_eq!(queue.lock().audible_graph.as_ref(), Some(&removed));
+            assert!(queue.lock().pending.is_empty());
+        }
+        if accept && pending_trim {
+            compiled_edit(
+                &mut score,
+                MixerEdit::SetChannelLevel {
+                    target: initial[2].id.clone(),
+                    level: -8.,
+                },
+            );
+            let mut delivered = Vec::new();
+            score
+                .worker
+                .drain(&score.live.plan, &queue, |write| {
+                    let Write::Controls(values) = write else {
+                        panic!("Master must not retry a strip change")
+                    };
+                    delivered.extend(values);
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(delivered.len(), 1);
+            assert_ne!(delivered[0].0, channel);
+            assert_eq!(delivered[0].1, -8.);
+        }
+        trim(&mut score, -9.);
+        let mut levels = Vec::new();
+        score
+            .worker
+            .drain(&score.live.plan, &queue, |write| {
+                let Write::Controls(values) = write else {
+                    panic!("a fader edit retried the restoration")
+                };
+                levels.extend(values);
+                Ok(())
+            })
+            .unwrap();
+        if accept {
+            assert_eq!(levels, [(channel, -9.)]);
+        } else {
+            assert!(levels.is_empty());
+            assert_eq!(queue.lock().audible_graph.as_ref(), Some(&removed));
+        }
+        assert!(score.history.dirty());
+    }
+}
+
+#[test]
+fn committed_compiled_faders_survive_whole_strip_removal_and_undo() {
+    for index in 0..3 {
+        let mut score = start();
+        let queue = score.live.queue();
+        let initial = score.history.document().mixer_snapshot().channels;
+        let target = initial[index].id.clone();
+        let parameter = score
+            .history
+            .document()
+            .mixer_control_parameter_id(&target, None)
+            .unwrap()
+            .to_owned();
+        compiled_edit(
+            &mut score,
+            MixerEdit::SetChannelLevel { target, level: -9. },
+        );
+        let trimmed = score.history.document().mixer_snapshot().channels;
+        // Queue removal before delivery. Only the ordinary control receipt
+        // ahead of this barrier can authorize the trim.
+        compiled_edit(
+            &mut score,
+            MixerEdit::RemoveSubchannel {
+                target: initial[1].id.clone(),
+            },
+        );
+        let mut writes = Vec::new();
+        score
+            .worker
+            .drain(&score.live.plan, &queue, |write| match write {
+                Write::Controls(values) => {
+                    let channel = &score
+                        .live
+                        .plan
+                        .controls
+                        .iter()
+                        .find(|c| c.owner == initial[index].id && c.parameter_id == parameter)
+                        .unwrap()
+                        .channel;
+                    assert_eq!(values, [(channel.clone(), -9.)]);
+                    writes.push("trim");
+                    Ok(())
+                }
+                Write::Routing(update) => {
+                    queue.deliver_routing_with(update, &Log::default(), |candidate, _| {
+                        assert!(candidate.effect().processors.is_empty());
+                        writes.push("remove");
+                        gain_receipt(candidate.revision(), 1)
+                    })
+                }
+                _ => panic!("expected an ordinary trim and a removal"),
+            })
+            .unwrap();
+        assert_eq!(writes, ["trim", "remove"]);
+        assert_eq!(queue.lock().audible_graph.as_ref().unwrap().strips.len(), 2);
+        travel(&mut score, false);
+        score.route(false);
+        check(&queue, true, true);
+        assert_eq!(score.history.document().mixer_snapshot().channels, trimmed);
+        assert_eq!(
+            queue.lock().audible_graph.as_ref().unwrap().strips[index].level_db,
+            -9.
+        );
+        assert!(queue.lock().pending.is_empty());
+    }
+}

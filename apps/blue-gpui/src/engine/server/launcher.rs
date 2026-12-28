@@ -1743,6 +1743,9 @@ impl Startup {
                     }
                     if let Some((plan, queue, delivery)) = live_delivery.as_mut() {
                         delivery.flush(plan, queue, &mut session, &self.log)?;
+                        if let Some(pass) = &meters {
+                            queue.sync_meter_routes(&pass.current)?;
+                        }
                     }
                     input.pump(&mut session, &self.log)?;
                     match pending.try_recv() {
@@ -2526,6 +2529,9 @@ fn perform(
         }
         if let Some((plan, delivery)) = &mut live {
             delivery.flush(plan, &queue, &mut session, log)?;
+            if let Some(pass) = &meters {
+                queue.sync_meter_routes(&pass.current)?;
+            }
         }
         if let Some(input) = &mut input {
             input.pump(&mut session, log)?;

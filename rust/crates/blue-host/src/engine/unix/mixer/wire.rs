@@ -342,7 +342,8 @@ pub(super) struct Status<'a> {
 }
 
 pub(super) struct Snapshot<'a> {
-    pub single_cold: bool,
+    pub frame: u64,
+    pub settled_cold: Option<u16>,
     pub rate: u32,
     pub document: &'a str,
     pub chains: Vec<Vec<u16>>,
@@ -350,8 +351,8 @@ pub(super) struct Snapshot<'a> {
 }
 
 // A draining startup processor is not counted among cold owners.
-fn single_cold_owner(owned: u16, reserved: u16, draining: u16) -> bool {
-    owned == 1 && reserved == 0 && draining == 0
+fn settled_cold(owned: u16, reserved: u16, draining: u16) -> Option<u16> {
+    (reserved == 0 && draining == 0).then_some(owned)
 }
 
 pub(super) fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
@@ -388,12 +389,12 @@ pub(super) fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
         {
             return Err(invalid());
         }
-        Some((frame, rate, single_cold_owner(owned, reserved, draining)))
+        Some((frame, rate, settled_cold(owned, reserved, draining)))
     } else {
         None
     };
     let snapshot = if flags & 64 != 0 {
-        let (frame, rate, single_cold) = frame_and_rate.ok_or_else(invalid)?;
+        let (frame, rate, settled_cold) = frame_and_rate.ok_or_else(invalid)?;
         let active = r.u16()?;
         let high_water = r.u16()?;
         let resident = r.u16()?;
@@ -463,7 +464,8 @@ pub(super) fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
             }
         }
         Some(Snapshot {
-            single_cold,
+            frame,
+            settled_cold,
             rate,
             document,
             chains,
@@ -543,9 +545,12 @@ impl<'a> Reader<'a> {
 mod tests {
     #[test]
     fn moving_a_restored_delay_requires_both_warm_and_cold_tails_to_expire() {
-        assert!(super::single_cold_owner(1, 0, 0));
+        assert_eq!(super::settled_cold(0, 0, 0), Some(0));
+        assert_eq!(super::settled_cold(1, 0, 0), Some(1));
+        assert_eq!(super::settled_cold(0, 0, 1), None);
+        assert_eq!(super::settled_cold(0, 1, 0), None);
         for (owned, reserved, draining) in [(1, 0, 1), (2, 0, 1), (0, 0, 0), (1, 1, 0), (2, 0, 0)] {
-            assert!(!super::single_cold_owner(owned, reserved, draining));
+            assert_ne!(super::settled_cold(owned, reserved, draining), Some(1));
         }
     }
 

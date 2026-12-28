@@ -92,6 +92,8 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 
 [Shared delay startup](../csd-generation/evidence.md#phase-303f-shared-startup-placement) — The ordered renderer consumes the saved Subchannel site, preserving Pre and Post order and Master last. Held Clips, transfer after restoration and hearing a fresh delay after Undo are checked separately from unsupported writer changes.
 
+[Whole Subchannel deletion](../desktop-workbench/evidence.md#phase-304-removing-a-sounding-subchannel) — One enabled saved Pre delay and a manual incoming Post Send on the shared path. Deletion preserves the Send at Master, and Undo gives the restored delay and meter independent state. The ordinary Score edge matrix and a bypassed startup processor alongside a live insertion need separate evidence.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

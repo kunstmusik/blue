@@ -264,7 +264,7 @@ The [shared Mixer architecture](roadmap.md#shared-mixer-architecture-before-addi
 
 [Processing limits](specs/host-execution/evidence.md#phase-303b-independent-processor-capacity) follow the verified protocol. Existing startup processors leave the installation bank available. A full bank refuses additional work without changing the sound. The largest active startup measured here has 48 processors.
 
-The shared delay and Score use the same placement rules where qualified. Deleting a whole Subchannel also needs routing, lifetime and meter checks in Phases 304 and 304a.
+The shared delay and Score use the same placement rules where qualified. The saved-delay deletion case is measured separately from processor-free Score routing and mixed insert chains.
 
 [Occupied Score chains](specs/csd-generation/evidence.md#phase-303c-ordered-processor-placement) — Compatible unbound stereo processors at startup and live additions share one placement model. Captured audio covers movement across a Send, copying, bypass, removal and Undo. The first saved Send preview and cancellation have separate evidence. Additional control types and shared playback remain partial.
 
@@ -273,6 +273,8 @@ The shared delay and Score use the same placement rules where qualified. Deletin
 [Processor order](specs/host-execution/evidence.md#phase-303e-shared-mixer-row-materialization) — Score and shared playback use the same host check for the rows sent to Blue Engine and for recovered status. Verified layouts do not imply arbitrary new writer transfers.
 
 [Shared delay placement](specs/csd-generation/evidence.md#phase-303f-shared-startup-placement) uses the ordered startup walk. The eligible independent stereo delay runs once at Subchannel Pre. Startup placement alone cannot authorize an arbitrary live installation.
+
+[Delete and restore a saved Subchannel](specs/desktop-workbench/evidence.md#phase-304-removing-a-sounding-subchannel) during held Clips with one independent stereo Pre delay. Simulated confirmation, saved and reopened routes, repeated Undo, stale faders, meter readings and actual stereo samples are covered. Other combinations remain partial.
 
 ## Playback and export
 

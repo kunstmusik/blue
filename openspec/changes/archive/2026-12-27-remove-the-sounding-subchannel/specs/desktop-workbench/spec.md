@@ -13,3 +13,8 @@ The shared Mixer SHALL atomically remove an eligible saved Subchannel, its proce
 
 - **WHEN** the graph has a protected writer or a retired control targets the restored channel
 - **THEN** no such operation may partially modify the active routing or target a new owner
+
+#### Scenario: Meters after Undo
+
+- **WHEN** a saved Subchannel is removed and restored while playback continues
+- **THEN** the retired meter and peak clear cannot affect its successor, surviving channels retain their readings, and the restored meter uses fresh samples at the same full-scale reference

@@ -350,6 +350,7 @@ pub(super) fn generate(
                 writeln!(body, "{v} = {v} * {factor}").unwrap();
             }
         }
+        let meter_start = body.len();
         if let Some(meters) = &meters {
             emit_taps(
                 &mut body,
@@ -362,7 +363,14 @@ pub(super) fn generate(
             positions.strips.push(StripPositions {
                 slot: stored_slot,
                 gate,
-                dsp: [start, pre_end, post_start, post_end, body.len()],
+                dsp: [
+                    start,
+                    pre_end,
+                    post_start,
+                    post_end,
+                    meter_start,
+                    body.len(),
+                ],
             });
         }
         if i != last {

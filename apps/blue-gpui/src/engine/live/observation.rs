@@ -117,6 +117,21 @@ impl Player {
 }
 
 impl Queue {
+    /// Reconcile the display with the last receipt, never with a requested
+    /// edit. No engine calls or UI dispatch while holding the queue.
+    pub(in crate::engine) fn sync_meter_routes(
+        &self,
+        pass: &crate::engine::meter::MeterPass,
+    ) -> Result<(), String> {
+        let state = self.desired()?;
+        if let Some(owners) = &state.gate_owners
+            && !state.compiled_subchannels.is_empty()
+        {
+            pass.bind_compiled(owners, |id| state.compiled_subchannels.contains_key(id))?;
+        }
+        Ok(())
+    }
+
     /// The deadline belongs to the worker, not a subscription. Rapid editor
     /// changes cannot create a backlog or reset the read rate. The host
     /// checks that each channel is exported and currently owned by a curve.

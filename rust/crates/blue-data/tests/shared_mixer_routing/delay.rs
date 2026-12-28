@@ -807,3 +807,260 @@ fn saved_delay_unconfirmed_removal_does_not_retire_the_original() {
     );
     assert!(doc.live_mixer_routing_update(&layout).is_err());
 }
+
+#[test]
+fn whole_delay_strip_keeps_the_send_and_restores_fresh_owners_through_history() {
+    for paired in [false, true] {
+        let mut doc = saved(paired);
+        let original = doc.mixer_snapshot();
+        let sub = original.channels.len() - 2;
+        let room = &original.channels[sub].id;
+        let parameter = doc
+            .mixer_control_parameter_id(room, None)
+            .unwrap()
+            .to_owned();
+        let savepoint = doc.history_state();
+        let xml = doc.project().unwrap().checked_save_xml().unwrap();
+        let (score, plan) = doc.prepare_clips(true, Default::default()).unwrap();
+        let layout = doc
+            .prepare_shared_delay_mixer_routing(&score, &plan)
+            .unwrap();
+        let mut owners = layout.dynamic_owners().unwrap();
+        let mut lifetime = layout.graph.strips[sub].incarnation;
+        let mut revision = doc.revision();
+        let edge = &original.channels[sub - 1].post[0];
+        let original_send = edge.send.as_ref().unwrap();
+        let mut removal = mix(
+            &mut doc,
+            MixerEdit::RemoveSubchannel {
+                target: room.clone(),
+            },
+        );
+        for cycle in 0..2 {
+            revision += 1;
+            assert_eq!(doc.revision(), revision);
+            assert_ne!(doc.history_state(), savepoint);
+            let removed = doc.project().unwrap().checked_save_xml().unwrap();
+            let reopened = load(&removed);
+            assert_eq!(
+                reopened.project().unwrap().checked_save_xml().unwrap(),
+                removed
+            );
+            let reduced = doc.mixer_snapshot();
+            let persisted = reopened.mixer_snapshot();
+            for mixer in [&reduced, &persisted] {
+                assert_eq!(mixer.channels.len(), original.channels.len() - 1);
+                let [post] = mixer.channels[sub - 1].post.as_slice() else {
+                    panic!("only the original Post Send should remain")
+                };
+                let mut expected = original_send.clone();
+                expected.destination = Some(mixer.channels.last().unwrap().id.clone());
+                assert_eq!(post.name, "Master");
+                assert_eq!(post.send.as_ref(), Some(&expected));
+            }
+            assert_eq!(reduced.channels[sub - 1].post[0].id, edge.id);
+            assert_eq!(reduced.channels.last(), original.channels.last());
+            assert!(!layout.matches_shared_startup_layout(&doc));
+            let absent = layout.installed_controls(&plan, &doc).unwrap();
+            assert!(absent.manual_preview(room, &parameter, -3.).is_err());
+            let mut drop_strip = doc.live_mixer_routing_update(&layout).unwrap();
+            let mut stale = drop_strip.clone();
+            assert!(drop_strip.effect().processors.is_empty());
+            let deleted = drop_strip.resolve_dynamic(&owners, 8, 8).unwrap();
+            assert_eq!(deleted.controls(), owners.controls());
+            let mut expected = layout.graph.clone();
+            expected.strips.remove(sub);
+            expected.sends[0].destination = expected.strips.last().unwrap().slot;
+            assert_eq!(drop_strip.graph(), &expected);
+            assert_eq!(drop_strip.graph().strips.last().unwrap().role, 2);
+            // A gate-only projection cannot perform the removal.
+            let mut gates = doc.live_mixer_routing_gates(&layout).unwrap();
+            assert!(gates.resolve_dynamic(&owners, 8, 8).is_err());
+            let mut confirmed_gates = doc.live_mixer_routing_gates(&layout).unwrap();
+            confirmed_gates.resolve_dynamic(&deleted, 8, 8).unwrap();
+            assert_eq!(confirmed_gates.graph(), &expected);
+
+            let redo = doc.replay(&removal.inverse).unwrap();
+            revision += 1;
+            assert_eq!(doc.revision(), revision);
+            assert_eq!(doc.history_state(), savepoint);
+            let restored_xml = doc.project().unwrap().checked_save_xml().unwrap();
+            assert_eq!(restored_xml, xml);
+            assert_eq!(doc.mixer_snapshot(), original);
+            let reopened = load(&restored_xml);
+            assert_eq!(reopened.project().unwrap().checked_save_xml().unwrap(), xml);
+            let (clips, playback) = reopened.prepare_clips(true, Default::default()).unwrap();
+            let restart = reopened
+                .prepare_shared_delay_mixer_routing(&clips, &playback)
+                .unwrap();
+            assert_eq!(restart.graph, layout.graph);
+            assert!(layout.matches_shared_startup_layout(&doc));
+            let mut undo = doc.live_mixer_routing_update(&layout).unwrap();
+            assert_eq!(undo.effect().processors, layout.initial().processors);
+            owners = undo.resolve_dynamic(&deleted, 8, 8).unwrap();
+            assert_eq!(owners.controls(), deleted.controls());
+            let mut expected = layout.graph.clone();
+            let fresh = undo.graph().strips[sub].incarnation;
+            assert!(fresh > lifetime);
+            lifetime = fresh;
+            expected.strips[sub].incarnation = fresh;
+            assert_eq!(undo.graph(), &expected);
+            assert!(stale.resolve_dynamic(&owners, 8, 8).is_err());
+            let restored = layout.installed_controls(&plan, &doc).unwrap();
+            restored.manual_preview(room, &parameter, -3.).unwrap();
+            if cycle == 0 {
+                removal = doc.replay(&redo.inverse).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn whole_delay_strip_refuses_unrelated_edits_and_an_inactive_processor() {
+    let mut doc = saved(false);
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let layout = doc
+        .prepare_shared_delay_mixer_routing(&score, &plan)
+        .unwrap();
+    let owners = layout.dynamic_owners().unwrap();
+    let [source, room, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let bypass = mix(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: room.pre[0].id.clone(),
+            enabled: false,
+        },
+    );
+    let inactive = doc
+        .live_mixer_routing_update(&layout)
+        .unwrap()
+        .resolve_dynamic(&owners, 8, 8)
+        .unwrap();
+    doc.replay(&bypass.inverse).unwrap();
+    let removal = mix(
+        &mut doc,
+        MixerEdit::RemoveSubchannel {
+            target: room.id.clone(),
+        },
+    );
+    let mut drop_strip = doc.live_mixer_routing_update(&layout).unwrap();
+    assert!(drop_strip.resolve_dynamic(&inactive, 8, 8).is_err());
+    for edit in [
+        MixerEdit::SetChannelGates {
+            target: master.id,
+            muted: Some(true),
+            solo: None,
+        },
+        MixerEdit::SetChannelLevel {
+            target: source.id,
+            level: -7.,
+        },
+        MixerEdit::SetSendAmount {
+            target: source.post[0].id.clone(),
+            amount: 0.75,
+        },
+    ] {
+        let change = mix(&mut doc, edit);
+        let mut altered = doc.live_mixer_routing_update(&layout).unwrap();
+        assert!(altered.resolve_dynamic(&owners, 8, 8).is_err());
+        doc.replay(&change.inverse).unwrap();
+    }
+    let deleted = doc
+        .live_mixer_routing_update(&layout)
+        .unwrap()
+        .resolve_dynamic(&owners, 8, 8)
+        .unwrap();
+    doc.replay(&removal.inverse).unwrap();
+    for edit in [
+        MixerEdit::SetChannelLevel {
+            target: room.id.clone(),
+            level: -7.,
+        },
+        MixerEdit::SetChannelGates {
+            target: room.id,
+            muted: Some(true),
+            solo: None,
+        },
+        MixerEdit::SetEntryEnabled {
+            target: room.pre[0].id.clone(),
+            enabled: false,
+        },
+    ] {
+        let change = mix(&mut doc, edit);
+        let mut altered = doc.live_mixer_routing_update(&layout).unwrap();
+        assert!(altered.resolve_dynamic(&deleted, 8, 8).is_err());
+        doc.replay(&change.inverse).unwrap();
+    }
+    let mut recovered = doc.live_mixer_routing_update(&layout).unwrap();
+    let restored = recovered.resolve_dynamic(&deleted, 8, 8).unwrap();
+    assert_eq!(restored.controls(), owners.controls());
+    assert_eq!(recovered.effect().processors, layout.initial().processors);
+    assert!(recovered.graph().strips[1].incarnation > layout.graph.strips[1].incarnation);
+}
+
+#[test]
+fn removing_and_restoring_the_delay_strip_requires_the_independent_fader_receipt() {
+    for index in 0..3 {
+        let mut doc = saved(false);
+        let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+        let layout = doc
+            .prepare_shared_delay_mixer_routing(&score, &plan)
+            .unwrap();
+        let owners = layout.dynamic_owners().unwrap();
+        let before = layout.live_state(&plan, &doc).unwrap();
+        let (_, other_plan) = doc.prepare_clips(false, Default::default()).unwrap();
+        let other_before = other_plan.live_state(&doc).unwrap();
+        let channels = doc.mixer_snapshot().channels;
+        mix(
+            &mut doc,
+            MixerEdit::SetChannelLevel {
+                target: channels[index].id.clone(),
+                level: -9.,
+            },
+        );
+        let controls = before
+            .update_to(&layout.live_state(&plan, &doc).unwrap())
+            .unwrap();
+        assert_eq!(controls.values.len(), 1);
+        let foreign = other_before
+            .update_to(&other_plan.live_state(&doc).unwrap())
+            .unwrap();
+        assert_eq!(foreign.values.len(), 1);
+        let removal = mix(
+            &mut doc,
+            MixerEdit::RemoveSubchannel {
+                target: channels[1].id.clone(),
+            },
+        );
+        let mut remove = doc.live_mixer_routing_update(&layout).unwrap();
+        if index != 1 {
+            remove.confirm_compiled_faders(&doc, &foreign.values);
+            assert!(remove.clone().resolve_dynamic(&owners, 8, 8).is_err());
+        }
+        remove.confirm_compiled_faders(&doc, &controls.values);
+        let deleted = remove.resolve_dynamic(&owners, 8, 8).unwrap();
+        doc.replay(&removal.inverse).unwrap();
+        let mut undo = doc.live_mixer_routing_update(&layout).unwrap();
+        if index == 1 {
+            undo.confirm_compiled_faders(&doc, &foreign.values);
+            assert!(undo.clone().resolve_dynamic(&deleted, 8, 8).is_err());
+        }
+        // Even a real receipt cannot authorize a different simultaneous trim.
+        let mut changed = doc.clone();
+        mix(
+            &mut changed,
+            MixerEdit::SetChannelLevel {
+                target: channels[index].id.clone(),
+                level: -7.,
+            },
+        );
+        let mut compound = changed.live_mixer_routing_update(&layout).unwrap();
+        compound.confirm_compiled_faders(&changed, &controls.values);
+        assert!(compound.resolve_dynamic(&deleted, 8, 8).is_err());
+        undo.confirm_compiled_faders(&doc, &controls.values);
+        let restored = undo.resolve_dynamic(&deleted, 8, 8).unwrap();
+        assert_eq!(undo.graph().strips[index].level_db, -9.);
+        assert_eq!(restored.controls(), owners.controls());
+        assert!(restored.saved_delay_restored());
+    }
+}
