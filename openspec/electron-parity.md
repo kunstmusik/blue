@@ -436,6 +436,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Matching four-channel insertion](specs/csd-generation/evidence.md#phase-310e-match-four-input-and-output-lanes-at-master-post) checks both effect widths, including disabled entries. The host verifies a direct Master Post gain and Undo in one pass. This is a restricted independent-lane program.
 
+[Desktop Master Post gains](specs/desktop-workbench/evidence.md#phase-310f-apply-four-channel-master-post-gains-from-the-desktop) have rendered input, same-pass PCM and saved four-output WAV evidence. Reopening used the editor API and Disk playback used the silent harness. No saved live rack or hardware claim.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

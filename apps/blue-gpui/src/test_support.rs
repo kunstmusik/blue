@@ -159,6 +159,10 @@ pub(crate) fn stereo_pcm16(wav: &[u8]) -> (u32, Vec<i16>) {
 }
 
 pub(crate) fn interleaved_pcm16(wav: &[u8]) -> (u32, Vec<i16>) {
+    interleaved_pcm16_channels(wav, 2)
+}
+
+pub(crate) fn interleaved_pcm16_channels(wav: &[u8], channels: u16) -> (u32, Vec<i16>) {
     assert_eq!(&wav[..4], b"RIFF");
     assert_eq!(&wav[8..12], b"WAVE");
     let field = |start| u32::from_le_bytes(wav[start..start + 4].try_into().unwrap());
@@ -175,8 +179,12 @@ pub(crate) fn interleaved_pcm16(wav: &[u8]) -> (u32, Vec<i16>) {
     };
     let format = format.unwrap();
     assert_eq!(&wav[format..format + 2], &1_u16.to_le_bytes(), "PCM format");
-    assert_eq!(data.len() % 4, 0, "incomplete stereo frame");
-    assert_eq!(&wav[format + 2..format + 4], &2_u16.to_le_bytes());
+    assert_eq!(
+        data.len() % (2 * usize::from(channels)),
+        0,
+        "incomplete frame"
+    );
+    assert_eq!(&wav[format + 2..format + 4], &channels.to_le_bytes());
     let rate = field(format + 4);
     assert_eq!(&wav[format + 14..format + 16], &16_u16.to_le_bytes());
     let samples = data

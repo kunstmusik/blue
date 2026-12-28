@@ -254,6 +254,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 **310e.** [Four-channel effect widths](../csd-generation/evidence.md#phase-310e-match-four-input-and-output-lanes-at-master-post) reject stereo, 2→4 and 4→2 on an initially dry fixed ordinary Score. Master Post 4→4 installation and removal use a full-frame four-lane comparison, including negative polarity on lane four. Bypass and multiple owners are model checks.
 
+**310f.** [Master Post editor and history](../desktop-workbench/evidence.md#phase-310f-apply-four-channel-master-post-gains-from-the-desktop) use four inputs and outputs after Undo of a stereo mismatch. The same pass retains its signals and meters. A fresh saved Disk render matches the final insert on all lanes.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

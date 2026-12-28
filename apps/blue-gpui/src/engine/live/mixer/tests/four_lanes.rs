@@ -93,50 +93,70 @@ fn four_lane_controls_keep_independent_faders_in_order_across_a_gate() {
 
 #[test]
 fn a_stereo_insert_cannot_replace_the_confirmed_four_lane_graph() {
-    let mut doc = routed_gain_study(4);
-    let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
-    let startup = MixerStartup::prepare(&doc, &plan).unwrap();
-    let MixerStartup::Routing(layout, None, state) = &startup else {
-        panic!("expected dry routing");
-    };
-    let mut live = Live::new(plan.clone(), state.as_ref().clone());
-    let queue = live.queue();
-    queue.activate_mixer(&startup);
-    let before = queue.lock().audible_graph.clone().unwrap();
-    let master = doc.mixer_snapshot().channels.pop().unwrap();
-    let kind = edit(
-        &mut doc,
-        MixerEdit::AddEffect {
-            channel: master.id,
-            tap: MixerTap::Post,
-            edits: vec![EffectEdit::Definition {
-                name: "Stereo".into(),
-                inputs: 2,
-                outputs: 2,
-                modern: false,
-                code: "aout1 = ain1\naout2 = ain2".into(),
-                comments: String::new(),
-            }],
-        },
-    );
-    assert!(doc.live_mixer_routing_update(layout).is_err());
-    assert!(
-        doc.to_realtime_engine_plan()
-            .expect_err("width mismatch")
-            .to_string()
-            .contains("widths must match")
-    );
-    live.commit(&doc, kind);
-    Delivery::default()
-        .drain(&plan, &queue, |write| {
-            let Write::Routing(update) = write else {
-                panic!("unexpected processor write");
-            };
-            queue.deliver_routing_with(update, &Log::default(), |_, _| panic!("unsupported insert"))
-        })
-        .unwrap();
-    assert!(queue.take_notice().is_some());
-    assert_eq!(queue.lock().audible_graph.as_ref(), Some(&before));
+    for newer_notice in [false, true] {
+        let mut doc = routed_gain_study(4);
+        let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+        let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+        let MixerStartup::Routing(layout, None, state) = &startup else {
+            panic!("expected dry routing");
+        };
+        let mut live = Live::new(plan.clone(), state.as_ref().clone());
+        let queue = live.queue();
+        queue.activate_mixer(&startup);
+        let before = queue.lock().audible_graph.clone().unwrap();
+        let master = doc.mixer_snapshot().channels.pop().unwrap();
+        let kind = edit(
+            &mut doc,
+            MixerEdit::AddEffect {
+                channel: master.id,
+                tap: MixerTap::Post,
+                edits: vec![EffectEdit::Definition {
+                    name: "Stereo".into(),
+                    inputs: 2,
+                    outputs: 2,
+                    modern: false,
+                    code: "aout1 = ain1\naout2 = ain2".into(),
+                    comments: String::new(),
+                }],
+            },
+        );
+        assert!(doc.live_mixer_routing_update(layout).is_err());
+        assert!(
+            doc.to_realtime_engine_plan()
+                .expect_err("width mismatch")
+                .to_string()
+                .contains("widths must match")
+        );
+        live.commit(&doc, kind);
+        let revision = doc.revision();
+        if newer_notice {
+            queue
+                .lock()
+                .wait_for_mixer(revision + 1, "Later edit".to_owned());
+        }
+        Delivery::default()
+            .drain(&plan, &queue, |write| {
+                let Write::Routing(update) = write else {
+                    panic!("unexpected processor write");
+                };
+                queue.deliver_routing_with(update, &Log::default(), |_, _| {
+                    panic!("unsupported insert")
+                })
+            })
+            .unwrap();
+        let Some(crate::engine::live::DeliveryNotice::MixerWaiting(text)) = queue.take_delivery()
+        else {
+            panic!("refused edit displaced the Mixer or lost the pending notice");
+        };
+        if newer_notice {
+            assert_eq!(text, "Later edit");
+            assert_eq!(queue.lock().waits, revision + 1);
+        } else {
+            assert!(text.contains("4 inputs and 4 outputs"));
+            assert_eq!(queue.lock().waits, revision);
+        }
+        assert_eq!(queue.lock().audible_graph.as_ref(), Some(&before));
+    }
 }
 
 #[test]

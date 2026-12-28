@@ -2410,6 +2410,9 @@ impl Queue {
             }
         }
         self.delivery_check()?;
+        // A fixed rack that cannot represent the edit has no engine
+        // receipt to reconcile. Keep its correction with the Mixer.
+        let refused_projection = !layout.is_dynamic() && !gate && candidate.is_err();
         let mut reader = false;
         let outcome = candidate
             .map_err(|error| DeliveryError::InvalidInput(error.to_string()))
@@ -2807,6 +2810,19 @@ impl Queue {
                 }
                 return Ok(());
             }
+        }
+        if refused_projection && let Err(DeliveryError::InvalidInput(reason)) = &outcome {
+            let mut state = self.desired().map_err(delivery_failure)?;
+            // A later deferred edit may have no route fence of its own.
+            if state.owns_routing(epoch, &layout)
+                && desired.load(Ordering::Acquire) == revision
+                && revision >= state.waits
+            {
+                state.wait_for_mixer(revision, format!(
+                    "Live mixer revision {revision} was not applied. {reason} The previous mix continues."
+                ));
+            }
+            return Ok(());
         }
         // The saved reader deliberately cannot compile at startup. Retrying
         // Play with the same insert would not correct a declined admission.
