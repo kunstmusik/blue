@@ -118,8 +118,8 @@ fn source_ports_clear(project: &BlueData, clear: impl Fn(&str) -> bool + Copy) -
             .all(|voice| clear(&voice.text) && clear(&voice.always_on))
 }
 
-/// A private local processor may carry one UDO. Its name must not occur in
-/// any other owner, and it cannot coexist with a delay or other insert.
+/// One independently validated effect may own a private UDO or a stock
+/// token. No other owner may mention its symbol or supply another insert.
 pub(super) fn independent_with(project: &BlueData, private: Option<(&Effect, &str)>) -> bool {
     let plain = |code: &str| {
         private.is_none_or(|(_, name)| !code.contains(name))
@@ -183,6 +183,7 @@ enum Program {
         owner: private_gain::Owner,
         cutoff: f64,
     },
+    StockPi,
     // Equal numeric coefficients do not imply interchangeable processors.
     CrossFeedback([Tap; 2]),
     Independent([Tap; 2]),
@@ -210,8 +211,31 @@ pub(super) fn startup_layout(project: &BlueData, plan: &EnginePlan) -> Option<(u
 }
 
 impl LiveMixerStateful {
-    pub(super) fn is_filter(&self) -> bool {
-        matches!(self.program, Program::LowPass { .. })
+    pub(super) fn requires_isolation(&self) -> bool {
+        matches!(self.program, Program::LowPass { .. } | Program::StockPi)
+    }
+
+    pub(super) fn stock_pi(project: &BlueData, fx: &Effect) -> Option<Self> {
+        let (sample_rate, block_size) = Self::stereo(project, fx)?;
+        // Only this owner's exact two lines may use the token. Check every
+        // other source with the same isolation proof as a private processor.
+        if fx.code.trim_ascii() != "aout1 = ain1 * $M_PI\naout2 = ain2"
+            || !fx
+                .interface
+                .root
+                .projection(&fx.parameters, None, vec![], fx.interface.grid())
+                .ok()?
+                .widgets
+                .is_empty()
+            || !independent_with(project, Some((fx, "$M_PI")))
+        {
+            return None;
+        }
+        Some(Self {
+            program: Program::StockPi,
+            sample_rate,
+            block_size,
+        })
     }
 
     // Only the literal differs. Keep equality strict so adoption must allocate
@@ -288,6 +312,11 @@ impl LiveMixerStateful {
             Program::LowPass { cutoff, .. } => {
                 writeln!(out, "gaBlueMixerColdOut1 butterlp gaBlueMixerColdIn1, {cutoff}\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2").unwrap();
                 return "blueRustMixerFilter";
+            }
+            Program::StockPi => {
+                // StockColdMixer resolves this fixed token against the running engine.
+                out.push_str("gaBlueMixerColdOut1 = gaBlueMixerColdIn1 * $M_PI\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2\n");
+                return "blueRustMixerPi";
             }
             Program::CrossFeedback(pair) => pair,
             Program::Independent(pair) => {

@@ -216,6 +216,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Filter cutoff](../csd-generation/evidence.md#phase-308c-replace-one-confirmed-private-filter-cutoff) replaces a confirmed Master Post filter with fresh state. Captured 800 → 250 Hz, Undo, Redo and removal. Desktop queue tests cover Mute after refusal. One-block reversal uses a native Opcode fixture, separate from reusable Instr captures.
 
+[Stock pi insert](../csd-generation/evidence.md#phase-308d-resolve-a-stock-mixer-constant-at-preparation) uses an unpanned empty-start Score and one Master Pre owner. Verified a held stereo oscillator through insertion, Undo and Redo. Simulated rejection cannot ride a Subchannel edit.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

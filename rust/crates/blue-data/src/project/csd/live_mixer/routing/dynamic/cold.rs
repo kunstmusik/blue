@@ -105,13 +105,13 @@ impl Image {
                 .eq(next.0.iter().map(|entry| &entry.processor))
     }
 
-    fn has_filter(&self) -> bool {
+    fn requires_isolation(&self) -> bool {
         self.0.iter().any(|insert| {
             insert
                 .processor
                 .stateful
                 .as_ref()
-                .is_some_and(LiveMixerStateful::is_filter)
+                .is_some_and(LiveMixerStateful::requires_isolation)
         })
     }
 
@@ -271,13 +271,13 @@ impl Image {
             && strips.get(&self.0[0].strip).map(|o| o.slot) == master;
         if !previous.0.is_empty()
             && !self.0.is_empty()
-            && (previous.has_filter() || self.has_filter())
+            && (previous.requires_isolation() || self.requires_isolation())
             && !replace_filter
             && !matches!((previous.0.as_slice(), self.0.as_slice()), ([old], [new])
                 if old.processor.matches_owner(&new.processor))
         {
             return Err(error(
-                "Remove the installed processor before changing the private filter.",
+                "Remove the installed processor before changing the isolated program.",
             ));
         }
         // Never infer identity from identical lowered lanes. A different
@@ -432,6 +432,14 @@ fn walk<'a>(
                         DirectTaps::SharedStartup => LiveMixerDelay::qualify_shared(project, fx),
                         DirectTaps::Score => LiveMixerDelay::independent(project, fx, true),
                     });
+                if empty_score_start
+                    && slot == MixerChannelSlot::Master
+                    && tap == MixerTap::Pre
+                    && chain.len() == 1
+                    && stateful.is_none()
+                {
+                    stateful = LiveMixerStateful::stock_pi(project, fx);
+                }
                 let mut private = None;
                 let mut manual_values = Vec::new();
                 let mut binding = None;
@@ -537,10 +545,10 @@ fn walk<'a>(
     {
         return Err(refusal());
     }
-    // Both private UDO forms already proved independence with their
-    // own opcode. A filter must additionally match the running clock.
+    // Isolated processors proved independence while qualifying their one
+    // exceptional source. Every closed program must match the running clock.
     if !entries.is_empty()
-        && ((!image.has_filter()
+        && ((!image.requires_isolation()
             && image.private_owner().is_none()
             && !delay::independent_sources(project))
             || !image.rack().matches_delay_layout(layout))

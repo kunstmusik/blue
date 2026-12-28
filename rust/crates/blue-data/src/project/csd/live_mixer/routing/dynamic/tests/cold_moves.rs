@@ -284,6 +284,7 @@ fn a_stateless_master_program_can_change_in_place_but_cannot_move_in_that_same_p
 
 mod filter;
 mod occupied;
+mod pi;
 mod private;
 
 #[test]

@@ -713,6 +713,126 @@ fn restoring_panning_cannot_enable_a_copy_declined_before_its_first_token() {
     assert!(queue.lock().audible_rack.as_ref().unwrap().processors[1].enabled);
 }
 
+fn constant(master: &str, literal: &str) -> MixerEdit {
+    MixerEdit::AddEffect {
+        channel: master.to_owned(),
+        tap: MixerTap::Pre,
+        edits: vec![EffectEdit::Definition {
+            name: "Stock Constant Gain".into(),
+            inputs: 2,
+            outputs: 2,
+            modern: true,
+            code: format!("aout1 = ain1 * {literal}\naout2 = ain2"),
+            comments: String::new(),
+        }],
+    }
+}
+
+#[test]
+fn a_rejected_pi_insert_cannot_be_retried_by_an_unrelated_subchannel_edit() {
+    let (mut doc, mut live, startup) = start();
+    let queue = live.queue();
+    queue.activate_mixer(&startup);
+    let master = doc.mixer_snapshot().channels.pop().unwrap().id;
+    let kind = edit(&mut doc, constant(&master, "$M_PI"));
+    assert!(!live.commit(&doc, kind));
+    let mut attempted = false;
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
+            attempted = true;
+            assert_eq!(candidate.effect().processors.len(), 1);
+            Err(DeliveryError::Rejected("Cannot prepare stock gain".into()))
+        })
+        .unwrap();
+    assert!(attempted);
+    assert!(
+        queue
+            .take_notice()
+            .unwrap()
+            .contains("Cannot prepare stock gain")
+    );
+    let kind = edit(&mut doc, MixerEdit::AddSubchannel {});
+    assert!(!live.commit(&doc, kind));
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |_, _| {
+            panic!("unrelated routing retried a rejected gain")
+        })
+        .unwrap();
+    assert!(queue.take_notice().unwrap().contains("Restore"));
+    {
+        let state = queue.lock();
+        assert!(state.audible_rack.as_ref().unwrap().processors.is_empty());
+        assert_eq!(state.audible_graph.as_ref().unwrap().strips.len(), 2);
+    }
+    let room = doc.mixer_snapshot().channels[1].id.clone();
+    let kind = edit(&mut doc, MixerEdit::RemoveSubchannel { target: room });
+    assert!(!live.commit(&doc, kind));
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |_, _| {
+            panic!("removing a Subchannel retried a rejected gain")
+        })
+        .unwrap();
+    assert!(queue.take_notice().unwrap().contains("Restore"));
+    let key = doc.mixer_snapshot().channels.last().unwrap().pre[0]
+        .id
+        .clone();
+    let kind = edit(&mut doc, MixerEdit::RemoveEntry { target: key });
+    assert!(!live.commit(&doc, kind));
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
+            assert!(!candidate.gates_only() && candidate.effect().processors.is_empty());
+            Ok(None)
+        })
+        .unwrap();
+    assert_eq!(queue.take_notice(), None);
+    let kind = edit(&mut doc, constant(&master, "$M_PI"));
+    assert!(!live.commit(&doc, kind));
+    let key = doc.mixer_snapshot().channels.last().unwrap().pre[0]
+        .id
+        .clone();
+    installed(&queue, &[(key, 2, 0)]);
+}
+
+#[test]
+fn a_stock_constant_can_be_undone_and_restored_after_an_unknown_macro_is_retracted() {
+    let (mut doc, mut live, startup) = start();
+    let queue = live.queue();
+    queue.activate_mixer(&startup);
+    let master = doc.mixer_snapshot().channels.pop().unwrap().id;
+    let patch = doc.mixer_patch(constant(&master, "$BLUE_UNPROVEN"));
+    let bad = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+    assert!(live.commit(&doc, bad.inverse.live_edit().unwrap()));
+    assert!(queue.take_notice().is_some());
+    assert!(queue.lock().pending.is_empty());
+    let removed = doc.replay(&bad.inverse).unwrap();
+    assert!(!live.commit(&doc, removed.inverse.live_edit().unwrap()));
+    installed(&queue, &[]);
+
+    let patch = doc.mixer_patch(constant(&master, "$M_PI"));
+    let added = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+    let key = doc.mixer_snapshot().channels.last().unwrap().pre[0]
+        .id
+        .clone();
+    let site = [(key, 2, 0)];
+    assert!(!live.commit(&doc, added.inverse.live_edit().unwrap()));
+    assert!(
+        queue
+            .lock()
+            .audible_rack
+            .as_ref()
+            .unwrap()
+            .processors
+            .is_empty()
+    );
+    installed(&queue, &site);
+    let removed = doc.replay(&added.inverse).unwrap();
+    assert!(!live.commit(&doc, removed.inverse.live_edit().unwrap()));
+    installed(&queue, &[]);
+    let restored = doc.replay(&removed.inverse).unwrap();
+    assert!(!live.commit(&doc, restored.inverse.live_edit().unwrap()));
+    installed(&queue, &site);
+}
+
 mod automated_gain;
 mod manual_gain;
 mod private_filter;

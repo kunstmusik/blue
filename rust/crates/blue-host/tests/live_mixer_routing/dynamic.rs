@@ -411,6 +411,20 @@ fn dynamic_return_keeps_the_compiled_master_post_site() {
     audio.verify();
 }
 
+fn adoption(window: usize) -> usize {
+    window + RATE / 20 - RATE / 8
+}
+
+fn sample(pcm: &[u8], frame: usize, lane: usize) -> f64 {
+    let i = 16 + frame * 16 + lane * 8;
+    f64::from_le_bytes(pcm[i..i + 8].try_into().unwrap())
+}
+
+// The dry/wet blend reaches unity on the last sample of the 10 ms fade.
+fn ramp(elapsed: usize) -> f64 {
+    (elapsed as f64 / (RATE / 100 - 1) as f64).min(1.)
+}
+
 mod bound_gain;
 mod cold;
 mod controls;

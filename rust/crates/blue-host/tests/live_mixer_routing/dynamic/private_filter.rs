@@ -191,15 +191,6 @@ fn verify_cutoffs(audio: Capture, cutoffs: &[Option<f64>]) {
     }
 }
 
-fn adoption(window: usize) -> usize {
-    window + RATE / 20 - RATE / 8
-}
-
-fn sample(pcm: &[u8], frame: usize, lane: usize) -> f64 {
-    let i = 16 + frame * 16 + lane * 8;
-    f64::from_le_bytes(pcm[i..i + 8].try_into().unwrap())
-}
-
 fn dry_reference(pcm: &[u8], start: usize, end: usize, dry: f64) -> impl Fn(usize) -> f64 + '_ {
     // At 440 Hz the original 50 ms window repeats after exactly 22 cycles.
     let period = RATE / 20;
@@ -228,9 +219,4 @@ fn low_pass(cutoff: f64) -> impl FnMut(f64) -> f64 {
         (x1, x2, y1, y2) = (x, x1, y, y1);
         y
     }
-}
-
-// The dry/wet blend reaches unity on the last sample of the 10 ms fade.
-fn ramp(elapsed: usize) -> f64 {
-    (elapsed as f64 / (RATE / 100 - 1) as f64).min(1.)
 }

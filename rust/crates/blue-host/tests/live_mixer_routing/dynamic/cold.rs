@@ -121,3 +121,60 @@ fn cold_inserts_follow_source_subchannel_and_master_taps_in_send_order() {
 }
 
 mod retirement;
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn stock_pi_changes_only_the_left_master_lane_at_the_receipt() {
+    use std::f64::consts::PI;
+    let mut doc = held(false);
+    let master = doc.mixer_snapshot().channels.pop().unwrap().id;
+    let dry = level(-6.);
+    let mut audio = Capture::start_with(&doc, dry, false, true);
+    let gain = |factor: &str| MixerEdit::AddEffect {
+        channel: master.clone(),
+        tap: MixerTap::Pre,
+        edits: vec![EffectEdit::Definition {
+            name: "Stock Constant Gain".into(),
+            inputs: 2,
+            outputs: 2,
+            modern: true,
+            code: format!("aout1 = ain1 * {factor}\naout2 = ain2"),
+            comments: String::new(),
+        }],
+    };
+    let rejected = edit(&mut doc, gain("$BLUE_UNPROVEN"));
+    assert!(doc.live_mixer_routing_update(&audio.startup).is_err());
+    doc.replay(&rejected.inverse).unwrap();
+    let added = edit(&mut doc, gain("$M_PI"));
+    audio.adopt_stereo(&doc, "insert", [dry * PI, dry]);
+    let removed = doc.replay(&added.inverse).unwrap();
+    audio.adopt(&doc, "undo", dry);
+    doc.replay(&removed.inverse).unwrap();
+    audio.adopt_stereo(&doc, "redo", [dry * PI, dry]);
+
+    // Every settled window and revision is checked by Capture. Reuse the
+    // original 22-cycle dry reference between those windows, including fades.
+    let starts = audio.changes.iter().map(|(_, n, _)| *n).collect::<Vec<_>>();
+    audio.verify_with(|pcm| {
+        let period = RATE / 20;
+        let reference = |n: usize, lane| sample(pcm, starts[0] + (n - starts[0]) % period, lane);
+        for (i, &start) in starts.iter().enumerate() {
+            let begin = if i == 0 { start } else { adoption(start) };
+            let end = starts.get(i + 1).map_or(start + period, |n| adoption(*n));
+            assert!(end >= begin + RATE / 100);
+            for n in begin..end {
+                let wet = match i {
+                    0 => 0.,
+                    2 => 1. - ramp(n - begin),
+                    _ => ramp(n - begin),
+                };
+                let left = reference(n, 0) * (1. + wet * (PI - 1.));
+                assert!((sample(pcm, n, 0) - left).abs() < 1e-5, "left frame {n}");
+                assert!(
+                    (sample(pcm, n, 1) - reference(n, 1)).abs() < 1e-5,
+                    "right frame {n}"
+                );
+            }
+        }
+    });
+}

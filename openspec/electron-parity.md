@@ -398,6 +398,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Private filter cutoff edits](specs/csd-generation/evidence.md#phase-308c-replace-one-confirmed-private-filter-cutoff) on an ordinary ordered Score pass now support same-owner Undo and Redo at Master Post. This exceeds Electron’s restart policy for this exact definition. Arbitrary code and dependency changes still need playback restart.
 
+[Stock Mixer constant](specs/csd-generation/evidence.md#phase-308d-resolve-a-stock-mixer-constant-at-preparation) supports one isolated unbound Master Pre gain during ordinary Score playback. The current test retracts the unverified entry first. Electron keeps it alongside the new gain.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
