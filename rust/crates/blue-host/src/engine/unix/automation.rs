@@ -1,7 +1,7 @@
 //! Installed automation updates using the engine's MIT v2 contract.
 //! Startup validates the complete ID reply before installing channel bindings.
 //! One worker owns the catalog, the REQ connection and its pass.
-use super::{EngineError, Peer, Request, protocol};
+use super::{EngineError, EngineState, Peer, Request, protocol};
 use crate::engine::{AutomationUpdate, Curve, DeliveryError, DeliveryResult};
 use std::{
     collections::{HashMap, HashSet},
@@ -219,23 +219,29 @@ impl Peer<'_> {
         Ok(())
     }
 
-    fn automation_running(&mut self, deadline: Instant) -> DeliveryResult {
-        if !self
-            .state(deadline)
-            .map_err(DeliveryError::Unresolved)?
-            .running
-        {
+    fn automation_running(&mut self, deadline: Instant) -> Result<EngineState, DeliveryError> {
+        let state = self.state(deadline).map_err(DeliveryError::Unresolved)?;
+        if !state.running {
             return Err(DeliveryError::Rejected(
                 "The automation performance has ended".into(),
             ));
         }
-        Ok(())
+        Ok(state)
     }
 
     pub(super) fn update_automations(
         &mut self,
         entries: &[AutomationUpdate],
         deadline: Instant,
+    ) -> DeliveryResult {
+        self.update_automations_checked(entries, deadline, |_| Ok(()))
+    }
+
+    pub(super) fn update_automations_checked(
+        &mut self,
+        entries: &[AutomationUpdate],
+        deadline: Instant,
+        check: impl FnOnce(&EngineState) -> DeliveryResult,
     ) -> DeliveryResult {
         let points = self.automations.validate(entries)?;
         let (command, payload) = if let [entry] = entries {
@@ -257,7 +263,7 @@ impl Peer<'_> {
                 "Automation update exceeds 4 MiB".into(),
             ));
         }
-        self.automation_running(deadline)?;
+        check(&self.automation_running(deadline)?)?;
         // This protocol has no exact receipt query. A lost reply must retire
         // the pass even if a list lookup could return matching metadata.
         match self

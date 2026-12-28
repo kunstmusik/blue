@@ -166,6 +166,8 @@ Phase 307e — [Host staging and recovery](../host-execution/evidence.md#phase-3
 
 [Ordinary Score automated gain paste](../desktop-workbench/evidence.md#phase-307f-deliver-an-automated-gain-from-the-desktop) — One enabled continuous parameter with an empty startup processor graph. Master Post Paste, Undo and latest Redo were measured in GPUI. Source Pre and switch recovery have simulated desktop receipts. Manual control stays locked. Editing the sounding envelope, handback and shared clocks remain separate.
 
+Phase 307g — [One private writer through curve edits](../host-execution/evidence.md#phase-307g-replace-the-confirmed-inserted-gain-curve). Acknowledged point changes and Undo update the existing definition without publishing a new processor graph. Two stereo measurements on macOS, including replacing a completed envelope. Editing with a changed gate or fader and handling a manual handback remain open.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

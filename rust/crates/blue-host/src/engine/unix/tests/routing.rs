@@ -148,7 +148,11 @@ impl Script {
             } else if mode.starts_with("routing-rack-") {
                 assert_eq!(proposed_graph, graph_bytes(capacity::startup_graph()));
             } else if mode == "routing-cold-transfer" || mode.starts_with("routing-gain-") {
-                assert_eq!(proposed_graph, graph_bytes(warm_graph()));
+                let mut graph = warm_graph();
+                if mode == automated_gain::GATES && self.audible == 1 {
+                    graph.strips[0].gate = 0.;
+                }
+                assert_eq!(proposed_graph, graph_bytes(graph));
             } else if mode == "routing-warm" {
                 let mut image = warm_graph();
                 let header = 2 + usize::from(u16::from_le_bytes(fence[..2].try_into().unwrap()));
@@ -222,7 +226,11 @@ impl Script {
             } else if mode == "routing-rack-capacity" {
                 capacity::check_request(request, &fence[34..]);
             } else if mode.starts_with("routing-gain-automated-") {
-                self.gain_curve.check_prepare(&fence[34..]);
+                if mode == automated_gain::GATES && matches!(request, 2 | 3) {
+                    assert_eq!(&fence[34..], warm_rows(3)); // Same token, no definition.
+                } else {
+                    self.gain_curve.check_prepare(&fence[34..]);
+                }
             } else if mode.starts_with("routing-gain-") {
                 let (rows, definitions) = fence[34..].split_at(1026);
                 let manual = mode == "routing-gain-decline-manual"

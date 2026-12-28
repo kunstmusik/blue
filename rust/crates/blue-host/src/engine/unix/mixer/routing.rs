@@ -3,8 +3,8 @@
 use super::{EffectChain, EffectProposal, RevisionRequests, wire};
 use crate::engine::{
     DeliveryError, DynamicControls, DynamicMixerControl, EngineError, EngineState,
-    ManualGainControl, MixerApplied, MixerRouteControlKind, RouteControl, RoutedMixerEdit,
-    RoutingReply,
+    InsertedGainControl, ManualGainControl, MixerApplied, MixerRouteControlKind, RouteControl,
+    RoutedMixerEdit, RoutingReply,
     unix::{Peer, Request, TICK},
 };
 use blue_data::project::{
@@ -312,6 +312,7 @@ pub(in crate::engine::unix) struct Session {
     generation: u64,
     base: u64,
     request: u64,
+    native_pass: Option<u64>,
     quantum: u32,
     rate: u32,
     last_applied: Option<wire::Applied>,
@@ -324,6 +325,7 @@ pub(in crate::engine::unix) struct Session {
     effect: EffectChain,
     scoped_numeric: bool,
     manual_gains: Vec<ManualGainControl>,
+    inserted_gain: Option<InsertedGainControl>,
     preview_ports: Vec<(u16, u16)>,
     capacity: RackCapacity,
     automation: automation::Lanes,
@@ -421,6 +423,7 @@ impl Peer<'_> {
                 };
                 self.routing = Some(Session {
                     manual_gains: Vec::new(),
+                    inserted_gain: None,
                     preview_ports: Vec::new(),
                     scoped_numeric,
                     audible: startup.graph.clone(),
@@ -432,6 +435,7 @@ impl Peer<'_> {
                     generation,
                     base: 0,
                     request: 0,
+                    native_pass: state.pass_id.filter(|&id| id != 0),
                     quantum: state.ksmps,
                     rate,
                     last_applied: None,
@@ -472,10 +476,17 @@ impl Peer<'_> {
         let result = session
             .publish(self, revision, edit, desired, deadline)
             .map(|applied| {
+                session.inserted_gain = session
+                    .startup
+                    .owners
+                    .as_deref()
+                    .and_then(LiveMixerRoutingOwners::inserted_gain_automation)
+                    .map(|lane| InsertedGainControl(Arc::new(lane.clone())));
                 (
                     applied,
                     session.startup.controls.clone(),
                     session.manual_gains.clone(),
+                    session.inserted_gain.clone(),
                 )
             });
         // Consume a definitive refusal even before a wire request. Undoing

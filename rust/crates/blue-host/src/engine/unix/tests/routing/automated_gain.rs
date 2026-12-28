@@ -9,6 +9,16 @@ pub(super) const UNCERTAIN: &str = "routing-gain-automated-uncertain";
 pub(super) const EQUAL: &str = "routing-gain-automated-equal-frame";
 pub(super) const RESERVED: &str = "routing-gain-automated-reserved";
 pub(super) const PENDING: &str = "routing-gain-automated-pending";
+pub(super) const GATES: &str = "routing-gain-automated-gates";
+const FOREIGN_PASS: &str = "routing-gain-automated-foreign-pass";
+const FOREIGN_RATE: &str = "routing-gain-automated-foreign-rate";
+const FOREIGN_QUANTUM: &str = "routing-gain-automated-foreign-quantum";
+const DISAPPEARED_PASS: &str = "routing-gain-automated-disappeared-pass";
+const NO_PASS: &str = "routing-gain-automated-no-pass";
+const UPDATE_REFUSED: &str = "routing-gain-automated-update-refused";
+const UPDATE_MISSING: &str = "routing-gain-automated-update-missing";
+const UPDATE_LOST: &str = "routing-gain-automated-update-lost";
+const UPDATE_BAD_ACK: &str = "routing-gain-automated-update-bad-ack";
 const DRAIN: &str = "routing-gain-automated-drain";
 const ACCEPT: &str = "routing-gain-automated-adopt";
 const RETRY: &str = "routing-gain-automated-refuse";
@@ -28,6 +38,7 @@ pub(super) fn refuse(mode: &str, request: u64) -> bool {
 pub(super) struct Stage {
     next: u16,
     installed: Option<u16>,
+    updates: usize,
 }
 
 fn alias(slot: u16) -> String {
@@ -35,6 +46,25 @@ fn alias(slot: u16) -> String {
 }
 
 impl Script {
+    pub(in super::super) fn gain_state(&self, mode: &str) -> Vec<u8> {
+        let mut state = serde_json::json!({
+            "state":"running","stopReason":"none","engineCreated":true,"running":true,
+            "sampleFrames":24,"sampleRate":48000,"ksmps":32,"sequence":4,"lastError":"",
+            "passId":37
+        });
+        if mode == NO_PASS || (self.audible != 0 && mode == DISAPPEARED_PASS) {
+            state.as_object_mut().unwrap().remove("passId");
+        } else if self.audible != 0 {
+            match mode {
+                FOREIGN_PASS => state["passId"] = 38.into(),
+                FOREIGN_RATE => state["sampleRate"] = 44100.into(),
+                FOREIGN_QUANTUM => state["ksmps"] = 64.into(),
+                _ => {}
+            }
+        }
+        serde_json::to_vec(&state).unwrap()
+    }
+
     pub(in super::super) fn gain_automation_reply(
         &mut self,
         mode: &str,
@@ -42,12 +72,40 @@ impl Script {
         payload: &[u8],
     ) -> (u8, Vec<u8>) {
         let stage = &mut self.gain_curve;
+        if code == 0x21 {
+            let slot = stage.installed.unwrap();
+            let mut points = vec![(0., 0.75), (4., 0.25)];
+            if mode == UPDATE_REFUSED || stage.updates.is_multiple_of(2) {
+                points.insert(1, (2., 0.125));
+            }
+            let curve = Curve {
+                kind: CurveKind::Linear,
+                resolution: "-1".into(),
+                points,
+            };
+            assert_eq!(payload, protocol::automate(&alias(slot), &curve));
+            stage.updates += 1;
+            return match mode {
+                UPDATE_REFUSED if stage.updates == 1 => (1, b"[AUTOMATION_BUSY] refused".to_vec()),
+                UPDATE_MISSING => (1, b"[AUTOMATION_NOT_FOUND] missing".to_vec()),
+                UPDATE_BAD_ACK => (0, vec![1]),
+                UPDATE_LOST => {
+                    thread::sleep(Duration::from_secs(2));
+                    (0, vec![])
+                }
+                _ => (0, vec![]),
+            };
+        }
         if code == 0x22 {
             let slot = stage.installed.take().unwrap();
             assert_eq!(payload, format!("{}\0", alias(slot)).as_bytes());
             assert_eq!(
                 self.audible,
-                if matches!(mode, ACCEPT | DRAIN) { 2 } else { 0 }
+                match mode {
+                    ACCEPT | DRAIN => 2,
+                    GATES => 4,
+                    _ => 0,
+                }
             );
             if mode == BAD_DELETE {
                 return (
@@ -298,4 +356,343 @@ fn reject_snapshot(mode: &str) {
         &[0x27, 0x48, 0x49]
     };
     assert_eq!(mutations(&trace), expected, "{mode}");
+}
+
+fn edit_curve(doc: &mut ProjectDocument, run: &EngineSession) -> (ProjectChange, ProjectChange) {
+    use blue_data::project::{AutomationEdit, ProjectOperation};
+    let lane = run.confirmed_inserted_gain().unwrap().lane();
+    let id = lane.binding.parameter_id().to_owned();
+    let owner = lane.owner.clone();
+    let layer = doc.automation_snapshot().layers[0].id.clone();
+    let mut submit = |edit| {
+        let patch = doc.automation_patch(layer.clone(), edit);
+        doc.submit(ProjectOperation::Automation(patch))
+            .unwrap()
+            .unwrap()
+    };
+    let assigned = submit(AutomationEdit::Assign {
+        owner: owner.clone(),
+        id: id.clone(),
+        enable: true,
+    });
+    let edited = submit(AutomationEdit::InsertPoint {
+        owner,
+        id,
+        index: 1,
+        time: 2.,
+        value: 0.125,
+    });
+    (assigned, edited)
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn undo_before_delivery_fences_the_superseded_curve_without_a_wire_write() {
+    let private = Private::new().unwrap();
+    let (config, trace) = scripted(&private, ACCEPT);
+    let (mut doc, startup, plan, mut run) = cold_score(config);
+    insert(&mut doc);
+    publish(&mut run, &doc, &startup, &plan).unwrap().unwrap();
+    let first = run.confirmed_inserted_gain().unwrap().clone();
+    let (_, edit) = edit_curve(&mut doc, &run);
+    let pending = doc
+        .live_mixer_routing_with_inserted_gain(&startup, &plan)
+        .unwrap();
+    doc.replay(&edit.inverse).unwrap();
+    let restore = doc
+        .live_mixer_routing_with_inserted_gain(&startup, &plan)
+        .unwrap();
+    run.replace_inserted_gain_curve(&first, restore).unwrap();
+    let refreshed = run.confirmed_inserted_gain().unwrap().clone();
+    assert_eq!(refreshed.lane(), first.lane());
+    assert!(
+        run.replace_inserted_gain_curve(&first, pending.clone())
+            .is_err()
+    );
+    assert!(
+        run.replace_inserted_gain_curve(&refreshed, pending)
+            .is_err()
+    );
+    run.stop().unwrap();
+    assert_reaped(&trace);
+    assert_eq!(mutations(&trace), [0x27, 0x48, 0x49]);
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn replacement_and_undo_use_one_private_writer_and_retire_the_old_receipt() {
+    let private = Private::new().unwrap();
+    let (config, trace) = scripted(&private, ACCEPT);
+    let (mut doc, startup, plan, mut run) = cold_score(config);
+    insert(&mut doc);
+    publish(&mut run, &doc, &startup, &plan).unwrap().unwrap();
+    let original = run.confirmed_inserted_gain().unwrap().clone();
+    let project = |doc: &ProjectDocument| {
+        doc.live_mixer_routing_with_inserted_gain(&startup, &plan)
+            .unwrap()
+    };
+    let (_, edit) = edit_curve(&mut doc, &run);
+    let update = project(&doc);
+    run.replace_inserted_gain_curve(&original, update.clone())
+        .unwrap();
+    let changed = run.confirmed_inserted_gain().unwrap().clone();
+    assert_eq!(Some(changed.lane()), update.inserted_gain_automation());
+    assert!(run.confirmed_manual_gains().is_empty());
+    assert!(run.write_controls(vec![(alias(0), 0.5)]).is_err());
+    assert!(run.delete_automation(alias(0)).is_err());
+    assert!(
+        run.update_automations(vec![AutomationUpdate {
+            channel: alias(0),
+            curve: Curve::projected(&original.lane().automation, "-1"),
+        }])
+        .is_err()
+    );
+
+    let redo = doc.replay(&edit.inverse).unwrap();
+    run.replace_inserted_gain_curve(&changed, project(&doc))
+        .unwrap();
+    let restored = run.confirmed_inserted_gain().unwrap().clone();
+    assert_eq!(restored.lane(), original.lane());
+    doc.replay(&redo.inverse).unwrap();
+    assert!(
+        run.replace_inserted_gain_curve(&original, project(&doc))
+            .is_err()
+    );
+    assert!(run.replace_inserted_gain_curve(&restored, update).is_err());
+    run.replace_inserted_gain_curve(&restored, project(&doc))
+        .unwrap();
+    assert_eq!(
+        run.confirmed_inserted_gain().unwrap().lane(),
+        changed.lane()
+    );
+    run.stop().unwrap();
+    assert_reaped(&trace);
+    assert_eq!(mutations(&trace), [0x27, 0x48, 0x49, 0x21, 0x21, 0x21]);
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn reinstall_and_a_new_launch_of_the_same_plan_cannot_reuse_a_curve_receipt() {
+    let private = Private::new().unwrap();
+    let (config, trace) = scripted(&private, ACCEPT);
+    let (mut doc, startup, plan, mut run) = cold_score(config);
+    let pasted = insert(&mut doc);
+    publish(&mut run, &doc, &startup, &plan).unwrap().unwrap();
+    let first = run.confirmed_inserted_gain().unwrap().clone();
+    let redo = doc.replay(&pasted.inverse).unwrap();
+    capacity::publish(&mut run, &doc, &startup)
+        .unwrap()
+        .unwrap();
+    assert!(run.confirmed_inserted_gain().is_none());
+    doc.replay(&redo.inverse).unwrap();
+    publish(&mut run, &doc, &startup, &plan).unwrap().unwrap();
+    let second = run.confirmed_inserted_gain().unwrap().clone();
+    assert_eq!(first.lane(), second.lane());
+
+    let (config, other_trace) = scripted(&private, "routing-gain-automated-replay");
+    let preparation = LiveRoutingPreparation::new("host-test", plan.revision, &startup).unwrap();
+    let mut replay = EngineSession::start_worker(
+        config,
+        pass(1),
+        program(),
+        None,
+        Some(Preparation::LiveRouting(preparation)),
+    )
+    .unwrap();
+    replay.routing_binding = Some(startup.binding());
+    publish(&mut replay, &doc, &startup, &plan)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        replay.confirmed_inserted_gain().unwrap().lane(),
+        first.lane()
+    );
+    edit_curve(&mut doc, &run);
+    let next = doc
+        .live_mixer_routing_with_inserted_gain(&startup, &plan)
+        .unwrap();
+    assert!(
+        run.replace_inserted_gain_curve(&first, next.clone())
+            .is_err()
+    );
+    assert!(
+        replay
+            .replace_inserted_gain_curve(&first, next.clone())
+            .is_err()
+    );
+    run.replace_inserted_gain_curve(&second, next).unwrap();
+    replay.stop().unwrap();
+    run.stop().unwrap();
+    assert_eq!(mutations(&other_trace), [0x27, 0x48, 0x49]);
+    assert_eq!(
+        mutations(&trace),
+        [0x27, 0x48, 0x49, 0x48, 0x49, 0x22, 0x27, 0x48, 0x49, 0x21]
+    );
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn rejected_curve_keeps_the_writer_but_ambiguous_delivery_retires_it() {
+    for mode in [UPDATE_REFUSED, UPDATE_MISSING, UPDATE_BAD_ACK, UPDATE_LOST] {
+        let private = Private::new().unwrap();
+        let (config, trace) = scripted(&private, mode);
+        let (mut doc, startup, plan, mut run) = cold_score(config);
+        insert(&mut doc);
+        publish(&mut run, &doc, &startup, &plan).unwrap().unwrap();
+        let first = run.confirmed_inserted_gain().unwrap().clone();
+        let (_, edit) = edit_curve(&mut doc, &run);
+        let project = |doc: &ProjectDocument| {
+            doc.live_mixer_routing_with_inserted_gain(&startup, &plan)
+                .unwrap()
+        };
+        let result = run.replace_inserted_gain_curve(&first, project(&doc));
+        if mode == UPDATE_REFUSED {
+            assert!(
+                matches!(result, Err(DeliveryError::Rejected(_))),
+                "{result:?}"
+            );
+            assert_eq!(run.confirmed_inserted_gain().unwrap().lane(), first.lane());
+            assert!(
+                run.replace_inserted_gain_curve(&first, project(&doc))
+                    .is_err()
+            );
+            let redo = doc.replay(&edit.inverse).unwrap();
+            assert_eq!(project(&doc).inserted_gain_automation(), Some(first.lane()));
+            run.replace_inserted_gain_curve(&first, project(&doc))
+                .unwrap();
+            let refreshed = run.confirmed_inserted_gain().unwrap().clone();
+            doc.replay(&redo.inverse).unwrap();
+            assert!(
+                run.replace_inserted_gain_curve(&first, project(&doc))
+                    .is_err()
+            );
+            run.replace_inserted_gain_curve(&refreshed, project(&doc))
+                .unwrap();
+            run.stop().unwrap();
+            assert_eq!(mutations(&trace), [0x27, 0x48, 0x49, 0x21, 0x21]);
+        } else {
+            assert!(
+                matches!(result, Err(DeliveryError::Unresolved(_))),
+                "{mode}: {result:?}"
+            );
+            assert!(run.confirmed_inserted_gain().is_none());
+            assert!(
+                run.replace_inserted_gain_curve(&first, project(&doc))
+                    .is_err()
+            );
+            assert_eq!(mutations(&trace), [0x27, 0x48, 0x49, 0x21]);
+        }
+        assert_reaped(&trace);
+    }
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn a_running_foreign_pass_or_changed_clock_cannot_receive_the_curve() {
+    for mode in [
+        FOREIGN_PASS,
+        FOREIGN_RATE,
+        FOREIGN_QUANTUM,
+        DISAPPEARED_PASS,
+        NO_PASS,
+    ] {
+        let private = Private::new().unwrap();
+        let (config, trace) = scripted(&private, mode);
+        let (mut doc, startup, plan, mut run) = cold_score(config);
+        insert(&mut doc);
+        publish(&mut run, &doc, &startup, &plan).unwrap().unwrap();
+        let first = run.confirmed_inserted_gain().unwrap().clone();
+        edit_curve(&mut doc, &run);
+        let candidate = doc
+            .live_mixer_routing_with_inserted_gain(&startup, &plan)
+            .unwrap();
+        let result = run.replace_inserted_gain_curve(&first, candidate);
+        if mode == NO_PASS {
+            assert!(
+                matches!(result, Err(DeliveryError::Unsupported)),
+                "{result:?}"
+            );
+            run.stop().unwrap();
+        } else {
+            assert!(
+                matches!(result, Err(DeliveryError::Unresolved(_))),
+                "{mode}: {result:?}"
+            );
+            assert!(run.confirmed_inserted_gain().is_none());
+        }
+        assert_reaped(&trace);
+        assert_eq!(mutations(&trace), [0x27, 0x48, 0x49], "{mode}");
+    }
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn gate_receipts_preserve_the_replacement_until_another_edit_and_retirement() {
+    use blue_data::project::MixerEdit;
+    let private = Private::new().unwrap();
+    let (config, trace) = scripted(&private, GATES);
+    let (mut doc, startup, plan, mut run) = cold_score(config);
+    let pasted = insert(&mut doc);
+    publish(&mut run, &doc, &startup, &plan).unwrap().unwrap();
+    let original = run.confirmed_inserted_gain().unwrap().clone();
+    let (assigned, edit) = edit_curve(&mut doc, &run);
+    let project = |doc: &ProjectDocument| {
+        doc.live_mixer_routing_with_inserted_gain(&startup, &plan)
+            .unwrap()
+    };
+    run.replace_inserted_gain_curve(&original, project(&doc))
+        .unwrap();
+    let updated = run.confirmed_inserted_gain().unwrap().clone();
+    let target = doc.mixer_snapshot().channels[0].id.clone();
+    let mute = capacity::edit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target,
+            muted: Some(true),
+            solo: None,
+        },
+    );
+    for expected in [2, 3] {
+        if expected == 3 {
+            doc.replay(&mute.inverse).unwrap();
+        }
+        let proposal = doc
+            .live_mixer_gates_with_inserted_gain(&startup, &plan)
+            .unwrap();
+        let applied = run
+            .publish_current_routing_and_effect(proposal, Arc::new(AtomicU32::new(doc.revision())))
+            .unwrap()
+            .unwrap();
+        assert_eq!(applied.audible_revision, expected);
+        assert_eq!(
+            run.confirmed_inserted_gain().unwrap().lane(),
+            updated.lane()
+        );
+    }
+    doc.replay(&edit.inverse).unwrap();
+    assert!(
+        run.replace_inserted_gain_curve(&updated, project(&doc))
+            .is_err()
+    );
+    let fresh = run.confirmed_inserted_gain().unwrap().clone();
+    run.replace_inserted_gain_curve(&fresh, project(&doc))
+        .unwrap();
+    assert_eq!(
+        run.confirmed_inserted_gain().unwrap().lane(),
+        original.lane()
+    );
+    doc.replay(&assigned.inverse).unwrap();
+    doc.replay(&pasted.inverse).unwrap();
+    capacity::publish(&mut run, &doc, &startup)
+        .unwrap()
+        .unwrap();
+    assert!(run.confirmed_inserted_gain().is_none());
+    run.stop().unwrap();
+    assert_reaped(&trace);
+    assert_eq!(
+        mutations(&trace),
+        [
+            0x27, 0x48, 0x49, 0x21, 0x48, 0x49, 0x48, 0x49, 0x21, 0x48, 0x49, 0x22
+        ]
+    );
 }

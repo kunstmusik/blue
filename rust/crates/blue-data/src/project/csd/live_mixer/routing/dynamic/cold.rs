@@ -621,6 +621,55 @@ impl LiveMixerRoutingStartup {
 }
 
 impl LiveMixerRoutingOwners {
+    /// Prepare the receipt for a replacement on an already installed Score
+    /// writer. Publish it only after the engine acknowledges the new curve.
+    /// Assigning the enabled parameter to a Score row changes its editing
+    /// location, not the identity of the audio writer.
+    pub fn with_inserted_gain_curve(
+        &self,
+        mut proposal: LiveMixerRoutingCandidate,
+        max_strips: usize,
+        max_sends: usize,
+    ) -> Result<Self, CompileError> {
+        let mismatch = || error("Expected a later curve for the confirmed inserted gain.");
+        let lane = proposal.inserted_gain_automation().ok_or_else(mismatch)?;
+        self.inserted_gain_automation().ok_or_else(mismatch)?;
+        if proposal.revision <= self.revision {
+            return Err(mismatch());
+        }
+
+        // Substitute just the projected points into a detached preimage.
+        // Ordinary resolution must still prove the entire insert (including
+        // knob incarnation and position), the pass and all physical owners.
+        let mut next = self.clone();
+        let image = Arc::make_mut(&mut next.confirmed)
+            .cold
+            .as_mut()
+            .ok_or_else(mismatch)?;
+        let [only] = image.0.as_mut_slice() else {
+            return Err(mismatch());
+        };
+        Arc::make_mut(only.automation.as_mut().ok_or_else(mismatch)?)
+            .automation
+            .points
+            .clone_from(&lane.automation.points);
+        let resolved = proposal.resolve_dynamic(&next, max_strips, max_sends)?;
+        if !self.same_switches(&resolved)
+            || self.confirmed.graph != resolved.confirmed.graph
+            || self.cold_sites != resolved.cold_sites
+            || self.strips != resolved.strips
+            || self.sends != resolved.sends
+            || self.controls != resolved.controls
+            || self.required != resolved.required
+            || self.sites != resolved.sites
+            || self.subchannels != resolved.subchannels
+        {
+            return Err(mismatch());
+        }
+        next.revision = proposal.revision;
+        Ok(next)
+    }
+
     /// The installed Score writer, preserved when a gate alone is resolved.
     pub fn inserted_gain_automation(&self) -> Option<&LiveMixerGainAutomation> {
         self.confirmed.cold.as_ref()?.inserted_gain_automation()

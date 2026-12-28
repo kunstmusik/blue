@@ -473,9 +473,10 @@ fn exact_gate_witness_reopens_a_muted_startup_after_a_fader_change_without_insta
 }
 
 #[test]
-fn same_knob_cannot_switch_the_confirmed_curve_or_take_it_over_manually() {
+fn only_a_curve_receipt_can_update_the_same_knob_without_manual_handover() {
     let (mut doc, _) = empty(&study());
     let plan = doc.to_realtime_engine_plan().unwrap();
+    let other = doc.prepare_cold_mixer_routing(&plan).unwrap();
     let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
     let effect = automated(&doc, &manual_gain_study());
     paste(&mut doc, effect);
@@ -503,7 +504,15 @@ fn same_knob_cannot_switch_the_confirmed_curve_or_take_it_over_manually() {
             enable: true,
         },
     );
-    change(
+    let same = doc
+        .live_mixer_routing_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    let reaffirmed = active
+        .with_inserted_gain_curve(same.clone(), 16, 16)
+        .unwrap();
+    assert_eq!(reaffirmed.inserted_gain_automation(), Some(lane));
+    assert!(reaffirmed.with_inserted_gain_curve(same, 16, 16).is_err());
+    let point = change(
         &mut doc,
         AutomationEdit::InsertPoint {
             owner: owner.clone(),
@@ -513,18 +522,57 @@ fn same_knob_cannot_switch_the_confirmed_curve_or_take_it_over_manually() {
             value: 0.125,
         },
     );
-    let mut edited = doc
+    let edited = doc
         .live_mixer_routing_with_inserted_gain(&cold, &plan)
         .unwrap();
     assert_eq!(edited.effect(), candidate.effect());
     assert_ne!(edited.inserted_gain_automation(), Some(lane));
     assert!(!active.matches_cold_inserts(&edited));
-    assert!(edited.resolve_dynamic(&active, 16, 16).is_err());
+    assert!(edited.clone().resolve_dynamic(&active, 16, 16).is_err());
+    let foreign = doc
+        .live_mixer_routing_with_inserted_gain(&other, &plan)
+        .unwrap();
+    assert!(active.with_inserted_gain_curve(foreign, 16, 16).is_err());
+    assert!(
+        active
+            .with_inserted_gain_curve(edited.clone(), 1, 16)
+            .is_err()
+    );
+    let changed = active
+        .with_inserted_gain_curve(edited.clone(), 16, 16)
+        .unwrap();
+    assert_eq!(active.inserted_gain_automation(), Some(lane));
+    assert_eq!(
+        changed.inserted_gain_automation(),
+        edited.inserted_gain_automation()
+    );
+    assert_eq!(changed.cold_placements(), active.cold_placements());
+    assert!(changed.cold_manual_gains().is_empty());
+    let fresh = doc.to_realtime_engine_plan().unwrap();
+    let writer = fresh
+        .controls
+        .iter()
+        .find(|c| c.parameter_id == id)
+        .unwrap();
+    assert_eq!(
+        writer.automation.as_ref(),
+        Some(&changed.inserted_gain_automation().unwrap().automation)
+    );
+
+    let redo = doc.replay(&point.inverse).unwrap();
+    let undo = doc
+        .live_mixer_routing_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    let restored = changed.with_inserted_gain_curve(undo, 16, 16).unwrap();
+    assert_eq!(restored.inserted_gain_automation(), Some(lane));
+    assert!(restored.with_inserted_gain_curve(edited, 16, 16).is_err());
+    doc.replay(&redo.inverse).unwrap();
 
     change(&mut doc, AutomationEdit::Remove { owner, id });
     let mut manual = doc.live_mixer_routing_update(&cold).unwrap();
     assert_eq!(manual.effect(), candidate.effect());
     assert!(manual.inserted_gain_automation().is_none());
     assert!(manual.resolve_dynamic(&active, 16, 16).is_err());
+    assert!(changed.with_inserted_gain_curve(manual, 16, 16).is_err());
     assert_eq!(active.inserted_gain_automation(), Some(lane));
 }

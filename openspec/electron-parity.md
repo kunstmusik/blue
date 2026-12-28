@@ -348,6 +348,8 @@ Phase 307e — [Host automation for a pasted gain](specs/host-execution/evidence
 
 [Desktop automated gain paste](specs/desktop-workbench/evidence.md#phase-307f-deliver-an-automated-gain-from-the-desktop) covers the existing Master Post command, history shortcuts and settled stereo output at elapsed Score time. A seeded clipboard and synthetic gate receipts leave direct pointer, broader chain, clock and hardware coverage open.
 
+[Confirmed inserted gain curve replacement](specs/host-execution/evidence.md#phase-307g-replace-the-confirmed-inserted-gain-curve) covers the Rust host and stereo null-rendered samples. Test setup uses typed point edits. Desktop queue integration and release to manual have separate acceptance.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

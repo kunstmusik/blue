@@ -3,12 +3,16 @@ use super::*;
 use blue_data::project::ProjectChange;
 
 fn paste(doc: &mut ProjectDocument, from: f64, to: f64) -> ProjectChange {
+    paste_ramp(doc, from, to, 4.)
+}
+
+fn paste_ramp(doc: &mut ProjectDocument, from: f64, to: f64, seconds: f64) -> ProjectChange {
     let study = study_with(&INSERT.replace(
         r#"bdresolution="-1"/>"#,
         &format!(
             r#"bdresolution="-1" automationEnabled="true">
            <line version="2" min="0" max="1">
-           <linePoint x="0" y="{from}"/><linePoint x="4" y="{to}"/>
+           <linePoint x="0" y="{from}"/><linePoint x="{seconds}" y="{to}"/>
            </line></parameter>"#
         ),
     ));
@@ -98,6 +102,125 @@ fn inserted_automated_gain_adopts_score_time_and_retires_its_writer_in_one_pass(
                     );
                 }
             }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn inserted_gain_curve_edit_and_undo_switch_both_lanes_on_one_score_block_each() {
+    check_curve_edit(4., 0);
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn inserted_gain_curve_edit_and_undo_replace_an_already_completed_writer() {
+    // adopt waits 125 ms. The original line already holds its final value.
+    check_curve_edit(0.1, 1);
+}
+
+fn check_curve_edit(seconds: f64, index: usize) {
+    use blue_data::project::{AutomationEdit, ProjectOperation};
+
+    let mut doc = held(false);
+    let mut audio = Capture::start_with(&doc, level(-6.), false, true);
+    let first = audio.changes[0].1;
+    let pasted = paste_ramp(&mut doc, 0.875, 0.625, seconds);
+    let install = adopt(&doc, &mut audio, 1, true);
+    let lane = audio.run.confirmed_inserted_gain().unwrap().lane().clone();
+    let layer = doc.automation_snapshot().layers[0].id.clone();
+    let change = |doc: &mut ProjectDocument, edit| {
+        let patch = doc.automation_patch(layer.clone(), edit);
+        doc.submit(ProjectOperation::Automation(patch))
+            .unwrap()
+            .unwrap()
+    };
+    let assigned = change(
+        &mut doc,
+        AutomationEdit::Assign {
+            owner: lane.owner.clone(),
+            id: lane.binding.parameter_id().to_owned(),
+            enable: true,
+        },
+    );
+    let moved = change(
+        &mut doc,
+        AutomationEdit::MovePoint {
+            owner: lane.owner.clone(),
+            id: lane.binding.parameter_id().to_owned(),
+            index,
+            time: if index == 0 { 0. } else { seconds },
+            value: 0.125,
+        },
+    );
+
+    let replace = |doc: &ProjectDocument, audio: &mut Capture| {
+        let handle = audio.run.confirmed_inserted_gain().unwrap().clone();
+        let candidate = doc
+            .live_mixer_routing_with_inserted_gain(&audio.startup, &audio.plan)
+            .unwrap();
+        let before = audio.run.state().unwrap().sample_frames;
+        audio
+            .run
+            .replace_inserted_gain_curve(&handle, candidate)
+            .unwrap();
+        let after = audio.run.state().unwrap();
+        assert_eq!(after.pass_id, Some(audio.pass));
+        assert!(audio.run.confirmed_manual_gains().is_empty());
+        master_windows(&mut audio.run, after.sample_frames);
+        (before as usize, after.sample_frames as usize)
+    };
+    let edit_window = replace(&doc, &mut audio);
+    assert_ne!(audio.run.confirmed_inserted_gain().unwrap().lane(), &lane);
+    doc.replay(&moved.inverse).unwrap();
+    let undo_window = replace(&doc, &mut audio);
+    assert_eq!(audio.run.confirmed_inserted_gain().unwrap().lane(), &lane);
+
+    // Retirement must still be the second graph change in this pass.
+    doc.replay(&assigned.inverse).unwrap();
+    doc.replay(&pasted.inverse).unwrap();
+    let retired = adopt(&doc, &mut audio, 2, false);
+    audio.verify_with(|pcm| {
+        let sample = |frame: usize, lane: usize| {
+            let i = 16 + frame * 16 + lane * 8;
+            f64::from_le_bytes(pcm[i..i + 8].try_into().unwrap())
+        };
+        // An acknowledgement does not identify the adoption block. Classify
+        // every complete block after the admission fade against both curves.
+        let block = QUANTUM as usize;
+        let start = (install + RATE / 100).next_multiple_of(block);
+        assert!(start < edit_window.0 && edit_window.1 < undo_window.0);
+        assert!(undo_window.1 + block < retired && retired < 3 * RATE);
+        let mut switches = Vec::new();
+        let mut edited = false;
+        for frame in (start..retired).step_by(block) {
+            let fraction = (frame as f64 / (RATE as f64 * seconds)).min(1.);
+            let matches = |initial: f64, last: f64| {
+                let gain = initial + (last - initial) * fraction;
+                (frame..frame + block).all(|i| {
+                    let reference = first + (i - first) % (RATE / 20);
+                    (0..2)
+                        .all(|lane| (sample(i, lane) - sample(reference, lane) * gain).abs() < 1e-6)
+                })
+            };
+            let old = matches(0.875, 0.625);
+            let new = if index == 0 {
+                matches(0.125, 0.625)
+            } else {
+                matches(0.875, 0.125)
+            };
+            assert_ne!(old, new, "ambiguous or invalid stereo block at {frame}");
+            if edited != new {
+                switches.push(frame);
+                edited = new;
+            }
+        }
+        assert_eq!(switches.len(), 2, "{switches:?}");
+        for (frame, (before, after)) in switches.into_iter().zip([edit_window, undo_window]) {
+            assert!(
+                (before..=after + block).contains(&frame),
+                "{frame} outside {before}..{after} plus one block"
+            );
         }
     });
 }

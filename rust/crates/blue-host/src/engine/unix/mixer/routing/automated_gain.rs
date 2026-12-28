@@ -5,6 +5,7 @@ use crate::engine::unix::mixer::{ColdDefinition, Owner};
 use crate::engine::{AutomationUpdate, Curve};
 use blue_data::project::{
     EngineCurve, LiveMixerGainAutomation, LiveMixerInput, LiveMixerProcessor,
+    LiveMixerRoutingCandidate,
 };
 
 pub(super) enum Change {
@@ -49,6 +50,112 @@ fn validate(
     Ok(())
 }
 
+// Recheck the actual effect chain and private writer on the serial worker.
+// A missing alias contradicts an earlier adoption and cannot be recreated.
+fn installed<'a>(
+    lane: &LiveMixerGainAutomation,
+    chain: &'a EffectChain,
+    current: &LiveMixerRoutingOwners,
+    graph: &LiveMixerRoutingGraph,
+    peer: &Peer<'_>,
+) -> Result<(&'a Owner, String), DeliveryError> {
+    let [owner] = chain.owners.as_slice() else {
+        return Err(DeliveryError::Unsupported);
+    };
+    validate(lane, &owner.processor, current, graph)?;
+    let channel = wire::numeric_port(owner.slot, 0);
+    if owner.numeric_ports != 1 || !peer.automations.contains(&channel) {
+        return Err(DeliveryError::Unresolved(malformed()));
+    }
+    Ok((owner, channel))
+}
+
+impl Peer<'_> {
+    pub(in crate::engine::unix) fn replace_inserted_gain_curve(
+        &mut self,
+        current: InsertedGainControl,
+        candidate: LiveMixerRoutingCandidate,
+        next: InsertedGainControl,
+        deadline: Instant,
+    ) -> Result<(), DeliveryError> {
+        let mut session = self.routing.take().ok_or(DeliveryError::Unsupported)?;
+        let result = session.replace_curve(self, &current, candidate, next, deadline);
+        self.routing = Some(session);
+        result
+    }
+}
+
+impl Session {
+    fn replace_curve(
+        &mut self,
+        peer: &mut Peer<'_>,
+        current: &InsertedGainControl,
+        candidate: LiveMixerRoutingCandidate,
+        next: InsertedGainControl,
+        deadline: Instant,
+    ) -> Result<(), DeliveryError> {
+        let revision = candidate.revision();
+        let owners = self
+            .startup
+            .owners
+            .as_deref()
+            .ok_or(DeliveryError::Unsupported)?;
+        if !self
+            .inserted_gain
+            .as_ref()
+            .is_some_and(|handle| Arc::ptr_eq(&handle.0, &current.0))
+            || owners.inserted_gain_automation() != Some(current.lane())
+            || revision <= self.startup.revision
+        {
+            return Err(DeliveryError::InvalidInput(
+                "Stale inserted gain receipt".into(),
+            ));
+        }
+        let proposed = owners
+            .with_inserted_gain_curve(
+                candidate,
+                usize::from(self.limits.strips),
+                usize::from(self.limits.sends),
+            )
+            .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+        if proposed.inserted_gain_automation() != Some(next.lane()) {
+            return Err(DeliveryError::Unsupported);
+        }
+        let (owner, channel) =
+            installed(current.lane(), &self.effect, owners, &self.audible, peer)?;
+        validate(next.lane(), &owner.processor, &proposed, &self.audible)?;
+        // Undo can return directly to the sounding curve after a refusal
+        // or supersede an undelivered edit. Fence the older revision even
+        // when no native update is needed. Rejection retains the old writer.
+        self.startup.revision = revision;
+        if current.lane() != next.lane() {
+            let update = AutomationUpdate {
+                channel,
+                curve: Curve::projected(&next.lane().automation, "-1"),
+            };
+            // Even a session without project observations must prove the
+            // native pass and its elapsed-time clock on the final STATE.
+            let pass = self.native_pass.ok_or(DeliveryError::Unsupported)?;
+            peer.update_automations_checked(&[update], deadline, |state| {
+                if state.pass_id != Some(pass)
+                    || state.sample_rate != f64::from(self.rate)
+                    || state.ksmps != self.quantum
+                    || state.lifecycle != crate::engine::Lifecycle::Running
+                    || state.stop_reason != crate::engine::StopReason::None
+                {
+                    return Err(DeliveryError::Unresolved(EngineError::Protocol(
+                        "Inserted gain playback pass or clock changed",
+                    )));
+                }
+                Ok(())
+            })?;
+        }
+        self.startup.owners = Some(Box::new(proposed));
+        self.inserted_gain = Some(next);
+        Ok(())
+    }
+}
+
 pub(super) fn propose(
     chain: &EffectChain,
     rack: Option<&LiveMixerCandidate>,
@@ -61,14 +168,7 @@ pub(super) fn propose(
     let old = current.inserted_gain_automation();
     let new = next.inserted_gain_automation();
     if let Some(lane) = old {
-        let [owner] = chain.owners.as_slice() else {
-            return Err(Unsupported);
-        };
-        validate(lane, &owner.processor, current, graphs.0)?;
-        let channel = wire::numeric_port(owner.slot, 0);
-        if owner.numeric_ports != 1 || !peer.automations.contains(&channel) {
-            return Err(DeliveryError::Unresolved(malformed()));
-        }
+        let (owner, channel) = installed(lane, chain, current, graphs.0, peer)?;
         if new.is_none() {
             if !rack.is_some_and(|r| r.processors.is_empty())
                 || !next.cold_placements().is_empty()

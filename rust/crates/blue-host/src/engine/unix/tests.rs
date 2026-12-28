@@ -200,6 +200,9 @@ fn scripted_peer() {
                 features.push("batch-gate-writes-v1".into());
                 (0, serde_json::to_vec(&capabilities).unwrap())
             }
+            8 if mode.starts_with("routing-gain-automated-") => {
+                (0, routing.gain_state(&mode))
+            }
             8 if mode.starts_with("automation-read-") => {
                 state_requests += 1;
                 let frames = (state_requests - 1) * 32;
@@ -325,7 +328,7 @@ fn scripted_peer() {
                 writer = bytes[5..21].to_vec();
                 (0, Vec::new())
             }
-            0x27 | 0x22 if mode.starts_with("routing-gain-automated-") => {
+            0x27 | 0x22 | 0x21 if mode.starts_with("routing-gain-automated-") => {
                 routing.gain_automation_reply(&mode, code, &bytes[5..n])
             }
             0x27 | 0x22 | 0x21 if mode == "routing-dynamic-automation" => {

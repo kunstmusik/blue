@@ -543,6 +543,11 @@ enum Delivery {
     Install(Vec<AutomationUpdate>),
     Remove(String),
     RouteAutomation(DynamicMixerControl, Option<Curve>),
+    InsertedGainCurve(
+        InsertedGainControl,
+        Box<blue_data::project::LiveMixerRoutingCandidate>,
+        InsertedGainControl,
+    ),
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -640,6 +645,17 @@ fn dynamic_balance_cannot_borrow_the_fader_domain_on_the_same_slot() {
     }
 }
 
+/// Receipt for one acknowledged inserted gain curve. Even an identical
+/// curve after Undo or on another launch has a different receipt.
+#[derive(Debug, Clone)]
+pub struct InsertedGainControl(Arc<blue_data::project::LiveMixerGainAutomation>);
+
+impl InsertedGainControl {
+    pub fn lane(&self) -> &blue_data::project::LiveMixerGainAutomation {
+        &self.0
+    }
+}
+
 /// Authority for one adopted, enabled cold manual gain. Only clones of
 /// the current receipt can write. A new adoption invalidates old previews.
 #[derive(Clone)]
@@ -682,6 +698,7 @@ type RoutingReply = (
     Option<MixerApplied>,
     DynamicControls,
     Vec<ManualGainControl>,
+    Option<InsertedGainControl>,
 );
 
 enum RouteControl {
@@ -802,6 +819,7 @@ pub struct EngineSession {
     routing_binding: Option<blue_data::project::LiveMixerRoutingBinding>,
     dynamic_controls: DynamicControls,
     manual_gains: Vec<ManualGainControl>,
+    inserted_gain: Option<InsertedGainControl>,
     /// Routed Sends take graph snapshots and never a channel write.
     routed_channels: HashSet<String>,
     worker: Option<JoinHandle<Result<(), EngineError>>>,
@@ -868,6 +886,7 @@ fn test_engine_session(commands: SyncSender<Command>) -> EngineSession {
         routing_binding: None,
         dynamic_controls: None,
         manual_gains: Vec::new(),
+        inserted_gain: None,
         routed_channels: Default::default(),
         worker: None,
         dropped: Arc::default(),
@@ -1738,6 +1757,7 @@ impl EngineSession {
             routing_binding: None,
             dynamic_controls: None,
             manual_gains: Vec::new(),
+            inserted_gain: None,
             routed_channels: HashSet::new(),
             dropped,
             automated_launch: None,
@@ -2109,6 +2129,44 @@ impl EngineSession {
         self.dynamic_controls.clone()
     }
 
+    /// Refresh after every successful routing or curve update.
+    pub fn confirmed_inserted_gain(&self) -> Option<&InsertedGainControl> {
+        self.inserted_gain.as_ref()
+    }
+
+    /// Replace the existing curve in document order. Acknowledgement confirms
+    /// delivery, not the exact audio block of adoption.
+    pub fn replace_inserted_gain_curve(
+        &mut self,
+        current: &InsertedGainControl,
+        candidate: blue_data::project::LiveMixerRoutingCandidate,
+    ) -> Result<(), DeliveryError> {
+        if !self
+            .inserted_gain
+            .as_ref()
+            .is_some_and(|c| Arc::ptr_eq(&c.0, &current.0))
+            || !self
+                .routing_binding
+                .as_ref()
+                .is_some_and(|b| candidate.matches_binding(b))
+        {
+            return Err(DeliveryError::InvalidInput(
+                "Stale inserted gain receipt".into(),
+            ));
+        }
+        let lane = candidate
+            .inserted_gain_automation()
+            .ok_or(DeliveryError::Unsupported)?;
+        let next = InsertedGainControl(Arc::new(lane.clone()));
+        self.deliver(Delivery::InsertedGainCurve(
+            current.clone(),
+            Box::new(candidate),
+            next.clone(),
+        ))?;
+        self.inserted_gain = Some(next);
+        Ok(())
+    }
+
     /// Install or replace a curve on a confirmed route. Shared playback
     /// also accepts a saved Send at its original site when the negotiated
     /// engine supports startup Send automation. Times are elapsed seconds
@@ -2218,7 +2276,8 @@ impl EngineSession {
         if matches!(result, Err(DeliveryError::Unresolved(_))) {
             let _ = self.join();
         }
-        let (applied, controls, manual_gains) = result?;
+        let (applied, controls, manual_gains, inserted_gain) = result?;
+        self.inserted_gain = inserted_gain;
         self.manual_gains = manual_gains;
         self.dynamic_controls = controls;
         Ok(applied)
@@ -2610,6 +2669,7 @@ impl EngineSession {
     fn join(&mut self) -> Result<(), EngineError> {
         self.dynamic_controls = None;
         self.manual_gains.clear();
+        self.inserted_gain = None;
         if let Some(worker) = self.worker.take() {
             worker.join().map_err(|_| EngineError::Worker)??;
         }
