@@ -69,8 +69,10 @@ fn exercise(cx: &mut TestAppContext, faded: bool) {
         // Parked blocks precede the scheduled Play clock. This unfaded
         // constant fixture starts on its first non-silent frame.
         let bytes = fs::read(&capture).unwrap();
-        let origin = bytes[16..]
-            .chunks_exact(16)
+        let (signal, remainder) = bytes[16..].as_chunks::<16>();
+        assert!(remainder.is_empty());
+        let origin = signal
+            .iter()
             .position(|row| f64::from_le_bytes(row[..8].try_into().unwrap()).abs() > 1e-6)
             .expect("missing scheduled Track audio");
         let frames = (end * 48_000.).round() as usize;
