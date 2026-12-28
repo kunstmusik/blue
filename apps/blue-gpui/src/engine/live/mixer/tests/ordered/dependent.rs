@@ -8,12 +8,17 @@ enum Outcome {
     StoredBefore,
     StoredAfter,
     MissingMove,
+    DisabledAnchor,
     DisabledMover,
     DisabledGroup,
+    StopAfterAnchor,
     StopAfterMove,
     PassRetired,
     Supersede,
     StaleMove,
+    MissingAnchorReceipt,
+    RetainedMoveReceipt,
+    RefuseAnchor,
     RefuseMove,
     RefuseGroup,
     Applied,
@@ -86,7 +91,70 @@ fn stored_text_before_the_sequence_is_safe_and_superseding_a_waiting_group_is_vi
     exercise(Outcome::StoredAfter);
 }
 
+#[test]
+fn correcting_the_uninstalled_successor_releases_three_distinct_revisions() {
+    sequence(Outcome::Applied, true);
+    sequence(Outcome::StoredBefore, true);
+}
+
+#[test]
+fn a_correction_needs_the_complete_history_and_three_audible_changes() {
+    for outcome in [
+        Outcome::MissingMove,
+        Outcome::GapBeforeStored,
+        Outcome::DisabledAnchor,
+        Outcome::DisabledMover,
+        Outcome::DisabledGroup,
+    ] {
+        sequence(outcome, true);
+    }
+}
+
+#[test]
+fn a_missing_or_incomplete_receipt_cannot_authorize_the_next_stage() {
+    sequence(Outcome::MissingAnchorReceipt, true);
+    sequence(Outcome::RetainedMoveReceipt, true);
+}
+
+#[test]
+fn a_correction_cannot_retry_a_declined_stage_or_release_interrupted_work() {
+    for outcome in [
+        Outcome::RefuseAnchor,
+        Outcome::RefuseMove,
+        Outcome::RefuseGroup,
+        Outcome::StopAfterAnchor,
+        Outcome::StopAfterMove,
+        Outcome::StaleMove,
+        Outcome::Supersede,
+        Outcome::PassRetired,
+        Outcome::StoredAfter,
+    ] {
+        sequence(outcome, true);
+    }
+}
+
 fn exercise(outcome: Outcome) {
+    sequence(outcome, false);
+}
+
+fn drain_fenced(queue: &Queue, staged: bool) {
+    while let Some(edit) = {
+        let mut state = queue.lock();
+        state.pending.pop_front()
+    } {
+        let Pending::Routing(update) = edit else {
+            panic!("unexpected control write")
+        };
+        assert_eq!(update.dependency.is_some(), staged);
+        queue
+            .deliver_routing_with(update, &Log::default(), |_, _| {
+                panic!("published an unconfirmed dependency")
+            })
+            .unwrap();
+    }
+}
+
+fn sequence(outcome: Outcome, correction: bool) {
     let mut doc = saved(true);
     let [source, room, master] = doc.mixer_snapshot().channels.try_into().unwrap();
     let definition = |name: &str, code: &str| {
@@ -128,9 +196,17 @@ fn exercise(outcome: Outcome) {
             edits: vec![],
         },
     );
-    let unavailable = copy
-        .copy_effect(&copy.mixer_snapshot().channels[0].pre[0].id)
-        .unwrap();
+    let blank = copy.mixer_snapshot().channels[0].pre[0].id.clone();
+    if outcome == Outcome::DisabledAnchor {
+        edit(
+            &mut copy,
+            MixerEdit::SetEntryEnabled {
+                target: blank.clone(),
+                enabled: false,
+            },
+        );
+    }
+    let unavailable = copy.copy_effect(&blank).unwrap();
     if outcome == Outcome::DisabledMover {
         edit(
             &mut doc,
@@ -230,6 +306,7 @@ fn exercise(outcome: Outcome) {
         },
     );
     waiting(&history, &mut live);
+    let insertion = history.document().revision();
     let x = history.document().mixer_snapshot().channels[0].post[1]
         .id
         .clone();
@@ -268,8 +345,8 @@ fn exercise(outcome: Outcome) {
     );
     assert_ne!(r.id, last);
     assert_ne!(t.id, a);
-    let moved = [(a.clone(), 1, 0), (c.clone(), 1, 0), (last.clone(), 5, 0)];
-    let pasted = [
+    let mut moved = vec![(a.clone(), 1, 0), (c.clone(), 1, 0), (last.clone(), 5, 0)];
+    let mut pasted = vec![
         (a, 1, 0),
         (r.id.clone(), 1, 0),
         (t.id.clone(), 1, 0),
@@ -277,12 +354,59 @@ fn exercise(outcome: Outcome) {
         (last, 5, 0),
     ];
 
-    commit(
-        &mut history,
-        &mut live,
-        MixerEdit::RemoveEntry { target: x },
-    );
-    let removal = history.document().revision();
+    let mut inserted = home.to_vec();
+    let mut revisions = vec![movement];
+    if correction {
+        let placement = (x.clone(), 1, 0);
+        inserted.insert(1, placement.clone());
+        moved.insert(2, placement.clone());
+        pasted.insert(4, placement);
+        revisions.insert(0, insertion);
+        perform(
+            &mut history,
+            MixerEdit::EditEffect {
+                target: x,
+                edits: definition(
+                    "Corrected trim",
+                    "aout1 = ain1 * 0.75\naout2 = ain2 * 0.625",
+                ),
+            },
+        );
+        let kind = history.live_change(false).unwrap();
+        assert_eq!(kind, LiveEdit::Compiled);
+        let deferred = live.commit(history.document(), kind);
+        if matches!(
+            outcome,
+            Outcome::DisabledAnchor
+                | Outcome::DisabledMover
+                | Outcome::DisabledGroup
+                | Outcome::MissingMove
+                | Outcome::GapBeforeStored
+        ) {
+            assert!(deferred);
+            assert!(queue.take_notice().unwrap().contains("next Play"));
+            // Without proof the ordinary compiled edit may have queued
+            // a fenced graph. It cannot claim the correction exemption.
+            if matches!(outcome, Outcome::MissingMove | Outcome::GapBeforeStored) {
+                drain_fenced(&queue, false);
+            }
+            let state = queue.lock();
+            assert!(state.pending.is_empty());
+            assert!(Arc::ptr_eq(state.gate_owners.as_ref().unwrap(), &owners));
+            assert_eq!(state.audible_graph.as_ref(), Some(&original));
+            return;
+        }
+        assert!(!deferred);
+        assert_eq!(queue.lock().pending.len(), 3);
+    } else {
+        commit(
+            &mut history,
+            &mut live,
+            MixerEdit::RemoveEntry { target: x },
+        );
+    }
+    let resolution = history.document().revision();
+    revisions.push(resolution);
     let proposal = history
         .document()
         .live_mixer_routing_update(layout)
@@ -296,16 +420,7 @@ fn exercise(outcome: Outcome) {
         outcome,
         Outcome::DisabledMover | Outcome::DisabledGroup | Outcome::GapBeforeStored
     ) {
-        while let Some(Pending::Routing(update)) = {
-            let mut state = queue.lock();
-            state.pending.pop_front()
-        } {
-            queue
-                .deliver_routing_with(update, &Log::default(), |_, _| {
-                    panic!("published a partial dependency")
-                })
-                .unwrap();
-        }
+        drain_fenced(&queue, false);
         assert!(queue.take_notice().is_some());
         assert_eq!(
             queue.lock().gate_owners.as_ref().unwrap().cold_placements(),
@@ -316,21 +431,24 @@ fn exercise(outcome: Outcome) {
     }
     let mut heard = home.to_vec();
     let mut attempts = Vec::new();
-    for _ in 0..2 {
+    for &revision in &revisions {
         let Some(Pending::Routing(update)) = queue.lock().pending.pop_front() else {
             break;
         };
         let before = queue.lock().gate_owners.clone().unwrap();
         assert_eq!(before.cold_placements(), heard.as_slice());
-        queue
-            .deliver_routing_with(update, &Log::default(), |mut candidate, desired| {
+        let delivered =
+            queue.deliver_routing_with(update, &Log::default(), |mut candidate, desired| {
                 let rev = candidate.revision();
                 assert_eq!(desired.load(Ordering::Acquire), rev);
                 let next = candidate.resolve_dynamic(&before, 256, 1024).unwrap();
-                let (expected, refusal) = match attempts.len() {
-                    0 => (moved.as_slice(), Outcome::RefuseMove),
-                    1 => (pasted.as_slice(), Outcome::RefuseGroup),
-                    _ => panic!("unexpected retry"),
+                assert_eq!(rev, revision);
+                let (expected, refusal) = if rev == insertion {
+                    (inserted.as_slice(), Outcome::RefuseAnchor)
+                } else if rev == movement {
+                    (moved.as_slice(), Outcome::RefuseMove)
+                } else {
+                    (pasted.as_slice(), Outcome::RefuseGroup)
                 };
                 assert_eq!(next.cold_placements(), expected);
                 assert!(!candidate.gates_only() && !candidate.retain_effect());
@@ -340,23 +458,42 @@ fn exercise(outcome: Outcome) {
                 if outcome == refusal {
                     return Err(DeliveryError::Rejected("declined stage".into()));
                 }
-                if outcome == Outcome::StaleMove {
+                if outcome == Outcome::MissingAnchorReceipt && revision == insertion {
+                    return Ok(None);
+                }
+                if outcome == Outcome::RetainedMoveReceipt && revision == movement {
+                    let mut receipt = gain_receipt(rev, attempts.len() as u64)?.unwrap();
+                    receipt.retained_rack = true;
+                    return Ok(Some(receipt));
+                }
+                if outcome == Outcome::StaleMove && revision == movement {
                     desired.store(0, Ordering::Release);
                 }
                 expected.clone_into(&mut heard);
                 gain_receipt(rev, attempts.len() as u64)
-            })
-            .unwrap();
+            });
+        if outcome == Outcome::MissingAnchorReceipt && revision == insertion
+            || outcome == Outcome::RetainedMoveReceipt && revision == movement
+        {
+            assert!(matches!(delivered, Err(DeliveryError::Unresolved(_))));
+            confirmed(&queue, &heard);
+            drain_fenced(&queue, true);
+            return;
+        }
+        delivered.unwrap();
         confirmed(&queue, &heard);
-        if matches!(
-            outcome,
-            Outcome::StoredAfter
-                | Outcome::PassRetired
-                | Outcome::StopAfterMove
-                | Outcome::Supersede
-                | Outcome::StaleMove
-        ) {
-            if outcome == Outcome::StopAfterMove {
+        if outcome == Outcome::StopAfterAnchor && revision == insertion
+            || revision == movement
+                && matches!(
+                    outcome,
+                    Outcome::StoredAfter
+                        | Outcome::PassRetired
+                        | Outcome::StopAfterMove
+                        | Outcome::Supersede
+                        | Outcome::StaleMove
+                )
+        {
+            if matches!(outcome, Outcome::StopAfterMove | Outcome::StopAfterAnchor) {
                 drop(live);
             } else if outcome == Outcome::PassRetired {
                 queue.finish_pass().unwrap();
@@ -367,16 +504,26 @@ fn exercise(outcome: Outcome) {
                 history.travel(false).unwrap().unwrap();
                 assert!(live.commit(history.document(), history.live_change(true).unwrap()));
             }
-            let Some(Pending::Routing(second)) = queue.lock().pending.pop_front() else {
-                panic!("no waiting stage")
-            };
-            queue
-                .deliver_routing_with(second, &Log::default(), |_, _| {
-                    panic!("released an interrupted group")
-                })
-                .unwrap();
-            assert_eq!(attempts, [movement]);
-            confirmed(&queue, &moved);
+            let remaining = revisions.len() - attempts.len();
+            for _ in 0..remaining {
+                let Some(Pending::Routing(update)) = queue.lock().pending.pop_front() else {
+                    panic!("no waiting stage")
+                };
+                queue
+                    .deliver_routing_with(update, &Log::default(), |_, _| {
+                        panic!("released an interrupted group")
+                    })
+                    .unwrap();
+            }
+            assert_eq!(attempts, revisions[..attempts.len()]);
+            confirmed(
+                &queue,
+                if revision == insertion {
+                    &inserted
+                } else {
+                    &moved
+                },
+            );
             return;
         }
     }
@@ -386,10 +533,14 @@ fn exercise(outcome: Outcome) {
         history.position().cursor,
         4 + usize::from(outcome == Outcome::StoredBefore)
     );
-    assert_eq!(history.document().revision(), removal);
+    assert_eq!(history.document().revision(), resolution);
     assert!(history.dirty());
     match outcome {
         Outcome::StoredAfter
+        | Outcome::DisabledAnchor
+        | Outcome::MissingAnchorReceipt
+        | Outcome::RetainedMoveReceipt
+        | Outcome::StopAfterAnchor
         | Outcome::GapBeforeStored
         | Outcome::DisabledMover
         | Outcome::DisabledGroup
@@ -402,17 +553,20 @@ fn exercise(outcome: Outcome) {
             assert!(queue.take_notice().unwrap().contains("Restore"));
         }
         Outcome::StoredBefore | Outcome::Applied => {
-            assert_eq!(attempts, [movement, removal]);
+            assert_eq!(attempts, revisions);
             assert_eq!(queue.take_notice(), None);
             confirmed(&queue, &pasted);
             return;
         }
-        Outcome::RefuseMove | Outcome::RefuseGroup => {
-            if outcome == Outcome::RefuseMove {
-                assert_eq!(attempts, [movement]);
+        Outcome::RefuseAnchor | Outcome::RefuseMove | Outcome::RefuseGroup => {
+            let end = if outcome == Outcome::RefuseAnchor {
+                1
+            } else if outcome == Outcome::RefuseMove {
+                revisions.len() - 1
             } else {
-                assert_eq!(attempts, [movement, removal]);
-            }
+                revisions.len()
+            };
+            assert_eq!(attempts, revisions[..end]);
             assert!(queue.take_notice().unwrap().contains("declined stage"));
         }
     }

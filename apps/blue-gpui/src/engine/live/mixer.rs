@@ -151,6 +151,15 @@ fn ordered_rows_changed(
         || !before.iter().filter(placed).eq(after.iter().filter(placed))
 }
 
+// A disabled insertion has no token. A bypassed survivor still owns its
+// previous definition. Use the same rule in preflight and on each receipt.
+fn retain_installed(rack: &mut LiveMixerCandidate, previous: Option<&LiveMixerCandidate>) {
+    rack.processors.retain(|p| {
+        p.enabled
+            || previous.is_some_and(|old| old.processors.iter().any(|owner| owner.matches_owner(p)))
+    });
+}
+
 fn same_routes(a: &Routes, b: &Routes) -> bool {
     a.dynamic_keys == b.dynamic_keys
         && a.transfer == b.transfer
@@ -792,7 +801,7 @@ impl super::Desired {
         let barrier = barrier || protected(&decision);
         // An unconfirmed mute must never be superseded by a later insert
         // or overtaken by a gain increase. Bound the retained snapshots.
-        let mut replace = !barrier
+        let replace = !barrier
             && matches!(self.pending.back(), Some(Pending::Routing(previous)) if !previous.barrier);
         let routes = (self.pending.iter())
             .filter(|p| matches!(p, Pending::Routing(_)))
@@ -824,6 +833,20 @@ impl super::Desired {
             self.fence_unresolved_inserts(&document);
             return Err("Too many pending live controls.".into());
         }
+        self.push_route(layout, document, gate, barrier, replace, decision);
+        Ok(())
+    }
+
+    // The caller has reserved capacity under the same Desired lock.
+    fn push_route(
+        &mut self,
+        layout: Arc<LiveMixerRoutingStartup>,
+        document: Box<ProjectDocument>,
+        gate: bool,
+        barrier: bool,
+        mut replace: bool,
+        decision: Option<Box<LiveMixerRoutingCandidate>>,
+    ) {
         if barrier {
             self.routing_fence = None;
         }
@@ -888,7 +911,6 @@ impl super::Desired {
         } else {
             self.pending.push_back(update);
         }
-        Ok(())
     }
 }
 
@@ -1078,7 +1100,13 @@ impl Live {
         doc: &ProjectDocument,
         kind: LiveEdit,
         parallel: Option<(EngineLiveState, Routes)>,
+        correction: bool,
     ) -> Result<(), String> {
+        let kind = if correction {
+            LiveEdit::MixerEffects
+        } else {
+            kind
+        };
         if doc.document_id() != self.plan.document || self.revision >= doc.revision() {
             return Err("Stale live mixer edit.".into());
         }
@@ -1142,15 +1170,21 @@ impl Live {
         }
         let close_only = closure.is_some();
         let rack = (!close_only).then(|| queued_rack(&self.queue, doc, routes.as_ref()));
-        let movement = if !close_only
+        let release = if !close_only
             && !waits
             && next.is_ok()
-            && let (Some(layout), Some(final_routes)) = (&routing, &routes)
+            && let Some(layout) = &routing
+            && routes.as_ref().is_some_and(|routes| routes.rack.is_some())
         {
-            self.release_move(doc, layout, final_routes)
+            self.dependencies
+                .release(doc, correction)
+                .filter(|release| self.qualifies_release(release, layout, doc))
         } else {
             None
         };
+        if correction && release.is_none() {
+            return Err("The corrected Mixer placement could not be confirmed.".into());
+        }
         let mut desired = self.queue.desired()?;
         if desired.epoch != self.epoch || !matches!(desired.mixer, Mailbox::Active(_)) {
             return Err("This pass cannot change the live mixer.".into());
@@ -1170,9 +1204,14 @@ impl Live {
             } else {
                 return_decision(&routes)
             };
-            if let Some(movement) = movement {
-                self.dependencies
-                    .queue_pair(&mut desired, layout, movement, snapshot, decision)?;
+            if let Some(release) = release {
+                self.dependencies.queue_release(
+                    &mut desired,
+                    layout,
+                    release,
+                    snapshot,
+                    decision,
+                )?;
             } else {
                 desired.queue_route(layout, snapshot, gate, barrier, decision)?;
             }
@@ -2033,17 +2072,7 @@ impl Queue {
                 if receipt.retained_rack {
                     deferred_definition = true;
                 } else if let Some(mut rack) = rack {
-                    // A disabled insertion didn't claim a processor. A bypassed
-                    // survivor, however, still owns its previous definition.
-                    rack.processors.retain(|p| {
-                        p.enabled
-                            || state.audible_rack.as_ref().is_some_and(|previous| {
-                                previous
-                                    .processors
-                                    .iter()
-                                    .any(|owner| owner.matches_owner(p))
-                            })
-                    });
+                    retain_installed(&mut rack, state.audible_rack.as_ref());
                     state.changed |= rack
                         .processors
                         .iter()

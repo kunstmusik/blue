@@ -28,16 +28,32 @@ fn initial_xml() -> String {
 
 #[gpui::test]
 fn dependent_score_post_history(cx: &mut TestAppContext) {
-    exercise(cx, false);
+    exercise(cx, false, Resolution::Remove);
 }
 
 #[gpui::test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7; paced file capture only"]
 fn dependent_score_post_playback(cx: &mut TestAppContext) {
-    exercise(cx, true);
+    exercise(cx, true, Resolution::Remove);
 }
 
-fn exercise(cx: &mut TestAppContext, play: bool) {
+#[gpui::test]
+fn dependent_score_post_correction_history(cx: &mut TestAppContext) {
+    exercise(cx, false, Resolution::Correct);
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7; paced file capture only"]
+fn dependent_score_post_correction_playback(cx: &mut TestAppContext) {
+    exercise(cx, true, Resolution::Correct);
+}
+
+enum Resolution {
+    Remove,
+    Correct,
+}
+
+fn exercise(cx: &mut TestAppContext, play: bool, resolution: Resolution) {
     let (dir, shell, project, mut view) = setup_with_xml_focus(cx, &initial_xml(), MASTER_DELAY);
     let initial = mixer(cx, &project);
     let [source, room, master] = initial.channels.as_slice() else {
@@ -113,7 +129,7 @@ fn exercise(cx: &mut TestAppContext, play: bool) {
             );
         }
     };
-    submit(
+    let insertion = submit(
         &mut view,
         MixerEdit::PasteEffect {
             channel: source.id.clone(),
@@ -168,30 +184,71 @@ fn exercise(cx: &mut TestAppContext, play: bool) {
         assert_eq!(copy, &expected);
     }
     pending(&mut view);
-    let label = "Remove Mixer Chain Entry";
-    let removal = submit(
-        &mut view,
-        MixerEdit::RemoveEntry {
-            target: x.id.clone(),
-        },
-        4,
-        label,
-    );
     assert_ne!(r.id, t.id);
+    let definition = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            project
+                .read(cx)
+                .history()
+                .unwrap()
+                .document()
+                .effect_snapshot(&x.id)
+                .ok()
+        })
+    };
+    let before = definition(cx).unwrap();
     let mut released = blocked.clone();
-    assert_eq!(released.channels[0].post.remove(4), x);
+    let mut revisions = Vec::new();
+    let (edit, label) = match resolution {
+        Resolution::Remove => {
+            assert_eq!(released.channels[0].post.remove(4), x);
+            (
+                MixerEdit::RemoveEntry {
+                    target: x.id.clone(),
+                },
+                "Remove Mixer Chain Entry",
+            )
+        }
+        Resolution::Correct => {
+            // X's original revision identifies its place in the queue.
+            // The new definition can sound only after this fourth command.
+            revisions.push(insertion);
+            let name = "Corrected trim";
+            released.channels[0].post[4].name = name.into();
+            (
+                MixerEdit::EditEffect {
+                    target: x.id.clone(),
+                    edits: vec![EffectEdit::Definition {
+                        name: name.into(),
+                        inputs: 2,
+                        outputs: 2,
+                        modern: true,
+                        code: "aout1 = ain2 * 0.75\naout2 = ain1 * 0.625".into(),
+                        comments: String::new(),
+                    }],
+                },
+                "Edit Project Effect",
+            )
+        }
+    };
+    let resolved = submit(&mut view, edit, 4, label);
     assert_eq!(mixer(cx, &project), released);
-    let mut frames = [0; 2];
+    let after = definition(cx);
+    if let Some(corrected) = &after {
+        assert_ne!(corrected.code, before.code);
+    }
+    revisions.extend([movement, resolved]);
+    let mut frames = Vec::new();
     if let (Some(pass), Some(rx)) = (&playing, &receipts) {
-        // Only the last notice is guaranteed to remain visible. Both actual
-        // confirmations must be recorded, even if only one block apart.
-        let complete = settled_frame(pass, &mut view, removal, 2);
-        for (i, revision) in [movement, removal].into_iter().enumerate() {
+        // Only the last notice is guaranteed to remain visible. Record
+        // each confirmation, even when consecutive blocks are adopted.
+        let complete = settled_frame(pass, &mut view, resolved, revisions.len() as u32);
+        for (i, revision) in revisions.into_iter().enumerate() {
             let (at, audible, frame) = rx.try_recv().unwrap();
             assert_eq!((at, audible), (revision, i as u64 + 1));
-            frames[i] = usize::try_from(frame).unwrap();
+            frames.push(usize::try_from(frame).unwrap());
         }
-        assert_eq!(complete, frames[1]);
+        assert_eq!(frames.last(), Some(&complete));
         check(4, 4, label);
     }
     for (step, key, cursor, title, expected) in [
@@ -201,6 +258,14 @@ fn exercise(cx: &mut TestAppContext, play: bool) {
         project_key(&mut view, key);
         check(step, cursor, title);
         assert_eq!(&mixer(cx, &project), expected);
+        assert_eq!(
+            definition(cx).as_ref(),
+            if step == 5 {
+                Some(&before)
+            } else {
+                after.as_ref()
+            }
+        );
         if let Some(pass) = &playing {
             let until = view.update(|_, cx| pass.player.read(cx).elapsed().unwrap()) + 0.2;
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -228,10 +293,10 @@ fn exercise(cx: &mut TestAppContext, play: bool) {
             receipts.unwrap().try_recv().is_err(),
             "unexpected additional adoption"
         );
-        reference::dependent::verify(&path, frames);
+        reference::dependent::verify(&path, &frames);
     }
     let (disk, _) = save_reopen_disk(cx, &project, &mut view, dir.path(), label);
     if play {
-        reference::dependent::verify_disk(&disk);
+        reference::dependent::verify_disk(&disk, matches!(resolution, Resolution::Correct));
     }
 }

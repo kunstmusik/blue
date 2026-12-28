@@ -6,7 +6,7 @@ use blue_data::project::{LiveMixerRoutingOwners, PendingMixerDependency, Publica
 pub(in crate::engine::live) struct Dependencies {
     last: Publication,
     topology_revision: u32,
-    deliveries: [std::sync::Weak<AtomicU32>; 2],
+    deliveries: [std::sync::Weak<AtomicU32>; 3],
     blocked: Option<(PendingMixerDependency, Arc<LiveMixerRoutingOwners>)>,
 }
 
@@ -26,7 +26,7 @@ impl Dependencies {
         }
     }
 
-    // Only the current final publication can authorize either waiting stage.
+    // Only the current final publication can authorize the waiting stages.
     pub(in crate::engine::live) fn cancel_delivery(&mut self) -> bool {
         let mut cancelled = false;
         for fence in std::mem::take(&mut self.deliveries) {
@@ -112,55 +112,86 @@ impl Live {
         }
     }
 
-    pub(super) fn release_move(
-        &mut self,
-        doc: &ProjectDocument,
+    pub(super) fn qualifies_release(
+        &self,
+        release: &Release,
         layout: &LiveMixerRoutingStartup,
-        final_routes: &Routes,
-    ) -> Option<Box<ProjectDocument>> {
-        let (proof, owners) = self.dependencies.blocked.take()?;
-        let projection = proof.release(doc)?;
-        {
-            let state = self.queue.desired().ok()?;
-            if !Arc::ptr_eq(&owners, state.settled_owners(self.epoch)?)
-                || state.blocked_cold_inserts != Some(self.revision)
-            {
-                return None;
-            }
-        }
-        // Only the original move and the final document may cross the
-        // boundary. Each must qualify under the ordinary routing rules.
-        let mut moved = self
-            .queue
-            .compiled(projection.live_mixer_routing_update(layout))
-            .ok()?;
-        if moved.retain_effect() {
-            return None;
-        }
-        let authored = moved.cold_placements();
-        let physical = moved.resolve_dynamic(&owners, 256, 1024).ok()?;
-        let placed = moved.effect();
-        let group = final_routes.rack.as_ref()?;
-        let installed = {
-            let state = self.queue.desired().ok()?;
-            state.audible_rack.clone()?
+        group: &ProjectDocument,
+    ) -> bool {
+        let mut installed = {
+            let Ok(state) = self.queue.desired() else {
+                return false;
+            };
+            let Some(rack) = state.audible_rack.clone() else {
+                return false;
+            };
+            rack
         };
-        // A disabled, never-installed mover or a wholly disabled group
-        // legitimately has no native receipt. Leave such edits deferred.
-        // Compare physical sites for the installed rack, then authored
-        // sites for the consecutive edits. Adding a Subchannel changes
-        // Master's ordinal without moving its running processor.
-        if !ordered_rows_changed(
-            &installed,
-            placed,
-            owners.cold_placements(),
-            physical.cold_placements(),
-        ) || !ordered_rows_changed(placed, group, &authored, &final_routes.cold)
+        let mut owners = release.owners.clone();
+        // Resolve each proposal on the preceding physical image. A new
+        // Subchannel can shift Master's authored ordinal without moving it.
+        for doc in release
+            .paste
+            .as_deref()
+            .into_iter()
+            .chain([release.movement.as_ref(), group])
         {
-            return None;
+            let Ok(mut candidate) = self.queue.compiled(doc.live_mixer_routing_update(layout))
+            else {
+                return false;
+            };
+            if candidate.retain_effect() || layout.installed_controls(&self.plan, doc).is_err() {
+                return false;
+            }
+            let Ok(next) = candidate.resolve_dynamic(&owners, 256, 1024) else {
+                return false;
+            };
+            if !ordered_rows_changed(
+                &installed,
+                candidate.effect(),
+                owners.cold_placements(),
+                next.cold_placements(),
+            ) {
+                // A disabled X, mover or whole group may have no wire change.
+                return false;
+            }
+            // Match receipt handling. A disabled processor with no previous
+            // token cannot make the next stage look like an audible move.
+            let mut rack = candidate.effect().clone();
+            retain_installed(&mut rack, Some(&installed));
+            installed = rack;
+            owners = Arc::new(next);
         }
-        layout.installed_controls(&self.plan, &projection).ok()?;
-        Some(projection)
+        true
+    }
+}
+
+pub(super) struct Release {
+    owners: Arc<LiveMixerRoutingOwners>,
+    paste: Option<Box<ProjectDocument>>,
+    movement: Box<ProjectDocument>,
+}
+
+impl Dependencies {
+    pub(in crate::engine::live) fn is_correction(&self, doc: &ProjectDocument) -> bool {
+        self.blocked
+            .as_ref()
+            .is_some_and(|(proof, _)| proof.is_correction(doc))
+    }
+
+    pub(super) fn release(&mut self, doc: &ProjectDocument, correction: bool) -> Option<Release> {
+        let (proof, owners) = self.blocked.take()?;
+        let (paste, movement) = if correction {
+            let (paste, movement) = proof.release_correction(doc)?;
+            (Some(paste), movement)
+        } else {
+            (None, proof.release(doc)?)
+        };
+        Some(Release {
+            owners,
+            paste,
+            movement,
+        })
     }
 }
 
@@ -190,32 +221,42 @@ impl Stage {
 }
 
 impl Dependencies {
-    pub(super) fn queue_pair(
+    pub(super) fn queue_release(
         &mut self,
         state: &mut super::super::Desired,
         layout: Arc<LiveMixerRoutingStartup>,
-        movement: Box<ProjectDocument>,
+        release: Release,
         group: Box<ProjectDocument>,
         decision: Option<Box<LiveMixerRoutingCandidate>>,
     ) -> Result<(), String> {
-        // Both dynamic barriers fit on the empty queue. No other producer
-        // can interleave while we hold Desired. Preserve the global refusal
-        // fence until the entire group succeeds. Only these two revisions
-        // carry authority to cross the original local exclusion.
-        if state.settled_owners(state.epoch).is_none() {
+        // Recheck before the first write. At most three dynamic barriers
+        // fit on the empty queue under this lock. Keep the global exclusion
+        // until the final receipt, exempting only this exact sequence.
+        if !state
+            .settled_owners(state.epoch)
+            .is_some_and(|base| Arc::ptr_eq(base, &release.owners))
+            || !state
+                .routing
+                .as_ref()
+                .is_some_and(|r| Arc::ptr_eq(r, &layout))
+            || state.blocked_cold_inserts.and_then(|at| at.checked_add(1)) != Some(group.revision())
+        {
             return Err("The Mixer changed while waiting to apply the dependent effects.".into());
         }
-        let moved = movement.revision();
-        state.queue_route(layout.clone(), movement, false, true, None)?;
-        state.queue_route(layout, group, false, true, decision)?;
-        for (index, entry) in state.pending.iter_mut().enumerate() {
+        for image in release.paste.into_iter().chain([release.movement]) {
+            state.push_route(layout.clone(), image, false, true, false, None);
+        }
+        state.push_route(layout, group, false, true, false, decision);
+        let mut after = None;
+        for (entry, fence) in state.pending.iter_mut().zip(&mut self.deliveries) {
             if let Pending::Routing(update) = entry {
                 update.cold_refusal = None;
                 update.dependency = Some(Stage {
                     epoch: state.epoch,
-                    after: (index == 1).then_some(moved),
+                    after,
                 });
-                self.deliveries[index] = Arc::downgrade(&update.desired);
+                *fence = Arc::downgrade(&update.desired);
+                after = Some(update.document.revision());
             }
         }
         Ok(())

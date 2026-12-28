@@ -298,6 +298,8 @@ Phase 305f adds a [portable placement proof](specs/project-editing/evidence.md#p
 
 [305f3 portable correction](specs/project-editing/evidence.md#phase-305f3-prove-explicit-mixer-correction) reconstructs a locally excluded effect at its insertion site and at the dependent move. The corrected project retains a single definition edit. This proof alone cannot publish audio.
 
+[305f4 ordinary Score](specs/host-execution/evidence.md#phase-305f4-release-after-explicit-mixer-correction) heard an explicitly corrected effect at its initial site before the move and the dependent group. Matched stereo output covers a locally excluded definition. A native compiler or initializer refusal remains separate.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

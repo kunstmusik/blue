@@ -766,8 +766,13 @@ impl Live {
                     )
             })
             .and_then(|layout| self.parallel_route(doc, layout));
-        if mixer_only {
-            return self.commit_mixer(doc, kind, parallel);
+        // A Definition outside Master Post normally needs recompilation.
+        // Only the exact never-installed successor can supply a correction.
+        let correction = dynamic
+            && matches!(kind, LiveEdit::Compiled | LiveEdit::MixerEffects)
+            && self.dependencies.is_correction(doc);
+        if mixer_only || correction {
+            return self.commit_mixer(doc, kind, parallel, correction);
         }
         // Unsupported routing engines use the ordinary compiled amount channel.
         let kind = if kind == LiveEdit::MixerSendAmount {
