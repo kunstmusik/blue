@@ -501,6 +501,9 @@ impl MixerPanel {
                         .flex_col()
                         .flex_none()
                         .h(unit(CHAIN_HEIGHT))
+                        // GPUI counts padding, but not the top focus border that
+                        // shifts each row down one pixel, in the scroll extent.
+                        .pb(px(1.))
                         .track_scroll(&list.scroll)
                         .overflow_y_scroll()
                         .bg(rgb(palette::CANVAS))

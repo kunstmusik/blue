@@ -232,14 +232,12 @@ impl RowMove {
 
 #[cfg(all(feature = "visual-audit", target_os = "macos"))]
 impl MixerPanel {
-    pub(in crate::workbench) fn audit_post_rows(
+    pub(in crate::workbench) fn audit_chain(
         &self,
         channel: usize,
-    ) -> (ScrollHandle, ScrollHandle) {
-        let chain = Chain {
-            channel,
-            tap: blue_data::project::MixerTap::Post,
-        };
-        (self.scroll.clone(), self.chain_state(chain).scroll.clone())
+        tap: blue_data::project::MixerTap,
+    ) -> (ScrollHandle, ScrollHandle, FocusHandle) {
+        let list = self.chain_state(Chain { channel, tap });
+        (self.scroll.clone(), list.scroll.clone(), list.focus.clone())
     }
 }

@@ -65,6 +65,7 @@ pub(super) struct MixerPanel {
     presentation: u64,
     row_epoch: u64,
     row_activation: Option<Subscription>,
+    _chain_navigation: Subscription,
 }
 
 struct Projection {
@@ -363,6 +364,15 @@ impl OpenEffect {
     }
 }
 
+// Anchor an oversized target at its start instead of alternating edges.
+fn reveal_offset(start: Pixels, end: Pixels, low: Pixels, high: Pixels) -> Pixels {
+    if start < low || end - start > high - low {
+        low - start
+    } else {
+        (high - end).min(px(0.))
+    }
+}
+
 impl Focusable for MixerPanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -414,6 +424,7 @@ impl MixerPanel {
             presentation: 0,
             row_epoch: 0,
             row_activation: None,
+            _chain_navigation: Self::watch_chain_navigation(cx),
         };
         panel.refresh(cx);
         panel
@@ -586,45 +597,116 @@ impl MixerPanel {
                     .iter()
                     .position(|e| e.id == target)
                 {
-                    let list = self.chain_state(chain);
-                    list.scroll.scroll_to_item(row);
-                    let bounds = list.scroll.bounds();
-                    // Master stays fixed. Only the source/return viewport
-                    // can be scrolled when a move crosses strip groups.
-                    if state.mixer.channels[channel].kind
-                        != blue_data::project::MixerChannelKind::Master
-                    {
-                        let viewport = self.channel_scroll.bounds();
-                        let delta = if bounds.left() < viewport.left() {
-                            viewport.left() - bounds.left()
-                        } else if bounds.right() > viewport.right() {
-                            viewport.right() - bounds.right()
-                        } else {
-                            px(0.)
-                        };
-                        if delta != px(0.) {
-                            self.channel_scroll
-                                .set_offset(self.channel_scroll.offset() + point(delta, px(0.)));
-                        }
-                    }
-                    let viewport = self.scroll.bounds();
-                    // Reveal the selected list by the minimum displacement.
-                    // At high zoom, jumping to an end can hide Pre entirely.
-                    let delta = if bounds.top() < viewport.top() {
-                        viewport.top() - bounds.top()
-                    } else if bounds.bottom() > viewport.bottom() {
-                        viewport.bottom() - bounds.bottom()
-                    } else {
-                        px(0.)
-                    };
-                    if delta != px(0.) {
-                        self.scroll
-                            .set_offset(self.scroll.offset() + point(px(0.), delta));
-                    }
+                    self.reveal_chain(chain, Some(row));
                     self.select(chain, Some(target), window, cx);
                     return;
                 }
             }
+        }
+    }
+
+    // Tab can enter from outside the panel and be consumed before ordinary
+    // keystroke observers run. Inspect the final focus after dispatch.
+    fn watch_chain_navigation(cx: &mut Context<Self>) -> Subscription {
+        let panel = cx.weak_entity();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            let key = &event.keystroke;
+            let mods = key.modifiers;
+            if key.key != "tab" || mods.control || mods.alt || mods.platform || mods.function {
+                return;
+            }
+            let Some(entity) = panel.upgrade() else {
+                return;
+            };
+            let mixer = entity.read(cx);
+            if mixer.host != Some(window.window_handle()) {
+                return;
+            }
+            let Some(scope) = Scope::new(mixer, window, cx) else {
+                return;
+            };
+            let previous = window.focused(cx);
+            let panel = panel.clone();
+            window.defer(cx, move |window, cx| {
+                let Some(focus) = window.focused(cx) else {
+                    return;
+                };
+                if previous.as_ref() == Some(&focus) || !window.last_input_was_keyboard() {
+                    return;
+                }
+                let _ = panel.update(cx, |mixer, cx| {
+                    if !scope.current(mixer, window, cx) {
+                        return;
+                    }
+                    mixer.reveal_focused_chain(&focus, cx);
+                });
+            });
+        })
+    }
+
+    fn reveal_focused_chain(&self, focus: &FocusHandle, cx: &mut Context<Self>) {
+        let Some(state) = &self.state else { return };
+        for channel in 0..state.mixer.channels.len() {
+            for tap in [MixerTap::Pre, MixerTap::Post] {
+                let chain = Chain { channel, tap };
+                let list = self.chain_state(chain);
+                if &list.focus != focus {
+                    continue;
+                }
+                let row = chain
+                    .entries(&state.mixer)
+                    .iter()
+                    .position(|entry| Some(&entry.id) == self.selected.as_ref());
+                self.reveal_chain(chain, row);
+                cx.notify();
+                return;
+            }
+        }
+    }
+
+    fn reveal_chain(&self, chain: Chain, row: Option<usize>) {
+        let Some(state) = &self.state else { return };
+        let list = &self.chain_state(chain).scroll;
+        let bounds = list.bounds();
+        if let Some(row) = row {
+            list.scroll_to_item(row);
+        }
+        // Master stays fixed while source strips and Subchannels scroll.
+        if state.mixer.channels[chain.channel].kind != blue_data::project::MixerChannelKind::Master
+        {
+            let bank = self.channel_scroll.bounds();
+            let dx = reveal_offset(bounds.left(), bounds.right(), bank.left(), bank.right());
+            if dx != px(0.) {
+                self.channel_scroll
+                    .set_offset(self.channel_scroll.offset() + point(dx, px(0.)));
+            }
+        }
+        let viewport = self.scroll.bounds();
+        let (top, bottom) = if bounds.size.height > viewport.size.height
+            && let Some(item) = row.and_then(|index| {
+                list.bounds_for_item(index).or_else(|| {
+                    // Newly appended rows have no bounds until prepaint. Chain
+                    // rows use the same fixed height with no vertical gap.
+                    let mut item = list.bounds_for_item(0)?;
+                    item.origin.y += item.size.height * index as f32;
+                    Some(item)
+                })
+            }) {
+            // The list scrolls during prepaint. Project the row into the
+            // list first, so a one-row viewport follows the selected row.
+            let y = item.top() + list.offset().y;
+            let y = y.clamp(
+                bounds.top(),
+                (bounds.bottom() - item.size.height).max(bounds.top()),
+            );
+            (y, y + item.size.height)
+        } else {
+            (bounds.top(), bounds.bottom())
+        };
+        let dy = reveal_offset(top, bottom, viewport.top(), viewport.bottom());
+        if dy != px(0.) {
+            self.scroll
+                .set_offset(self.scroll.offset() + point(px(0.), dy));
         }
     }
 

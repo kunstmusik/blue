@@ -531,7 +531,8 @@ impl MixerPanel {
                 };
                 if let Some(entry) = entries.get(next) {
                     let id = entry.id.clone();
-                    self.chain_state(chain).scroll.scroll_to_item(next);
+                    self.reveal_chain(chain, Some(next));
+                    cx.notify();
                     self.select(chain, Some(&id), window, cx);
                 }
                 cx.stop_propagation();

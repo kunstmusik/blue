@@ -444,6 +444,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Scheduled mono Track replay](specs/desktop-workbench/evidence.md#phase-310i-keep-the-scheduled-mono-track-writer-during-unsupported-edits) confirms pending feedback and unchanged pan through a deferred stereo insert, Undo and Redo. A second Play uses the ordinary panned writer with the effect. Live scheduled adoption remains open.
 
+[Phase 311 Mixer navigation](specs/desktop-workbench/evidence.md#phase-311-keep-mixer-chains-visible-and-focused) covers hidden chains, arrows and newly appended Sends in a one-row viewport. Matched offscreen macOS views cover the standard and constrained dock. Physical window-manager behavior remains unverified.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

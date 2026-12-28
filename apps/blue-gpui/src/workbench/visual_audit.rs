@@ -72,6 +72,8 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
     ];
     if moves {
         scenarios.extend([
+            ("wide-focus".into(), 1440, 900, 100),
+            ("small-focus".into(), 900, 650, 120),
             ("wide-send".into(), 1200, 768, 100),
             ("small-send".into(), 900, 650, 120),
         ]);
@@ -109,8 +111,22 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
             zoom::install(cx, Some(saved));
         });
         if moves {
-            let send = scenario.ends_with("-send");
-            let fixture = if send {
+            use mixer_moves::Study;
+            let study = if scenario.ends_with("-focus") {
+                Study::Focus
+            } else if scenario.ends_with("-send") {
+                Study::Send
+            } else {
+                Study::Move
+            };
+            let fixture = if study == Study::Focus {
+                let file = scratch.path().join("chains.blue");
+                fs::write(
+                    &file,
+                    include_str!("../../../../rust/fixtures/mixer-insert-study.blue"),
+                )?;
+                file
+            } else if study == Study::Send {
                 let file = scratch.path().join("send.blue");
                 fs::write(
                     &file,
@@ -135,7 +151,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                 window,
                 &shell,
                 &folder,
-                send,
+                study,
                 |name, scale, w, h| {
                     writeln!(
                         manifest,

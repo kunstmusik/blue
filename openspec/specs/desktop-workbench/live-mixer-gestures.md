@@ -262,6 +262,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 **310i.** [Scheduled mono reader](../desktop-workbench/evidence.md#phase-310i-keep-the-scheduled-mono-track-writer-during-unsupported-edits) — GPUI Post gain Paste on a panned mono Track waits for replay. The confirmed dry image survives Paste, Undo and Redo. Replay admits ordinary playback and delivers the stereo effect. No shared launch or scheduled live handoff claim.
 
+[311 chain visibility](../desktop-workbench/evidence.md#phase-311-keep-mixer-chains-visible-and-focused) — Empty and populated Post, fixed Master, scrolling Subchannels, detached Tab traversal and Duplicate in a 34-unit viewport. Selection follows Mixer moves without changing the saved split.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

@@ -1,5 +1,13 @@
-//! Isolated, non-playing comparison of the first two Master Post slots.
+//! Non-playing comparison of Mixer moves, Send menus and chain focus.
 use super::*;
+use blue_data::project::MixerTap;
+
+#[derive(PartialEq)]
+pub(super) enum Study {
+    Move,
+    Send,
+    Focus,
+}
 
 pub(super) const STUDY: &str = include_str!("../../../../../rust/fixtures/live-delay.blue");
 
@@ -11,7 +19,7 @@ pub(super) fn capture(
     handle: AnyWindowHandle,
     shell: &Entity<Workbench>,
     folder: &Path,
-    send: bool,
+    study: Study,
     mut record: impl FnMut(&str, f32, u32, u32) -> io::Result<()>,
 ) -> io::Result<()> {
     let snapshot = |app: &VisualTestAppContext| {
@@ -28,18 +36,20 @@ pub(super) fn capture(
         })
     };
     let mut moved = snapshot(app);
-    if !send {
+    if study == Study::Move {
         moved.channels[1].post.swap(0, 1);
     }
-    let (scroll, rows) = app.read(|cx| {
-        shell
-            .read(cx)
-            .mixer
-            .as_ref()
-            .unwrap()
-            .read(cx)
-            .audit_post_rows(usize::from(!send))
-    });
+    let chain = |app: &VisualTestAppContext, tap| {
+        app.read(|cx| {
+            shell
+                .read(cx)
+                .mixer
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .audit_chain(usize::from(study == Study::Move), tap)
+        })
+    };
     let draw = |app: &mut VisualTestAppContext| {
         app.update_window(handle, |_, window, cx| {
             window.refresh();
@@ -59,7 +69,35 @@ pub(super) fn capture(
         png.persist_noclobber(folder.join(format!("{name}.png")))?;
         record(name, scale, image.width(), image.height())
     };
-    if send {
+    let (scroll, rows, post) = chain(app, MixerTap::Post);
+    if study == Study::Focus {
+        let (_, pre, pre_focus) = chain(app, MixerTap::Pre);
+        let at = pre.bounds().center();
+        assert!(scroll.bounds().contains(&at));
+        app.simulate_click(handle, at, Modifiers::default());
+        assert!(
+            app.update_window(handle, |_, window, _| pre_focus.is_focused(window))
+                .map_err(io::Error::other)?
+        );
+        save(app, "Pre")?;
+        for _ in 0..16 {
+            app.simulate_keystrokes(handle, "tab");
+            draw(app)?;
+            if app
+                .update_window(handle, |_, window, _| post.is_focused(window))
+                .map_err(io::Error::other)?
+            {
+                let list = rows.bounds();
+                assert!(
+                    scroll.bounds().top() <= list.top()
+                        && list.bottom() <= scroll.bounds().bottom()
+                );
+                return save(app, "Post");
+            }
+        }
+        return Err(io::Error::other("Tab did not reach the source Post chain"));
+    }
+    if study == Study::Send {
         // Keep a separate view of the idle stereo meters. Opening the
         // Send chooser scrolls past them in a shallow bottom dock.
         scroll.set_offset(point(px(0.), -scroll.max_offset().y * 0.5));
@@ -70,7 +108,7 @@ pub(super) fn capture(
     save(app, "Mixer")?;
     let row = |index| rows.bounds_for_item(index).unwrap().center() + rows.offset();
     let first = row(0);
-    if send {
+    if study == Study::Send {
         let mods = Modifiers::default();
         app.simulate_mouse_move(handle, first, None, mods);
         app.simulate_click(handle, first, mods);

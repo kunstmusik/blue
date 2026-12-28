@@ -14,6 +14,7 @@ mod routing;
 mod routing_lifecycle;
 mod send;
 mod send_transfer;
+mod visibility;
 mod windows;
 use super::{Playback, ProjectEditor, Workbench};
 use crate::test_support::open_score;
@@ -58,6 +59,23 @@ fn setup_with_xml_focus(
     Entity<ProjectEditor>,
     VisualTestContext,
 ) {
+    let (dir, shell, project, mut view) = setup_docked(cx, xml);
+    // Maximize the bottom group so both chain rows and their menus fit.
+    click(&mut view, focus_entry);
+    key(&mut view, "shift-escape");
+    assert!(view.debug_bounds("mixer-master").is_some());
+    (dir, shell, project, view)
+}
+
+fn setup_docked(
+    cx: &mut TestAppContext,
+    xml: &str,
+) -> (
+    tempfile::TempDir,
+    Entity<Workbench>,
+    Entity<ProjectEditor>,
+    VisualTestContext,
+) {
     let (dir, shell, mut view) = open_score(cx, xml, true);
     // Exercise Kit tab transitions with Output docked beside Mixer.
     view.dispatch_action(crate::ShowOutput);
@@ -67,10 +85,6 @@ fn setup_with_xml_focus(
     assert!(view.debug_bounds("mixer-panel").is_none());
     key(&mut view, "shift-f5");
     assert!(view.debug_bounds("mixer-panel").is_some());
-    // Maximize the bottom group so both chain rows and their menus fit.
-    click(&mut view, focus_entry);
-    key(&mut view, "shift-escape");
-    assert!(view.debug_bounds("mixer-master").is_some());
     let project = cx.read(|cx| {
         let Playback::Project(project) = &shell.read(cx).playback else {
             panic!("expected an editable project");
