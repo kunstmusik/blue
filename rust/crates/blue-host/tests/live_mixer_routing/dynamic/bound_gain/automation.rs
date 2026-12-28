@@ -224,3 +224,111 @@ fn check_curve_edit(seconds: f64, index: usize) {
         }
     });
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn inserted_gain_mode_release_and_undo_follow_the_elapsed_score_in_stereo() {
+    use blue_data::project::{AutomationEdit, ProjectOperation};
+
+    let mut doc = held(false);
+    let mut audio = Capture::start_with(&doc, level(-6.), false, true);
+    let first = audio.changes[0].1;
+    // Even the highest point on this curve is below the authored knob.
+    let pasted = paste(&mut doc, 0.375, 0.125);
+    let install = adopt(&doc, &mut audio, 1, true);
+    let lane = audio.run.confirmed_inserted_gain().unwrap().lane().clone();
+    let layer = doc.automation_snapshot().layers[0].id.clone();
+    let change = |doc: &mut ProjectDocument, edit| {
+        let patch = doc.automation_patch(layer.clone(), edit);
+        doc.submit(ProjectOperation::Automation(patch))
+            .unwrap()
+            .unwrap()
+    };
+    let id = lane.binding.parameter_id().to_owned();
+    let assigned = change(
+        &mut doc,
+        AutomationEdit::Assign {
+            owner: lane.owner.clone(),
+            id: id.clone(),
+            enable: true,
+        },
+    );
+    let removed = change(
+        &mut doc,
+        AutomationEdit::Remove {
+            owner: lane.owner.clone(),
+            id,
+        },
+    );
+    let publish = |doc: &ProjectDocument, audio: &mut Capture, manual| {
+        let handle = audio.run.confirmed_inserted_gain().unwrap().clone();
+        let candidate = doc
+            .live_mixer_inserted_gain_mode(&audio.startup, &audio.plan)
+            .unwrap();
+        let before = audio.run.state().unwrap().sample_frames;
+        audio
+            .run
+            .replace_inserted_gain_mode(&handle, candidate)
+            .unwrap();
+        let after = audio.run.state().unwrap();
+        assert_eq!(after.pass_id, Some(audio.pass));
+        assert!(audio.run.confirmed_manual_gains().is_empty());
+        let current = audio.run.confirmed_inserted_gain().unwrap().lane();
+        assert_eq!(current.manual_value, manual);
+        assert_eq!(current.owner, lane.owner);
+        master_windows(&mut audio.run, after.sample_frames);
+        (before as usize, after.sample_frames as usize)
+    };
+    let fixed = 0.75;
+    let release_window = publish(&doc, &mut audio, Some(fixed));
+    doc.replay(&removed.inverse).unwrap();
+    let restore_window = publish(&doc, &mut audio, None);
+    assert_eq!(audio.run.confirmed_inserted_gain().unwrap().lane(), &lane);
+    doc.replay(&assigned.inverse).unwrap();
+    doc.replay(&pasted.inverse).unwrap();
+    let retired = adopt(&doc, &mut audio, 2, false);
+
+    audio.verify_with(|pcm| {
+        let block = QUANTUM as usize;
+        let ramp = RATE / 100;
+        let curve =
+            |frame: usize| 0.375 - 0.25 * (frame - frame % block) as f64 / (4 * RATE) as f64;
+        let sample = |frame: usize, lane: usize| {
+            let i = 16 + frame * 16 + lane * 8;
+            f64::from_le_bytes(pcm[i..i + 8].try_into().unwrap())
+        };
+        let matches = |frame: usize, gain: f64| {
+            let reference = first + (frame - first) % (RATE / 20);
+            (0..2).all(|lane| (sample(frame, lane) - sample(reference, lane) * gain).abs() < 1e-6)
+        };
+        // Replies bracket the switch but do not report its frame. Locate
+        // the first changed block, then check both lanes including its onset.
+        let locate = |(before, after): (usize, usize), prior: &dyn Fn(usize) -> f64| {
+            (before.next_multiple_of(block)..=after + block)
+                .step_by(block)
+                .find(|&start| !(start..start + block).all(|i| matches(i, prior(i))))
+                .unwrap_or_else(|| panic!("missing mode change near {before}..{after}"))
+        };
+        assert!(install + ramp < release_window.0);
+        assert!(release_window.1 + block + ramp < restore_window.0);
+        assert!(restore_window.1 + block < retired && retired < 3 * RATE);
+        let release = locate(release_window, &curve);
+        let restore = locate(restore_window, &|_| fixed);
+        let previous = curve(release - block);
+        for frame in install..retired {
+            let gain = if frame < release {
+                let wet = ((frame - install) as f64 / (ramp - 1) as f64).min(1.);
+                1. + (curve(frame) - 1.) * wet
+            } else if frame < restore {
+                let weight = ((frame - release) as f64 / (ramp - 1) as f64).min(1.);
+                previous + (fixed - previous) * weight
+            } else {
+                curve(frame)
+            };
+            assert!(
+                matches(frame, gain),
+                "stereo mismatch at {frame}, gain {gain}, release {release}, restore {restore}"
+            );
+        }
+    });
+}

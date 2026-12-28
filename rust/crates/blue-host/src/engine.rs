@@ -543,7 +543,7 @@ enum Delivery {
     Install(Vec<AutomationUpdate>),
     Remove(String),
     RouteAutomation(DynamicMixerControl, Option<Curve>),
-    InsertedGainCurve(
+    InsertedGainUpdate(
         InsertedGainControl,
         Box<blue_data::project::LiveMixerRoutingCandidate>,
         InsertedGainControl,
@@ -2146,6 +2146,30 @@ impl EngineSession {
         current: &InsertedGainControl,
         candidate: blue_data::project::LiveMixerRoutingCandidate,
     ) -> Result<(), DeliveryError> {
+        if candidate.inserted_gain_mode_only() {
+            return Err(DeliveryError::Unsupported);
+        }
+        self.update_inserted_gain(current, candidate)
+    }
+
+    /// Release the confirmed writer to its fixed amount or resume its
+    /// retained curve. Both definitions change in the same engine batch.
+    pub fn replace_inserted_gain_mode(
+        &mut self,
+        current: &InsertedGainControl,
+        candidate: blue_data::project::LiveMixerRoutingCandidate,
+    ) -> Result<(), DeliveryError> {
+        if !candidate.inserted_gain_mode_only() {
+            return Err(DeliveryError::Unsupported);
+        }
+        self.update_inserted_gain(current, candidate)
+    }
+
+    fn update_inserted_gain(
+        &mut self,
+        current: &InsertedGainControl,
+        candidate: blue_data::project::LiveMixerRoutingCandidate,
+    ) -> Result<(), DeliveryError> {
         if !self
             .inserted_gain
             .as_ref()
@@ -2163,7 +2187,7 @@ impl EngineSession {
             .inserted_gain_automation()
             .ok_or(DeliveryError::Unsupported)?;
         let next = InsertedGainControl(Arc::new(lane.clone()));
-        self.deliver(Delivery::InsertedGainCurve(
+        self.deliver(Delivery::InsertedGainUpdate(
             current.clone(),
             Box::new(candidate),
             next.clone(),

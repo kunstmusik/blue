@@ -178,6 +178,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [307h3 mode projection](../csd-generation/evidence.md#phase-307h3-project-inserted-gain-release-and-restoration) — A disabled automation line retains its authored points and fixed amount. A mode proposal cannot install or retarget an effect. A newer exact match retires superseded work without requiring another mode change.
 
+[307h4 paired release and restore](../host-execution/evidence.md#phase-307h4-publish-the-inserted-gain-mode-and-value-together) — The real host changed both private values in one request. The capture follows a 441-sample ramp to 0.75 at 44.1 kHz and restoration at elapsed Score time. Refusals and stale requests were tested separately.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

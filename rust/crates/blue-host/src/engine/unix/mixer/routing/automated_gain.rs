@@ -75,7 +75,7 @@ fn installed<'a>(
 }
 
 impl Peer<'_> {
-    pub(in crate::engine::unix) fn replace_inserted_gain_curve(
+    pub(in crate::engine::unix) fn update_inserted_gain(
         &mut self,
         current: InsertedGainControl,
         candidate: LiveMixerRoutingCandidate,
@@ -83,14 +83,14 @@ impl Peer<'_> {
         deadline: Instant,
     ) -> Result<(), DeliveryError> {
         let mut session = self.routing.take().ok_or(DeliveryError::Unsupported)?;
-        let result = session.replace_curve(self, &current, candidate, next, deadline);
+        let result = session.update_gain(self, &current, candidate, next, deadline);
         self.routing = Some(session);
         result
     }
 }
 
 impl Session {
-    fn replace_curve(
+    fn update_gain(
         &mut self,
         peer: &mut Peer<'_>,
         current: &InsertedGainControl,
@@ -115,33 +115,38 @@ impl Session {
                 "Stale inserted gain receipt".into(),
             ));
         }
-        let proposed = owners
-            .with_inserted_gain_curve(
-                candidate,
-                usize::from(self.limits.strips),
-                usize::from(self.limits.sends),
-            )
-            .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+        let strips = usize::from(self.limits.strips);
+        let sends = usize::from(self.limits.sends);
+        let mode_change = candidate.inserted_gain_mode_only();
+        let proposed = if mode_change {
+            owners.with_inserted_gain_mode(candidate, strips, sends)
+        } else {
+            owners.with_inserted_gain_curve(candidate, strips, sends)
+        }
+        .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
         if proposed.inserted_gain_automation() != Some(next.lane()) {
             return Err(DeliveryError::Unsupported);
         }
-        let (owner, [channel, _]) =
+        let (owner, [channel, mode]) =
             installed(current.lane(), &self.effect, owners, &self.audible, peer)?;
         validate(next.lane(), &owner.processor, &proposed, &self.audible)?;
         // Undo can return directly to the sounding curve after a refusal
         // or supersede an undelivered edit. Fence the older revision even
         // when no native update is needed. Rejection retains the old writer.
         self.startup.revision = revision;
-        if current.lane().automation != next.lane().automation {
-            let update = AutomationUpdate {
-                channel,
-                curve: Curve::projected(&next.lane().automation, "-1"),
-            };
+        if current.lane().manual_value != next.lane().manual_value
+            || current.lane().automation != next.lane().automation
+        {
+            let mut updates = vec![amount(channel, next.lane())];
+            if mode_change {
+                updates.push(mode_control(mode, next.lane()));
+            }
             // Even a session without project observations must prove the
             // native pass and its elapsed-time clock on the final STATE.
             let pass = self.native_pass.ok_or(DeliveryError::Unsupported)?;
-            peer.update_automations_checked(&[update], deadline, |state| {
+            peer.update_automations_checked(&updates, deadline, |state| {
                 if state.pass_id != Some(pass)
+                    || state.sample_frames < self.completed_frame
                     || state.sample_rate != f64::from(self.rate)
                     || state.ksmps != self.quantum
                     || state.lifecycle != crate::engine::Lifecycle::Running
@@ -219,21 +224,37 @@ pub(super) fn propose(
     };
     Ok((
         proposal,
-        Change::Install([
-            AutomationUpdate {
-                channel,
-                curve: Curve::projected(&lane.automation, "-1"),
-            },
-            AutomationUpdate {
-                channel: mode,
-                curve: Curve {
-                    kind: CurveKind::Linear,
-                    resolution: "-1".into(),
-                    points: vec![(0.0, 1.0), (1.0, 1.0)],
-                },
-            },
-        ]),
+        Change::Install([amount(channel, lane), mode_control(mode, lane)]),
     ))
+}
+
+// The automation protocol requires at least two points, even for constants.
+fn fixed(value: f64) -> Curve {
+    Curve {
+        kind: CurveKind::Linear,
+        resolution: "-1".into(),
+        points: vec![(0.0, value), (1.0, value)],
+    }
+}
+
+fn amount(channel: String, lane: &LiveMixerGainAutomation) -> AutomationUpdate {
+    AutomationUpdate {
+        channel,
+        curve: lane
+            .manual_value
+            .map_or_else(|| Curve::projected(&lane.automation, "-1"), fixed),
+    }
+}
+
+fn mode_control(channel: String, lane: &LiveMixerGainAutomation) -> AutomationUpdate {
+    AutomationUpdate {
+        channel,
+        curve: fixed(if lane.manual_value.is_none() {
+            1.0
+        } else {
+            0.0
+        }),
+    }
 }
 
 impl Change {

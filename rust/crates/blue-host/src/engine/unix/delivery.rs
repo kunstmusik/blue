@@ -67,8 +67,8 @@ impl<'a> Peer<'a> {
             Delivery::RouteAutomation(control, curve) => {
                 self.automate_route(control, curve, deadline)
             }
-            Delivery::InsertedGainCurve(current, candidate, next) => {
-                self.replace_inserted_gain_curve(current, *candidate, next, deadline)
+            Delivery::InsertedGainUpdate(current, candidate, next) => {
+                self.update_inserted_gain(current, *candidate, next, deadline)
             }
             Delivery::Remove(channel) => self.delete_automation(&channel, deadline),
         }

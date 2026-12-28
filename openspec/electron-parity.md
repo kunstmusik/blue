@@ -360,6 +360,8 @@ Phase 307e — [Host automation for a pasted gain](specs/host-execution/evidence
 
 [Phase 307h3](specs/csd-generation/evidence.md#phase-307h3-project-inserted-gain-release-and-restoration) qualifies fixed-value handback and Undo against the same private Score processor, including XML reload and changes outside the playback cut. This is model evidence.
 
+[Phase 307h4](specs/host-execution/evidence.md#phase-307h4-publish-the-inserted-gain-mode-and-value-together) exercises typed assignment removal and Undo through the serial host, with measured stereo output on the running ordinary Score. It does not yet verify desktop interaction.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

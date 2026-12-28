@@ -328,7 +328,7 @@ fn scripted_peer() {
                 writer = bytes[5..21].to_vec();
                 (0, Vec::new())
             }
-            0x27 | 0x22 | 0x21 if mode.starts_with("routing-gain-automated-") => {
+            0x27 | 0x22 | 0x21 | 0x28 if mode.starts_with("routing-gain-automated-") => {
                 routing.gain_automation_reply(&mode, code, &bytes[5..n])
             }
             0x27 | 0x22 | 0x21 if mode == "routing-dynamic-automation" => {
