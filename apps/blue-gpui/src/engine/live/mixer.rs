@@ -558,6 +558,7 @@ impl ParallelOrigin {
 }
 
 pub(super) struct RoutingUpdate {
+    gain_preview: Option<super::Drag<super::PreviewControl>>,
     dependency: Option<dependency::Stage>,
     // Freeze the refusal in force at this barrier. A later invalid toggle
     // cannot release an earlier edit still awaiting delivery.
@@ -574,6 +575,14 @@ pub(super) struct RoutingUpdate {
 }
 
 impl RoutingUpdate {
+    pub(super) fn capture_gain(
+        &mut self,
+        sounding: &mut Option<super::Drag<super::PreviewControl>>,
+    ) {
+        self.gain_preview =
+            sounding.take_if(|drag| matches!(drag.control, super::PreviewControl::Gain(_)));
+    }
+
     pub(super) fn capture_faders(&mut self, committed: &super::Values) {
         // Ordered racks and saved delays both compare the surviving strips
         // against the previous graph. Faders have independent receipts.
@@ -898,6 +907,7 @@ impl super::Desired {
             self.pending_inserts = Arc::downgrade(&fence);
         }
         let update = Pending::Routing(RoutingUpdate {
+            gain_preview: None,
             dependency: None,
             declined_bypasses: self.declined_bypasses.clone(),
             cold_refusal: self.blocked_cold_inserts,
@@ -1261,6 +1271,33 @@ impl Live {
     }
 }
 
+// A refused gate has no receipt. Keep the last handle behind the
+// pending-switch guard until Undo resolves it. A gate can refresh a
+// handle, but only a full receipt can establish a missing binding.
+fn gain_after_receipt<T>(previous: Option<T>, gate: bool, receipt: Option<Option<T>>) -> Option<T> {
+    match (gate, previous, receipt) {
+        (true, None, _) => None,
+        (true, old, None) => old,
+        (_, _, next) => next.flatten(),
+    }
+}
+
+// The native gain port keeps its last override through unrelated adoptions.
+// Only a new enabled scalar on this very owner replaces it at the boundary.
+fn replaces_gain(
+    candidate: &LiveMixerRoutingCandidate,
+    owner: &str,
+    binding: &blue_data::project::LiveMixerGain,
+    committed: f64,
+) -> bool {
+    !candidate.retain_effect()
+        && matches!(candidate.effect().processors.as_slice(), [processor]
+            if processor.enabled && processor.key == owner && processor.binding.as_ref() == Some(binding))
+        && candidate
+            .cold_manual_gain()
+            .is_some_and(|(next, value)| next == binding && value != committed)
+}
+
 fn delivery_failure(reason: String) -> DeliveryError {
     DeliveryError::Unresolved(EngineError::Performance(reason))
 }
@@ -1534,6 +1571,7 @@ impl Queue {
                     continue;
                 };
                 let update = RoutingUpdate {
+                    gain_preview: None,
                     dependency: None,
                     declined_bypasses: state.declined_bypasses.clone(),
                     cold_refusal: state.blocked_cold_inserts,
@@ -1670,7 +1708,7 @@ impl Queue {
 
     pub(super) fn deliver_routing(
         &self,
-        update: RoutingUpdate,
+        mut update: RoutingUpdate,
         session: &mut EngineSession,
         log: &Log,
     ) -> Result<(), DeliveryError> {
@@ -1683,14 +1721,42 @@ impl Queue {
         let mut gates_only = update.decision.as_ref().is_some_and(|c| c.gates_only());
         let revision = update.document.revision();
         let mut confirmed_controls = None;
+        let mut confirmed_gain = None;
+        let mut gain = update.gain_preview.take();
+        let restore = |gain: &mut Option<super::Drag<super::PreviewControl>>,
+                       session: &mut EngineSession| {
+            super::dynamic_preview::restore(gain, &mut |control, value| {
+                control.write(session, value)
+            })
+            .map_err(delivery_failure)
+        };
         let mut adoption = None;
         self.deliver_routing_with(update, log, |candidate, desired| {
             gates_only = candidate.gates_only();
+            if let Some(drag) = &gain
+                && let super::PreviewControl::Gain(control) = &drag.control
+                && !replaces_gain(
+                    &candidate,
+                    control.owner(),
+                    control.binding(),
+                    drag.committed,
+                )
+            {
+                restore(&mut gain, session)?;
+                self.delivery_check()?;
+            }
             let receipt = session.publish_current_routing_and_effect(candidate, desired)?;
             adoption = receipt.as_ref().map(|r| r.audible_revision);
             confirmed_controls = session.confirmed_dynamic_routes();
+            confirmed_gain = Some(session.confirmed_manual_gain());
             Ok(receipt)
         })?;
+        // A declined proposal can return normally with the old mix still
+        // playing. An unresolved receipt instead exits above without a retry.
+        if adoption.is_none() {
+            self.delivery_check()?;
+            restore(&mut gain, session)?;
+        }
         if layout.is_dynamic() {
             let mut state = self.desired().map_err(delivery_failure)?;
             if matches!(state.mixer, Mailbox::Active(_))
@@ -1715,6 +1781,10 @@ impl Queue {
                     && (!gates_only || state.dynamic_controls.is_some())
                 {
                     state.dynamic_controls = confirmed_controls;
+                }
+                if fresh {
+                    state.manual_gain =
+                        gain_after_receipt(state.manual_gain.take(), gates_only, confirmed_gain);
                 }
                 state.dynamic_pending = state
                     .pending

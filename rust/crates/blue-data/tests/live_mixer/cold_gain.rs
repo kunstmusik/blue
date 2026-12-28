@@ -42,6 +42,49 @@ fn set(doc: &mut ProjectDocument, target: &str, value: f64) -> ProjectChange {
 }
 
 #[test]
+fn only_the_enabled_manual_gain_projects_a_bounded_preview_and_restore_value() {
+    let (mut doc, copy) = empty(&manual_gain_study());
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    paste(&mut doc, copy);
+    let candidate = doc.live_mixer_routing_update(&cold).unwrap();
+    let key = &candidate.effect().processors[0].key;
+    let (binding, fixed) = candidate.cold_manual_gain().unwrap();
+    let id = binding.parameter_id();
+    let state = cold.installed_controls(&plan, &doc).unwrap();
+    for value in [0.0, 0.5, 1.0] {
+        assert_eq!(
+            state.manual_gain_preview(key, id, value),
+            Some((binding, fixed))
+        );
+    }
+    for value in [-0.01, 1.01, f64::INFINITY, f64::NAN] {
+        assert!(state.manual_gain_preview(key, id, value).is_none());
+    }
+    assert!(state.manual_gain_preview("other", id, 0.5).is_none());
+    assert!(state.manual_gain_preview(key, "other", 0.5).is_none());
+    set(&mut doc, key, 0.25);
+    let changed = cold.installed_controls(&plan, &doc).unwrap();
+    assert_eq!(
+        changed.manual_gain_preview(key, id, 0.5),
+        Some((binding, 0.25))
+    );
+    edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: key.clone(),
+            enabled: false,
+        },
+    );
+    let bypassed = cold.installed_controls(&plan, &doc).unwrap();
+    assert!(bypassed.manual_gain_preview(key, id, 0.5).is_none());
+    assert_eq!(
+        state.manual_gain_preview(key, id, 0.5),
+        Some((binding, fixed))
+    );
+}
+
+#[test]
 fn the_routing_receipt_owns_the_knob_but_its_value_is_not_a_definition() {
     let (mut doc, copy) = empty(&manual_gain_study());
     let plan = doc.to_realtime_engine_plan().unwrap();

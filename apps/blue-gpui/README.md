@@ -1573,6 +1573,13 @@ cannot take it live, the original rack keeps sounding. Other bypass
 changes in that rack wait too. Return the effect or start playback again
 to use the new order. Independent level changes can still be heard.
 
+During ordinary Score playback that starts with an empty rack, paste a
+supported stereo gain with one manual knob into Master Post. Once Blue
+confirms the effect, drag the knob in its active interface to preview.
+Press Escape to restore the sound or release to commit one edit. Older
+engines without ordered previews apply the value on release. This path
+does not install automation during playback.
+
 A stereo Master Post gain can also use a single manual knob already in
 the effect when Play starts. For a knob named `gain`, the two lines are
 `aout1 = ain1 * <gain>` and `aout2 = ain2 * <gain>`. Start with the

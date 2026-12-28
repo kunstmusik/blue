@@ -6,7 +6,9 @@ use blue_data::project::{EngineAutomationValue, EngineLiveUpdate};
 use blue_data::project::{
     EngineLiveState, EngineManualValue, EnginePlan, LiveControlError, LiveEdit, ProjectDocument,
 };
-use blue_host::engine::{AutomationUpdate, DeliveryError, DynamicMixerControl, EngineSession};
+use blue_host::engine::{
+    AutomationUpdate, DeliveryError, DynamicMixerControl, EngineSession, ManualGainControl,
+};
 
 mod dynamic_automation;
 mod dynamic_preview;
@@ -139,8 +141,37 @@ fn batches(mut changed: Vec<(String, f64)>, values: &Values) -> Vec<Vec<(String,
     batches
 }
 
+#[derive(Clone)]
+enum PreviewControl {
+    Route(DynamicMixerControl),
+    Gain(ManualGainControl),
+}
+
+impl PreviewControl {
+    fn write(self, session: &mut EngineSession, value: f64) -> Result<(), DeliveryError> {
+        match self {
+            Self::Route(control) => session.write_dynamic_mixer_control(&control, value),
+            Self::Gain(control) => session.write_manual_gain(&control, value),
+        }
+    }
+
+    fn accepts(&self, state: &EngineLiveState, owner: &str, id: &str, value: f64) -> bool {
+        match self {
+            Self::Route(control) => {
+                let target = control.target();
+                target.owner == owner && target.parameter_id == id && target.accepts(value)
+            }
+            Self::Gain(control) => {
+                control.owner() == owner
+                    && state.manual_gain_preview(owner, id, value)
+                        == Some((control.binding(), control.amount()))
+            }
+        }
+    }
+}
+
 struct Overlay {
-    dynamic: Option<Drag<DynamicMixerControl>>,
+    dynamic: Option<Drag<PreviewControl>>,
     identity: Arc<()>,
     values: Values,
     routed: RoutedValues,
@@ -188,6 +219,7 @@ struct Desired {
     dynamic_lanes: dynamic_automation::Lanes,
     parallel_origin: Option<Arc<mixer::ParallelOrigin>>,
     dynamic_controls: Option<Arc<[DynamicMixerControl]>>,
+    manual_gain: Option<ManualGainControl>,
     dynamic_pending: bool,
     // Compiled fader channels outlive their strips. Each startup Subchannel
     // keeps its own last unconfirmed membership change, including Undo.
@@ -348,6 +380,7 @@ impl Queue {
         desired.readback = None;
         desired.shared_routes = None;
         desired.dynamic_controls = None;
+        desired.manual_gain = None;
         desired.dynamic_lanes = Default::default();
         desired.parallel_origin = None;
         desired.epoch = desired.epoch.checked_add(1).ok_or("Loop epoch exhausted")?;
@@ -818,6 +851,7 @@ impl Live {
                 desired.dynamic_lanes.restrict();
             }
             desired.dynamic_controls = None;
+            desired.manual_gain = None;
             desired.routed_queued = None;
         }
         let message = if desired.shared_routes.is_some() {
@@ -1198,6 +1232,7 @@ impl Live {
             desired.dynamic_lanes.defer_manual(doc.revision());
             desired.dynamic_floor = doc.revision();
             desired.dynamic_controls = None;
+            desired.manual_gain = None;
             desired.routed_queued = None;
         }
         // Without an admitted route owner its parts wait.
@@ -1333,11 +1368,8 @@ impl Preview {
             let Some(drag) = &mut current.dynamic else {
                 return false;
             };
-            let target = drag.control.target();
             if !Arc::ptr_eq(&current.identity, &self.identity)
-                || &target.owner != owner
-                || &target.parameter_id != id
-                || !target.accepts(*value)
+                || !drag.control.accepts(&self.state, owner, id, *value)
             {
                 return false;
             }
@@ -1417,11 +1449,10 @@ impl Player {
         // A Mixer drag addresses exactly one parameter. Resolve it against
         // the immutable control list issued by this running engine.
         let dynamic = match targets.as_slice() {
-            [(owner, id, value)]
-                if routing.as_ref().is_some_and(|r| r.is_dynamic())
-                    && state.dynamic_preview(owner, id, *value) =>
-            {
-                Some((owner.clone(), id.clone(), *value))
+            [(owner, id, value)] if routing.as_ref().is_some_and(|r| r.is_dynamic()) => {
+                let gain = state.manual_gain_preview(owner, id, *value);
+                (gain.is_some() || state.dynamic_preview(owner, id, *value))
+                    .then(|| (owner.clone(), id.clone(), *value, gain))
             }
             _ => None,
         };
@@ -1438,7 +1469,7 @@ impl Player {
         {
             return None;
         }
-        let dynamic = if let Some((owner, id, value)) = dynamic {
+        let dynamic = if let Some((owner, id, value, gain)) = dynamic {
             if live.held_layout
                 || desired.dynamic_pending
                 || desired.dynamic_lanes.locked(&id)
@@ -1446,21 +1477,47 @@ impl Player {
             {
                 return None;
             }
-            let control = desired
-                .dynamic_controls
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .find(|c| {
-                    let target = c.target();
-                    target.owner == owner && target.parameter_id == id
-                })
-                .or_else(|| desired.dynamic_lanes.released(&owner, &id))?;
+            let (control, committed) = if let Some((binding, committed)) = gain {
+                let handle = desired.manual_gain.as_ref()?;
+                if live.live_input
+                    || !Arc::ptr_eq(routing.as_ref()?, desired.routing.as_ref()?)
+                    || !desired.pending.is_empty()
+                    || desired.pending_switch.is_some()
+                    || desired.blocked_cold_inserts.is_some()
+                    || desired.cold_delivery_refusal.is_some()
+                    || desired.blocked_warm_switch
+                    || !desired.declined_bypasses.is_empty()
+                    || !matches!(desired.mixer, mixer::Mailbox::Active(None))
+                    || handle.owner() != owner
+                    || handle.binding() != binding
+                    || handle.amount() != committed
+                    || desired.gate_owners.as_ref()?.cold_manual_gain()
+                        != Some((binding, committed))
+                {
+                    return None;
+                }
+                (PreviewControl::Gain(handle.clone()), committed)
+            } else {
+                let control = desired
+                    .dynamic_controls
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .find(|c| {
+                        let target = c.target();
+                        target.owner == owner && target.parameter_id == id
+                    })
+                    .or_else(|| desired.dynamic_lanes.released(&owner, &id))?;
+                (
+                    PreviewControl::Route(control.clone()),
+                    control.target().amount,
+                )
+            };
             Some(Drag {
                 identity: identity.clone(),
-                control: control.clone(),
+                control,
                 value,
-                committed: control.target().amount,
+                committed,
             })
         } else {
             None
@@ -1881,7 +1938,7 @@ impl Player {
 
 #[derive(Default)]
 pub(super) struct Delivery {
-    dynamic: Option<Drag<DynamicMixerControl>>,
+    dynamic: Option<Drag<PreviewControl>>,
     confirmed_dynamic: BTreeMap<String, dynamic_automation::Change>,
     failed_dynamic_releases: automation::Group,
     sounding: Values,
@@ -1928,7 +1985,7 @@ enum Write {
     Gates(Vec<u8>),
     Routing(mixer::RoutingUpdate),
     RoutingControl(u16, f64),
-    Dynamic(DynamicMixerControl, f64),
+    Dynamic(PreviewControl, f64),
 }
 
 impl Delivery {
@@ -1968,7 +2025,7 @@ impl Delivery {
             Write::Create(entries) => session.create_automations(entries),
             Write::Controls(values) => session.write_controls(values),
             Write::Routing(update) => queue.deliver_routing(update, session, log),
-            Write::Dynamic(control, value) => session.write_dynamic_mixer_control(&control, value),
+            Write::Dynamic(control, value) => control.write(session, value),
             Write::RoutingControl(token, value) => session.write_mixer_routing_control(
                 token,
                 blue_host::engine::MixerRouteControlKind::Send,
@@ -2086,6 +2143,9 @@ impl Delivery {
                         || !self.declined.is_empty()
                         || update.changes_topology() && self.unresolved_group();
                     update.capture_faders(&self.committed);
+                    // A private gain override survives unrelated adoptions. Carry
+                    // its lease to the final resolved candidate before publishing.
+                    update.capture_gain(&mut self.dynamic);
                     // The native block uses overrides only at their original
                     // audible revision. Restoring before adoption would
                     // momentarily play the starting volume on fader release.

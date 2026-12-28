@@ -4,12 +4,16 @@ use super::*;
 use blue_data::project::{BsbKind, EffectSnapshot};
 use gpui_kit::{AnyWindowHandle, Pixels, Point, point, px};
 
-fn handle(cx: &TestAppContext, shell: &Entity<Workbench>, target: &str) -> AnyWindowHandle {
+pub(super) fn handle(
+    cx: &TestAppContext,
+    shell: &Entity<Workbench>,
+    target: &str,
+) -> AnyWindowHandle {
     cx.read(|cx| shell.read(cx).effect_handle(target))
         .unwrap_or_else(|| panic!("missing effect window for {target}"))
 }
 
-fn effect_window(cx: &TestAppContext, handle: AnyWindowHandle) -> VisualTestContext {
+pub(super) fn effect_window(cx: &TestAppContext, handle: AnyWindowHandle) -> VisualTestContext {
     let mut child = VisualTestContext::from_window(handle, cx);
     child.run_until_parked();
     assert!(child.debug_bounds("effect-interface").is_some());
@@ -17,7 +21,11 @@ fn effect_window(cx: &TestAppContext, handle: AnyWindowHandle) -> VisualTestCont
     child
 }
 
-fn snapshot(cx: &TestAppContext, project: &Entity<ProjectEditor>, target: &str) -> EffectSnapshot {
+pub(super) fn snapshot(
+    cx: &TestAppContext,
+    project: &Entity<ProjectEditor>,
+    target: &str,
+) -> EffectSnapshot {
     cx.read(|cx| {
         project
             .read(cx)
@@ -41,7 +49,7 @@ fn assert_gain(snapshot: &EffectSnapshot, parameter: &str, expected: f64) {
     );
 }
 
-fn dial_top(child: &mut VisualTestContext) -> Point<Pixels> {
+pub(super) fn dial_top(child: &mut VisualTestContext) -> Point<Pixels> {
     let bounds = child.debug_bounds("bsb-performance").unwrap();
     let zoom = child.update(|window, _| f32::from(window.rem_size()) / 16.);
     // The fixture's 60 px knob starts at x=12 and y=36 with a caption above

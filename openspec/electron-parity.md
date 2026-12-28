@@ -324,6 +324,8 @@ A [pending Mixer warning](specs/desktop-workbench/evidence.md#phase-305h-keep-th
 
 **Phase 306b.** [Installed gain preview](specs/host-execution/evidence.md#phase-306b-preview-an-installed-mixer-gain) is verified through the host on an ordinary Score, including cancellation, release and refused stale handles. The host checks for an ordered-preview capability. Desktop gesture evidence is separate.
 
+Phase 306c verified [drag, Escape, release and Undo](specs/desktop-workbench/evidence.md#phase-306c-hear-installed-gain-gestures) for one installed manual Master Post gain with real silent stereo capture and simulated desktop input. Independent copies and additional controls remain open.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

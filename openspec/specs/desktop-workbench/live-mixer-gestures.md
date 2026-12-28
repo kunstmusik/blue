@@ -142,6 +142,8 @@ The [superseding removal proof](../project-editing/evidence.md#phase-305f9-super
 
 **Phase 306b.** [Host numeric previews](../host-execution/evidence.md#phase-306b-preview-an-installed-mixer-gain) can follow an adopted manual Master Post owner. Captured stereo over preview, cancel, commit and restoration after bypass. Verified queue order and failed publication separately at the native block boundary.
 
+Phase 306c — [Installed gain interface](../desktop-workbench/evidence.md#phase-306c-hear-installed-gain-gestures). An active detached frame can preview the single confirmed manual gain. Escape restores it before release. A subsequent release records one project edit. The engine must support ordered preview. This check covers ordinary Score playback.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

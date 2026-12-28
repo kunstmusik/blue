@@ -3610,3 +3610,13 @@ Review identified receipt ordering, same-revision admission, a withheld update c
 The post-change silent Cut and Remove runs each captured 480,000 stereo frames with peak absolute error below 1.53e-9. Independent reopened disk renders were within a PCM16 step. No physical output, Windows or Linux UI or multi-display check. Original Rust only, with unchanged licensing, engine protocol, runtime dependencies, Node boundary and packaging.
 
 `pnpm rust:ui:verify` passed with 2,744 ordinary cases and 207 ignored. After one more ordering test and a shared condition for admission and stale-warning restoration, 192 focused checks, both silent removal paths and all-target Clippy passed. Two additional silent Score checks and seven Clips delay regressions passed. The macOS linker emitted its existing compact unwind warning.
+
+## Phase 306c Hear installed gain gestures
+
+The desktop resolves an installed gain against the current run, document and exact confirmed binding. The worker keeps the predecessor on a definitive refusal, guards pending writes and does not recreate revoked authority on a no-op. A reducer test covers refusal and return to the confirmed graph. That refusal was simulated. Preview needs ordered native delivery. Older engines retain committed updates.
+
+`workbench::mixer_test::live_delay::manual_gain::installed_gain_drag_playback` pastes the prepared effect through the Mixer menu during ordinary Score playback. The typed clipboard fixture removes an unrelated private UDO. The test activates the simulated detached frame because an inactive frame cannot preview. At 48 kHz the real engine recorded both channels into a silent capture. Independent 2,400-frame windows after settling matched the expected waveform within 1e-6. Starting at 0.75, a drag reached 0.5 without an edit and Escape restored 0.75 before mouse-up. A second drag reached 1/6, release retained it with one history entry and dispatched project Undo restored 0.75. This checks settled sound, not exact transition timing or OS key routing. Three captures passed including two serial repeats after desktop verification.
+
+The existing ChannelStrip and main live reconciliation sources and the Phase 305h matched Mixer captures at 1440 × 900 and 900 × 650 supplied the Electron reference. No layout, style or activation rule changed. The captures do not compare native detached windows. Physical audio and native focus remain unverified.
+
+On Apple silicon, `pnpm rust:verify`, `pnpm rust:ui:verify` (2,761 passed and 209 ignored), `pnpm lint`, guarded Score and Clips cases, the three bound gain host captures and whitespace checks passed. No new package or licensing obligations.

@@ -7,7 +7,7 @@ use gpui_kit::{ClipboardItem, Modifiers, MouseButton, component::input::Paste, p
 const POST: &str = "mixer-chain-1-post";
 const PASTE: &str = "Paste Project Effect";
 
-fn empty_study() -> String {
+pub(super) fn empty_study() -> String {
     let mut xml = STUDY.replace("i1 0 4 1 0", "i1 0 4 0.5 0");
     let start = xml.find("<effect>").unwrap();
     let end = xml[start..].find("</effectsChain>").unwrap() + start;

@@ -3,7 +3,7 @@
 //! and the distinction between confirmed values and transient previews.
 use super::{EngineControl, EngineControlPolicy, EnginePlan};
 use crate::project::{
-    AutomationParameter, LiveMixerRoutingCandidate, ProjectDocument,
+    AutomationParameter, LiveMixerGain, LiveMixerRoutingCandidate, ProjectDocument,
     csd::running_gates,
     editing::identity::NodeId,
     format::blue_number,
@@ -148,8 +148,8 @@ pub struct EngineLiveState {
     routed_sends: Option<Arc<HashSet<String>>>,
     /// Only Subchannels added during playback use these native writers.
     routed_levels: HashMap<String, String>,
-    // Committed values only. No compiled writer, preview or automation.
-    routed_gain: Option<(String, String)>,
+    // Committed amounts still travel with the route image, even during bypass.
+    routed_gain: Option<(String, LiveMixerGain, f64)>,
     // Only position has a native writer. Width, left and right are
     // stored for inactive modes on this qualified Balance owner.
     routed_pans: HashMap<String, [String; 4]>,
@@ -733,6 +733,41 @@ impl EngineLiveState {
             .collect()
     }
 
+    /// Qualify the authored knob and its restoration value. The host must
+    /// independently match the confirmed owner, binding and sounding value.
+    pub fn manual_gain_preview(
+        &self,
+        owner: &str,
+        parameter_id: &str,
+        value: f64,
+    ) -> Option<(&LiveMixerGain, f64)> {
+        let (key, binding, fixed) = self.routed_gain.as_ref()?;
+        if !matches!(
+            self.dynamic_routes,
+            DynamicRoutes::Ordinary {
+                publishable: true,
+                ..
+            }
+        ) || key != owner
+            || binding.parameter_id() != parameter_id
+            || !(0.0..=1.0).contains(&value)
+        {
+            return None;
+        }
+        self.parameters
+            .iter()
+            .any(|p| {
+                p.owner == owner
+                    && p.id == parameter_id
+                    && p.kind == "mixer"
+                    && p.live
+                    && p.eligible
+                    && !p.enabled
+                    && p.fixed == *fixed
+            })
+            .then_some((binding, *fixed))
+    }
+
     /// Validate the current author's side of a transient route gesture.
     /// The host must also match its own confirmed, pass-local handle.
     pub fn dynamic_preview(&self, owner: &str, parameter_id: &str, value: f64) -> bool {
@@ -971,10 +1006,9 @@ impl EngineLiveState {
                 continue;
             }
             if after.routed_levels.get(&current.owner) == Some(&current.id)
-                || after
-                    .routed_gain
-                    .as_ref()
-                    .is_some_and(|(owner, id)| *owner == current.owner && *id == current.id)
+                || after.routed_gain.as_ref().is_some_and(|(owner, gain, _)| {
+                    *owner == current.owner && gain.parameter_id() == current.id
+                })
                 || after
                     .routed_pans
                     .get(&current.owner)
@@ -1129,10 +1163,11 @@ impl EngineLiveState {
         };
         self.routed_levels = levels;
         self.routed_pans = pans;
-        self.routed_gain = candidate.cold_manual_gain().map(|(gain, _)| {
+        self.routed_gain = candidate.cold_manual_gain().map(|(gain, fixed)| {
             (
                 candidate.effect().processors[0].key.clone(),
-                gain.parameter_id().to_owned(),
+                gain.clone(),
+                fixed,
             )
         });
         let inserts = !candidate.retain_effect() && !candidate.effect().processors.is_empty();

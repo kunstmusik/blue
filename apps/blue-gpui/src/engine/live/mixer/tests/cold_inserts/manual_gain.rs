@@ -422,3 +422,87 @@ fn a_lower_send_reaches_the_bypassed_graph_before_the_knob_can_open() {
         0.125
     );
 }
+
+#[test]
+fn an_authored_gain_and_a_rack_receipt_do_not_grant_preview_without_a_host_handle() {
+    let (doc, live, key) = inserted();
+    let queue = live.queue();
+    let owners = queue.lock().gate_owners.clone().unwrap();
+    let (binding, amount) = owners.cold_manual_gain().unwrap();
+    let id = binding.parameter_id();
+    assert_eq!(
+        live.state.manual_gain_preview(&key, id, 0.2),
+        Some((binding, amount))
+    );
+    queue.lock().dynamic_pending = false;
+    let mut player = crate::engine::Player::default();
+    player.enable_preview_test(&doc);
+    player.live = Some(live);
+    assert!(
+        player
+            .preview(
+                doc.document_id(),
+                doc.revision(),
+                vec![(key, id.into(), 0.2)]
+            )
+            .is_none()
+    );
+    assert!(queue.lock().preview.is_none());
+}
+
+#[test]
+fn only_a_changed_enabled_scalar_on_the_same_owner_can_replace_the_override() {
+    let (mut doc, mut live, key) = inserted();
+    let queue = live.queue();
+    let owners = queue.lock().gate_owners.clone().unwrap();
+    let (binding, amount) = owners.cold_manual_gain().unwrap();
+    let layout = queue.routing().unwrap();
+    let unchanged = doc.live_mixer_routing_update(&layout).unwrap();
+    assert!(!replaces_gain(&unchanged, &key, binding, amount));
+    let change = knob(&doc, &key, 0.25);
+    let mute = MixerEdit::SetChannelGates {
+        target: doc.mixer_snapshot().channels[0].id.clone(),
+        muted: Some(true),
+        solo: None,
+    };
+    let bypass = MixerEdit::SetEntryEnabled {
+        target: key.clone(),
+        enabled: false,
+    };
+    let remove = MixerEdit::RemoveEntry {
+        target: key.clone(),
+    };
+    for (edit_kind, replaces) in [
+        (change, true),
+        (mute, false),
+        (bypass, false),
+        (remove, false),
+    ] {
+        let kind = edit(&mut doc, edit_kind);
+        assert!(!live.commit(&doc, kind));
+        let mut published = false;
+        queue
+            .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
+                published = true;
+                assert_eq!(replaces_gain(&candidate, &key, binding, amount), replaces);
+                assert!(!replaces_gain(&candidate, "unrelated", binding, amount));
+                gain_receipt(candidate.revision(), u64::from(candidate.revision()))
+            })
+            .unwrap();
+        assert!(published);
+    }
+}
+
+#[test]
+fn a_refused_gate_and_its_no_op_undo_keep_the_current_preview_binding() {
+    let refused = gain_after_receipt(Some(1), true, None);
+    assert_eq!(refused, Some(1));
+    let undone = gain_after_receipt(refused, true, Some(Some(1)));
+    assert_eq!(undone, Some(1));
+    assert_eq!(gain_after_receipt(undone, true, Some(Some(2))), Some(2));
+    assert_eq!(gain_after_receipt(undone, true, Some(None)), None);
+    let revoked = gain_after_receipt(undone, false, None);
+    assert_eq!(revoked, None);
+    assert_eq!(gain_after_receipt(revoked, true, Some(Some(2))), None);
+    assert_eq!(gain_after_receipt(revoked, false, Some(Some(2))), Some(2));
+}

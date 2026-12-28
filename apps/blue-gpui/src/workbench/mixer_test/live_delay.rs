@@ -1,6 +1,7 @@
 //! Master Post controls must move the selected delay, even when the other
 //! end of the chain contains an identically named processor.
 mod insertion;
+mod manual_gain;
 mod occupied;
 mod silent;
 use super::{
