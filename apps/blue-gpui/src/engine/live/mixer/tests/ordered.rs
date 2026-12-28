@@ -640,3 +640,43 @@ fn saved_outgoing_subchannel_send_negotiates_ordered_score_or_keeps_stock() {
 }
 
 mod rejection;
+
+#[test]
+fn an_initial_bypass_is_uninstalled_but_still_part_of_the_authored_origin() {
+    let mut doc = saved(true);
+    let target = doc.mixer_snapshot().channels[0].post[0].id.clone();
+    edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: target.clone(),
+            enabled: false,
+        },
+    );
+    let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+    let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+    let MixerStartup::Routing(layout, _, _) = &startup else {
+        panic!("expected ordered Score admission")
+    };
+    let queue = Queue::default();
+    queue.activate_mixer(&startup);
+    let origin = ParallelOrigin::capture(&queue.lock(), None).unwrap();
+    assert!(origin.owners.supports_cold_placements());
+    assert_eq!(origin.owners.cold_placements().len(), 2);
+    assert_eq!(origin.rack.as_ref().unwrap().processors.len(), 1);
+    let matches = |doc: &ProjectDocument| {
+        let mut proposal = doc.live_mixer_routing_update(layout).unwrap();
+        let resolved = proposal.resolve_dynamic(&origin.owners, 256, 1024).unwrap();
+        origin.matches(&proposal, &resolved)
+    };
+    assert!(matches(&doc));
+    edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target,
+            tap: MixerTap::Post,
+            index: 2,
+        },
+    );
+    assert!(doc.mixer_snapshot().channels[0].post[0].send.is_some());
+    assert!(!matches(&doc));
+}

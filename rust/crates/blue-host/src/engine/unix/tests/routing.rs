@@ -1,6 +1,7 @@
 mod capacity;
 mod indexed;
 mod ordered;
+mod paste;
 
 use super::*;
 use crate::engine::{MixerApplied, MixerRouteControlKind, RoutedMixerEdit};
@@ -115,7 +116,12 @@ impl Script {
             let length = u32::from_le_bytes(payload[9..13].try_into().unwrap()) as usize;
             let (fence, proposed_graph) = payload[13..].split_at(length);
             let output = if self.audible == 0 { 1 } else { 2 };
-            if mode.starts_with("routing-ordered-") {
+            if mode.starts_with("routing-paste-") {
+                assert_eq!(
+                    proposed_graph,
+                    graph_bytes(paste::image(mode, self.audible + 1))
+                );
+            } else if mode.starts_with("routing-ordered-") {
                 assert_eq!(
                     proposed_graph,
                     graph_bytes(ordered::image(self.audible + 1))
@@ -187,7 +193,9 @@ impl Script {
         let revision = number(24);
         if proposed {
             assert_eq!(&fence[32..34], &512_u16.to_le_bytes());
-            if mode.starts_with("routing-ordered-") {
+            if mode.starts_with("routing-paste-") {
+                paste::check_request(mode, request, &fence[34..]);
+            } else if mode.starts_with("routing-ordered-") {
                 assert_eq!(request, self.audible + 1);
                 ordered::check_request(request, &fence[34..]);
             } else if mode.starts_with("routing-indexed") {
@@ -275,6 +283,12 @@ impl Script {
             0x46 if mode == "routing-gain-decline" && request == 2 => 6,
             0x46 if mode == "routing-gain-decline" && request == 3 => 1,
             0x4a if mode == "routing-gain-decline" && request == 2 => 4,
+            0x48 if mode == paste::FAILED && request == 1 => {
+                let mut body = receipt(7, base, request, revision);
+                body[41] = 4; // Second descriptor failed, slot 3 plus one.
+                return body;
+            }
+            0x49 if mode == paste::CANCELLED && request == 1 => 4,
             0x48 if request == 4 && matches!(mode, ordered::CAPACITY | ordered::FAILED) => {
                 assert_eq!((base, self.audible), (3, 3));
                 let (outcome, reason) = if mode == ordered::CAPACITY {
@@ -333,7 +347,8 @@ impl Script {
                 2
             }
             0x49 if mode.starts_with("routing-snapshot")
-                || mode.starts_with("routing-indexed") && request == 1 =>
+                || (mode.starts_with("routing-indexed") || mode.starts_with("routing-paste-"))
+                    && request == 1 =>
             {
                 self.audible += 1;
                 0
@@ -391,10 +406,18 @@ impl Script {
         // Only the newly installed gain occupies a cold position. The
         // missing-chain snapshot omits that owner as well as its row.
         let cold = self.audible != 0 && self.effect && mode != "routing-snapshot-chain";
-        mixer.extend_from_slice(&u16::from(cold).to_le_bytes());
+        let paste = mode.starts_with("routing-paste-");
+        let owned = if paste && self.audible != 0 {
+            2
+        } else {
+            u16::from(cold)
+        };
+        mixer.extend_from_slice(&owned.to_le_bytes());
         mixer.extend_from_slice(&[0; 4]); // Reserved, draining.
         let installed = mode == "routing-warm" || mode.starts_with("routing-rack-") || cold;
-        let owners = if mode.starts_with("routing-indexed") {
+        let owners = if paste {
+            2 + owned
+        } else if mode.starts_with("routing-indexed") {
             2
         } else {
             u16::from(installed)
@@ -412,7 +435,9 @@ impl Script {
             } else {
                 b"host-test"
             });
-            let revision = if mode.starts_with("routing-indexed") {
+            let revision = if mode == paste::STALE {
+                0
+            } else if paste || mode.starts_with("routing-indexed") {
                 1
             } else {
                 2
@@ -423,7 +448,9 @@ impl Script {
             mixer.extend_from_slice(&0_u32.to_le_bytes());
         }
         mixer.extend_from_slice(&512_u16.to_le_bytes());
-        if mode.starts_with("routing-indexed") {
+        if paste {
+            mixer.extend(paste::snapshot_rows(mode, self.audible));
+        } else if mode.starts_with("routing-indexed") {
             mixer.extend_from_slice(&indexed::status_rows(mode, self.audible));
         } else if mode.starts_with("routing-rack-") {
             mixer.extend_from_slice(&capacity::rows(Some(0)));
@@ -487,7 +514,9 @@ impl Script {
         {
             report = warm_graph();
         }
-        if mode.starts_with("routing-indexed") {
+        if paste {
+            report = paste::image(mode, self.audible);
+        } else if mode.starts_with("routing-indexed") {
             report = indexed::graph();
         } else if mode.starts_with("routing-rack-") {
             report = capacity::startup_graph();

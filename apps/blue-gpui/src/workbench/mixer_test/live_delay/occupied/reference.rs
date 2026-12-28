@@ -1,4 +1,6 @@
 //! Independent stereo histories for the two live-delay.blue processors.
+pub(super) mod disk;
+pub(super) mod grouped;
 use std::collections::VecDeque;
 
 type Pair = [f64; 2];
@@ -89,8 +91,7 @@ impl Study {
     }
 }
 
-pub(super) fn verify(path: &std::path::Path, pre: bool, frames: &[usize]) {
-    let bytes = std::fs::read(path).unwrap();
+fn capture<'a>(bytes: &'a [u8], pre: bool, frames: &[usize]) -> &'a [[u8; 16]] {
     assert_eq!(&bytes[..8], b"BLUEMAST");
     assert_eq!(
         u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
@@ -111,6 +112,27 @@ pub(super) fn verify(path: &std::path::Path, pre: bool, frames: &[usize]) {
             );
         }
     }
+    pcm
+}
+
+// Start the copied delay one block late with empty memory. Its first
+// missing input block becomes audible 40 ms later, after all fades.
+fn reject_late(pcm: &[[u8; 16]], mut sample: impl FnMut(usize) -> Pair) {
+    let mut peak = [0_f64; 2];
+    for (age, frame) in pcm[..TAP + BLOCK].iter().enumerate() {
+        let late = sample(age);
+        if age >= TAP {
+            for (lane, bytes) in frame.as_chunks::<8>().0.iter().enumerate() {
+                peak[lane] = peak[lane].max((late[lane] - f64::from_le_bytes(*bytes)).abs());
+            }
+        }
+    }
+    assert!(peak.iter().all(|&d| d > 1e-4), "one block late: {peak:?}");
+}
+
+pub(super) fn verify(path: &std::path::Path, pre: bool, frames: &[usize]) {
+    let bytes = std::fs::read(path).unwrap();
+    let pcm = capture(&bytes, pre, frames);
     assert_eq!(frames.len(), CURSORS.len());
     let mut study = Study::new(pre);
     let mut previous = [0.; 2];
@@ -123,6 +145,15 @@ pub(super) fn verify(path: &std::path::Path, pre: bool, frames: &[usize]) {
         let moving = prior != 0 && cursor != 0;
         if prior == 0 && cursor != 0 {
             study.copy = Delay::empty();
+            let mut late = study.clone();
+            reject_late(&pcm[start..end], |age| {
+                if age < BLOCK {
+                    late.sample(start + age, 0, 0.)
+                } else {
+                    let wet = ((age - BLOCK) as f64 / (FADE - 1) as f64).min(1.);
+                    late.sample(start + age, cursor, wet)
+                }
+            });
         }
         let mut offset = [0.; 2];
         for (age, frame) in pcm[start..end].iter().enumerate() {

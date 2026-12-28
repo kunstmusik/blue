@@ -61,61 +61,60 @@ fn route(live: &Live, worker: &mut Delivery, mut level: Option<f64>, reply: Repl
     let mut sent = false;
     let mut fader_sync = false;
     let committed = level;
-    worker
-        .drain(&live.plan, &queue, |write| match write {
-            Write::Controls(values) => {
-                assert_eq!(values.len(), 1);
-                assert_eq!(Some(values[0].1), level.take());
-                Ok(())
-            }
-            Write::Routing(update) => {
-                assert!(level.is_none());
-                let owners = queue.lock().gate_owners.clone().unwrap();
-                queue.deliver_routing_with(update, &Log::default(), |mut proposal, _| {
-                    let next = proposal.resolve_dynamic(&owners, 256, 1024).unwrap();
-                    assert!(!sent);
-                    if let Some(level) = committed
-                        && next.retired_ordered_strip().is_none()
-                    {
-                        // The worker may visit the preceding fader revision.
-                        // Compiled levels use Write::Controls, so the host
-                        // returns no routing receipt for that graph.
-                        assert!(!fader_sync);
-                        fader_sync = true;
-                        let state = queue.lock();
-                        let previous = state.audible_graph.as_ref().unwrap();
-                        assert!(same_graph(previous, proposal.graph(), 3));
-                        assert_eq!(next.cold_placements(), owners.cold_placements());
-                        assert_eq!(Some(proposal.effect()), state.audible_rack.as_ref());
-                        assert_eq!(
-                            proposal
-                                .graph()
-                                .strips
-                                .iter()
-                                .filter(|s| s.level_db == level)
-                                .count(),
-                            1
-                        );
-                        return Ok(None);
-                    }
-                    sent = true;
-                    if matches!(reply, Reply::Unchanged) {
-                        return Ok(None);
-                    }
-                    let revision = proposal.revision();
-                    let mut receipt = gain_receipt(revision, u64::from(revision))?.unwrap();
-                    receipt.retained_rack = matches!(reply, Reply::Retained);
-                    Ok(Some(receipt))
-                })
-            }
-            _ => panic!("unexpected write during ordered retirement"),
-        })
-        .unwrap();
+    let result = worker.drain(&live.plan, &queue, |write| match write {
+        Write::Controls(values) => {
+            assert_eq!(values.len(), 1);
+            assert_eq!(Some(values[0].1), level.take());
+            Ok(())
+        }
+        Write::Routing(update) => {
+            assert!(level.is_none());
+            let owners = queue.lock().gate_owners.clone().unwrap();
+            queue.deliver_routing_with(update, &Log::default(), |mut proposal, _| {
+                let next = proposal.resolve_dynamic(&owners, 256, 1024).unwrap();
+                assert!(!sent);
+                if let Some(level) = committed
+                    && next.retired_ordered_strip().is_none()
+                {
+                    // The worker may visit the preceding fader revision.
+                    // Compiled levels use Write::Controls, so the host
+                    // returns no routing receipt for that graph.
+                    assert!(!fader_sync);
+                    fader_sync = true;
+                    let state = queue.lock();
+                    let previous = state.audible_graph.as_ref().unwrap();
+                    assert!(same_graph(previous, proposal.graph(), 3));
+                    assert_eq!(next.cold_placements(), owners.cold_placements());
+                    assert_eq!(Some(proposal.effect()), state.audible_rack.as_ref());
+                    assert_eq!(
+                        proposal
+                            .graph()
+                            .strips
+                            .iter()
+                            .filter(|s| s.level_db == level)
+                            .count(),
+                        1
+                    );
+                    return Ok(None);
+                }
+                sent = true;
+                if matches!(reply, Reply::Unchanged) {
+                    return Ok(None);
+                }
+                let revision = proposal.revision();
+                let mut receipt = gain_receipt(revision, u64::from(revision))?.unwrap();
+                receipt.retained_rack = matches!(reply, Reply::Retained);
+                Ok(Some(receipt))
+            })
+        }
+        _ => panic!("unexpected write during ordered retirement"),
+    });
     assert!(sent);
     if matches!(reply, Reply::Applied) {
+        result.unwrap();
         assert_eq!(queue.take_notice(), None);
     } else {
-        assert!(queue.take_notice().is_some());
+        assert!(result.unwrap_err().contains("complete Mixer routing"));
     }
 }
 

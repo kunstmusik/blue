@@ -104,6 +104,8 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 
 **305b · Project operation.** [Grouped paste and replay](../project-editing/evidence.md#phase-305b-ordered-mixer-entry-paste) insert independent effect and Send copies as one action. Anchors are stable entry keys. This covers project editing, without assuming a desktop multi-selection gesture or a native audio receipt.
 
+**305c, ordinary Score.** [Grouped paste and complete receipts](../host-execution/evidence.md#phase-305c-grouped-score-paste-publication) cover one typed Paste of a delay, Send and trim into an occupied chain. Pre and Post each have three measured adoptions including Undo and Redo, with fresh render checks after reopen. Partial receipts, refusal and cancellation use controlled peers. Multi-row selection remains outside this study.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

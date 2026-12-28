@@ -125,6 +125,29 @@ fn same_graph(a: &LiveMixerRoutingGraph, b: &LiveMixerRoutingGraph, compiled: us
     unlevelled(a) == unlevelled(b)
 }
 
+// Compare only processors with an installation. A newly pasted disabled
+// entry can be a no-op while an installed, bypassed one still owns a slot.
+// A move across a Send can leave both the processor and Send lists unchanged.
+fn ordered_rows_changed(
+    installed: &LiveMixerCandidate,
+    proposed: &LiveMixerCandidate,
+    before: &[(String, usize, usize)],
+    after: &[(String, usize, usize)],
+) -> bool {
+    let keys: std::collections::HashSet<_> = installed
+        .processors
+        .iter()
+        .map(|p| p.key.as_str())
+        .collect();
+    let owners = proposed
+        .processors
+        .iter()
+        .filter(|p| p.enabled || keys.contains(p.key.as_str()));
+    let placed = |p: &&(String, usize, usize)| keys.contains(p.0.as_str());
+    !installed.processors.iter().eq(owners)
+        || !before.iter().filter(placed).eq(after.iter().filter(placed))
+}
+
 fn same_routes(a: &Routes, b: &Routes) -> bool {
     a.dynamic_keys == b.dynamic_keys
         && a.transfer == b.transfer
@@ -472,10 +495,19 @@ impl ParallelOrigin {
         candidate: &LiveMixerRoutingCandidate,
         resolved: &blue_data::project::LiveMixerRoutingOwners,
     ) -> bool {
-        if self.owners.controls() != resolved.controls()
-            || !candidate.retain_effect() && self.rack.as_ref() != Some(candidate.effect())
-        {
+        if self.owners.controls() != resolved.controls() {
             return false;
+        }
+        if !candidate.retain_effect() {
+            // A never-installed bypass is absent from the audible rack but
+            // still belongs to the authored order that Undo must restore.
+            if self.owners.supports_cold_placements() {
+                if !self.owners.matches_cold_inserts(candidate) {
+                    return false;
+                }
+            } else if self.rack.as_ref() != Some(candidate.effect()) {
+                return false;
+            }
         }
         // A queued gate may change the switches but cannot grant a path.
         // Only an exact restoration can wait behind it. Delivery rechecks
@@ -1346,12 +1378,22 @@ impl Queue {
         if let Some(session) = session {
             state.seed_controls(session);
         }
-        state.audible_rack = Some(route.initial().clone());
+        let mut installed = route.initial().clone();
+        let owners = route.dynamic_owners();
+        if owners
+            .as_ref()
+            .is_some_and(|owners| owners.supports_cold_placements())
+        {
+            // Match EffectChain::startup. An initially bypassed insert has
+            // no owner yet. A later bypass keeps an installed processor.
+            installed.processors.retain(|processor| processor.enabled);
+        }
+        state.audible_rack = Some(installed);
         let unadmitted = state.unadmitted.take();
         let switches = std::mem::take(&mut state.admission_switches);
         state.routing = Some(route.clone());
         state.audible_graph = Some(route.graph.clone());
-        state.gate_owners = route.dynamic_owners().map(Arc::new);
+        state.gate_owners = owners.map(Arc::new);
         state.compiled_subchannels = state
             .gate_owners
             .iter()
@@ -1743,14 +1785,29 @@ impl Queue {
         // unmute must still let a corrected attenuation through, but a mixed
         // close/open is indivisible. The host alone admits the actual write.
         let mut resolved = None;
-        let mut ordered_retirement = false;
+        let mut ordered_publication = false;
         if layout.is_dynamic() {
             if let (Some(owners), Ok(proposal)) = (owners, &candidate) {
                 let mut copy = proposal.clone();
                 // Model address bounds, independent of native admission limits.
                 if let Ok(next) = copy.resolve_dynamic(&owners, 256, 1024) {
-                    ordered_retirement =
+                    ordered_publication =
                         owners.retired_ordered_strip() != next.retired_ordered_strip();
+                    if cold_change && !deferred_inserts && !gates_only {
+                        let state = self.desired().map_err(delivery_failure)?;
+                        if let (Some(graph), Some(rack)) =
+                            (&state.audible_graph, &state.audible_rack)
+                        {
+                            ordered_publication |= graph.sends != copy.graph().sends
+                                || graph.chains != copy.graph().chains
+                                || ordered_rows_changed(
+                                    rack,
+                                    copy.effect(),
+                                    owners.cold_placements(),
+                                    next.cold_placements(),
+                                );
+                        }
+                    }
                     resolved = Some((Arc::new(next), copy.graph().clone()));
                 }
             }
@@ -1932,10 +1989,11 @@ impl Queue {
                     "The saved delay stayed on its previously confirmed path.".into(),
                 ));
             }
-            if ordered_retirement && applied.is_none_or(|receipt| receipt.retained_rack) {
-                return Err(DeliveryError::Rejected(
-                    "The Subchannel and its inserts stayed on their previously confirmed path."
-                        .into(),
+            // The host rejects unavailable ordered groups before publication.
+            // A contradictory success cannot authorize even the Send handles.
+            if ordered_publication && applied.is_none_or(|receipt| receipt.retained_rack) {
+                return Err(delivery_failure(
+                    "Could not confirm the complete Mixer routing and processor order.".into(),
                 ));
             }
             let mut state = self.desired().map_err(delivery_failure)?;

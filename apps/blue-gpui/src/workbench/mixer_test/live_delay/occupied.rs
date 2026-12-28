@@ -1,4 +1,5 @@
 //! Drive the same local clipboard commands before and during ordinary Score playback.
+mod grouped;
 mod reference;
 
 use super::*;
@@ -73,6 +74,26 @@ fn trim(tap: MixerTap) -> &'static str {
         MixerTap::Pre => "mixer-entry-0-pre-0",
         MixerTap::Post => "mixer-entry-0-post-0",
     }
+}
+
+// Observe at least three 40 ms echo taps before the next publication.
+fn settled_frame(
+    pass: &Performance,
+    view: &mut VisualTestContext,
+    revision: u32,
+    step: u32,
+) -> usize {
+    let frame = pass.wait(view, revision, step);
+    let until = frame as f64 / 48_000. + 0.15;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while view.update(|_, cx| {
+        let player = pass.player.read(cx);
+        assert!(player.runs_score(&pass.token) && Instant::now() < deadline);
+        player.elapsed().is_none_or(|t| t < until)
+    }) {
+        drive(view);
+    }
+    frame
 }
 
 #[gpui::test]
@@ -172,19 +193,11 @@ fn exercise_paste(cx: &mut TestAppContext, tap: MixerTap, play: bool) {
                 .unwrap();
             assert!(view.debug_bounds(selectors[index]).is_some());
         }
-        frames.push(playing.as_ref().map_or(0, |pass| {
-            let frame = pass.wait(view, base + step, step);
-            let until = frame as f64 / 48_000. + 0.15;
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while view.update(|_, cx| {
-                let player = pass.player.read(cx);
-                assert!(player.runs_score(&pass.token) && Instant::now() < deadline);
-                player.elapsed().is_none_or(|t| t < until)
-            }) {
-                drive(view);
-            }
-            frame
-        }));
+        frames.push(
+            playing
+                .as_ref()
+                .map_or(0, |pass| settled_frame(pass, view, base + step, step)),
+        );
     };
     check(&mut view, 1);
     for (shortcut, cursor) in [("alt-up", 2), ("alt-down", 3), ("alt-down", 4)] {
@@ -203,12 +216,31 @@ fn exercise_paste(cx: &mut TestAppContext, tap: MixerTap, play: bool) {
         pass.finish(&mut view, 10.1);
         reference::verify(&path, tap == MixerTap::Pre, &frames);
     }
-    project_key(&mut view, "s");
-    assert_history(cx, &project, false, Some(MOVE));
-    let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
-    let doc = reopened.history().unwrap().document();
+    let disk = save_reopen_disk(cx, &project, &mut view, dir.path(), MOVE);
+    if play {
+        // The final move leaves the copied delay after the saved Send.
+        reference::disk::chain(&disk, tap == MixerTap::Pre, 4);
+    }
+}
+
+fn save_reopen_disk(
+    cx: &TestAppContext,
+    project: &Entity<ProjectEditor>,
+    view: &mut VisualTestContext,
+    dir: &Path,
+    label: &str,
+) -> String {
+    project_key(view, "s");
+    assert_history(cx, project, false, Some(label));
+    let reopened = ProjectEditor::open(dir.join("score.blue"), true);
+    let disk = reopened
+        .history()
+        .unwrap()
+        .document()
+        .to_disk_csd()
+        .unwrap();
     assert_eq!(
-        doc.to_disk_csd().unwrap(),
+        disk,
         cx.read(|cx| project
             .read(cx)
             .history()
@@ -217,6 +249,7 @@ fn exercise_paste(cx: &mut TestAppContext, tap: MixerTap, play: bool) {
             .to_disk_csd()
             .unwrap())
     );
+    disk
 }
 
 #[gpui::test]
