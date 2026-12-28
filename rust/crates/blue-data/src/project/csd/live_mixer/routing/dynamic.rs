@@ -505,10 +505,7 @@ impl Startup {
             true,
             &qualified,
             automated_strips,
-            strips
-                .shared_sources
-                .as_ref()
-                .and_then(SharedSources::track_slot),
+            strips.shared_sources.as_ref(),
         )?;
         let gates = inserted_gain.map_or(GatePolicy::Routes, |(_, policy)| policy);
         if inserted_gain.is_some()

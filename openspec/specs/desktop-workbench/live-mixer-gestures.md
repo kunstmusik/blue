@@ -272,6 +272,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [313a independent Orchestra owners](../csd-generation/evidence.md#phase-313a-reopen-three-sparse-orchestra-sources) — Three reversed strips, stable level and gate bindings, separate mutes on one held pass, Master last. A pending over-capacity layout cannot take away installed Track control.
 
+[313b reversed Track strips](../csd-generation/evidence.md#phase-313b-preserve-multiple-linked-track-owners) — Score and Clip event targets follow Track identity. Separate model fader changes and measured held-Clip mutes. The whole installed owner set must still match for live updates.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

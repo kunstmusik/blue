@@ -1372,9 +1372,12 @@ its own Mixer strip. Link it explicitly or give it a unique name matching
 the instrument number. Linked strips can have custom names and appear in
 any order. The shared Mixer reserves a strip for Master within its
 256-strip limit, including Subchannels. The engine also checks available
-resources. You can also use one Track instrument on
-its own or alongside one Orchestra instrument. Keep its Mixer strip
-linked to the Track, even if its label is blank in a Track group.
+resources.
+
+You can use several Track instruments, alone or alongside Orchestra
+instruments. Keep each strip linked to its Track, even if its label is
+blank in a Track group. After replacing a Track instrument, use Stop
+and Play again if the running Mixer can no longer match its writers.
 Route each strip to Master. Leave panning off. Start with empty effect
 chains for the following layouts.
 

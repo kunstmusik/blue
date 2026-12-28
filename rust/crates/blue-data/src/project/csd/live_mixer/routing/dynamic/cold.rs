@@ -812,11 +812,7 @@ impl ProjectDocument {
             true,
             &[entry],
             &[],
-            startup
-                .strips
-                .shared_sources
-                .as_ref()
-                .and_then(SharedSources::track_slot),
+            startup.strips.shared_sources.as_ref(),
         )?;
         if !profile.same_gain_routing(graph) {
             return Err(mismatch());

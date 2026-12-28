@@ -6,7 +6,7 @@ use crate::project::{BlueData, PreparedClipScore, instrument::GENERIC};
 #[derive(Debug, PartialEq)]
 pub(super) struct SharedSources {
     numbers: Vec<u32>,
-    track: Option<TrackOwner>,
+    tracks: Vec<TrackOwner>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -20,29 +20,34 @@ struct TrackOwner {
 }
 
 impl SharedSources {
-    pub(super) fn track_slot(&self) -> Option<usize> {
-        self.track.as_ref().map(|owner| owner.slot)
+    pub(super) fn has_tracks(&self) -> bool {
+        !self.tracks.is_empty()
+    }
+
+    pub(super) fn owns_track_slot(&self, slot: MixerChannelSlot) -> bool {
+        self.tracks
+            .iter()
+            .any(|owner| slot == MixerChannelSlot::Source(owner.slot))
     }
 
     pub(super) fn matches_launcher(&self, score: &PreparedClipScore) -> bool {
         let Some(graph) = &score.compiled_graph else {
             return false;
         };
-        let Some(owner) = &self.track else {
-            return graph.track_instruments.is_empty();
-        };
-        let number = self.numbers[owner.slot];
-        graph.track_instruments.len() == 1
-            && graph.emitted_targets.contains(&number)
-            && graph.track_instruments.get(&owner.id).is_some_and(|voice| {
-                voice.number == number && voice.kind == GENERIC && voice.mark == owner.mark
+        graph.track_instruments.len() == self.tracks.len()
+            && self.tracks.iter().all(|owner| {
+                let number = self.numbers[owner.slot];
+                graph.emitted_targets.contains(&number)
+                    && graph.track_instruments.get(&owner.id).is_some_and(|voice| {
+                        voice.number == number && voice.kind == GENERIC && voice.mark == owner.mark
+                    })
             })
     }
 }
 
 pub(super) struct Layout<'a> {
     numbers: Vec<u32>,
-    track: Option<Track<'a>>,
+    tracks: Vec<Track<'a>>,
 }
 
 struct Track<'a> {
@@ -54,48 +59,38 @@ struct Track<'a> {
 
 impl Layout<'_> {
     pub(super) fn bind(self, doc: &ProjectDocument) -> Option<SharedSources> {
-        let track = if let Some(track) = self.track {
-            let index = &doc.identities;
+        let index = &doc.identities;
+        let mut tracks = Vec::with_capacity(self.tracks.len());
+        for track in self.tracks {
             let group = *index.groups().get(track.group)?;
             let layer = *index.children(group).get(track.row)?;
             let mark = index
                 .track_marks()
                 .find(|(key, _)| *key == layer)
                 .map_or(0, |(_, mark)| mark.scheduled_event_id());
-            Some(TrackOwner {
+            tracks.push(TrackOwner {
                 id: track.id.to_owned(),
                 layer,
                 group,
                 strip: index.mixer_channel_key(MixerChannelSlot::Source(track.slot)),
                 slot: track.slot,
                 mark,
-            })
-        } else {
-            None
-        };
+            });
+        }
         Some(SharedSources {
             numbers: self.numbers,
-            track,
+            tracks,
         })
     }
 }
 
 pub(super) fn shared_source_owners(project: &BlueData) -> Option<Layout<'_>> {
     let mixer = &project.mixer;
-    let mut tracks = project
-        .score
-        .track_instruments()
-        .filter(|(_, voice)| voice.enabled());
-    let track = tracks.next();
-    // Track binding still proves just one generated writer with at most
-    // one Orchestra peer. Numbered Orchestra writers use the strip budget.
     // Only source owners matter here. Pending Subchannels may overflow
     // the next graph without displacing an installed voice.
     if mixer.sources.is_empty()
         || mixer.sources.len() >= super::MAX_SITES / 2
-        || (track.is_some() && mixer.sources.len() > 2)
-        || tracks.next().is_some()
-        || project.assignment.iter().len() + usize::from(track.is_some()) != mixer.sources.len()
+        || project.assignment.iter().len() > mixer.sources.len()
     {
         return None;
     }
@@ -142,7 +137,15 @@ pub(super) fn shared_source_owners(project: &BlueData) -> Option<Layout<'_>> {
         }
         numbers[slot] = number;
     }
-    let track = if let Some((id, voice)) = track {
+    // Match prepare_track_instruments: enabled voices follow all reserved
+    // assignment numbers in Score order, independently of Mixer strip order.
+    let mut last = numbers.iter().copied().max()?;
+    let mut tracks = Vec::new();
+    for (id, voice) in project
+        .score
+        .track_instruments()
+        .filter(|(_, voice)| voice.enabled())
+    {
         if voice.kind != GENERIC
             || id.is_empty()
             || id.trim() != id
@@ -178,17 +181,16 @@ pub(super) fn shared_source_owners(project: &BlueData) -> Option<Layout<'_>> {
         } else if mixer.sources[slot].name.trim().is_empty() {
             return None;
         }
-        // prepare_track_instruments appends this sole voice after all
-        // reserved numbers. Cross-check the sealed graph before attachment.
-        numbers[slot] = numbers.iter().copied().max()?.checked_add(1)?;
-        Some(Track {
+        last = last.checked_add(1).filter(|&number| number < u32::MAX)?;
+        numbers[slot] = last;
+        tracks.push(Track {
             id,
             group,
             row,
             slot,
-        })
-    } else {
-        None
-    };
-    Some(Layout { numbers, track })
+        });
+    }
+    // Each writer claimed a distinct slot. Do not admit an orphan strip.
+    (project.assignment.iter().len() + tracks.len() == numbers.len())
+        .then_some(Layout { numbers, tracks })
 }

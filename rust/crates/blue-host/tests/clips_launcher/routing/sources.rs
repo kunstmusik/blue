@@ -162,14 +162,84 @@ fn three_sparse_orchestra_sources_keep_independent_reversed_strips_after_reload(
         ["23", "7", "1"]
     );
     let voices = [("low", 1.), ("high", 7.), ("short", 23.)];
-    let levels = [-3., -9., -12.].map(db);
-    check_voices(&mut doc, voices, 24, |doc, measure| {
+    check_reversed_gates(
+        &mut doc,
+        voices,
+        "24",
+        strips.map(|s| s.id),
+        [-3., -9., -12.].map(db),
+    );
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn two_held_track_voices_keep_independent_reversed_strips_after_reload() {
+    // Both notes request 7. With no Orchestra the Track writers are 1 and 2.
+    // Blank strip names leave only the saved associations to identify them.
+    let mut xml = study_xml();
+    let start = xml.find("<instrument type=").unwrap();
+    let end = xml.find("</instrument>").unwrap() + "</instrument>".len();
+    let voice = xml[start..end].to_owned();
+    xml.replace_range(
+        xml.find("<instrumentAssignment").unwrap()..xml.find("</arrangement>").unwrap(),
+        "",
+    );
+    let start = xml.find("<channelList ").unwrap();
+    let end = xml.find("</channelList>").unwrap() + "</channelList>".len();
+    xml.replace_range(
+        start..end,
+        r#"<channelListGroups><channelList association="launcher" listName="Launcher">
+            <channel association="second"><name/><outChannel>Master</outChannel><level>-9</level></channel>
+            <channel association="first"><name/><outChannel>Master</outChannel><level>-3</level></channel>
+            </channelList></channelListGroups><channelList list="channels"/>"#);
+    let xml = xml
+        .replace(
+            r#"<track name="First" uniqueId="first"/>"#,
+            &format!(r#"<track name="First" uniqueId="first">{voice}</track>"#),
+        )
+        .replace(
+            r#"<track name="Second" uniqueId="second"/>"#,
+            &format!(r#"<track name="Second" uniqueId="second">{voice}</track>"#),
+        )
+        .replace("i1 0 ", "i7 0 ")
+        .replace("3.9 440", "15.9 440")
+        .replace("<subjectiveDuration>4", "<subjectiveDuration>16");
+    let mut doc = reopen_sources(load_sources(&xml));
+    let [high, low, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    assert_eq!(
+        [high.association.as_str(), low.association.as_str()],
+        ["second", "first"]
+    );
+    for strip in [&high, &low] {
+        assert_eq!(strip.group_association.as_deref(), Some("launcher"));
+        assert!(strip.name.is_empty());
+    }
+    let voices = [("low", 1.), ("high", 2.)];
+    check_reversed_gates(
+        &mut doc,
+        voices,
+        "BlueMixer",
+        [high.id, low.id],
+        [-3., -9.].map(db),
+    );
+}
+
+// Levels and launch targets follow Track order. The source strips precede
+// Master in the opposite order, so exercise each gate from the bottom up.
+fn check_reversed_gates<const N: usize>(
+    doc: &mut ProjectDocument,
+    voices: [(&str, f64); N],
+    mixer: &str,
+    strips: [String; N],
+    levels: [f64; N],
+) {
+    check_voices(doc, voices, mixer, |doc, measure| {
         measure(doc, false, levels);
-        for (index, strip) in strips.iter().rev().enumerate() {
+        for (index, target) in strips.into_iter().rev().enumerate() {
             let mute = apply_edit(
                 doc,
                 MixerEdit::SetChannelGates {
-                    target: strip.id.clone(),
+                    target,
                     muted: Some(true),
                     solo: None,
                 },
@@ -232,7 +302,7 @@ fn check_held_sources(mut doc: ProjectDocument, targets: [f64; 2], mixer: u32) {
 fn check_voices<const N: usize>(
     doc: &mut ProjectDocument,
     targets: [(&str, f64); N],
-    mixer: u32,
+    mixer: impl std::fmt::Display,
     exercise: impl FnOnce(&mut ProjectDocument, &mut dyn FnMut(&ProjectDocument, bool, [f64; N])),
 ) {
     let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();

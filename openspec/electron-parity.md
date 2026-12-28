@@ -454,6 +454,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Phase 313a sparse Orchestra ownership](specs/csd-generation/evidence.md#phase-313a-reopen-three-sparse-orchestra-sources) extends the shared Mixer beyond two manual stereo sources. Three simultaneous Clips retained their individual mute paths through Undo on a reopened graph. Separate engine capacity, physical device and multiple Track checks still apply.
 
+[Phase 313b linked Track ownership](specs/csd-generation/evidence.md#phase-313b-preserve-multiple-linked-track-owners) checks two reversed Track strips with and without a numbered Orchestra writer. Two held Clip voices were measured through mute and Undo. Score-to-Clip handoff remains separate.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

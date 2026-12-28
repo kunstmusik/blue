@@ -160,10 +160,21 @@ fn track_voice_and_saved_send_follow_the_layer_even_with_a_sparse_orchestra() {
 
 #[test]
 fn only_undo_restores_the_compiled_track_after_equal_replacement() {
-    let mut doc = load(&track_xml(true, true));
+    check_equal_replacement(&track_xml(true, true), 1, VOICE);
+}
+
+#[test]
+fn either_reversed_track_can_invalidate_the_compiled_owner_set() {
+    let xml = load(&reversed_tracks(true)).project().unwrap().save_xml();
+    check_equal_replacement(&xml, 0, &VOICE.replace("aHigh", "aLow"));
+    check_equal_replacement(&xml, 1, VOICE);
+}
+
+fn check_equal_replacement(xml: &str, row: usize, voice: &str) {
+    let mut doc = load(xml);
     let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
     let layout = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
-    let layer = doc.score_layer_targets()[1].id.clone();
+    let layer = doc.score_layer_targets()[row].id.clone();
     let edit = |doc: &mut ProjectDocument, action| {
         doc.submit(ProjectOperation::Layer(
             doc.layer_patch(layer.clone(), action),
@@ -174,8 +185,8 @@ fn only_undo_restores_the_compiled_track_after_equal_replacement() {
     let muted = edit(&mut doc, LayerEdit::SetMuted { muted: true });
     assert!(layout.matches_shared_startup_layout(&doc));
     let update = doc.live_mixer_routing_update(&layout).unwrap();
-    assert_eq!(update.graph().strips[0].gate, 0.);
-    assert_eq!(update.graph().strips[1].gate, 1.);
+    assert_eq!(update.graph().strips[1 - row].gate, 0.);
+    assert_eq!(update.graph().strips[row].gate, 1.);
     doc.replay(&muted.inverse).unwrap();
     let stale = |doc: &ProjectDocument| {
         assert!(layout.assignment_layout_changed(doc));
@@ -187,7 +198,7 @@ fn only_undo_restores_the_compiled_track_after_equal_replacement() {
     };
     let clear = edit(&mut doc, LayerEdit::ClearInstrument);
     stale(&doc);
-    let replace = edit(&mut doc, LayerEdit::SetInstrument { xml: VOICE.into() });
+    let replace = edit(&mut doc, LayerEdit::SetInstrument { xml: voice.into() });
     stale(&doc);
     let (new_score, new_plan) = doc.prepare_clips(false, Default::default()).unwrap();
     assert_eq!(new_score.startup.csd_text, score.startup.csd_text);
@@ -379,7 +390,12 @@ fn disabled_sibling_preserves_installed_track_and_master_but_renumbering_does_no
 
 #[test]
 fn pending_strip_overflow_preserves_installed_track_controls_and_layer_gates() {
-    let mut doc = load(&track_xml(true, true));
+    check_pending_overflow(&track_xml(true, true));
+    check_pending_overflow(&reversed_tracks(false));
+}
+
+fn check_pending_overflow(xml: &str) {
+    let mut doc = load(xml);
     let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
     let layout = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
     let channel = doc.mixer_snapshot().channels[0].id.clone();
@@ -416,4 +432,156 @@ fn pending_strip_overflow_preserves_installed_track_controls_and_layer_gates() {
         .unwrap();
     assert_eq!(gates.graph().strips[0].gate, 0.);
     assert_eq!(gates.graph().strips[1].gate, 1.);
+}
+
+/// Both Score and Clips request i7. Track instruments override it in Score
+/// order while the linked Mixer strips run in reverse order.
+fn reversed_tracks(orchestra: bool) -> String {
+    let low = VOICE.replace("aHigh", "aLow");
+    let mut xml = track_xml(true, true)
+        .replace(
+            r#"<track name="First" uniqueId="first"/>"#,
+            &format!(r#"<track name="First" uniqueId="first">{low}
+                <soundObject type="blue.soundObject.GenericScore">
+                  <startTime>0</startTime><subjectiveDuration>2</subjectiveDuration>
+                  <timeBehavior>2</timeBehavior><score>i7 0 2 220 0.12</score>
+                </soundObject></track>"#),
+        )
+        .replacen(
+            "</channelList>",
+            r#"<channel association="first"><name/><outChannel>Master</outChannel><level>-3</level></channel></channelList>"#,
+            1,
+        );
+    if !orchestra {
+        for (start, end) in [
+            ("<instrumentAssignment", "</instrumentAssignment>"),
+            (r#"<channel association="7">"#, "</channel>"),
+        ] {
+            let from = xml.find(start).unwrap();
+            let to = from + xml[from..].find(end).unwrap() + end.len();
+            xml.replace_range(from..to, "");
+        }
+    }
+    xml
+}
+
+#[test]
+fn reversed_linked_tracks_keep_score_and_clip_numbers_and_independent_controls_after_reload() {
+    for orchestra in [false, true] {
+        let saved = load(&reversed_tracks(orchestra))
+            .project()
+            .unwrap()
+            .save_xml();
+        let mut doc = load(&saved);
+        assert_eq!(doc.project().unwrap().save_xml(), saved);
+        let ordinary = doc.to_realtime_engine_plan().unwrap();
+        let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+        assert!(ordinary.can_share_mixer_with_launcher(&doc, &plan));
+        let voices = &score.compiled_graph.as_ref().unwrap().track_instruments;
+        let first = if orchestra { 8 } else { 1 };
+        assert_eq!(voices.len(), 2);
+        assert_eq!(voices["first"].number, first);
+        assert_eq!(voices["second"].number, first + 1);
+        assert_eq!(score.events.len(), 2);
+        for event in &score.events {
+            let number = if event.pfields[3] == 220. {
+                first
+            } else {
+                first + 1
+            };
+            assert_eq!(event.pfields[0], f64::from(number));
+        }
+        assert_eq!(score.clips.len(), 3);
+        for bin in &score.clips {
+            let number = if bin.clip_id == "low" {
+                first
+            } else {
+                first + 1
+            };
+            assert_eq!(bin.events[0].pfields[0], f64::from(number));
+        }
+        let header = if orchestra {
+            "\tinstr 10\t;Blue Mixer Instrument"
+        } else {
+            "\tinstr BlueMixer\t;Blue Mixer Instrument"
+        };
+        let channels = doc.mixer_snapshot().channels;
+        let layers = doc.score_layer_targets();
+        for layout in [
+            doc.prepare_shared_mixer_routing(&score, &plan).unwrap(),
+            doc.prepare_shared_cold_mixer_routing(&score, &plan)
+                .unwrap(),
+        ] {
+            let prefix = layout.csd_text.split_once(header).unwrap().0;
+            assert_eq!(layout.graph.strips.last().unwrap().role, 2);
+            for (slot, id, signal, level) in
+                [(0, "second", "aHigh", -9.), (1, "first", "aLow", -3.)]
+            {
+                let channel = &channels[slot];
+                assert_eq!(channel.association, id);
+                assert_eq!(layout.graph.strips[slot].level_db, level);
+                for lane in [0, 1] {
+                    let bus = format!("ga_bluemix_{slot}_{lane}");
+                    assert!(prefix.lines().any(|line| line.split_whitespace().eq([
+                        bus.as_str(),
+                        "+=",
+                        signal
+                    ])));
+                }
+                let before = layout.installed_controls(&plan, &doc).unwrap();
+                let change = mix(
+                    &mut doc,
+                    MixerEdit::SetChannelLevel {
+                        target: channel.id.clone(),
+                        level: -18.,
+                    },
+                );
+                let after = layout.installed_controls(&plan, &doc).unwrap();
+                let (delta, _) = before.advance_to(&after).unwrap();
+                assert_eq!(delta.values.len(), 1);
+                assert_eq!(delta.values[0].owner, channel.id);
+                assert_eq!(delta.values[0].value, -18.);
+                doc.replay(&change.inverse).unwrap();
+
+                let muted = doc
+                    .submit(ProjectOperation::Layer(doc.layer_patch(
+                        layers[1 - slot].id.clone(),
+                        LayerEdit::SetMuted { muted: true },
+                    )))
+                    .unwrap()
+                    .unwrap();
+                let update = doc.live_mixer_routing_update(&layout).unwrap();
+                assert_eq!(update.graph().strips[slot].gate, 0.);
+                assert_eq!(update.graph().strips[1 - slot].gate, 1.);
+                doc.replay(&muted.inverse).unwrap();
+                assert!(layout.matches_shared_startup_layout(&doc));
+            }
+        }
+        assert_eq!(doc.project().unwrap().save_xml(), saved);
+    }
+}
+
+#[test]
+fn reversed_tracks_require_unique_links_and_both_actual_writers() {
+    let xml = reversed_tracks(true).replace("<name/>", "<name>8</name>");
+    for rejected in [
+        xml.replace(r#"association="first""#, r#"association="second""#),
+        xml.replace(r#"association="first""#, ""),
+        xml.replace(
+            r#"association="launcher""#,
+            r#"association="another-group""#,
+        ),
+        xml.replace("blueMixerOut aLow", "outs aLow"),
+        xml.replace("blueMixerOut aHigh", "outs aHigh"),
+    ] {
+        let doc = load(&rejected);
+        let ordinary = doc.to_realtime_engine_plan().unwrap();
+        let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+        assert!(!ordinary.can_share_mixer_with_launcher(&doc, &plan));
+        assert!(doc.prepare_shared_mixer_routing(&score, &plan).is_err());
+        assert!(
+            doc.prepare_shared_cold_mixer_routing(&score, &plan)
+                .is_err()
+        );
+    }
 }

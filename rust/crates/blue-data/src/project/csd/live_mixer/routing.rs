@@ -492,8 +492,7 @@ impl LiveMixerRoutingStartup {
         self.strips
             .shared_sources
             .as_ref()
-            .and_then(SharedSources::track_slot)
-            .is_some()
+            .is_some_and(SharedSources::has_tracks)
             && self.shared_owners_changed(doc)
     }
 
@@ -1569,7 +1568,7 @@ impl ProjectDocument {
             dynamic,
             &qualified,
             &[],
-            shared_sources.as_ref().and_then(SharedSources::track_slot),
+            shared_sources.as_ref(),
         )?;
         let quantum = project.properties.ksmps.trim().parse::<usize>().ok();
         // Match the engine's 128 MiB PCM scratch bound before advertising
@@ -1832,7 +1831,7 @@ fn project_graph(
     dynamic: bool,
     qualified: &[&Entry],
     automated_strips: &[MixerChannelSlot],
-    track_slot: Option<usize>,
+    shared_sources: Option<&SharedSources>,
 ) -> Result<LiveMixerRoutingGraph, CompileError> {
     // Routed strips replace the stock gate bank. A stock Pre effect would
     // otherwise read a missing gate state and lose its bypass switch.
@@ -1854,7 +1853,7 @@ fn project_graph(
     for (slot, channel) in &channels {
         // A proven Track source can inherit its display name from the Score.
         if (channel.name.trim().is_empty()
-            && Some(*slot) != track_slot.map(MixerChannelSlot::Source))
+            && !shared_sources.is_some_and(|sources| sources.owns_track_slot(*slot)))
             || (!matches!(slot, MixerChannelSlot::Source(_))
                 && (!names.insert(channel.name.as_str())
                     || !aliases.insert(bus_alias(&channel.name))))
