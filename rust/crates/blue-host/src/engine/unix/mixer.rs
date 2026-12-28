@@ -105,6 +105,9 @@ pub(super) struct Session {
 struct Owner {
     processor: LiveMixerProcessor,
     slot: u16,
+    // Dense zero-based scoped controls declared by this installation.
+    // Startup writers and ordinary cold definitions have none.
+    numeric_ports: u16,
 }
 
 impl Owner {
@@ -131,13 +134,22 @@ struct EffectChain {
 
 struct EffectProposal {
     initial_gain: Option<f64>,
-    gain_write: Option<(u16, f64)>,
+    numeric: Vec<wire::NumericWrite>,
     next: Vec<Owner>,
     tokens: Vec<u16>,
     definitions: Vec<(u16, String, String)>,
 }
 
 impl EffectProposal {
+    fn batch(&self) -> Result<wire::NumericBatch<'_>, DeliveryError> {
+        wire::NumericBatch::new(&self.numeric, &self.tokens, |slot, ordinal| {
+            self.next
+                .iter()
+                .any(|owner| owner.token() == slot && ordinal < owner.numeric_ports)
+        })
+        .map_err(|error| DeliveryError::InvalidInput(error.to_string()))
+    }
+
     fn cold(&self) -> impl ExactSizeIterator<Item = wire::Cold<'_>> {
         self.definitions
             .iter()
@@ -162,6 +174,7 @@ impl EffectChain {
             .map(|(slot, processor)| Owner {
                 processor: processor.clone(),
                 slot: slot as u16,
+                numeric_ports: 0,
             })
             .collect();
         Self {
@@ -172,7 +185,7 @@ impl EffectChain {
     }
 
     fn unchanged(&self, proposal: &EffectProposal) -> bool {
-        proposal.gain_write.is_none()
+        proposal.numeric.is_empty()
             && self
                 .owners
                 .iter()
@@ -190,7 +203,7 @@ impl EffectChain {
             // or refused. Only an acknowledged proposal changes these owners.
             None => Ok(EffectProposal {
                 initial_gain: None,
-                gain_write: None,
+                numeric: Vec::new(),
                 next: self.owners.clone(),
                 tokens: self.owners.iter().map(Owner::token).collect(),
                 definitions: Vec::new(),
@@ -247,10 +260,10 @@ impl EffectChain {
         let mut next = Vec::new();
         let mut definitions = Vec::new();
         for processor in candidate.processors {
-            let slot = if let Some(current) =
+            let (slot, numeric_ports) = if let Some(current) =
                 self.owners.iter().find(|owner| owner.matches(&processor))
             {
-                current.slot
+                (current.slot, current.numeric_ports)
             } else if !processor.enabled && processor.binding.is_none() {
                 continue;
             } else {
@@ -277,14 +290,18 @@ impl EffectChain {
                     ));
                 }
                 definitions.push((slot, opcode, source));
-                slot
+                (slot, 0)
             };
-            next.push(Owner { processor, slot });
+            next.push(Owner {
+                processor,
+                slot,
+                numeric_ports,
+            });
         }
         let tokens = next.iter().map(Owner::token).collect();
         Ok(EffectProposal {
             initial_gain: None,
-            gain_write: None,
+            numeric: Vec::new(),
             next,
             tokens,
             definitions,
@@ -333,6 +350,73 @@ const FIXED: RevisionRequests = RevisionRequests {
     cancel: Request::MixerCancel,
     inspect: Request::MixerInspect,
 };
+
+impl RevisionRequests {
+    fn dispatch(
+        self,
+        candidate: &[u8],
+        numeric: wire::NumericBatch<'_>,
+        desired: &AtomicU32,
+        fence: &Fence<'_>,
+        bytes: &[u8],
+        mut request: impl FnMut(Request, &[u8]) -> Result<Receipt, EngineError>,
+    ) -> Result<Receipt, EngineError> {
+        let prepared = request(self.prepare, candidate)?;
+        if prepared.outcome != Outcome::Prepared {
+            if matches!(prepared.outcome, Outcome::Applied | Outcome::Pending) {
+                return Err(inconsistent());
+            }
+            return Ok(prepared);
+        }
+        if prepared.audible != fence.base {
+            return Err(inconsistent());
+        }
+        // A numeric message is a live write outside the prepared fence.
+        // Never race an unanswered write with a standby cancellation.
+        let cancel_batch = |reply: Result<Receipt, EngineError>| {
+            // No publish was sent. Prove the entire batch was discarded
+            // before reporting a refusal or moving to the next revision.
+            match reply {
+                Ok(receipt)
+                    if receipt.outcome == Outcome::Cancelled && receipt.audible == fence.base =>
+                {
+                    Ok(receipt)
+                }
+                _ => Err(inconsistent()),
+            }
+        };
+        for write in numeric.writes() {
+            if desired.load(Ordering::Acquire) != fence.desired {
+                return cancel_batch(request(self.cancel, bytes));
+            }
+            let staged =
+                request(Request::MixerNumeric, &write.encode(bytes)).map_err(|_| inconsistent())?;
+            // Route preparation can report its preparation frame. A staged
+            // value must carry neither a preparation frame nor an audio order.
+            if staged.audible != fence.base
+                || staged.applied.frame != 0
+                || staged.applied.order != 0
+            {
+                return Err(inconsistent());
+            }
+            match staged.outcome {
+                Outcome::Prepared => {}
+                Outcome::Unsupported | Outcome::Capacity | Outcome::Failed => {
+                    cancel_batch(request(self.cancel, bytes))?;
+                    return Ok(staged);
+                }
+                _ => return Err(inconsistent()),
+            }
+        }
+        if desired.load(Ordering::Acquire) == fence.desired {
+            request(self.publish, bytes)
+        } else if numeric.writes().is_empty() {
+            request(self.cancel, bytes)
+        } else {
+            cancel_batch(request(self.cancel, bytes))
+        }
+    }
+}
 
 impl Peer<'_> {
     pub(super) fn admit_mixer(
@@ -413,7 +497,7 @@ impl Peer<'_> {
         &mut self,
         commands: RevisionRequests,
         candidate: &[u8],
-        numeric: Option<(u16, f64)>,
+        numeric: wire::NumericBatch<'_>,
         desired: &AtomicU32,
         fence: &Fence<'_>,
         deadline: Instant,
@@ -423,57 +507,18 @@ impl Peer<'_> {
         let bytes = fence.encode();
         let now = Instant::now();
         let confirm_by = now + deadline.saturating_duration_since(now) / 2;
-        let early = (|| {
-            let prepared = self.mixer_request(commands.prepare, candidate, fence, confirm_by)?;
-            if prepared.outcome != Outcome::Prepared {
-                if matches!(prepared.outcome, Outcome::Applied | Outcome::Pending) {
-                    return Err(inconsistent());
-                }
-                return Ok(prepared);
-            }
-            if prepared.audible != fence.base {
-                return Err(inconsistent());
-            }
-            // A matching *prepared* fence stages a scoped value for atomic
-            // adoption. A missing reply cannot safely race standby cancellation:
-            // a late numeric message would otherwise address the running plan.
-            if let Some((slot, gain)) = numeric
-                && desired.load(Ordering::Acquire) == fence.desired
-            {
-                let value = wire::gain_write(&bytes, slot, gain);
-                let staged = self
-                    .mixer_request(Request::MixerNumeric, &value, fence, confirm_by)
-                    .map_err(|_| inconsistent())?;
-                // Route preparation shares this fence but may report its
-                // preparation frame. A staged numeric value always has frame 0.
-                if staged.audible != fence.base || staged.applied.frame != 0 {
-                    return Err(inconsistent());
-                }
-                if staged.outcome != Outcome::Prepared {
-                    if !matches!(
-                        staged.outcome,
-                        Outcome::Unsupported | Outcome::Capacity | Outcome::Failed
-                    ) {
-                        return Err(inconsistent());
-                    }
-                    let cancelled =
-                        self.mixer_request(commands.cancel, &bytes, fence, confirm_by)?;
-                    if cancelled.outcome != Outcome::Cancelled || cancelled.audible != fence.base {
-                        return Err(inconsistent());
-                    }
-                    return Ok(staged);
-                }
-            }
-            let action = if desired.load(Ordering::Acquire) == fence.desired {
-                commands.publish
-            } else {
-                commands.cancel
-            };
-            self.mixer_request(action, &bytes, fence, confirm_by)
-                .and_then(|reply| {
-                    self.settle_mixer(commands.inspect, reply, &bytes, fence, confirm_by)
-                })
-        })();
+        let early = commands
+            .dispatch(
+                candidate,
+                numeric,
+                desired,
+                fence,
+                &bytes,
+                |kind, payload| self.mixer_request(kind, payload, fence, confirm_by),
+            )
+            .and_then(|reply| {
+                self.settle_mixer(commands.inspect, reply, &bytes, fence, confirm_by)
+            });
         match early {
             Err(EngineError::Timeout(_)) if self.clean || self.use_standby() => {
                 // Cancellation can only return applied after the same request
@@ -588,12 +633,13 @@ impl Session {
         if desired.load(Ordering::Acquire) != revision {
             return Err(DeliveryError::Fenced);
         }
+        let batch = proposal.batch()?;
         self.effect.reserve(&proposal);
         self.request = request;
         self.startup.revision = revision;
 
         let reply = peer
-            .mixer_transaction(FIXED, &candidate, None, desired, &fence, deadline)
+            .mixer_transaction(FIXED, &candidate, batch, desired, &fence, deadline)
             .map_err(DeliveryError::Unresolved)?;
         match reply.outcome {
             Outcome::Applied => {
@@ -661,6 +707,20 @@ mod tests {
                 .map(|i| entry(&format!("effect-{i}"), true))
                 .collect::<Vec<_>>(),
         )
+    }
+
+    #[test]
+    fn active_startup_and_generic_cold_owners_have_no_scoped_gain_port() {
+        let chain = EffectChain::startup(&rack(1));
+        let mut proposal = chain.propose(rack(2)).unwrap();
+        assert_eq!(proposal.tokens, [0, 1]);
+        for slot in proposal.tokens.clone() {
+            proposal.numeric = vec![wire::NumericWrite::gain(slot, 0.25)];
+            assert!(matches!(
+                proposal.batch(),
+                Err(DeliveryError::InvalidInput(_))
+            ));
+        }
     }
 
     #[test]

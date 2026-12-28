@@ -20,7 +20,7 @@ pub(super) const MAX_AUTOMATIONS: usize = 256;
 pub(super) const MAX_POINTS: usize = 65_536;
 use super::MAX_CHANNELS;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Request {
     Compile,
     Score,

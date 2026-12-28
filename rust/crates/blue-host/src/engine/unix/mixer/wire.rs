@@ -58,16 +58,75 @@ fn name(bytes: &mut Vec<u8>, value: &str) {
 
 // Draining owners reserve their aliases until the end of the fade.
 // Undo therefore needs the logical token even for a single gain.
-pub(super) fn gain_port(slot: u16) -> String {
-    format!("gk_blueRustMixerGain_{slot}")
+pub(super) fn numeric_port(slot: u16, ordinal: u16) -> String {
+    // StockColdMixer::declarePorts requires decimal digits only after
+    // the opcode prefix. Give each ordinal a disjoint range of aliases.
+    let suffix = u32::from(ordinal) * u32::from(MAX_SLOTS) + u32::from(slot);
+    format!("gk_blueRustMixerGain_{suffix}")
 }
 
-pub(super) fn gain_write(fence: &[u8], slot: u16, gain: f64) -> Vec<u8> {
-    let mut bytes = fence.to_vec();
-    bytes.extend_from_slice(&slot.to_le_bytes());
-    name(&mut bytes, &gain_port(slot));
-    bytes.extend_from_slice(&gain.to_le_bytes());
-    bytes
+// Numeric port ordinals are local to one logical processor, independent
+// of its physical rack position. Ordinal zero preserves the existing alias.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct NumericWrite {
+    pub slot: u16,
+    pub ordinal: u16,
+    pub value: f64,
+}
+
+impl NumericWrite {
+    pub fn gain(slot: u16, value: f64) -> Self {
+        Self {
+            slot,
+            ordinal: 0,
+            value,
+        }
+    }
+
+    pub fn encode(self, fence: &[u8]) -> Vec<u8> {
+        let mut bytes = fence.to_vec();
+        bytes.extend_from_slice(&self.slot.to_le_bytes());
+        name(&mut bytes, &numeric_port(self.slot, self.ordinal));
+        bytes.extend_from_slice(&self.value.to_le_bytes());
+        bytes
+    }
+}
+
+// MixerRevisionPublication::scopedCapacity is shared across the revision.
+// MixerMaxNumericPorts separately bounds each processor's local port table.
+const MAX_STAGED_WRITES: usize = 32;
+const MAX_NUMERIC_PORTS: u16 = 128;
+
+pub(super) struct NumericBatch<'a>(&'a [NumericWrite]);
+
+impl<'a> NumericBatch<'a> {
+    pub fn new(
+        writes: &'a [NumericWrite],
+        active: &[u16],
+        bound: impl Fn(u16, u16) -> bool,
+    ) -> Result<Self, EngineError> {
+        if writes.len() > MAX_STAGED_WRITES
+            || writes.iter().enumerate().any(|(index, write)| {
+                write.slot >= MAX_SLOTS
+                    || !active.contains(&write.slot)
+                    || write.ordinal >= MAX_NUMERIC_PORTS
+                    || !bound(write.slot, write.ordinal)
+                    || !(0.0..=1.0).contains(&write.value)
+                    || writes[..index]
+                        .iter()
+                        .any(|prior| prior.slot == write.slot && prior.ordinal == write.ordinal)
+            })
+        {
+            return Err(EngineError::InvalidInput(
+                "Invalid live Mixer numeric control batch".into(),
+            ));
+        }
+        Ok(Self(writes))
+    }
+
+    pub fn writes(&self) -> &[NumericWrite] {
+        self.0
+    }
 }
 
 pub(super) struct Cold<'a> {
@@ -120,6 +179,9 @@ pub(super) fn candidate_chains<'a, 'b>(
     for cold in cold {
         let opcode = cold.opcode.as_bytes();
         if cold.slot >= MAX_SLOTS
+            || cold
+                .initial_gain
+                .is_some_and(|value| !(0.0..=1.0).contains(&value))
             || !tokens.contains(&cold.slot)
             || opcode.len() > MAX_NAME
             || !opcode.first().is_some_and(u8::is_ascii_alphabetic)
@@ -141,7 +203,7 @@ pub(super) fn candidate_chains<'a, 'b>(
         bytes.extend_from_slice(cold.source.as_bytes());
         bytes.extend_from_slice(&u16::from(cold.initial_gain.is_some()).to_le_bytes());
         if let Some(value) = cold.initial_gain {
-            name(&mut bytes, &gain_port(cold.slot));
+            name(&mut bytes, &numeric_port(cold.slot, 0));
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         bytes.extend_from_slice(&0u16.to_le_bytes()); // No string ports.
@@ -543,6 +605,7 @@ impl<'a> Reader<'a> {
 
 #[cfg(test)]
 mod tests {
+    mod staging;
     #[test]
     fn moving_a_restored_delay_requires_both_warm_and_cold_tails_to_expire() {
         assert_eq!(super::settled_cold(0, 0, 0), Some(0));

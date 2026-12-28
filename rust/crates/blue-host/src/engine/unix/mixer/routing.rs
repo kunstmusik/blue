@@ -28,7 +28,7 @@ mod transition;
 use rows::Layout;
 
 const VERSION: u8 = 1;
-const ROUTING: RevisionRequests = RevisionRequests {
+pub(super) const ROUTING: RevisionRequests = RevisionRequests {
     prepare: Request::RoutePrepare,
     publish: Request::RoutePublish,
     cancel: Request::RouteCancel,
@@ -915,7 +915,7 @@ impl Session {
                 .into_iter()
                 .flatten()
                 .any(|o| o.cold_manual_gain().is_some());
-        let (effect, retained_rack) = if manual {
+        let (mut effect, retained_rack) = if manual {
             if private || !self.scoped_numeric || !self.startup.initial.processors.is_empty() {
                 return Err(DeliveryError::Unsupported);
             }
@@ -1109,18 +1109,13 @@ impl Session {
         // same physical row including the retained token.
         let candidate = encode(&fence, &graph, &rows, &effect)
             .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+        private_gain::restore_preview(&mut effect, self.manual_gain.as_ref(), self.preview_queued);
+        let batch = effect.batch()?;
         self.request = request;
         self.startup.revision = revision;
         self.effect.reserve(&effect);
         let receipt = peer
-            .mixer_transaction(
-                ROUTING,
-                &candidate,
-                private_gain::staged_write(&effect, self.manual_gain.as_ref(), self.preview_queued),
-                desired,
-                &fence,
-                deadline,
-            )
+            .mixer_transaction(ROUTING, &candidate, batch, desired, &fence, deadline)
             .map_err(DeliveryError::Unresolved)?;
         let (applied, observed_frame) = match receipt.outcome {
             wire::Outcome::Applied => (receipt.applied, receipt.applied.frame),
@@ -1339,7 +1334,7 @@ impl Session {
             base: self.base,
             desired: self.startup.revision,
         };
-        let payload = wire::gain_write(&fence.encode(), slot, value);
+        let payload = wire::NumericWrite::gain(slot, value).encode(&fence.encode());
         self.request = request;
         let reply = peer
             .send(Request::MixerNumeric, &payload, deadline)
@@ -1877,7 +1872,11 @@ mod tests {
         assert!(doc.load_xml(xml, "study.blue", "delay-owner").ok);
         let mut processor = doc.live_master_rack().unwrap().processors.remove(0);
         processor.enabled = enabled;
-        super::super::Owner { slot, processor }
+        super::super::Owner {
+            slot,
+            processor,
+            numeric_ports: 0,
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! A cold private gain has exactly one owner-scoped numeric port. Keep its
 //! token through scalar changes so the two processors never fade in series.
+use super::wire::NumericWrite;
 use super::*;
 use crate::engine::unix::mixer::Owner;
 use blue_data::project::LiveMixerInput;
@@ -59,19 +60,23 @@ pub(super) fn propose(
         let owner = Owner {
             processor: processor.clone(),
             slot: old.slot,
+            numeric_ports: old.numeric_ports,
         };
         return Ok(EffectProposal {
             tokens: vec![owner.token()],
             next: vec![owner],
             definitions: vec![],
             initial_gain: None,
-            gain_write: Some((old.slot, left.gain)),
+            numeric: vec![NumericWrite::gain(old.slot, left.gain)],
         });
     }
     let mut result = chain.propose(rack.clone())?;
-    if let [(slot, opcode, source)] = result.definitions.as_mut_slice() {
+    if let [(slot, opcode, source)] = result.definitions.as_mut_slice()
+        && let [owner] = result.next.as_mut_slice()
+    {
+        owner.numeric_ports = 1;
         *opcode = OPCODE.into();
-        *source = SOURCE.replace("gkPrivateTarget", &wire::gain_port(*slot));
+        *source = SOURCE.replace("gkPrivateTarget", &wire::numeric_port(*slot, 0));
         result.initial_gain = Some(left.gain);
     }
     Ok(result)
@@ -108,7 +113,7 @@ pub(super) fn manual(
             tokens: vec![],
             definitions: vec![],
             initial_gain: None,
-            gain_write: None,
+            numeric: Vec::new(),
         });
     };
     let [processor] = rack.processors.as_slice() else {
@@ -135,24 +140,27 @@ pub(super) fn manual(
     let owner = Owner {
         processor: processor.clone(),
         slot,
+        numeric_ports: old.map_or(1, |(owner, _)| owner.numeric_ports),
     };
     let mut proposal = EffectProposal {
         tokens: vec![owner.token()],
         next: vec![owner],
         definitions: vec![],
         initial_gain: None,
-        gain_write: None,
+        numeric: Vec::new(),
     };
     if let Some((owner, previous)) = old {
         // Bypass changes the incarnation and can fence a queued restoration.
         // Re-arm the authored scalar even when it did not change on disk.
         let resume = processor.enabled && !owner.processor.enabled;
-        proposal.gain_write = (resume || previous != value).then_some((slot, value));
+        if resume || previous != value {
+            proposal.numeric.push(NumericWrite::gain(slot, value));
+        }
     } else {
         proposal.definitions.push((
             slot,
             OPCODE.into(),
-            SOURCE.replace("gkPrivateTarget", &wire::gain_port(slot)),
+            SOURCE.replace("gkPrivateTarget", &wire::numeric_port(slot, 0)),
         ));
         proposal.initial_gain = Some(value);
     }
@@ -162,23 +170,27 @@ pub(super) fn manual(
 /// Pending only confirms enqueue. A gate can open before a queued restore
 /// reaches the callback, so stage the baseline in the adoption itself.
 /// Called after no-op detection. Removal and bypass have no active port.
-pub(super) fn staged_write(
-    effect: &EffectProposal,
+pub(super) fn restore_preview(
+    effect: &mut EffectProposal,
     handle: Option<&ManualGainControl>,
     preview_queued: bool,
-) -> Option<(u16, f64)> {
-    effect.gain_write.or_else(|| {
-        let handle = handle?;
-        let [next] = effect.next.as_slice() else {
-            return None;
-        };
-        (preview_queued
-            && next.processor.enabled
-            && next.slot == handle.0.slot
-            && next.processor.key == handle.owner()
-            && next.processor.binding.as_ref() == Some(handle.binding()))
-        .then_some((next.slot, handle.amount()))
-    })
+) {
+    if preview_queued
+        && let Some(handle) = handle
+        && let [next] = effect.next.as_slice()
+        && next.processor.enabled
+        && next.slot == handle.0.slot
+        && next.processor.key == handle.owner()
+        && next.processor.binding.as_ref() == Some(handle.binding())
+        && !effect
+            .numeric
+            .iter()
+            .any(|write| write.slot == next.slot && write.ordinal == 0)
+    {
+        effect
+            .numeric
+            .push(NumericWrite::gain(next.slot, handle.amount()));
+    }
 }
 
 /// Startup bindings use their compiled writers. Mint this authority only
@@ -301,7 +313,7 @@ mod tests {
         assert_eq!(fresh.tokens, [1]);
         assert_eq!(
             fresh.definitions[0].2,
-            SOURCE.replace("gkPrivateTarget", &wire::gain_port(1))
+            SOURCE.replace("gkPrivateTarget", &wire::numeric_port(1, 0))
         );
         chain.reserve(&fresh);
         chain.adopt(fresh);
@@ -316,15 +328,24 @@ mod tests {
             );
         }
         let mut retained = chain.propose_routed(None).unwrap();
-        assert_eq!(staged_write(&retained, Some(&handle), false), None);
-        assert_eq!(
-            staged_write(&retained, Some(&handle), true),
-            Some((1, value))
-        );
+        restore_preview(&mut retained, Some(&handle), false);
+        assert!(retained.numeric.is_empty());
+        restore_preview(&mut retained, Some(&handle), true);
+        assert_eq!(retained.numeric, [NumericWrite::gain(1, value)]);
+        assert!(retained.batch().is_ok());
+        retained.numeric.push(NumericWrite {
+            slot: 1,
+            ordinal: 1,
+            value,
+        });
+        assert!(retained.batch().is_err());
+        retained.numeric.clear();
         retained.next[0].processor.enabled = false;
-        assert_eq!(staged_write(&retained, Some(&handle), true), None);
+        restore_preview(&mut retained, Some(&handle), true);
+        assert!(retained.numeric.is_empty());
         retained.next.clear();
-        assert_eq!(staged_write(&retained, Some(&handle), true), None);
+        restore_preview(&mut retained, Some(&handle), true);
+        assert!(retained.numeric.is_empty());
         let clone = handle.clone();
         assert!(slot(Some(&clone), Some(&confirmed), &chain, 0.5).is_ok());
         let foreign = bind(Some(&confirmed), &chain).unwrap();
@@ -363,7 +384,7 @@ mod tests {
         };
         bypassed.owners[0].processor.enabled = false;
         let resumed = manual(&bypassed, rack, post, &confirmed, &confirmed).unwrap();
-        assert_eq!(resumed.gain_write, Some((1, value)));
+        assert_eq!(resumed.numeric, [NumericWrite::gain(1, value)]);
         let change = MixerEdit::EditEffect {
             target: processor.key.clone(),
             edits: vec![EffectEdit::Widget {
@@ -379,10 +400,11 @@ mod tests {
             .unwrap();
         let mut update = doc.live_mixer_routing_update(&pass).unwrap();
         let pending = update.resolve_dynamic(&confirmed, 256, 1024).unwrap();
-        let write = manual(&chain, update.effect(), post, &confirmed, &pending).unwrap();
+        let mut write = manual(&chain, update.effect(), post, &confirmed, &pending).unwrap();
         assert!(slot(Some(&handle), Some(&pending), &chain, 0.5).is_err());
-        assert_eq!(write.gain_write, Some((1, 0.25)));
-        assert_eq!(staged_write(&write, Some(&handle), true), Some((1, 0.25)));
+        assert_eq!(write.numeric, [NumericWrite::gain(1, 0.25)]);
+        restore_preview(&mut write, Some(&handle), true);
+        assert_eq!(write.numeric, [NumericWrite::gain(1, 0.25)]);
         assert!(!chain.unchanged(&write));
         assert!(write.definitions.is_empty());
         assert_eq!(confirmed.cold_manual_gain().unwrap().1, 0.75);

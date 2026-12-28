@@ -144,6 +144,8 @@ The [superseding removal proof](../project-editing/evidence.md#phase-305f9-super
 
 Phase 306c — [Installed gain interface](../desktop-workbench/evidence.md#phase-306c-hear-installed-gain-gestures). An active detached frame can preview the single confirmed manual gain. Escape restores it before release. A subsequent release records one project edit. The engine must support ordered preview. This check covers ordinary Score playback.
 
+Phase 306d — [Host numeric staging](../host-execution/evidence.md#phase-306d-stage-mixer-numeric-batches). The fixed and routed dispatch tests share one fence per batch. A second-write refusal cannot publish the first. Audio coverage here remains one installed knob.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

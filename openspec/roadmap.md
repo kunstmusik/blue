@@ -691,7 +691,7 @@ Use the [gesture matrix](specs/desktop-workbench/live-mixer-gestures.md) for eac
 - **306a.** [Installed a manual stereo gain](specs/host-execution/evidence.md#phase-306a-install-a-manual-mixer-gain) on Master Post in an empty ordinary Score rack. Committed changes and Undo reach the same processor. Next, prove scoped numeric preview before integrating interface gestures.
 - **306b.** [Host preview and rollback](specs/host-execution/evidence.md#phase-306b-preview-an-installed-mixer-gain) for a single installed manual gain. Older engines keep committed updates. The integrated desktop drag is a separate proof.
 - **306c.** [Hear the installed gain](specs/desktop-workbench/evidence.md#phase-306c-hear-installed-gain-gestures) in a detached effect interface during an ordinary Score pass. Escape restores the confirmed value. Release commits one edit and Undo restores the sound.
-- **306d. Atomic numeric batches.** [Stage distinct ports together](changes/stage-mixer-numeric-batches/proposal.md) and cancel the whole preparation on failure.
+- **306d.** [Stage multiple numeric writes atomically](specs/host-execution/evidence.md#phase-306d-stage-mixer-numeric-batches) under one Mixer preparation. Preflight each processor's actual bindings and cancel the whole batch on a confirmed refusal.
 - **306e. Independent copies.** [Control same-name gains](changes/control-independent-installed-gains/proposal.md) without redirecting previews or replacing a sibling's value.
 - **306f. Two controls.** Separate left and right numeric bindings on one installed gain and check independent history, cancellation and stereo levels.
 - **306g. Movement across Sends.** Retain the installed control identity and audible processing order when moving a bound effect across a Send.

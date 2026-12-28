@@ -326,6 +326,8 @@ A [pending Mixer warning](specs/desktop-workbench/evidence.md#phase-305h-keep-th
 
 Phase 306c verified [drag, Escape, release and Undo](specs/desktop-workbench/evidence.md#phase-306c-hear-installed-gain-gestures) for one installed manual Master Post gain with real silent stereo capture and simulated desktop input. Independent copies and additional controls remain open.
 
+Phase 306d adds [atomic staging of numeric writes](specs/host-execution/evidence.md#phase-306d-stage-mixer-numeric-batches) at the host boundary. Scripted exchanges cover two controls. The new transaction alone does not establish audible control of two effects.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
