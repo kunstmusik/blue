@@ -432,6 +432,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Four-channel Score routing](specs/csd-generation/evidence.md#phase-310c-keep-all-four-lanes-through-ordinary-mixer-routing) has compiler and silent host coverage for a dry, unpanned layout. Four independent tones survive live routing through an existing Subchannel and Undo. Wider processors, scheduled and shared playback need separate qualification.
 
+[Desktop four-output routing](specs/desktop-workbench/evidence.md#phase-310d-deliver-four-channel-score-routes-on-the-desktop) has rendered menu and history coverage on a controlled ordinary Score with four independent signals. Capability refusal was simulated. Matching effect gestures and wider shared layouts need separate checks.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

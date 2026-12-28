@@ -414,20 +414,19 @@ impl MixerStartup {
                 Err(_) => {}
             }
         }
-        let Some(fixed) = fixed else {
-            return Ok(None);
-        };
+        // A dry four-channel Score has no stereo effects companion.
+        // Keep stereo admission dependent on its usual rack here.
         let routed = if dynamic {
             doc.prepare_dynamic_mixer_routing(plan)
         } else {
             doc.prepare_live_mixer_routing(plan)
         };
         let routing = match routed {
-            Ok(routing) => routing,
+            Ok(routing) if fixed.is_some() || routing.output_channels() == 4 => routing,
             Err(error) if error.is_live_state_unavailable() => return Err(error.to_string()),
-            Err(_) => return Ok(Some(Self::Effects(fixed))),
+            _ => return Ok(fixed.map(Self::Effects)),
         };
-        Self::routed(doc, plan, routing, Some(fixed))
+        Self::routed(doc, plan, routing, fixed)
     }
 
     fn routed(
@@ -933,7 +932,7 @@ impl super::Desired {
         &mut self,
         layout: Arc<LiveMixerRoutingStartup>,
         document: Box<ProjectDocument>,
-        mut gate: bool,
+        gate: bool,
         barrier: bool,
         decision: Option<Box<LiveMixerRoutingCandidate>>,
     ) -> Result<(), String> {
@@ -958,19 +957,21 @@ impl super::Desired {
         // change an owner lifetime or reorder a level across a control.
         if !layout.is_dynamic() && !replace && routes >= 4 {
             let count = self.pending.len();
-            let ordinary = |i| matches!(self.pending.get(i), Some(Pending::Routing(r)) if !protected(r.decision.as_deref()));
-            let superseded = (0..count).find(|&i| {
-                ordinary(i)
-                    && if i + 1 == count {
-                        !protected(decision.as_deref())
-                    } else {
-                        ordinary(i + 1)
-                    }
-            });
-            if let Some(index) = superseded
-                && let Some(Pending::Routing(dropped)) = self.pending.remove(index)
-            {
-                gate |= dropped.gate;
+            // Only an adjacent switch can replace a switch. Passing
+            // its barrier down to the queue tail can put a gain boost
+            // ahead of the closure it depends on.
+            let ordinary = |i| match self.pending.get(i) {
+                Some(Pending::Routing(r)) if !protected(r.decision.as_deref()) => Some(r.gate),
+                None if i == count && !protected(decision.as_deref()) => Some(gate),
+                _ => None,
+            };
+            if let Some(index) = (0..count).find(|&i| {
+                matches!(
+                    (ordinary(i), ordinary(i + 1)),
+                    (Some(false), Some(_)) | (Some(true), Some(true))
+                )
+            }) {
+                self.pending.remove(index);
             }
         }
         if !replace && self.pending.len() >= 128 {
@@ -1858,32 +1859,37 @@ impl Queue {
         }
         // Keep an earlier mute before a later gain change. Insert in
         // reverse order so the original queue positions remain valid.
-        if route.is_dynamic() {
-            for (at, document) in switches.into_iter().rev() {
+        for (at, document) in switches.into_iter().rev() {
+            // Fixed routing publishes a full validated snapshot at delivery.
+            // Only the dynamic path can rebase a switch onto current owners.
+            let decision = if route.is_dynamic() {
                 let Ok(switch) = document.live_mixer_routing_gates(route) else {
                     state.notice = Some(super::DEFERRED.into());
                     continue;
                 };
-                let update = RoutingUpdate {
-                    epoch: state.epoch,
-                    gain_paste: false,
-                    compiled_recheck: false,
-                    gain_preview: None,
-                    dependency: None,
-                    declined_bypasses: state.declined_bypasses.clone(),
-                    cold_refusal: state.blocked_cold_inserts,
-                    decision: Some(Arc::new(switch)),
-                    confirmed_levels: Vec::new(),
-                    block_open: false,
-                    layout: route.clone(),
-                    desired: Arc::new(AtomicU32::new(document.revision())),
-                    document,
-                    gate: true,
-                    barrier: true,
-                };
-                let offset = at.min(state.pending.len());
-                state.pending.insert(offset, Pending::Routing(update));
-            }
+                Some(Arc::new(switch))
+            } else {
+                None
+            };
+            let update = RoutingUpdate {
+                epoch: state.epoch,
+                gain_paste: false,
+                compiled_recheck: false,
+                gain_preview: None,
+                dependency: None,
+                declined_bypasses: state.declined_bypasses.clone(),
+                cold_refusal: state.blocked_cold_inserts,
+                decision,
+                confirmed_levels: Vec::new(),
+                block_open: false,
+                layout: route.clone(),
+                desired: Arc::new(AtomicU32::new(document.revision())),
+                document,
+                gate: true,
+                barrier: true,
+            };
+            let offset = at.min(state.pending.len());
+            state.pending.insert(offset, Pending::Routing(update));
         }
         if let Some(document) = unadmitted {
             state.admitting = Some(document.revision());
@@ -2139,7 +2145,7 @@ impl Queue {
             }
             if desired.load(Ordering::Acquire) != revision {
                 // A superseded switch cannot authorize the next gain.
-                if gate && layout.is_dynamic() {
+                if gate {
                     state.pending_switch =
                         Some(revision.max(state.pending_switch.unwrap_or_default()));
                 }
@@ -2356,41 +2362,50 @@ impl Queue {
         // close/open is indivisible. The host alone admits the actual write.
         let mut resolved = None;
         let mut ordered_publication = false;
-        if layout.is_dynamic() {
-            if let (Some(owners), Ok(proposal)) = (owners, &candidate) {
-                let mut copy = proposal.clone();
-                // Model address bounds, independent of native admission limits.
-                if let Ok(next) = copy.resolve_dynamic(&owners, 256, 1024) {
-                    ordered_publication =
-                        owners.retired_ordered_strip() != next.retired_ordered_strip();
-                    if cold_change && !deferred_inserts && !gates_only {
-                        let state = self.desired().map_err(delivery_failure)?;
-                        if let (Some(graph), Some(rack)) =
-                            (&state.audible_graph, &state.audible_rack)
-                        {
-                            ordered_publication |= graph.sends != copy.graph().sends
-                                || graph.chains != copy.graph().chains
-                                || ordered_rows_changed(
-                                    rack,
-                                    copy.effect(),
-                                    owners.cold_placements(),
-                                    next.cold_placements(),
-                                );
-                        }
+        if layout.is_dynamic()
+            && let (Some(owners), Ok(proposal)) = (owners, &candidate)
+        {
+            let mut copy = proposal.clone();
+            // Model address bounds, independent of native admission limits.
+            if let Ok(next) = copy.resolve_dynamic(&owners, 256, 1024) {
+                ordered_publication =
+                    owners.retired_ordered_strip() != next.retired_ordered_strip();
+                if cold_change && !deferred_inserts && !gates_only {
+                    let state = self.desired().map_err(delivery_failure)?;
+                    if let (Some(graph), Some(rack)) = (&state.audible_graph, &state.audible_rack) {
+                        ordered_publication |= graph.sends != copy.graph().sends
+                            || graph.chains != copy.graph().chains
+                            || ordered_rows_changed(
+                                rack,
+                                copy.effect(),
+                                owners.cold_placements(),
+                                next.cold_placements(),
+                            );
                     }
-                    resolved = Some((Arc::new(next), copy.graph().clone()));
                 }
+                resolved = Some((Arc::new(next), copy.graph().clone()));
             }
+        }
+        if gate {
             let mut state = self.desired().map_err(delivery_failure)?;
             if !state.owns_routing(epoch, &layout) {
                 return Ok(());
             }
-            let opening_only = gates_only
-                && resolved
+            // An opening alone must not prevent correcting a declined
+            // attenuation. A failed closure must hold later levels until
+            // the host confirms the switch or its reversal.
+            let proposed = if layout.is_dynamic() {
+                resolved
                     .as_ref()
-                    .zip(state.audible_graph.as_ref())
-                    .is_some_and(|((_, next), old)| !opens_gate(next, old));
-            if gate && !opening_only {
+                    .filter(|_| gates_only)
+                    .map(|(_, graph)| graph)
+            } else {
+                candidate.as_ref().ok().map(|c| c.graph())
+            };
+            let opening_only = proposed
+                .zip(state.audible_graph.as_ref())
+                .is_some_and(|(next, old)| !opens_gate(next, old));
+            if !opening_only {
                 state.pending_switch = Some(revision.max(state.pending_switch.unwrap_or_default()));
             }
         }
@@ -2702,7 +2717,7 @@ impl Queue {
                 state.cold_delivery_refusal = Some(revision);
             }
         }
-        if layout.is_dynamic() && outcome.is_ok() {
+        if outcome.is_ok() {
             let mut state = self.desired().map_err(delivery_failure)?;
             // A successful no-op also confirms the switches on the
             // host's current graph. An old or retired receipt never does.

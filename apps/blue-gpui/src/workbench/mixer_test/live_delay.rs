@@ -4,6 +4,7 @@ mod insertion;
 mod manual_gain;
 mod mono_pan;
 mod occupied;
+mod quad;
 mod sample;
 mod silent;
 use super::{

@@ -2447,7 +2447,7 @@ impl Delivery {
             }
             let mut again = std::mem::take(&mut self.declined);
             again.retain(|channel, _| !self.lane(plan, channel).0);
-            // A dynamic mute travels separately from the ordinary fader
+            // A routed mute travels separately from the ordinary fader
             // and pan writers. Hold only their values, even if both edits
             // were queued before this drain. Other controls can proceed.
             let mut held = Values::new();

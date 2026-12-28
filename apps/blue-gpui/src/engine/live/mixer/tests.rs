@@ -1,5 +1,6 @@
 mod cold_inserts;
 mod dynamic;
+mod four_lanes;
 mod gain_automation;
 mod ordered;
 mod return_removal;
@@ -36,10 +37,7 @@ fn failed_pass_is_terminal_even_when_a_newer_mix_arrives_during_preparation() {
 
 #[test]
 fn only_a_capability_refusal_can_fall_back_to_fixed_effects() {
-    let mut doc = ProjectDocument::default();
-    let xml = include_str!("../../../../../../rust/fixtures/automation-gain.blue").replace(
-            "<channel>\n      <name>Master</name>", r#"<channelList list="subChannels"><channel><name>Return</name><outChannel>Master</outChannel><level>-12</level></channel></channelList><channel><name>Master</name>"#);
-    assert!(doc.load_xml(&xml, "mix.blue", "test").ok);
+    let doc = routed_gain_study(2);
     let plan = doc.to_realtime_engine_plan().unwrap();
     let mut startup = MixerStartup::prepare(&doc, &plan).unwrap();
     let mut attempts = 0;
@@ -302,6 +300,27 @@ fn a_route_change_on_a_channel_added_during_the_pass_says_it_waits() {
     }
 }
 
+fn routed_gain_study(channels: u32) -> ProjectDocument {
+    let xml = include_str!("../../../../../../rust/fixtures/automation-gain.blue")
+        .replace("<channels>2</channels>", &format!("<channels>{channels}</channels>"))
+        .replace(
+            "<channel>\n      <name>Master</name>",
+            r#"<channelList list="subChannels"><channel><name>Return</name><outChannel>Master</outChannel><level>-12</level></channel></channelList><channel><name>Master</name>"#,
+        );
+    let xml = if channels == 4 {
+        xml.replace("<mixer>", "<mixer><enableMeters>true</enableMeters>")
+            .replace(
+                "blueMixerOut aTone, aTone * 0.5",
+                "blueMixerOut aTone, aTone * 0.5, aTone * 0.25, aTone * -0.5",
+            )
+    } else {
+        xml
+    };
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "mix.blue", "ordered-routing").ok);
+    doc
+}
+
 #[test]
 fn routed_gates_and_manual_levels_keep_edit_order() {
     check_routed_gate_order(true);
@@ -311,12 +330,7 @@ fn routed_gates_and_manual_levels_keep_edit_order() {
 fn check_routed_gate_order(ordered: bool) {
     use crate::engine::live::{Delivery, Write};
 
-    let mut doc = ProjectDocument::default();
-    let xml = include_str!("../../../../../../rust/fixtures/automation-gain.blue").replace(
-            "<channel>\n      <name>Master</name>",
-            r#"<channelList list="subChannels"><channel><name>Return</name><outChannel>Master</outChannel><level>-12</level></channel></channelList><channel><name>Master</name>"#,
-        );
-    assert!(doc.load_xml(&xml, "mix.blue", "ordered-routing").ok);
+    let mut doc = routed_gain_study(2);
     let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
     let mut live = Live::new(plan.clone(), plan.live_state(&doc).unwrap());
     let queue = live.queue();
