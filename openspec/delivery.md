@@ -47,14 +47,26 @@ Add a final section to `tasks.md` following this example. Keep the labels and em
 - [ ] 2.5 Visual — Compare matched screenshots of Electron and GPUI and record the differences.
 ```
 
-| Affected area                    | Checks from the repository root                                                                                                                                            |
-| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Portable model, bindings, parity | Focused [Rust tests](../rust/README.md#development-loop), then `pnpm rust:verify`. Compare native, Node WASM and Chromium with live TypeScript where applicable.           |
-| Project editing                  | Verify commit, undo, redo, branching, identity, pending drafts, failed saves and playback invalidation. Check original, saved and reloaded projects and CSD independently. |
-| GPUI                             | `pnpm rust:ui:test` and [format, Clippy, build and manual checks](../apps/blue-gpui/README.md#checks). Record matched captures for visible changes.                        |
-| Dependencies and bundles         | `pnpm rust:licenses` and [packaged notice verification](../LICENSING.md#rust-dependency-and-bundle-review).                                                                |
-| Workflow and shared code         | `pnpm test:governance` for these checks. For shared behavior or cross-package work also run `pnpm test` and `pnpm lint`.                                                   |
-| All changes                      | `pnpm spec:check`, `git diff --check` and inspection of untracked files. Keep performance, device audio and project scripts opt-in.                                        |
+## Verification scope
+
+Choose checks by the affected behavior. A full command can cover an earlier step on the same inputs.
+
+- **Focused.** During editing run a matching case or module, e.g. `pnpm rust:test --test all project4::` or `pnpm rust:ui:test workbench::midi::`. Confirm the intended cases ran and were neither filtered out nor ignored.
+- **Component.** Run the affected suite, e.g. `pnpm rust:test` for blue-data, `pnpm rust:ui:test` for headless GPUI or `pnpm rust:libraries:test` for native Libraries and live SQLite interoperability.
+- **Full integration.** Before handoff use every applicable row below on the integrated revision. Preserve platform checks and report any unverified paths.
+- **Release.** Check the actual optimized packages for each target, including staging, installed runtime and [distribution obligations](../LICENSING.md#release-checks). Keep [test installers](../.github/workflows/desktop-packages.yml) on every covered push and pull request. These downloads confer no release approval.
+
+When comparing verification costs, record revision, machine or runner, toolchains, commands, coverage, cache state and repeated outcomes including failures. Separate clean builds, warm repeats, one-line edits, filtered tests and full runs. Report disk use, wall time and summed CI job time separately. Use existing CI records or explicit opt-in measurements. Timing does not determine correctness.
+
+| Affected area                    | Checks from the repository root                                                                                                                                                 |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Portable model, bindings, parity | Focused [Rust tests](../rust/README.md#development-loop), then `pnpm rust:verify`. Compare native, Node WASM and Chromium with live TypeScript where applicable.                |
+| Native Libraries and Blue Share  | `pnpm rust:libraries:test` includes live Electron interoperability beyond `pnpm rust:verify`.                                                                                   |
+| Project editing                  | Verify commit, undo, redo, branching, identity, pending drafts, failed saves and playback invalidation. Check original, saved and reloaded projects and CSD independently.      |
+| GPUI                             | `pnpm rust:ui:verify` (includes headless tests, format, Clippy and build) and [manual checks](../apps/blue-gpui/README.md#checks). Record matched captures for visible changes. |
+| Dependencies and bundles         | `pnpm rust:licenses` and [packaged notice verification](../LICENSING.md#rust-dependency-and-bundle-review).                                                                     |
+| Workflow and shared code         | `pnpm test:governance` for these checks. For shared behavior or cross-package work also run `pnpm test` and `pnpm lint`.                                                        |
+| All changes                      | `pnpm spec:check`, `git diff --check` and inspection of untracked files. Keep performance, device audio and project scripts opt-in.                                             |
 
 ## Finish
 

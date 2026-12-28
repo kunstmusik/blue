@@ -640,3 +640,36 @@ The Mixer and launcher suites moved in [Phase 273.5](#phase-2735-mixer-and-launc
 The media import guard serializes staging and cleanup in shared directories. Its mutex contains only unit and retains no decision about the filesystem. Validation still happens on every attempt. A panic while setting up a temporary file could drop the cleanup owner while the same lock was held. Delaying that transfer until after unlocking prevents recursive acquisition. A private test lock isolates poisoning from other tests. Only this stateless synchronization rule is clarified here. Mutable editing, playback and authority state still fail closed.
 
 The same 190 ignored tests and every prior enabled test were discovered, plus the new import regression. The 46 focused import and live tests passed. The replacement in this case has different contents and size, so this demonstrates revalidation without isolating file identity alone. On macOS, `pnpm rust:ui:verify` passed 2,667 enabled tests, the build and Clippy. Lint, OpenSpec and whitespace checks passed. No hardware or cross-platform execution for this change.
+
+## Phase 324 Verification baseline
+
+The [verification scope](../../delivery.md#verification-scope) now separates the local feedback loop, component checks, integration and packaged release verification. The [Phase 217 audit](#phase-217-engineering-audit) predates the shared Mixer suites. No code, build profile, CI selection or shipping dependency changed for this baseline.
+
+### Local development
+
+Revision `0bb2097b6`. Apple silicon Mac15,6 (12 CPUs, 18 GiB), Rust 1.101.0, Node 24.21.0, six build jobs and three Rust test threads. Time the entire command with `/usr/bin/time -p` from an isolated `git archive` export. Use `node rust/toolchain.mjs gpui` before each Cargo command below, the locked dev profile, existing registry and git downloads, and no cache flush. Rounds are individual observations in seconds, not thresholds.
+
+| Operation                                                         |  First | Second |
+| ----------------------------------------------------------------- | -----: | -----: |
+| `build --locked --bin Blue`, fresh targets in independent exports | 131.96 | 104.84 |
+| Same command, immediately after the first build                   |   0.98 |   0.36 |
+| Focused test on already linked suite                              |   2.99 |   0.39 |
+| Same test after one line changed                                  |  20.28 |  19.78 |
+| Linked build following each test edit                             |   7.52 |   7.29 |
+
+In the first export, run `test --locked --bin Blue --no-run` after both warm builds (128.62 s, includes test dependencies). Then run `test --locked --bin Blue -- --exact zoom::preferences::tests::valid_levels_and_steps` twice unchanged. Change `Self(100)` to `Self(100_u16)` in `src/zoom/preferences.rs`, run the test and build, then revert that line and repeat. Each filtered invocation ran one test. The first focused invocation includes first launch costs. Measure `du -sk apps/blue-gpui/target` after each clean build (3,107,804 and 3,108,252 KiB) and after the tests and edits in the first export (4,968,056 KiB). The macOS linker warned about compact unwind size. No inference about app startup or playback follows.
+
+### Full integration
+
+The Linux validation runs use Ubuntu 24.04.4 x86_64 on an Intel N100, four logical CPUs and 15 GiB RAM. Source the host toolchain environment, use Node 24.24.0, portable Rust 1.91.0 and desktop Rust 1.101.0. With two Cargo jobs and two Rust test threads, time two consecutive `pnpm rust:verify` runs followed by two `pnpm rust:ui:verify` runs. Existing targets followed the Linux acceptance run on `a0a5181ad`. The only changes to reach `0bb2097b6` were two TypeScript test cleanups. The portable graph had only a subset of features warm. The full portable runs exited successfully in 554 and 186 seconds (end minus start in whole seconds), including all 77 distinct examples over 134 paths on native Rust, Node and Chromium. The 38 host generation comparisons passed on each target. Both full desktop runs took 256 s, with 2,876 ordinary tests passing, 272 ignored, both Clippy passes and a linked binary each time. Test execution alone took 239.98 and 240.71 s. Before and after the four runs, `du -sk` reported 10,046,736 then 14,989,788 KiB for the portable target and 14,339,080 KiB both times for desktop. These totals include prior local artifacts. No physical device was exercised.
+
+### GitHub Actions before changes
+
+The last two pushes differ only in two TypeScript test files. From `gh api repos/kunstmusik/blue/actions/runs/<run>/jobs`, select the same seven completed jobs with success or failure in each run. Count seconds from each job's start through completion, sum before rounding, and measure elapsed from the first selected start through the last selected end. This excludes queueing, skipped dependencies, billing multipliers and all macOS jobs. The [second macOS installer](https://github.com/kunstmusik/blue/actions/runs/52323304755/job/161823266542) succeeded in 1,004 s, but its counterpart and the macOS checks were cancelled. These are comparable subsets, not total workflow costs.
+
+| Run                                                                      | Ubuntu desktop / parity / MIDI (s) | Windows desktop / MIDI (s) | Linux / Windows installers (s) | Sum (runner min) | Elapsed (min) |
+| ------------------------------------------------------------------------ | ---------------------------------- | -------------------------- | ------------------------------ | ---------------- | ------------- |
+| [a0a5181ad](https://github.com/kunstmusik/blue/actions/runs/52321525108) | 799 / 380 / 96                     | 866 / 87                   | 1139 / 991                     | 72.63            | 19.07         |
+| [0bb2097b6](https://github.com/kunstmusik/blue/actions/runs/52323304755) | 410 / 502 / 99                     | 1076 / 85                  | 986 / 990                      | 69.13            | 17.93         |
+
+Ubuntu 24.04 desktop, parity and MIDI and the Windows installer passed. Both Ubuntu 22.04 installers missed the Rust release cache and failed the AppImage empty-profile probe **after** building Blue (732 / 601 s), the engine (138 / 131 s) and the client. Both Windows 2022 check lanes failed. [Windows host](https://github.com/kunstmusik/blue/actions/runs/52321525108/job/161817241139) rejected four Mixer sample paths and [Windows desktop](https://github.com/kunstmusik/blue/actions/runs/52321525108/job/161817240900) reported 46 headless failures on the first push. Cache state for the remaining jobs was not controlled. Keep those results visible when comparing later jobs. A timing difference between these runs does not demonstrate an improvement.
