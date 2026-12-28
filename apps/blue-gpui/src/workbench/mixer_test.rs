@@ -94,6 +94,18 @@ fn setup_docked(
     (dir, shell, project, view)
 }
 
+fn accessibility_tree(view: &mut VisualTestContext) -> serde_json::Value {
+    let json = view
+        .update(|window, cx| {
+            // GPUI Kit caches the dock subtree. Force a fresh AccessKit tree.
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.debug_a11y_tree_json()
+        })
+        .unwrap();
+    serde_json::from_str(&json).unwrap()
+}
+
 fn key(view: &mut VisualTestContext, shortcut: &str) {
     view.simulate_keystrokes(shortcut);
     view.run_until_parked();

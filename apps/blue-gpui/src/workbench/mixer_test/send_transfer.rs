@@ -1,4 +1,6 @@
 //! Project-owned insert clipboard and send moves through the real chain list.
+mod commands;
+
 use super::*;
 use crate::project::MixerClipboard;
 use crate::workbench::PanelKey;

@@ -446,6 +446,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Phase 311 Mixer navigation](specs/desktop-workbench/evidence.md#phase-311-keep-mixer-chains-visible-and-focused) covers hidden chains, arrows and newly appended Sends in a one-row viewport. Matched offscreen macOS views cover the standard and constrained dock. Physical window-manager behavior remains unverified.
 
+[Phase 312a rendered Send commands](specs/desktop-workbench/evidence.md#phase-312a-verify-send-placement-and-keyboard-commands) verifies both taps, positional moves, keyboard ownership and reference-preserving Undo. GPUI adds explicit gap choices in Move and asks before Delete.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

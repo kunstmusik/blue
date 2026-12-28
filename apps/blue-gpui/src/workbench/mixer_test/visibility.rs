@@ -13,14 +13,7 @@ fn traverse_to(view: &mut VisualTestContext, shortcut: &str, label: &str) {
     // Level, pan and meter controls can contribute different tab stops.
     for _ in 0..16 {
         key(view, shortcut);
-        let json = view
-            .update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear(cx);
-                window.debug_a11y_tree_json()
-            })
-            .unwrap();
-        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let tree = accessibility_tree(view);
         if let Some(id) = tree["gpui_focus"].as_str()
             && tree["nodes"][id]["aria"]["label"].as_str() == Some(label)
         {

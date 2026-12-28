@@ -32,15 +32,7 @@ fn release(view: &mut VisualTestContext, position: Point<Pixels>) {
 }
 
 pub(super) fn slider(view: &mut VisualTestContext, name: &str) -> Value {
-    let json = view
-        .update(|window, cx| {
-            // GPUI Kit caches the dock subtree. Force a fresh AccessKit tree.
-            window.refresh();
-            window.draw(cx).clear(cx);
-            window.debug_a11y_tree_json()
-        })
-        .unwrap();
-    let tree: Value = serde_json::from_str(&json).unwrap();
+    let tree = super::accessibility_tree(view);
     tree["nodes"]
         .as_object()
         .unwrap()

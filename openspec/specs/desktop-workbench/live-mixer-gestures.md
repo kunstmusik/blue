@@ -264,6 +264,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [311 chain visibility](../desktop-workbench/evidence.md#phase-311-keep-mixer-chains-visible-and-focused) — Empty and populated Post, fixed Master, scrolling Subchannels, detached Tab traversal and Duplicate in a 34-unit viewport. Selection follows Mixer moves without changing the saved split.
 
+[312a Send keyboard and menu checks](../desktop-workbench/evidence.md#phase-312a-verify-send-placement-and-keyboard-commands) — Insert or Alt+Enter appends, Alt+M moves before, between or after entries, Alt+arrows reorder, Space bypasses and confirmed Delete removes. Copies and duplicates have independent parameter IDs.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
