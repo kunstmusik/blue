@@ -1,3 +1,4 @@
+mod cold_gain;
 mod delay;
 mod private_gain;
 use blue_data::project::{

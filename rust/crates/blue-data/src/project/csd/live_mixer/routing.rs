@@ -630,7 +630,6 @@ impl LiveMixerRoutingStartup {
                     None,
                 ));
             };
-            let inserts = !candidate.retain_effect() && !candidate.effect().processors.is_empty();
             let mixer = &project.mixer;
             let sends = fixed_send_keys(doc, mixer)
                 .map(|key| doc.mixer_entry_id(key))
@@ -662,7 +661,7 @@ impl LiveMixerRoutingStartup {
                 .is_none()
                 .then_some((self.strips.strip_keys.len(), self.send_owners.len()));
             return Ok((
-                state.with_dynamic_routes(sends, levels, pans, inserts, publishable, ordinary),
+                state.with_dynamic_routes(sends, levels, pans, &candidate, publishable, ordinary),
                 Some(candidate),
             ));
         }
@@ -1291,7 +1290,8 @@ impl ProjectDocument {
         self.prepare_routing(plan, true, false, None)
     }
 
-    /// Share ordered placement between startup and new unbound stereo processors.
+    /// Share ordered placement between startup and new stereo processors.
+    /// An empty ordinary rack also accepts one isolated manual Master Post gain.
     /// Startup Sends keep their own identities and remain routing entries.
     pub fn prepare_cold_mixer_routing(
         &self,

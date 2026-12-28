@@ -25,7 +25,7 @@ pub(super) fn qualify(
                     }
                     Entry::Effect(effect) => {
                         // Only the retained writer can prove an automated
-                        // entry. Cold insert qualification excludes bindings.
+                        // entry. Cold controls are manual only.
                         (slot != MixerChannelSlot::Master
                             || effect.parameters.iter().any(|p| p.automation.enabled))
                             && !qualified.iter().any(|item| std::ptr::eq(*item, entry))
@@ -192,6 +192,7 @@ impl Startup {
             .collect();
         Ok(LiveMixerRoutingCandidate {
             dynamic: Some(Box::new(Projection {
+                held_bypass: false,
                 warm,
                 delay_absent,
                 // Unknown or pending processors may close, never open,
@@ -446,7 +447,10 @@ impl Startup {
         };
         if !effect.matches_delay_layout(strips.delay_layout)
             || !effect.preserves_stateful_owners(&strips.startup_rack)
+            // Ordered startup excludes every bound processor. Its sole
+            // manual insert has a private control, never a startup writer.
             || !effect.retains_writers(&strips.startup_rack)
+                && cold.as_ref().is_none_or(|image| image.manual_gain().is_none())
         {
             return Err(error(
                 "The Master Post dependencies changed. Replay to update the rack.",
@@ -460,6 +464,7 @@ impl Startup {
             .filter(|placement| keys.strips.contains(&placement.strip));
         Ok(LiveMixerRoutingCandidate {
             dynamic: Some(Box::new(Projection {
+                held_bypass: false,
                 keys,
                 cold,
                 delay_absent: self.saved_delay() && processor.is_none(),
@@ -529,6 +534,8 @@ enum GatePolicy {
 
 #[derive(Clone, Debug)]
 pub(super) struct Projection {
+    // A held proposal is meaningful only against its projected cold receipt.
+    held_bypass: bool,
     delay_absent: bool,
     cold: Option<cold::Image>,
     warm: Option<warm::Placement>,
@@ -1184,7 +1191,13 @@ impl Confirmed {
         let values = compute_for_channels(&refs, &routes).gates;
         // A rejected transfer must never be acknowledged via a gate-only
         // edit. Still allow a safety mute on the original signal path.
-        let pending_move = !self.matches_warm(projection) || self.cold != projection.cold;
+        let pending_insert = self.cold != projection.cold
+            && !projection
+                .cold
+                .as_ref()
+                .zip(self.cold.as_ref())
+                .is_some_and(|(next, old)| next.can_hold_bypass(old));
+        let pending_move = !self.matches_warm(projection) || pending_insert;
         next.apply_gates(routes, enabled, values, pending_move, projection.gates)
     }
 
@@ -1277,6 +1290,7 @@ impl LiveMixerRoutingCandidate {
             return Err(error("Expected a dynamic Mixer candidate."));
         };
         if projection.resolved
+            || projection.held_bypass && projection.cold != owners.confirmed.cold
             || !self.matches_binding(&owners.binding)
             || self.revision < owners.revision
             || max_strips > MAX_SITES / 2

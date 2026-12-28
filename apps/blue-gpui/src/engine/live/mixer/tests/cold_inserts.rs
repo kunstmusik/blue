@@ -713,4 +713,5 @@ fn restoring_panning_cannot_enable_a_copy_declined_before_its_first_token() {
     assert!(queue.lock().audible_rack.as_ref().unwrap().processors[1].enabled);
 }
 
+mod manual_gain;
 mod private_gain;

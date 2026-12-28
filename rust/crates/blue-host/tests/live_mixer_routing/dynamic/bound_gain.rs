@@ -141,3 +141,98 @@ fn moving_a_bound_gain_preserves_its_writer_and_held_voice() {
     ));
     audio.verify();
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn inserted_manual_gain_follows_committed_values_and_undo_in_one_pass() {
+    let mut doc = held(false);
+    let dry = level(-6.);
+    let mut audio = Capture::start_with(&doc, dry, false, true);
+    let library = study();
+    let original = library.mixer_snapshot().channels.last().unwrap().post[0]
+        .id
+        .clone();
+    let effect = library.copy_effect(&original).unwrap();
+    let master = doc.mixer_snapshot().channels.last().unwrap().id.clone();
+    let paste = MixerEdit::PasteEffect {
+        channel: master,
+        tap: MixerTap::Post,
+        after: None,
+        effect: doc.detached_effect_transfer(&effect.xml()).unwrap(),
+    };
+    edit(&mut doc, paste);
+    let target = doc.mixer_snapshot().channels.last().unwrap().post[0]
+        .id
+        .clone();
+    let widget = doc.effect_snapshot(&target).unwrap().interface.widgets[1]
+        .id
+        .clone();
+    audio.adopt(&doc, "install", dry * 0.75);
+
+    let change = edit(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target: target.clone(),
+            edits: vec![EffectEdit::Widget {
+                edit: BsbEdit::SetValue {
+                    widget,
+                    value: 0.25,
+                },
+            }],
+        },
+    );
+    let stale = doc.live_mixer_routing_update(&audio.startup).unwrap();
+    assert!(matches!(
+        audio.run.publish_current_routing_and_effect(
+            stale,
+            Arc::new(AtomicU32::new(doc.revision() + 1))
+        ),
+        Err(DeliveryError::Fenced)
+    ));
+    audio.adopt(&doc, "committed knob", dry * 0.25);
+    doc.replay(&change.inverse).unwrap();
+    audio.adopt(&doc, "undo knob", dry * 0.75);
+
+    let bypass = edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: target.clone(),
+            enabled: false,
+        },
+    );
+    audio.adopt(&doc, "bypass", dry);
+    doc.replay(&bypass.inverse).unwrap();
+    audio.adopt(&doc, "resume", dry * 0.75);
+    let removal = edit(&mut doc, MixerEdit::RemoveEntry { target });
+    audio.adopt(&doc, "retire", dry);
+    doc.replay(&removal.inverse).unwrap();
+    audio.adopt(&doc, "restore", dry * 0.75);
+
+    // Recover adoption frames from the fixed post-receipt measurement
+    // windows. Compare the entire 10 ms ramp to the held stereo oscillator.
+    let first = audio.changes[0].1;
+    let down = audio.changes[2].1 + RATE / 20 - RATE / 8;
+    let up = audio.changes[3].1 + RATE / 20 - RATE / 8;
+    audio.verify_with(|pcm| {
+        let last = RATE / 100 - 1;
+        for lane in 0..2 {
+            let sample = |frame: usize| {
+                let i = 16 + frame * 16 + lane * 8;
+                f64::from_le_bytes(pcm[i..i + 8].try_into().unwrap())
+            };
+            for (start, from, to) in [(down, 0.75, 0.25), (up, 0.25, 0.75)] {
+                for i in 0..=last {
+                    let frame = start + i;
+                    let gain = from + (to - from) * (i as f64 / last as f64);
+                    let reference = first + (frame - first) % (RATE / 20);
+                    let expected = sample(reference) * gain;
+                    assert!(
+                        (sample(frame) - expected).abs() < 1e-5,
+                        "lane {lane} frame {frame}: {} vs {expected}",
+                        sample(frame)
+                    );
+                }
+            }
+        }
+    });
+}

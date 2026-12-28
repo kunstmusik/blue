@@ -341,7 +341,8 @@ pub struct LiveMixerProcessor {
     pub key: String,
     pub enabled: bool,
     pub lanes: [LiveMixerLane; 2],
-    /// Only a warm startup slot may read this writer.
+    /// A compiled writer or a qualified, owner-local cold control.
+    /// A bound processor cannot emit a generic cold lane definition.
     pub binding: Option<LiveMixerGain>,
     /// A delay has private memory and must never fall through to identity lanes.
     pub stateful: Option<LiveMixerDelay>,

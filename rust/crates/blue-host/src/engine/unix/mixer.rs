@@ -801,7 +801,7 @@ mod tests {
         assert!(switched.definitions.is_empty());
     }
 
-    fn bound_gain_doc() -> blue_data::project::ProjectDocument {
+    pub(super) fn bound_gain_doc() -> blue_data::project::ProjectDocument {
         let mut xml = include_str!("../../../../../fixtures/mixer-insert-study.blue")
             .replace("<mixer>", r#"<mixer panningEnabled="false">"#);
         for (open, close) in [

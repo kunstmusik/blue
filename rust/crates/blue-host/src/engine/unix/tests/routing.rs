@@ -206,8 +206,16 @@ impl Script {
                 capacity::check_request(request, &fence[34..]);
             } else if mode.starts_with("routing-gain-") {
                 let (rows, definitions) = fence[34..].split_at(1026);
-                assert_eq!(rows, warm_rows(0));
+                let manual = mode == "routing-gain-decline-manual";
+                assert_eq!(rows, warm_rows(if manual { 3 } else { 0 }));
                 assert_eq!(definitions.is_empty(), request != 1);
+                if manual && request == 1 {
+                    // Initial numeric value, then zero string ports.
+                    assert_eq!(
+                        &definitions[definitions.len() - 10..][..8],
+                        &0.75_f64.to_le_bytes()
+                    );
+                }
             } else if mode == "routing-cold-transfer" {
                 // The declined move and its retry use the acknowledged
                 // processor. Restoration needs a new private definition.
@@ -280,9 +288,9 @@ impl Script {
         }
         let outcome = match kind {
             0x46 if mode == "routing-gain-echo" => 1,
-            0x46 if mode == "routing-gain-decline" && request == 2 => 6,
-            0x46 if mode == "routing-gain-decline" && request == 3 => 1,
-            0x4a if mode == "routing-gain-decline" && request == 2 => 4,
+            0x46 if mode.starts_with("routing-gain-decline") && request == 2 => 6,
+            0x46 if mode.starts_with("routing-gain-decline") && request == 3 => 1,
+            0x4a if mode.starts_with("routing-gain-decline") && request == 2 => 4,
             0x48 if paste::single_refusal(mode) && request == 1 => {
                 let outcome = if mode == paste::UNSUPPORTED { 6 } else { 7 };
                 let mut body = receipt(outcome, base, request, revision);
@@ -1722,6 +1730,80 @@ fn scoped_gain_needs_both_flags_and_a_distinct_staging_receipt() {
             .collect();
         assert_eq!(writes, expected, "{mode}");
     }
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn declined_manual_gain_cancels_without_replacing_the_confirmed_value_or_owner() {
+    use blue_data::project::{BsbEdit, EffectEdit, MixerEdit, MixerTap, ProjectDocument};
+    // Use the study's Master Post knob without its unrelated private UDO.
+    let xml = include_str!("../../../../../../fixtures/mixer-insert-study.blue");
+    let (head, opcodes) = xml.rsplit_once("<opcodeList>").unwrap();
+    let (_, tail) = opcodes.split_once("</opcodeList>").unwrap();
+    let mut study = ProjectDocument::default();
+    assert!(
+        study
+            .load_xml(&format!("{head}{tail}"), "study.blue", "study")
+            .ok
+    );
+    let master = study.mixer_snapshot().channels.pop().unwrap();
+    let effect = study.copy_effect(&master.post[0].id).unwrap();
+    let private = Private::new().unwrap();
+    let (config, trace) = scripted(&private, "routing-gain-decline-manual");
+    let (mut doc, startup, mut run) = cold_session(config);
+    let paste = MixerEdit::PasteEffect {
+        channel: doc.mixer_snapshot().channels.pop().unwrap().id,
+        tap: MixerTap::Post,
+        after: None,
+        effect: doc.detached_effect_transfer(&effect.xml()).unwrap(),
+    };
+    capacity::edit(&mut doc, paste);
+    let target = doc.mixer_snapshot().channels.pop().unwrap().post[0]
+        .id
+        .clone();
+    let widget = doc.effect_snapshot(&target).unwrap().interface.widgets[1]
+        .id
+        .clone();
+    let initial = doc.live_mixer_routing_update(&startup).unwrap();
+    let (binding, value) = initial.cold_manual_gain().unwrap();
+    assert_eq!(value, 0.75);
+    let mut publish = |doc: &ProjectDocument, value| {
+        let next = doc.live_mixer_routing_update(&startup).unwrap();
+        assert_eq!(next.cold_manual_gain(), Some((binding, value)));
+        assert_eq!(next.effect(), initial.effect());
+        run.publish_current_routing_and_effect(next, Arc::new(AtomicU32::new(doc.revision())))
+    };
+    assert_eq!(publish(&doc, 0.75).unwrap().unwrap().audible_revision, 1);
+    let change = capacity::edit(
+        &mut doc,
+        MixerEdit::EditEffect {
+            target,
+            edits: vec![EffectEdit::Widget {
+                edit: BsbEdit::SetValue {
+                    widget,
+                    value: 0.25,
+                },
+            }],
+        },
+    );
+    assert!(matches!(
+        publish(&doc, 0.25),
+        Err(DeliveryError::Rejected(_))
+    ));
+    // Undo must already match the confirmed owner and scalar. Only the
+    // subsequent fresh request can stage the declined value again.
+    let redo = doc.replay(&change.inverse).unwrap();
+    assert!(publish(&doc, 0.75).unwrap().is_none());
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(publish(&doc, 0.25).unwrap().unwrap().audible_revision, 2);
+    run.stop().unwrap();
+    assert_reaped(&trace);
+    let writes: Vec<_> = fs::read(trace)
+        .unwrap()
+        .into_iter()
+        .filter(|code| matches!(code, 0x46 | 0x48..=0x4a))
+        .collect();
+    assert_eq!(writes, [0x48, 0x49, 0x48, 0x46, 0x4a, 0x48, 0x46, 0x49]);
 }
 
 #[test]

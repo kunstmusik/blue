@@ -1,4 +1,5 @@
-//! A warm gain reads the existing control from the stock Mixer compilation.
+//! A warm gain reads a stock Mixer writer. An isolated cold gain reads
+//! a separate numeric port allocated by its delivery owner.
 //! Its value may change independently of chain adoption and is never a literal.
 use super::{Effect, EnginePlan, LiveMixerCandidate, LiveMixerInput, LiveMixerLane};
 use crate::project::{
@@ -85,6 +86,26 @@ impl EnginePlan {
 }
 
 impl LiveMixerGain {
+    /// The parameter on this entry. Compare the entire binding for ownership:
+    /// a replacement knob may have the same serialized parameter ID.
+    pub fn parameter_id(&self) -> &str {
+        &self.id
+    }
+
+    /// Only after stereo_lanes has proved the exact manual knob and code.
+    pub(super) fn cold_value(&self, effect: &Effect) -> Option<f64> {
+        let [parameter] = effect.parameters.as_slice() else {
+            return None;
+        };
+        let value = parameter.automation.fixed;
+        (parameter.id == self.id
+            && !self.id.is_empty()
+            && !parameter.automation.enabled
+            && self.bounds == (0.0, 1.0)
+            && (0.0..=1.0).contains(&value))
+        .then_some(value)
+    }
+
     pub(super) fn matches_template(&self, effect: &Effect) -> bool {
         // Automation can take over only the original manual template.
         let mut manual;

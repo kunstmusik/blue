@@ -10,6 +10,9 @@ use crate::project::csd::live_mixer::{
 struct Insert {
     processor: LiveMixerProcessor,
     private: Option<private_gain::Owner>,
+    // The proposal carries the committed value separately from the
+    // processor's definition so a knob write does not allocate a new token.
+    manual_value: Option<f64>,
     strip: NodeId,
     tap: MixerTap,
     before: usize,
@@ -52,6 +55,40 @@ impl Image {
         match self.0.as_slice() {
             [only] => only.private.as_ref(),
             _ => None,
+        }
+    }
+
+    pub(super) fn manual_gain(&self) -> Option<(&LiveMixerGain, f64)> {
+        let [only] = self.0.as_slice() else {
+            return None;
+        };
+        Some((only.processor.binding.as_ref()?, only.manual_value?))
+    }
+
+    // Full requests and gate-only safety checks must agree about
+    // which bypassed changes can wait without changing the signal path.
+    pub(super) fn can_hold_bypass(&self, old: &Self) -> bool {
+        let [new] = self.0.as_slice() else {
+            return false;
+        };
+        if new.processor.enabled || new.manual_value.is_none() {
+            return false;
+        }
+        match old.0.as_slice() {
+            // A new disabled paste has no installed token or control.
+            [] => true,
+            [installed]
+                if !installed.processor.enabled
+                    && installed.processor.matches_owner(&new.processor)
+                    && installed.manual_value.is_some()
+                    && installed.manual_value != new.manual_value
+                    && installed.strip == new.strip
+                    && installed.tap == new.tap
+                    && installed.before == new.before =>
+            {
+                true
+            }
+            _ => false,
         }
     }
 
@@ -101,6 +138,15 @@ impl Image {
         {
             return Err(error(
                 "The private gain owner changed. Replay to hear this effect.",
+            ));
+        }
+        if !previous.0.is_empty()
+            && !self.0.is_empty()
+            && (previous.manual_gain().is_some() || self.manual_gain().is_some())
+            && !previous.0[0].processor.matches_owner(&self.0[0].processor)
+        {
+            return Err(error(
+                "Remove the installed gain before changing its control owner.",
             ));
         }
         // The ordinary Master rack permits replacing only stateless lane
@@ -160,6 +206,7 @@ pub(super) fn project<'a>(
         project,
         strips.delay_layout,
         strips.private_gain_ports_clear,
+        strips.shared_sources.is_none() && strips.startup_rack.processors.is_empty(),
         if strips.shared_sources.is_some() {
             DirectTaps::Unavailable
         } else {
@@ -181,6 +228,7 @@ pub(in super::super) fn startup<'a>(
         project,
         layout,
         false,
+        false,
         if shared {
             DirectTaps::SharedStartup
         } else {
@@ -201,11 +249,12 @@ fn walk<'a>(
     project: &'a BlueData,
     layout: Option<(u32, u32)>,
     private_ports_clear: bool,
+    allow_manual: bool,
     direct_taps: DirectTaps,
 ) -> Result<(Image, Vec<&'a Entry>), CompileError> {
     let refusal = || {
         error(
-            "Cold Mixer inserts require independent unbound stereo lanes, a private gain or a private delay.",
+            "Cold Mixer inserts require independent stereo lanes, an isolated gain or a private delay.",
         )
     };
     let mut image = Image::default();
@@ -237,6 +286,8 @@ fn walk<'a>(
                     DirectTaps::Score => LiveMixerDelay::independent(project, fx, true),
                 });
                 let mut private = None;
+                let mut manual_value = None;
+                let mut binding = None;
                 let lanes = if fx.opcodes.len() != 0 {
                     let lanes = private_gain::lanes(project, fx).ok_or_else(refusal)?;
                     private = Some(private_gain::entry_owner(doc, entry_id, fx)?);
@@ -244,19 +295,40 @@ fn walk<'a>(
                 } else if stateful.is_some() {
                     LiveMixerGain::lanes()
                 } else {
-                    let Some((lanes, None)) = stereo_lanes(fx) else {
-                        return Err(refusal());
-                    };
+                    let (lanes, gain) = stereo_lanes(fx).ok_or_else(refusal)?;
+                    if let Some(gain) = gain {
+                        if !allow_manual
+                            || slot != MixerChannelSlot::Master
+                            || tap != MixerTap::Post
+                            || chain.len() != 1
+                            || !entries.is_empty()
+                        {
+                            return Err(refusal());
+                        }
+                        // The widget proves a local binding. The project inventory
+                        // additionally rejects ambiguous IDs across owners.
+                        if !doc.automation_parameters().iter().any(|p| {
+                            p.owner == key
+                                && p.id == gain.parameter_id()
+                                && p.eligible
+                                && !p.enabled
+                        }) {
+                            return Err(refusal());
+                        }
+                        manual_value = Some(gain.cold_value(fx).ok_or_else(refusal)?);
+                        binding = Some(gain);
+                    }
                     lanes
                 };
                 entries.push(entry);
                 image.0.push(Insert {
                     private,
+                    manual_value,
                     processor: LiveMixerProcessor {
                         key,
                         enabled: fx.enabled,
                         lanes,
-                        binding: None,
+                        binding,
                         stateful,
                     },
                     strip: doc.identities.mixer_channel_key(slot),
@@ -270,13 +342,16 @@ fn walk<'a>(
             }
         }
     }
-    // Private lanes already verified all current writers against their
-    // opcode. Also require independent sources at the original startup.
-    if image.private_owner().is_some() {
-        if layout.is_none() || !private_ports_clear || !delay::private_gain_ports_clear(project) {
-            return Err(refusal());
-        }
-    } else if !entries.is_empty()
+    // Both numeric profiles use the same native ports. Check current
+    // sources and the original pass even if its code has since changed.
+    if (image.private_owner().is_some() || image.manual_gain().is_some())
+        && (layout.is_none() || !private_ports_clear || !delay::private_gain_ports_clear(project))
+    {
+        return Err(refusal());
+    }
+    // The private UDO has already proved independence with its own opcode.
+    if image.private_owner().is_none()
+        && !entries.is_empty()
         && (!delay::independent_sources(project) || !image.rack().matches_delay_layout(layout))
     {
         return Err(refusal());
@@ -285,6 +360,12 @@ fn walk<'a>(
 }
 
 impl LiveMixerRoutingOwners {
+    /// The last resolved manual binding and its value. A gate-only update
+    /// preserves these even when newer authored values are still pending.
+    pub fn cold_manual_gain(&self) -> Option<(&LiveMixerGain, f64)> {
+        self.confirmed.cold.as_ref()?.manual_gain()
+    }
+
     /// Both receipts identify one isolated gain UDO at the same physical
     /// and authored position. Numeric factors may change without a move.
     pub fn same_private_gain_site(&self, next: &Self) -> bool {
@@ -322,6 +403,39 @@ impl LiveMixerRoutingOwners {
 }
 
 impl LiveMixerRoutingCandidate {
+    /// A bypassed manual gain has no active destination for a scalar write.
+    /// Keep the confirmed processor image while publishing independent Sends
+    /// and switches. Never borrow a scalar across passes or replacement owners.
+    pub fn hold_bypassed_gain(&mut self, owners: &LiveMixerRoutingOwners) -> bool {
+        if self.gates_only() || !self.matches_binding(&owners.binding) {
+            return false;
+        }
+        let Some(projection) = self
+            .dynamic
+            .as_mut()
+            .filter(|p| !p.resolved && !p.held_bypass)
+        else {
+            return false;
+        };
+        let Some((next, old)) = projection.cold.as_mut().zip(owners.confirmed.cold.as_ref()) else {
+            return false;
+        };
+        if !next.can_hold_bypass(old) {
+            return false;
+        }
+        projection.held_bypass = true;
+        next.clone_from(old);
+        self.effect = old.rack();
+        true
+    }
+
+    /// Owner-local numeric port for the sole Master Post processor. A gate
+    /// proposal cannot install a processor or change a committed value.
+    pub fn cold_manual_gain(&self) -> Option<(&LiveMixerGain, f64)> {
+        let projection = self.dynamic.as_ref().filter(|_| !self.gates_only())?;
+        projection.cold.as_ref()?.manual_gain()
+    }
+
     /// Compare alongside cold placements and lanes when coalescing proposals.
     pub fn cold_private_gain_owner(&self) -> Option<LiveMixerPrivateGainOwner> {
         let projection = self.dynamic.as_ref().filter(|_| !self.gates_only())?;

@@ -27,6 +27,9 @@ pub(super) struct Routes {
     transfer: Option<(usize, usize)>,
     cold: Vec<(String, usize, usize)>,
     private_gain: Option<LiveMixerPrivateGainOwner>,
+    // The rack identifies the binding. Its committed value can change
+    // while the binding, topology and bypass state are all identical.
+    manual_gain_value: Option<f64>,
     parked: bool,
     return_decision: Option<Box<LiveMixerRoutingCandidate>>,
     pinned_taps: Vec<usize>,
@@ -75,6 +78,7 @@ fn project_routes(
         transfer: candidate.warm_transfer(),
         cold: candidate.cold_placements(),
         private_gain: candidate.cold_private_gain_owner(),
+        manual_gain_value: candidate.cold_manual_gain().map(|(_, value)| value),
         dynamic_keys: candidate.is_dynamic().then(|| doc.dynamic_route_keys()),
         parked: candidate.parked_return(),
         pinned_taps: candidate.pinned_send_taps().to_vec(),
@@ -165,6 +169,7 @@ fn same_routes(a: &Routes, b: &Routes) -> bool {
         && a.transfer == b.transfer
         && a.cold == b.cold
         && a.private_gain == b.private_gain
+        && a.manual_gain_value == b.manual_gain_value
         && a.parked == b.parked
         && a.return_decision
             .as_ref()
@@ -1072,6 +1077,7 @@ impl Live {
                     .as_ref()
                     .is_some_and(|old| same_graph(old, copy.graph(), layout.graph.strips.len()))
                     || previous.controls() != resolved.controls()
+                    || previous.cold_manual_gain() != resolved.cold_manual_gain()
                     || !previous.same_switches(&resolved))
             {
                 return None;
@@ -1496,6 +1502,7 @@ impl Queue {
                     .map(|owners| owners.cold_placements().to_vec())
                     .unwrap_or_default(),
                 private_gain: None,
+                manual_gain_value: None,
                 parked: false,
                 return_decision: None,
                 pinned_taps: vec![],
@@ -1778,6 +1785,12 @@ impl Queue {
         if let Ok(proposal) = &mut candidate {
             proposal.confirm_compiled_faders(&document, &confirmed_levels);
         }
+        // Project against actual receipts, including any preceding bypass
+        // still in flight at commit. Keep unrelated Sends and gates publishable.
+        let held_knob = owners
+            .as_ref()
+            .zip(candidate.as_mut().ok())
+            .is_some_and(|(old, next)| next.hold_bypassed_gain(old));
         // A rejected saved Send must not be retried by an unrelated
         // queued graph, even without an automation writer. Record intent
         // before an attenuation failure can reduce the request to gates.
@@ -1873,6 +1886,11 @@ impl Queue {
             }
         }
         let gates_only = candidate.as_ref().is_ok_and(|c| c.gates_only());
+        let manual_gain_change = !gates_only
+            && owners
+                .as_ref()
+                .zip(candidate.as_ref().ok())
+                .is_some_and(|(old, next)| old.cold_manual_gain() != next.cold_manual_gain());
         // Classify the unrestricted switch on a detached copy. A blocked
         // unmute must still let a corrected attenuation through, but a mixed
         // close/open is indivisible. The host alone admits the actual write.
@@ -1951,7 +1969,9 @@ impl Queue {
                         && !resolved.as_ref().is_some_and(|(next, graph)| {
                             same_graph(graph, &confirmed_graph, layout.graph.strips.len())
                                 && state.gate_owners.as_ref().is_some_and(|old| {
-                                    old.controls() == next.controls() && old.same_switches(next)
+                                    old.controls() == next.controls()
+                                        && old.cold_manual_gain() == next.cold_manual_gain()
+                                        && old.same_switches(next)
                                 })
                         })
                     {
@@ -2090,6 +2110,13 @@ impl Queue {
             }
             // The host rejects unavailable ordered groups before publication.
             // A contradictory success cannot authorize even the Send handles.
+            if manual_gain_change
+                && (resolved.is_none() || applied.is_none_or(|receipt| receipt.retained_rack))
+            {
+                return Err(delivery_failure(
+                    "Could not confirm the committed Mixer gain.".into(),
+                ));
+            }
             if (ordered_publication || dependency.is_some())
                 && applied
                     .is_none_or(|receipt| receipt.retained_rack || receipt.revision != revision)
@@ -2260,6 +2287,24 @@ impl Queue {
             log.lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .mixer_waiting(message);
+            return Ok(());
+        }
+        if held_knob && !gates_only && outcome.is_ok() {
+            let message = "The committed gain waits until the effect is enabled.".to_owned();
+            let mut state = self.desired().map_err(delivery_failure)?;
+            if state.epoch == epoch
+                && matches!(state.mixer, Mailbox::Active(_))
+                && state
+                    .routing
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &layout))
+                && desired.load(Ordering::Acquire) == revision
+            {
+                state.wait_for_mixer(revision, message.clone());
+                log.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .mixer_waiting(message);
+            }
             return Ok(());
         }
         if shared && !matches!(outcome, Err(DeliveryError::Unresolved(_))) {

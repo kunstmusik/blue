@@ -984,7 +984,7 @@ The managed scheduler SHALL qualify each explicit Orchestra assignment request a
 
 ### Requirement: Preserve bound Master Post owners during live changes
 
-The managed Score session SHALL retain each bound Master Post processor and its compiled writer through qualified bypass, reorder and route updates. A cold definition MUST NOT introduce a parameterized processor.
+The managed Score session SHALL retain each startup-bound Master Post processor and its compiled writer through qualified bypass, reorder and route updates. A new runtime processor MUST NOT introduce or take over a compiled writer. The only permitted new parameterized processor is one qualified manual stereo gain installed in an empty rack on Master Post using the host's isolated numeric port.
 
 #### Scenario: Bypass and reorder around a held note
 
@@ -1770,3 +1770,17 @@ The ordinary managed Score session SHALL isolate a removal of the first waiting 
 
 - **WHEN** the receipt, owner, pass or topology barrier fails to confirm the removal
 - **THEN** the unconfirmed sequence cannot authorize further dependent changes
+
+### Requirement: Adopt a newly bound manual Mixer gain
+
+An eligible Score host SHALL initialize a single recognized manual stereo gain on Master Post with its authored scalar during adoption and SHALL reconcile a committed value change only for the exact confirmed processor and binding.
+
+#### Scenario: Apply and undo a manual value change
+
+- **WHEN** a confirmed gain receives a new committed scalar followed by the earlier value through Undo
+- **THEN** the same processor applies both values in order to the stereo output without restarting playback
+
+#### Scenario: Refuse an unrelated binding
+
+- **WHEN** a retained write addresses a different entry, definition, widget or parameter
+- **THEN** the host does not apply the write to the sounding processor or claim the proposed owner was adopted

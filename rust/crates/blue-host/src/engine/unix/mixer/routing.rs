@@ -642,6 +642,17 @@ impl Session {
                             usize::from(self.limits.sends),
                         )
                         .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+                    // Only a full rack attests a numeric value. Gate projections
+                    // must retain exactly the acknowledged binding and scalar.
+                    if proposed.cold_manual_gain()
+                        != if gates_only {
+                            owners.cold_manual_gain()
+                        } else {
+                            candidate.cold_manual_gain()
+                        }
+                    {
+                        return Err(DeliveryError::Unsupported);
+                    }
                     let retired = owners.retired_ordered_strip();
                     let retiring = proposed.retired_ordered_strip();
                     if retired != retiring {
@@ -888,7 +899,29 @@ impl Session {
             .as_deref()
             .zip(next_owners.as_deref())
             .is_some_and(|(current, next)| current.same_private_gain_site(next));
-        let (effect, retained_rack) = if private {
+        let manual = !gates_only
+            && [self.startup.owners.as_deref(), next_owners.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|o| o.cold_manual_gain().is_some());
+        let (effect, retained_rack) = if manual {
+            if private || !self.scoped_numeric || !self.startup.initial.processors.is_empty() {
+                return Err(DeliveryError::Unsupported);
+            }
+            (
+                private_gain::manual(
+                    &self.effect,
+                    rack.as_ref().ok_or(DeliveryError::Unsupported)?,
+                    self.startup.post_site,
+                    self.startup
+                        .owners
+                        .as_deref()
+                        .ok_or(DeliveryError::Unsupported)?,
+                    next_owners.as_deref().ok_or(DeliveryError::Unsupported)?,
+                )?,
+                false,
+            )
+        } else if private {
             if !self.scoped_numeric {
                 return Err(DeliveryError::Unsupported);
             }
@@ -921,15 +954,19 @@ impl Session {
                     "Restore the confirmed Mixer inserts before applying further changes.".into(),
                 ));
             }
-            moved = cold::validate_movement(
-                &graph,
-                old,
-                new,
-                private_gain,
-                rack.as_ref(),
-                &self.effect,
-                &effect,
-            )?;
+            // The manual path independently requires a single, immovable
+            // Master Post site. The generic bank must still reject bindings.
+            if !manual {
+                moved = cold::validate_movement(
+                    &graph,
+                    old,
+                    new,
+                    private_gain,
+                    rack.as_ref(),
+                    &self.effect,
+                    &effect,
+                )?;
+            }
         }
         if let Some((_, next)) = retirement
             && (retained_rack || !next.matches(&effect.next, &self.startup.initial))

@@ -3,7 +3,7 @@
 //! and the distinction between confirmed values and transient previews.
 use super::{EngineControl, EngineControlPolicy, EnginePlan};
 use crate::project::{
-    AutomationParameter, ProjectDocument,
+    AutomationParameter, LiveMixerRoutingCandidate, ProjectDocument,
     csd::running_gates,
     editing::identity::NodeId,
     format::blue_number,
@@ -148,6 +148,8 @@ pub struct EngineLiveState {
     routed_sends: Option<Arc<HashSet<String>>>,
     /// Only Subchannels added during playback use these native writers.
     routed_levels: HashMap<String, String>,
+    // Committed values only. No compiled writer, preview or automation.
+    routed_gain: Option<(String, String)>,
     // Only position has a native writer. Width, left and right are
     // stored for inactive modes on this qualified Balance owner.
     routed_pans: HashMap<String, [String; 4]>,
@@ -451,6 +453,7 @@ impl EnginePlan {
             waiting_rack: None,
             routed_sends: None,
             routed_levels: HashMap::new(),
+            routed_gain: None,
             routed_pans: HashMap::new(),
             dynamic_routes: DynamicRoutes::None,
             guarded_gain: self.guarded_gain.clone(),
@@ -969,6 +972,10 @@ impl EngineLiveState {
             }
             if after.routed_levels.get(&current.owner) == Some(&current.id)
                 || after
+                    .routed_gain
+                    .as_ref()
+                    .is_some_and(|(owner, id)| *owner == current.owner && *id == current.id)
+                || after
                     .routed_pans
                     .get(&current.owner)
                     .is_some_and(|ids| ids.contains(&current.id))
@@ -1108,7 +1115,7 @@ impl EngineLiveState {
         sends: HashSet<String>,
         levels: HashMap<String, String>,
         pans: HashMap<String, [String; 4]>,
-        inserts: bool,
+        candidate: &LiveMixerRoutingCandidate,
         publishable: bool,
         ordinary: Option<(usize, usize)>,
     ) -> Self {
@@ -1122,6 +1129,13 @@ impl EngineLiveState {
         };
         self.routed_levels = levels;
         self.routed_pans = pans;
+        self.routed_gain = candidate.cold_manual_gain().map(|(gain, _)| {
+            (
+                candidate.effect().processors[0].key.clone(),
+                gain.parameter_id().to_owned(),
+            )
+        });
+        let inserts = !candidate.retain_effect() && !candidate.effect().processors.is_empty();
         // The route projection validates every non-Master effect before
         // taking responsibility for its switch. Keep all other diagnostics.
         self.uncompiled.retain(|entry| {
