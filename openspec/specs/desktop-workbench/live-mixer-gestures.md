@@ -152,6 +152,8 @@ Phase 306f — [Independent left and right controls](../host-execution/evidence.
 
 Phase 306g — [Move across a Pre Send](../host-execution/evidence.md#phase-306g-move-installed-gains-across-sends). The desktop exercise seeds a typed clipboard then uses the Mixer menus and shortcuts to change order. A separate host test measures both lanes at the adoption frames and checks stale and current controls. Source Post and Subchannel gain installation remain outside this proof.
 
+Phase 306h — [Saved owners with matching local IDs](../csd-generation/evidence.md#phase-306h-check-saved-mixer-widget-ownership). The test uses two equal names, two equal local knob IDs and distinct parameter IDs. Each committed delta and Undo agrees with the generated reader in the correct slot. This is model verification.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

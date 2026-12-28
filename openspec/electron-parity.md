@@ -334,6 +334,8 @@ Phase 306f verifies [one installed effect with two controls](specs/host-executio
 
 [Phase 306g](specs/host-execution/evidence.md#phase-306g-move-installed-gains-across-sends) verifies manual gains moving between Master Post and source Pre during ordinary Score playback. Held stereo tests cover a saved Pre Send, direct installation after a Send, changing order, Undo and Redo. This excludes installing an automated gain.
 
+[Phase 306h](specs/csd-generation/evidence.md#phase-306h-check-saved-mixer-widget-ownership) covers equal local widget IDs on two reloaded gains. The portable control plan and Csound readers are checked independently. Runtime evidence from Duplicate uses fresh widget IDs.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

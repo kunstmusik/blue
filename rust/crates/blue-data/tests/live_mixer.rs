@@ -496,13 +496,123 @@ fn manual_master_gain_reads_the_same_writer_through_edits_and_replay() {
     assert_eq!(doc.live_mixer_candidate(&fixed).unwrap(), *fixed.initial());
 }
 
-#[test]
-fn warm_same_name_gains_follow_order_and_bypass_but_cannot_retire() {
+// Saved owners can share local widget IDs even though Duplicate and Paste rekey them.
+fn saved_same_name_gains() -> String {
     let mut xml = manual_gain_study();
     let start = xml.find("<effect>").unwrap();
     let end = xml.find("</effect>").unwrap() + "</effect>".len();
     let copy = xml[start..end].replace("master-post-gain", "other-gain");
     xml.insert_str(end, &copy);
+    xml
+}
+
+#[test]
+fn reloaded_gains_with_the_same_widget_id_write_only_the_edited_owners_channel() {
+    let saved = load(&saved_same_name_gains(), "original")
+        .project()
+        .unwrap()
+        .save_xml();
+    let mut doc = load(&saved, "reopened");
+    assert_eq!(doc.project().unwrap().save_xml(), saved);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let routed = doc.prepare_live_mixer_routing(&plan).unwrap();
+    let [first, second] = routed.initial().processors.as_slice() else {
+        panic!("expected two saved gains")
+    };
+    assert_ne!(first.key, second.key);
+    let a = doc.effect_snapshot(&first.key).unwrap();
+    let b = doc.effect_snapshot(&second.key).unwrap();
+    assert_eq!(a.name, b.name);
+    assert_eq!(a.interface.widgets[1].id, "post-knob");
+    assert_eq!(b.interface.widgets[1].id, "post-knob");
+
+    let state = |doc: &ProjectDocument| routed.live_state(&plan, doc).unwrap();
+    let mut previous = state(&doc);
+    let left = previous
+        .manual_preview(&first.key, "master-post-gain", 0.5)
+        .unwrap();
+    let right = previous
+        .manual_preview(&second.key, "other-gain", 0.5)
+        .unwrap();
+    assert_ne!(left.channel, right.channel);
+    // A matching preview and delta could still agree on a swapped channel.
+    // Inspect the two actual Csound reads for each compiled slot.
+    for (slot, owner, parameter, preview) in [
+        (0, first, "master-post-gain", &left),
+        (1, second, "other-gain", &right),
+    ] {
+        let writer = plan
+            .controls
+            .iter()
+            .find(|control| control.owner == owner.key && control.parameter_id == parameter)
+            .unwrap();
+        assert_eq!(preview.channel, writer.channel);
+        let (_, tail) = routed
+            .csd_text
+            .split_once(&format!("opcode blueMixerWarmStage{slot},"))
+            .unwrap();
+        let (stage, _) = tail.split_once("endop").unwrap();
+        for (out, bus) in [(1, "aLeft"), (2, "aRight")] {
+            assert!(stage.contains(&format!("aMixWet{out} = {bus} * {}\n", writer.channel)));
+        }
+    }
+    assert!(
+        previous
+            .manual_preview(&first.key, &right.parameter_id, 0.5)
+            .is_err()
+    );
+    assert!(
+        previous
+            .manual_preview(&second.key, &left.parameter_id, 0.5)
+            .is_err()
+    );
+
+    let mut check_write =
+        |doc: &ProjectDocument, preview: &blue_data::project::EngineManualValue, value: f64| {
+            let current = state(doc);
+            let update = previous.update_to(&current).unwrap();
+            assert!(update.deferred.is_none());
+            let [write] = update.values.as_slice() else {
+                panic!("expected only the edited gain to change")
+            };
+            assert_eq!(write.owner, preview.owner);
+            assert_eq!(write.parameter_id, preview.parameter_id);
+            assert_eq!(write.channel, preview.channel);
+            assert_eq!(write.value, value);
+            previous = current;
+        };
+    let mut changes = Vec::new();
+    for (owner, preview, value) in [(first, left, 0.25), (second, right, 0.5)] {
+        assert_eq!(preview.owner, owner.key);
+        assert_eq!(
+            owner.binding.as_ref().unwrap().parameter_id(),
+            preview.parameter_id
+        );
+        let change = edit(
+            &mut doc,
+            MixerEdit::EditEffect {
+                target: owner.key.clone(),
+                edits: vec![EffectEdit::Widget {
+                    edit: blue_data::project::BsbEdit::SetValue {
+                        widget: "post-knob".into(),
+                        value,
+                    },
+                }],
+            },
+        );
+        check_write(&doc, &preview, value);
+        changes.push((change, preview));
+    }
+    for (change, preview) in changes.into_iter().rev() {
+        doc.replay(&change.inverse).unwrap();
+        check_write(&doc, &preview, 0.75);
+    }
+    assert_eq!(doc.project().unwrap().save_xml(), saved);
+}
+
+#[test]
+fn warm_same_name_gains_follow_order_and_bypass_but_cannot_retire() {
+    let xml = saved_same_name_gains();
     let mut doc = load(&xml, "order");
     let plan = doc.to_realtime_engine_plan().unwrap();
     let fixed = doc.prepare_live_mixer_startup(&plan).unwrap();
