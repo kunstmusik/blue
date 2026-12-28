@@ -734,6 +734,95 @@ void checkUnverifiedProjectMacros() {
   }
 }
 
+void checkColdSelectorPublication() {
+  const auto source = fixture("cold-bank.orc");
+  MixerStartup startup;
+  require(readMixerStartup(source, startup) == MixerStartupResult::Valid, "Invalid selector fixture");
+  auto mixer = std::make_unique<MixerRevisionPublication>(55, std::move(startup));
+  std::unique_ptr<csound::CSOUND, decltype(Loader::csoundDestroy)> cs(
+      Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy);
+  size_t opcodeCount = 0;
+  require(cs && Loader::csoundSetOption(cs.get(), "-n -d -m0") == 0 &&
+          installLiveMixerHost(cs.get(), mixer.get(), opcodeCount) &&
+          Loader::csoundCompileOrc(cs.get(), source.c_str(), 0) == 0, "Could not compile selector fixture");
+  Loader::csoundEventString(cs.get(), "i1 0 -1\nf0 z", 0);
+  require(Loader::csoundStart(cs.get()) == 0 && mixer->start(48000, {}, [&](const auto &name) {
+            return reserveMixerString(cs.get(), name);
+          }, openStockColdBank(cs.get())), "Could not start selector fixture");
+
+  uint64_t frame = 0;
+  const auto render = [&](double left, double right) {
+    mixer->beginBlock(frame);
+    require(Loader::csoundPerformKsmps(cs.get()) == 0, "Selector fixture stopped");
+    mixer->completeBlock(true);
+    const auto *pcm = Loader::csoundGetSpout(cs.get());
+    require(pcm != nullptr, "Missing selector output");
+    for (size_t i = 0; i < quantum; ++i) {
+      if (pcm[2 * i] != left || pcm[2 * i + 1] != right)
+        throw std::runtime_error("Selector/gain mismatch at frame " + std::to_string(frame + i) +
+                                 ": " + std::to_string(pcm[2 * i]) + "/" + std::to_string(pcm[2 * i + 1]));
+    }
+    frame += quantum;
+  };
+  render(0.125, 0.0);
+
+  // Each site exposes one copy. Equal-length selectors encode a distinct
+  // offset from the numeric gain, without opening either file.
+  const auto copy = [](uint16_t slot, const std::string &name, double gain) {
+    const auto numeric = "gk_" + name + "_0";
+    const auto selector = "gS_" + name + "_0";
+    const auto definition = "opcode " + name + ", aa, aa\naL, aR xin\n"
+        "kOld strcmpk " + selector + ", \"old.wav\"\n"
+        "kNew strcmpk " + selector + ", \"new.wav\"\n"
+        "kOffset = (kOld == 0 ? 0 : (kNew == 0 ? 0.25 : 0.5))\n"
+        "aProbe = " + numeric + " + kOffset\nxout aProbe, aProbe\nendop\n";
+    return MixerColdDescriptor{slot, true, name, definition, {{numeric, gain}}, {{selector, "old.wav"}}};
+  };
+  const MixerChains chains{{7}, {8}};
+  const MixerRevisionFence insert{"selector", 55, 1, 0, 1};
+  const auto prepared = mixer->prepare({insert, chains, {copy(7, "SelectorA", 0.125), copy(8, "SelectorB", 0.1875)}});
+  require(prepared.outcome == MixerOutcome::Prepared, "Selector owners did not prepare: " + prepared.detail);
+  require(mixer->publish(insert).outcome == MixerOutcome::Pending, "Selector owners did not publish");
+  render(0.125, 0.1875);
+  require(mixer->inspect(insert).outcome == MixerOutcome::Applied, "Selector owners were not adopted");
+
+  const auto stage = [&](const MixerRevisionFence &fence, const std::string &label, double gain) {
+    require(mixer->prepare({fence, chains}).outcome == MixerOutcome::Prepared &&
+            mixer->writeControl({fence, 7, "gS_SelectorA_0", true, label}).outcome == MixerOutcome::Prepared &&
+            mixer->writeControl({fence, 7, "gk_SelectorA_0", false, "", gain}).outcome == MixerOutcome::Prepared,
+            "Could not stage both retained controls under one fence");
+    render(0.125, 0.1875);
+    require(mixer->publish(fence).outcome == MixerOutcome::Pending, "Selector edit did not publish");
+  };
+  const MixerRevisionFence cancel{"selector", 55, 2, 1, 2};
+  stage(cancel, "off.wav", 0.03125);
+  require(mixer->cancel(cancel).outcome == MixerOutcome::Cancelled, "Selector edit did not cancel");
+  render(0.125, 0.1875);
+
+  // Publish the same chain without touching either port. The cancelled
+  // pair must not leak into a later adoption that does not overwrite it.
+  const MixerRevisionFence retain{"selector", 55, 3, 1, 3};
+  require(mixer->prepare({retain, chains}).outcome == MixerOutcome::Prepared &&
+          mixer->publish(retain).outcome == MixerOutcome::Pending, "Could not retain both selector owners");
+  render(0.125, 0.1875);
+  require(mixer->inspect(retain).outcome == MixerOutcome::Applied, "Retained selector owners were not adopted");
+
+  const MixerRevisionFence edit{"selector", 55, 4, 2, 4};
+  stage(edit, "new.wav", 0.0625);
+  const auto adoption = frame;
+  render(0.3125, 0.1875);
+  const auto receipt = mixer->inspect(edit);
+  require(receipt.outcome == MixerOutcome::Applied && receipt.requestId == edit.requestId &&
+          receipt.audibleRevision == 3 && receipt.sampleFrame == adoption,
+          "Retained controls did not share the audible publication boundary");
+  require(mixer->writeControl({edit, 7, "gS_SelectorA_0", true, "old.wav"}).outcome == MixerOutcome::StaleBase &&
+          mixer->writeControl({edit, 7, "gk_SelectorA_0", false, "", 0.125}).outcome == MixerOutcome::StaleBase,
+          "A stale selector or numeric write was admitted");
+  // The direct queue can consume just one write per block.
+  for (int i = 0; i < 2; ++i) render(0.3125, 0.1875);
+  clearLiveMixerHost(cs.get());
+}
+
 void checkColdStockRestoration() {
   const auto source = fixture("cold-restore.orc");
   MixerStartup startup;
@@ -1529,6 +1618,7 @@ int main(int argc, char **argv) {
       checkColdStockBank({}, "--omacro:M_PI=2.5", 3 * 48000);
       checkUnverifiedProjectMacros();
       checkColdStockRestoration();
+      checkColdSelectorPublication();
       checkColdScoreAutomation(true);
       checkColdScoreAutomation(false);
       checkColdScoreGainMode();

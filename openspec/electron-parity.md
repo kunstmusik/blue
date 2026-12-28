@@ -406,6 +406,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Phase 308g](specs/csd-generation/evidence.md#phase-308g-keep-two-filter-lanes-independent-through-ordered-moves) extends stereo filter processing to a direct pair of butterlp calls on an ordinary Score with live preparation. Tested two different cutoff frequencies, movement and fresh restoration in software audio. Shared and non-cold passes retain the previous rack.
 
+[Phase 309a](specs/host-execution/evidence.md#phase-309a-verify-scoped-selector-and-gain-publication-in-the-native-mixer) tests the existing native selector and gain protocol under stock Csound. The labels are inert. No Rust desktop or sample-reading claim.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
