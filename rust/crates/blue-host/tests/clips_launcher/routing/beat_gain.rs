@@ -1,5 +1,6 @@
 //! The first pasted Master Post writer must read the launcher's project beat.
 use super::*;
+use blue_data::project::{EnginePlan, LiveMixerRoutingStartup};
 
 fn paste_gain(doc: &mut ProjectDocument) -> blue_data::project::ProjectChange {
     // Retain the study's bound stereo knob, without its private UDO.
@@ -36,16 +37,20 @@ fn paste_gain(doc: &mut ProjectDocument) -> blue_data::project::ProjectChange {
     )
 }
 
-#[test]
-#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
-fn pasted_master_gain_follows_shared_beats_and_undo_keeps_the_held_clip_in_phase() {
-    let mut doc = shared_clock_study();
+fn prepare_study(
+    doc: &ProjectDocument,
+    root: &Capture,
+) -> (
+    EngineSession,
+    LiveMixerRoutingStartup,
+    EnginePlan,
+    ClipLaunch,
+) {
     let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
     let startup = doc
         .prepare_shared_cold_mixer_routing(&score, &plan)
         .unwrap();
-    let root = Capture::new();
-    let mut session = EngineSession::prepare_clips_with_routing(
+    let session = EngineSession::prepare_clips_with_routing(
         root.config("gain.pcm"),
         &score,
         &plan,
@@ -54,19 +59,25 @@ fn pasted_master_gain_follows_shared_beats_and_undo_keeps_the_held_clip_in_phase
         None,
     )
     .unwrap();
-    let owner = session.launch_name().to_owned();
     let low = score.clips.iter().find(|c| c.clip_id == "low").unwrap();
+    let launch = ClipLaunch {
+        track_key: low.track_key,
+        instance_id: low.instance_id,
+        entry: ClipEntry::FromStart,
+    };
+    (session, startup, plan, launch)
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn pasted_master_gain_follows_shared_beats_and_undo_keeps_the_held_clip_in_phase() {
+    let mut doc = shared_clock_study();
+    let root = Capture::new();
+    let (mut session, startup, plan, low) = prepare_study(&doc, &root);
+    let owner = session.launch_name().to_owned();
     let launch = |session: &mut EngineSession| {
         let ticket = session
-            .reserve_clips(
-                &[ClipLaunch {
-                    track_key: low.track_key,
-                    instance_id: low.instance_id,
-                    entry: ClipEntry::FromStart,
-                }],
-                ClipGrid::Immediate,
-                true,
-            )
+            .reserve_clips(&[low], ClipGrid::Immediate, true)
             .unwrap();
         let initial = applied(session, ticket);
         assert_eq!(initial.receipt.crossing.unwrap().beat, 0.);
@@ -145,15 +156,7 @@ fn pasted_master_gain_follows_shared_beats_and_undo_keeps_the_held_clip_in_phase
     // Pause released the original voice. Resume advances the clock but
     // never replays that note. Trigger a fresh note on this same run.
     let ticket = session
-        .reserve_clips(
-            &[ClipLaunch {
-                track_key: low.track_key,
-                instance_id: low.instance_id,
-                entry: ClipEntry::FromStart,
-            }],
-            ClipGrid::Immediate,
-            true,
-        )
+        .reserve_clips(&[low], ClipGrid::Immediate, true)
         .unwrap();
     let attack = applied(&mut session, ticket);
     assert_eq!(attack.receipt.run_token, run);
@@ -171,6 +174,112 @@ fn pasted_master_gain_follows_shared_beats_and_undo_keeps_the_held_clip_in_phase
     assert_eq!(session.launch_name(), owner);
     session.stop().unwrap();
 
+    for_each_lane(&root, |pcm, lane| {
+        verify(pcm, lane, start, install, removed, restored);
+        for first in [paused.frame, resumed.frame, stopped] {
+            assert!(
+                pcm[first as usize + 4_800..first as usize + 7_200]
+                    .iter()
+                    .all(|sample| sample.abs() < 1e-6)
+            );
+        }
+        check_running(pcm, lane, attack.frame, attack.beat, 4_800);
+        check_running(pcm, lane, again, 0., 4_800);
+    });
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn quantized_clip_relaunch_keeps_the_pasted_gain_on_the_running_score_clock() {
+    let mut doc = shared_clock_study();
+    let root = Capture::new();
+    let (mut session, startup, plan, low) = prepare_study(&doc, &root);
+    let owner = session.launch_name().to_owned();
+    let first = session
+        .reserve_clips(&[low], ClipGrid::Immediate, true)
+        .unwrap();
+    let initial = applied(&mut session, first);
+    let start = frame(&initial);
+    let run = initial.receipt.run_token;
+    assert_eq!(initial.receipt.crossing.unwrap().beat, 0.);
+    state_after(&mut session, start + 12_000);
+    let _ = paste_gain(&mut doc);
+    let proposal = doc
+        .shared_live_mixer_routing_with_inserted_gain(&startup, &plan)
+        .unwrap();
+    let install = adopt(&mut session, &doc, proposal, 1);
+    assert!(install + 480 < start + 24_000);
+    let handle = session.confirmed_inserted_gain().unwrap().clone();
+    assert!(handle.lane().uses_project_beats());
+    let join = session.play_shared_score().unwrap();
+    assert_eq!(applied(&mut session, join).receipt.run_token, run);
+    assert!(state_after(&mut session, start + 29_000).score_participating);
+
+    // Stop on beat two, after the turn. The Score's first event isn't
+    // until beat eight, so even a premature Clip attack breaks silence.
+    let stop = session.stop_all_clips(ClipGrid::Beat).unwrap();
+    let stopped = applied(&mut session, stop);
+    assert_eq!(frame(&stopped), start + 48_000);
+    assert_eq!(stopped.receipt.run_token, run);
+    assert_eq!(stopped.receipt.crossing.unwrap().beat, 2.);
+    assert!(stopped.releases > 0);
+    let quiet = state_after(&mut session, start + 56_000);
+    assert_eq!(quiet.transport, ScheduledTransport::Playing);
+    assert!(quiet.score_participating && quiet.beat > 2.);
+    assert_eq!(quiet.run_token, run);
+    assert!(
+        quiet
+            .tracks
+            .iter()
+            .any(|t| t.track_key == low.track_key && t.source == ClipSource::Stopped)
+    );
+    let same_writer = |session: &EngineSession| {
+        assert_eq!(session.launch_name(), owner);
+        assert!(std::ptr::eq(
+            session.confirmed_inserted_gain().unwrap().lane(),
+            handle.lane()
+        ));
+    };
+    same_writer(&session);
+
+    let next = session.reserve_clips(&[low], ClipGrid::Beat, true).unwrap();
+    let grid = next.crossing().unwrap();
+    assert_eq!(grid.beat, 3.);
+    assert_eq!(grid.frame, start + 72_000);
+    let attack = applied(&mut session, next);
+    assert_eq!(frame(&attack), grid.frame);
+    assert_eq!(attack.receipt.crossing, Some(grid));
+    assert_eq!(attack.receipt.run_token, run);
+    let playing = state_after(&mut session, grid.frame + 20_000);
+    assert!(playing.score_participating && playing.beat > grid.beat);
+    assert_eq!(playing.run_token, run);
+    assert!(
+        playing
+            .tracks
+            .iter()
+            .any(|t| t.track_key == low.track_key && t.source == ClipSource::Clip(low.instance_id))
+    );
+    same_writer(&session);
+    session.stop().unwrap();
+
+    for_each_lane(&root, |pcm, lane| {
+        check_running(pcm, lane, start, 0., 24_000);
+        // The reserved stop must leave the Clip audible up to beat two.
+        check_running(pcm, lane, start, 0., 45_600);
+        assert!(
+            pcm[(frame(&stopped) + 4_800) as usize..grid.frame as usize]
+                .iter()
+                .all(|sample| sample.abs() < 1e-6)
+        );
+        // A writer frozen at Stop, restarted on entry or held at the
+        // crossing value cannot match both windows on the rising leg.
+        for offset in [0, 16_800] {
+            check_running(pcm, lane, grid.frame, grid.beat, offset);
+        }
+    });
+}
+
+fn for_each_lane(root: &Capture, mut check: impl FnMut(&[f64], usize)) {
     let bytes = fs::read(root.0.join("gain.pcm")).unwrap();
     assert_eq!(&bytes[..8], b"BLUEMAST");
     assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), RATE);
@@ -183,33 +292,25 @@ fn pasted_master_gain_follows_shared_beats_and_undo_keeps_the_held_clip_in_phase
                 f64::from_le_bytes(pair[i..i + 8].try_into().unwrap())
             })
             .collect::<Vec<_>>();
-        verify(&pcm, lane, start, install, removed, restored);
-        let dry = [0.12, 0.06][lane] * 10_f64.powf(-6. / 20.);
-        // Resume can start at a different oscillator phase. Recover dry
-        // amplitude over eleven periods using the expected block-held gain.
-        let check_running = |first: u64, beat: f64| {
-            let normalized: Vec<_> = (4_800..7_200u64)
-                .map(|offset| {
-                    let elapsed = offset - offset % BLOCK;
-                    pcm[(first + offset) as usize] / amount(beat + elapsed as f64 / 24_000.)
-                })
-                .collect();
-            let actual = gain(&normalized, 0, 220.) / dry;
-            assert!(
-                (actual - 1.).abs() < 0.0005,
-                "lane {lane} after {first}: recovered dry ratio {actual}"
-            );
-        };
-        for first in [paused.frame, resumed.frame, stopped] {
-            assert!(
-                pcm[first as usize + 4_800..first as usize + 7_200]
-                    .iter()
-                    .all(|sample| sample.abs() < 1e-6)
-            );
-        }
-        check_running(attack.frame, attack.beat);
-        check_running(again, 0.);
+        check(&pcm, lane);
     }
+}
+
+fn check_running(pcm: &[f64], lane: usize, first: u64, beat: f64, offset: u64) {
+    let dry = [0.12, 0.06][lane] * 10_f64.powf(-6. / 20.);
+    // Each attack can start at a different oscillator phase. Recover dry
+    // amplitude over eleven periods using the expected block-held gain.
+    let normalized: Vec<_> = (offset..offset + 2_400)
+        .map(|offset| {
+            let elapsed = offset - offset % BLOCK;
+            pcm[(first + offset) as usize] / amount(beat + elapsed as f64 / 24_000.)
+        })
+        .collect();
+    let actual = gain(&normalized, 0, 220.) / dry;
+    assert!(
+        (actual - 1.).abs() < 0.0005,
+        "lane {lane} after {first} + {offset}: recovered dry ratio {actual}"
+    );
 }
 
 fn amount(beat: f64) -> f64 {

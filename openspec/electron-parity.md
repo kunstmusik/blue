@@ -386,6 +386,8 @@ Phase 307e — [Host automation for a pasted gain](specs/host-execution/evidence
 
 [307o desktop paste](specs/desktop-workbench/evidence.md#phase-307o-paste-a-shared-gain-during-score-and-clips-playback) connects project history to one automated Master Post gain with shared Score and Clips enabled. Verified with a controlled sounding Clip and simulated command paths. Shared curve editing and manual release still require replay.
 
+[307p Stop All Clips and relaunch](specs/host-execution/evidence.md#phase-307p-check-shared-gain-after-stop-all-clips-and-relaunch) preserves shared session identity and the current stereo gain as the Score continues. This is measured engine behavior.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

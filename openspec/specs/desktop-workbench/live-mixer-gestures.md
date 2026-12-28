@@ -204,6 +204,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [307o desktop reconciliation](../desktop-workbench/evidence.md#phase-307o-paste-a-shared-gain-during-score-and-clips-playback) admits an explicit Master Post paste or its eligible Redo on the matching launcher. Simulated histories exercise mute, reopening and restoration after deferred edits. A real silent capture measures both channels through adoption, Undo and Redo.
 
+[307p quantized reentry](../host-execution/evidence.md#phase-307p-check-shared-gain-after-stop-all-clips-and-relaunch) stops the Clip on beat two and relaunches it on beat three of a running Score, retaining the same gain owner. Both channels match the later beat.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
