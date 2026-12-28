@@ -14,6 +14,9 @@ pub(in crate::workbench) struct RowMove {
 }
 
 struct Armed {
+    // The drag owns this marker. Dropping or cancelling it restores commands
+    // on its source panel without coupling other windows to GPUI's global drag.
+    _lifetime: std::rc::Rc<()>,
     issues: HashMap<String, String>,
     _activation: Subscription,
 }
@@ -124,13 +127,18 @@ impl RowMove {
                     .iter()
                     .find(|e| e.id == self.target)?;
                 let issues = panel.move_issues(entry, cx)?;
+                // The active drag takes over from the pending-press observer.
+                panel.row_activation = None;
                 let activation = cx.observe_window_activation(window, |_, window, cx| {
                     if !window.is_window_active() {
                         cx.stop_active_drag(window);
                     }
                 });
+                let lifetime = std::rc::Rc::new(());
+                panel.active_row_move = std::rc::Rc::downgrade(&lifetime);
                 self.armed
                     .set(Armed {
+                        _lifetime: lifetime,
                         issues,
                         _activation: activation,
                     })

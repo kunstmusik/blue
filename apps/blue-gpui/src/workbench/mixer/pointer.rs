@@ -112,12 +112,22 @@ impl MixerPanel {
         self.cancel_level_drag(cx) || self.cancel_pan_drag(cx)
     }
 
-    pub(super) fn capture_slider_mouse(cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn cancel_row_press(&mut self, cx: &mut Context<Self>) {
+        // Changing the row element ID expires GPUI's pending mouse-down.
+        if self.row_activation.take().is_some() {
+            self.row_epoch = self.row_epoch.wrapping_add(1);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn capture_mixer_mouse(cx: &Context<Self>) -> impl IntoElement + use<> {
         let view = cx.weak_entity();
         canvas(
             |_, _, _| {},
             move |_, (), window, _| {
                 let host = window.window_handle();
+                let pending_press = view.clone();
+                let row_owner = view.clone();
                 let owns_mouse = move |cx: &App| {
                     view.upgrade().filter(|panel| {
                         let panel = panel.read(cx);
@@ -133,9 +143,23 @@ impl MixerPanel {
                 };
                 let move_owner = owns_mouse.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture
-                        && let Some(panel) = move_owner(cx)
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    if event.pressed_button != Some(MouseButton::Left)
+                        && let Some(owner) = row_owner.upgrade()
+                        && owner.read(cx).host == Some(host)
                     {
+                        if owner.read(cx).active_row_move.upgrade().is_some() {
+                            cx.stop_active_drag(window);
+                        } else if owner.read(cx).row_activation.is_some() {
+                            owner.update(cx, |panel, cx| panel.cancel_row_press(cx));
+                            // GPUI can otherwise start a drag in bubble using
+                            // just the old press and the distance travelled.
+                            cx.stop_propagation();
+                        }
+                    }
+                    if let Some(panel) = move_owner(cx) {
                         panel.update(cx, |panel, cx| {
                             if event.pressed_button != Some(MouseButton::Left) {
                                 panel.cancel_slider_drag(cx);
@@ -149,6 +173,14 @@ impl MixerPanel {
                 });
                 let release_owner = owns_mouse.clone();
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture
+                        && event.button == MouseButton::Left
+                        && let Some(owner) = pending_press.upgrade()
+                        && owner.read(cx).host == Some(host)
+                        && owner.read(cx).row_activation.is_some()
+                    {
+                        owner.update(cx, |panel, _| panel.row_activation = None);
+                    }
                     if phase == DispatchPhase::Capture
                         && event.button == MouseButton::Left
                         && let Some(panel) = release_owner(cx)

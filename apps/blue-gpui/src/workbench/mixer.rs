@@ -64,6 +64,7 @@ pub(super) struct MixerPanel {
     host: Option<AnyWindowHandle>,
     presentation: u64,
     row_epoch: u64,
+    active_row_move: std::rc::Weak<()>,
     row_activation: Option<Subscription>,
     _chain_navigation: Subscription,
 }
@@ -423,6 +424,7 @@ impl MixerPanel {
             host: None,
             presentation: 0,
             row_epoch: 0,
+            active_row_move: std::rc::Weak::new(),
             row_activation: None,
             _chain_navigation: Self::watch_chain_navigation(cx),
         };
@@ -441,6 +443,7 @@ impl MixerPanel {
         self.host = host;
         self.presentation += 1;
         self.row_activation = None;
+        self.active_row_move = std::rc::Weak::new();
         self.routing.menu = None;
         self.resume_field(cx);
         self.level_drag = None;

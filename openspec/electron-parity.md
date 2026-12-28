@@ -448,6 +448,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Phase 312a rendered Send commands](specs/desktop-workbench/evidence.md#phase-312a-verify-send-placement-and-keyboard-commands) verifies both taps, positional moves, keyboard ownership and reference-preserving Undo. GPUI adds explicit gap choices in Move and asks before Delete.
 
+[Phase 312b Send drags](specs/desktop-workbench/evidence.md#phase-312b-cancel-or-reject-interrupted-send-moves) verifies cancellation, stale targets and detached draft recovery with rendered mouse and keyboard events. Physical capture behavior remains a platform check.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

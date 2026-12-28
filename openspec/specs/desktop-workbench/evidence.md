@@ -3780,3 +3780,13 @@ Five headless macOS cases under `workbench::mixer_test::send_transfer::commands`
 Independent review prompted stronger checks for dismissal, reference equality and actual text editing, and corrected the Electron Move comparison. The first expected snapshot overlooked the source's derived Send inclusion flag. Removing its last Send clears that flag while its main output remains audible. The production behavior was correct.
 
 `pnpm rust:ui:verify` passed 2,866 tests with 227 ignored, including the existing `mixer_test::level` Arrow, Shift, Page, Home, End and reset checks, `number` typed dB and `send` percent handling. These are simulated input and accessibility observations. No assistive device, audible or cross-platform claim. Original test work, with no new dependency or asset.
+
+## Phase 312b Cancel or reject interrupted Send moves
+
+Reproduced a Space bypass surviving Escape during a Send move. A full key-down and key-up pair also exposed a second issue. GPUI synthesized a background click on release and cleared the selection. Finally, a first move without the left button could still arm a drag from the pending press.
+
+The source panel now tracks the lifetime of its own armed row move. Competing chain keys and clipboard actions wait until the move ends. Only pointer clicks on the list background clear selection. The pending press expires on deactivation, a lost button or host change. A normal release clears its observer. Loss of the button after arming cancels the drag. An unrelated file drag still allows Mixer Copy.
+
+Six cases in `mixer_test::send_transfer::drag` cover those boundaries, a later pointer release, changed amount or destination, cancellation with a redo branch and a competing Orchestra draft in a different frame. Committing the instrument name resolves its legacy strip association. The same detached move then succeeds, and Undo reverses the move and the rename individually. The initial expectation missed the association change after committing the name.
+
+Independent review prompted source-specific command ownership, actual key releases, positive retries and both capture-loss timings. The focused Send drag and clipboard run passed 31 tests with one ignored. `pnpm rust:ui:verify` passed 2,872 tests with 227 ignored. These are headless macOS simulations of the existing layout. Physical capture and other window systems remain unverified. Original work without new assets or dependencies.

@@ -225,7 +225,7 @@ impl Render for MixerPanel {
                     ),
             )
             .when_some(rename_dialog, |panel, dialog| panel.child(dialog))
-            .child(Self::capture_slider_mouse(cx))
+            .child(Self::capture_mixer_mouse(cx))
     }
 }
 
@@ -514,8 +514,10 @@ impl MixerPanel {
                                 .border_color(rgb(palette::FOCUS))
                                 .bg(rgb(palette::FOCUS).opacity(0.06))
                         })
-                        .on_click(cx.listener(move |panel, _, window, cx| {
-                            if click.current(panel, window, cx) {
+                        .on_click(cx.listener(move |panel, event: &ClickEvent, window, cx| {
+                            // Space and Enter belong to the focused chain. GPUI also
+                            // synthesizes a click on release, even during a drag.
+                            if !event.is_keyboard() && click.current(panel, window, cx) {
                                 panel.select(chain, None, window, cx);
                             }
                         }))
@@ -549,11 +551,7 @@ impl MixerPanel {
                                                     window,
                                                     |panel, window, cx| {
                                                         if !window.is_window_active() {
-                                                            // A release outside the app may never arrive. Expire
-                                                            // GPUI's pending press before it can arm a row move.
-                                                            panel.row_epoch =
-                                                                panel.row_epoch.wrapping_add(1);
-                                                            cx.notify();
+                                                            panel.cancel_row_press(cx);
                                                         }
                                                     },
                                                 ));

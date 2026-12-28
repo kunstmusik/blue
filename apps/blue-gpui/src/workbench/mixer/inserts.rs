@@ -444,7 +444,9 @@ impl MixerPanel {
                 if scope.current(panel, window, cx)
                     && panel.chain_state(chain).focus.is_focused(window)
                 {
-                    panel.transfer(chain, &scope, action, window, cx);
+                    if panel.active_row_move.upgrade().is_none() {
+                        panel.transfer(chain, &scope, action, window, cx);
+                    }
                 } else {
                     cx.propagate();
                 }
@@ -468,7 +470,12 @@ impl MixerPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !scope.current(self, window, cx) || !self.chain_state(chain).focus.is_focused(window) {
+        // The focused list stays focused during a pointer move. A second
+        // command here could publish an edit even if the drag is cancelled.
+        if self.active_row_move.upgrade().is_some()
+            || !scope.current(self, window, cx)
+            || !self.chain_state(chain).focus.is_focused(window)
+        {
             return;
         }
         let modifiers = event.keystroke.modifiers;

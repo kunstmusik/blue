@@ -551,12 +551,16 @@ fn drag_to_bus(view: &mut VisualTestContext, source: &'static str) {
     release(view, to);
 }
 
-fn release(view: &mut VisualTestContext, to: gpui::Point<gpui::Pixels>) {
+pub(super) fn release(view: &mut VisualTestContext, to: gpui::Point<gpui::Pixels>) {
     view.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     view.run_until_parked();
 }
 
-fn start_drag(view: &mut VisualTestContext, source: &'static str, to: gpui::Point<gpui::Pixels>) {
+pub(super) fn start_drag(
+    view: &mut VisualTestContext,
+    source: &'static str,
+    to: gpui::Point<gpui::Pixels>,
+) {
     let from = view.debug_bounds(source).unwrap().center();
     let mods = Modifiers::default();
     view.simulate_mouse_move(from, None, mods);
