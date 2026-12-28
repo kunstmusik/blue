@@ -727,3 +727,8 @@ if(UNIX AND NOT APPLE)
     target_link_libraries(test_orchestra_revision PRIVATE pthread)
 endif()
 add_test(NAME OrchestraRevisionTests COMMAND test_orchestra_revision)
+
+option(BLUE_EXPERIMENT_MIXER_STORAGE "Provide explicit test-only Mixer storage experiments" OFF)
+if(BLUE_EXPERIMENT_MIXER_STORAGE)
+    include(MixerStorageExperiment.cmake)
+endif()

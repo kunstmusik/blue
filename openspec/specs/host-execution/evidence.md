@@ -784,3 +784,43 @@ Independent review uncovered a stale fixed proposal that remained eligible after
 Original Rust changes under the existing GPL-3.0-or-later scope. No new dependency, visible control, native ABI or permission. Measurements use silent capture on Apple silicon with Csound 7.1. Other hosts, physical sound devices and latency remain open.
 
 The wide study and scripted supersession test passed, alongside 110 targeted model and 25 enabled host Mixer tests. The locked desktop suite passed 2,669 enabled tests, with 191 opt-in. Another 208 filtered desktop tests, 21 guarded desktop captures and 18 guarded Clips routing runs passed. Full portable verification including native and both WASM targets matched 1,023 XML and 644 CSD cases each, and 77/77 unique originals opened and reopened. Host-free generation was unchanged at 27/77. Workspace tests (including 29 native CTests), lint, inventory, strict OpenSpec and whitespace passed.
+
+## Phase 303d Runtime storage experiment
+
+**Keep the shipping bank at 16.** A single fixed 32-position bank supported 32 simultaneous runtime processors when filled in two batches. Both configurations exceeded the 1,333.33 µs block budget on occasion in the initial series. A later rerun stayed within budget. Neither establishes enough deadline headroom to qualify growth. The 1,024 logical positions, reusable physical positions and cumulative compiler inputs remain separate limits.
+
+### Reproduction and correctness
+
+Use a separate Release build of [Blue Engine](../../../native/blue-engine/README.md) with the Csound 7 SDK and `-DBLUE_EXPERIMENT_MIXER_STORAGE=ON`. Explicitly build targets `mixer_storage_16` and `mixer_storage_32`. The [CMake experiment](../../../native/blue-engine/tests/cpp/MixerStorageExperiment.cmake) gives each target a private source tree and protocol header. The option defaults off. Neither target participates in the default build, CTest or installation. Run each executable under `tests/cpp/` once without arguments, then launch fresh processes with `--measure` in order 16, 32, 32, 16, 16, 32. Exit 77 means the runtime prerequisites were unavailable.
+
+Observed on macOS arm64, Csound 7.1.0 double samples, Csound commit `a914f215b190b850525384fb469d9c427557f076`. The [native experiment](../../../native/blue-engine/tests/cpp/mixer_storage_experiment.cpp) serialized control and rendering with no device. It installed 16 distinct Opcode processors per batch in a single chain. The 32-position version also measured 16 active owners before adding the second batch. Untimed runs checked 12,032 and 13,120 stereo frames respectively. Each measured run checked 142,592 or 274,240 frames. All eight runs passed. Both channels matched the expected offsets, 480-frame fades and 96-frame delay onsets within 1e-10. The additive signals exercise ownership and fresh delay state. They do not establish arbitrary processor ordering.
+
+Every publication acknowledged the expected sample frame and audible revision. A bypassed owner kept its position. A stale base was rejected. Each of eight removals kept the position occupied through the fade and released it during the block starting 512 frames after adoption. The full bank, a draining position and a two-owner request for one free position all produced capacity refusal without compilation, reservation, chain change or revision advance. Cancellation after compilation prevented publication. A distinct replacement reused the same position with empty delay state. Restoring the bypassed owner ended each run at full occupancy without outstanding reservations.
+
+### Timing and resource accounting
+
+The steady clock spans block start, Csound performance and block completion. PCM checks and reporting occur outside that interval. The budget is 64 frames × 1,000,000 / 48,000 µs. For each row sum counts and over-budget counts across three runs, average the three equal-count run means and take the largest maximum. Adoption covers the first block after publication. Transition includes initial binding, fade settling and post-cancellation blocks. Expiry covers the whole release block.
+
+| Bank | Block class | Blocks | Mean µs |   Max µs | Over budget |
+| ---- | ----------- | -----: | ------: | -------: | ----------: |
+| 16   | 16 active   |  6,144 |    9.23 | 1,171.50 |           0 |
+| 32   | 16 active   |  6,144 |   11.21 | 1,104.08 |           0 |
+| 32   | 32 active   |  6,144 |   27.42 | 3,416.79 |           1 |
+| 16   | Adoption    |     57 |   71.75 | 2,008.88 |           1 |
+| 32   | Adoption    |     60 |   79.72 | 1,099.21 |           0 |
+| 16   | Transition  |    459 |   18.50 | 1,644.75 |           1 |
+| 32   | Transition  |    483 |   37.88 | 1,466.08 |           1 |
+| 16   | Expiry      |     24 |    7.90 |    12.67 |           0 |
+| 32   | Expiry      |     24 |   28.53 |    93.79 |           0 |
+
+Sum the initial 16-owner requests within each run. Filling 16 took 14.95–28.22 ms including 13.93–27.72 ms in the compiler. Filling 32 across two requests took 36.45–49.25 ms including 34.46–48.50 ms in the compiler. Single-definition preparations including cancelled requests peaked at 16.98 and 5.54 ms respectively. The control-side publish call peaked at 5.58 and 5.92 µs. Compilation took place outside block timing. These measurements cannot demonstrate concurrent preparation during uninterrupted playback.
+
+Each run submitted 32 or 48 compiler inputs (13,149 or 19,748 source bytes), counting eight cancelled and eight adopted replacements beyond the initial fill. Reusing positions did not undo those submissions. Only position exhaustion was exercised. [StockColdMixer.cpp](../../../native/blue-engine/src/csound/StockColdMixer.cpp) separately limits private definitions to 256 and compilation to 1,024 programs or 16 MiB. Publication object size rose from 498,800 to 499,904 bytes. Whole-process peak RSS from `getrusage` went from 23,488–23,552 to 26,000–26,032 KiB at 16 and from 23,808–23,824 to 27,376–27,392 KiB at 32. These are high-water marks after startup and at completion. They cannot isolate processor allocations, quantify memory returned or establish a leak.
+
+Elapsed maxima include host scheduling delays. These short unpaced runs neither identify the cause of excursions nor measure physical dropouts. Qualifying expansion still requires concurrent preparation and block-boundary adoption under realistic scheduling, longer churn and compiler retention measurements, additional processor families including reusable Instr, other supported builds and device checks. Live resize, arbitrary rebinding, desktop Undo and production protocol changes were outside this experiment. Original MIT engine tests use the existing Csound runtime with no added dependency or grant.
+
+### Repeat on the installed build
+
+The integrated experiment passed both untimed cases and the same six-run sequence on Csound 7.1.0 double samples at Csound commit `58ab39d385656fecf4ac862c09b54536b77afa94`. No timed block exceeded the budget in that repeat. Maximum block times were 124.50 µs for the 16-position bank and 195.79 µs for the 32-position bank. Steady-state means at full occupancy were 6.10 and 16.50 µs. The builds ran at different times and machine loads. No change in performance can be attributed to Csound from these results alone.
+
+The normal release configuration reported the option off, the production header still specifies 16 positions, and all six targeted native tests passed. Workspace tests including the 29 default native checks, workspace lint and whitespace checks passed. Independent source review verified the isolated build, compared the two private headers and recomputed the initial table. Hardware timing and concurrent compilation remain unverified.

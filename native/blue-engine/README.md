@@ -269,6 +269,24 @@ pnpm --filter @blue/engine-native test:integration
 
 Unit tests do not require Csound. The integration suite requires Csound 7.
 
+## Optional live Mixer capacity experiment
+
+Use a separate Release build tree with the Csound 7 SDK and append
+`-DBLUE_EXPERIMENT_MIXER_STORAGE=ON` to the normal CMake configuration.
+Build the two targets explicitly. On a single-configuration generator run
+
+```sh
+cmake --build "$build" --target mixer_storage_16 mixer_storage_32
+"$build/tests/cpp/mixer_storage_16"
+"$build/tests/cpp/mixer_storage_32"
+```
+
+Add `--measure` to an executable for the longer timing run. Use a fresh
+process for each run. Exit 77 means the required runtime is unavailable.
+The test executables use private protocol headers and silent Csound blocks.
+Neither is a Blue Engine server. Keep the shipping bank at sixteen.
+See the [measurements and limits](../../openspec/specs/host-execution/evidence.md#phase-303d-runtime-storage-experiment).
+
 ## Channel Model
 
 - Orchestra code should use standard Csound channel exports such as `chnexport`.

@@ -86,6 +86,8 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 
 [Occupied Score chains and Send safety](../csd-generation/evidence.md#phase-303c-ordered-processor-placement) — Stable owner keys and position relative to Sends determine processing order. Stereo measurements include processor movement between strips, copying, bypass and Undo after removal. History checks cover Redo. After a refused insert, an explicit switch can silence the same confirmed manual Send without publishing an unconfirmed rack.
 
+[Runtime storage comparison](../host-execution/evidence.md#phase-303d-runtime-storage-experiment) — The test-only 16 and 32 position banks preserve fresh delay state through reuse, stale rejection and cancellation. The shipping capacity remains sixteen. Simulated block durations do not establish device safety.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

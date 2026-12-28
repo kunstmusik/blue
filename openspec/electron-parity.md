@@ -268,6 +268,8 @@ Before whole Subchannel removal, verify shared startup placement and recovered p
 
 [Occupied Score chains](specs/csd-generation/evidence.md#phase-303c-ordered-processor-placement) — Compatible unbound stereo processors at startup and live additions share one placement model. Captured audio covers movement across a Send, copying, bypass, removal and Undo. The first saved Send preview and cancellation have separate evidence. Additional control types and shared playback remain partial.
 
+[Live installation capacity](specs/host-execution/evidence.md#phase-303d-runtime-storage-experiment) remains sixteen. A test-only build with 32 positions completed eight replacement cycles and verified stereo output. Mixed timing evidence and untested concurrency leave expansion unqualified.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
