@@ -6,7 +6,7 @@ use crate::engine::Log;
 use blue_data::project::{
     CompileError, EngineLiveState, LiveControlError, LiveEdit, LiveMixerCandidate,
     LiveMixerPrivateGainOwner, LiveMixerRoutingCandidate, LiveMixerRoutingGraph,
-    LiveMixerRoutingStartup, LiveMixerStartup, MixerChannelKind,
+    LiveMixerRoutingStartup, LiveMixerStartup, MixerChannelKind, MixerEntryKind, MixerSnapshot,
 };
 use blue_host::engine::{EngineError, MixerApplied};
 use std::sync::{
@@ -187,11 +187,11 @@ fn opens_gate(old: &LiveMixerRoutingGraph, next: &LiveMixerRoutingGraph) -> bool
 #[derive(Clone)]
 pub(crate) enum MixerStartup {
     Effects(LiveMixerStartup),
-    /// The routed startup, its fixed-effects fallback and the pass state
+    /// The routed startup, its optional fixed-effects fallback and the pass state
     /// with routed Sends, for use once routing is admitted.
     Routing(
         Arc<LiveMixerRoutingStartup>,
-        LiveMixerStartup,
+        Option<LiveMixerStartup>,
         Arc<EngineLiveState>,
     ),
 }
@@ -209,17 +209,16 @@ impl Queue {
     }
 }
 
-fn dynamic_layout(doc: &ProjectDocument, fixed: Option<&LiveMixerStartup>) -> bool {
-    // Preserve fixed delivery for existing Sends, returns, panners with
-    // inserts and all other racks. The portable compiler validates the
-    // processor definition and ownership before this profile can start.
+fn dynamic_layout(mixer: &MixerSnapshot, fixed: Option<&LiveMixerStartup>) -> bool {
+    // The original dynamic companion covers a bare layout or one
+    // qualified Master owner. The ordered bank qualifies other racks.
     let warm = fixed.is_some_and(|startup| {
         matches!(
             startup.initial().processors.as_slice(),
             [p] if p.enabled && (p.stateful.is_some() != p.binding.is_some())
         )
     });
-    doc.mixer_snapshot().channels.iter().all(|strip| {
+    mixer.channels.iter().all(|strip| {
         strip.kind != MixerChannelKind::Submix
             && strip.pre.is_empty()
             && (strip.post.is_empty() || (warm && strip.kind == MixerChannelKind::Master))
@@ -242,7 +241,9 @@ impl MixerStartup {
         // A compiled panner keeps its ordinary writer across a capability
         // refusal. Qualify its companion only for a bare, routable Score.
         if plan.ordinary_pan_channels().next().is_some() {
-            if !blue_host::engine::supports_ordinary_panners(plan) || !dynamic_layout(doc, None) {
+            if !blue_host::engine::supports_ordinary_panners(plan)
+                || !dynamic_layout(&doc.mixer_snapshot(), None)
+            {
                 return Ok(None);
             }
             let routing = match doc.prepare_dynamic_mixer_routing(plan) {
@@ -255,25 +256,39 @@ impl MixerStartup {
                 Err(error) if error.is_live_state_unavailable() => return Err(error.to_string()),
                 Err(_) => return Ok(None),
             };
-            return Self::routed(doc, plan, routing, fixed);
+            return Self::routed(doc, plan, routing, Some(fixed));
         }
+        // A fixed companion exists only for layouts it can reproduce.
+        // A route-only startup falls through to ordinary playback on an
+        // explicit capability refusal, just like a refused fixed rack.
         let fixed = match doc.prepare_live_mixer_startup(plan) {
-            Ok(fixed) => fixed,
+            Ok(fixed) => Some(fixed),
             Err(error) if error.is_live_state_unavailable() => return Err(error.to_string()),
-            Err(_) => return Ok(None),
+            Err(_) => None,
         };
-        let routed = if dynamic_layout(doc, Some(&fixed)) {
-            if fixed.initial().processors.is_empty() {
-                doc.prepare_cold_mixer_routing(plan).or_else(|error| {
-                    if error.is_live_state_unavailable() {
-                        Err(error)
-                    } else {
-                        doc.prepare_dynamic_mixer_routing(plan)
-                    }
-                })
-            } else {
-                doc.prepare_dynamic_mixer_routing(plan)
+        let mixer = doc.mixer_snapshot();
+        let dynamic = dynamic_layout(&mixer, fixed.as_ref());
+        let occupied = mixer.channels.iter().any(|strip| {
+            strip
+                .pre
+                .iter()
+                .chain(&strip.post)
+                .any(|entry| entry.kind == MixerEntryKind::Effect)
+        });
+        // Prefer one ordered projection when an effect is present. Keep
+        // pre-existing Send-only profiles on their own delivery contracts.
+        if dynamic || occupied {
+            match doc.prepare_cold_mixer_routing(plan) {
+                Ok(routing) => return Self::routed(doc, plan, routing, fixed),
+                Err(error) if error.is_live_state_unavailable() => return Err(error.to_string()),
+                Err(_) => {}
             }
+        }
+        let Some(fixed) = fixed else {
+            return Ok(None);
+        };
+        let routed = if dynamic {
+            doc.prepare_dynamic_mixer_routing(plan)
         } else {
             doc.prepare_live_mixer_routing(plan)
         };
@@ -282,14 +297,14 @@ impl MixerStartup {
             Err(error) if error.is_live_state_unavailable() => return Err(error.to_string()),
             Err(_) => return Ok(Some(Self::Effects(fixed))),
         };
-        Self::routed(doc, plan, routing, fixed)
+        Self::routed(doc, plan, routing, Some(fixed))
     }
 
     fn routed(
         doc: &ProjectDocument,
         plan: &blue_data::project::EnginePlan,
         routing: LiveMixerRoutingStartup,
-        fixed: LiveMixerStartup,
+        fixed: Option<LiveMixerStartup>,
     ) -> Result<Option<Self>, String> {
         match routing.live_state(plan, doc) {
             Ok(state) => Ok(Some(Self::Routing(
@@ -298,7 +313,7 @@ impl MixerStartup {
                 Arc::new(state),
             ))),
             Err(LiveControlError::StateUnavailable) => Err(super::UNAVAILABLE.into()),
-            Err(_) => Ok(Some(Self::Effects(fixed))),
+            Err(_) => Ok(fixed.map(Self::Effects)),
         }
     }
 
@@ -308,7 +323,9 @@ impl MixerStartup {
             Self::Effects(fixed) => plan.stub_closed_effects(&mut fixed.csd_text),
             Self::Routing(routing, fixed, _) => {
                 plan.stub_closed_effects(&mut Arc::make_mut(routing).csd_text);
-                plan.stub_closed_effects(&mut fixed.csd_text);
+                if let Some(fixed) = fixed {
+                    plan.stub_closed_effects(&mut fixed.csd_text);
+                }
             }
         }
     }
@@ -324,7 +341,7 @@ impl MixerStartup {
         queue.before_start(cancelled)?;
         let result = start(self);
         if let Err(EngineError::UnsupportedCapability(_)) = result
-            && let Self::Routing(_, fixed, _) = self
+            && let Self::Routing(_, Some(fixed), _) = self
         {
             queue.before_start(cancelled)?;
             *self = Self::Effects(fixed.clone());
@@ -992,18 +1009,41 @@ impl Live {
                 .filter(|_| !self.held_layout)
                 .and_then(|layout| self.strict_routes(layout, doc))
         });
-        let rack = queued_rack(&self.queue, doc, routes.as_ref());
+        // When a pending effect cannot compile, a manual Send may still be
+        // silenced on the confirmed graph. Resolve again at delivery so a
+        // queued edit cannot close a replacement owner.
+        let mut closure = None;
+        if let Some(layout) = routing.as_ref()
+            && layout.is_dynamic()
+            && kind != LiveEdit::Gates
+            && (routes.is_none() || next.is_err())
+        {
+            if kind != LiveEdit::MixerSendEnabled || self.held_layout {
+                return Err("This edit needs a different Mixer compilation.".into());
+            }
+            let owners = self
+                .queue
+                .desired()?
+                .gate_owners
+                .clone()
+                .ok_or("No confirmed Mixer graph.")?;
+            closure = Some(Box::new(
+                doc.live_mixer_send_closure(layout, &owners)
+                    .map_err(|e| e.to_string())?,
+            ));
+        }
+        let close_only = closure.is_some();
+        let rack = (!close_only).then(|| queued_rack(&self.queue, doc, routes.as_ref()));
         let mut desired = self.queue.desired()?;
         if desired.epoch != self.epoch || !matches!(desired.mixer, Mailbox::Active(_)) {
             return Err("This pass cannot change the live mixer.".into());
         }
         if let Some(layout) = routing {
-            let gate = kind == LiveEdit::Gates;
-            if layout.is_dynamic() && !gate && (routes.is_none() || next.is_err()) {
-                return Err("This edit needs a different Mixer compilation.".into());
-            }
+            let gate = kind == LiveEdit::Gates || close_only;
             let barrier = gate || kind == LiveEdit::MixerSendEnabled || layout.is_dynamic();
-            let decision = if gate && layout.is_dynamic() {
+            let decision = if close_only {
+                closure
+            } else if gate && layout.is_dynamic() {
                 // The worker applies only the switches to the last accepted
                 // graph, even if other edits are waiting for playback.
                 Some(Box::new(
@@ -1014,28 +1054,32 @@ impl Live {
                 return_decision(&routes)
             };
             desired.queue_route(layout, snapshot, gate, barrier, decision)?;
-            desired.routed_queued = routes.or(desired.routed_queued.take());
+            if !close_only {
+                desired.routed_queued = routes.or(desired.routed_queued.take());
+            }
         } else {
             desired
                 .mixer_revision
                 .store(doc.revision(), Ordering::Release);
             desired.mixer = Mailbox::Active(Some(snapshot));
         }
-        desired.rack_queued = Some(rack);
+        if let Some(rack) = rack {
+            desired.rack_queued = Some(rack);
+        }
         desired.changed |= desired.preview.take().is_some();
-        if waits {
+        if waits || close_only {
             desired.notice = Some(super::DEFERRED.into());
         }
         self.revision = doc.revision();
         self.routed = None;
         // Unsupported inserts can introduce new bindings. Undo may return
         // to the startup set. Keep controls fenced until that happens.
-        self.bindings_current = next.is_ok();
+        self.bindings_current = !close_only && next.is_ok();
         // The route owner publishes gates and Sends from the document. Values
         // the writer owns stay to be handed over by the next control commit.
         self.state = Arc::new(match next {
-            Ok(next) => next,
-            Err(_) => self.state.at_revision(doc.revision()),
+            Ok(next) if !close_only => next,
+            _ => self.state.at_revision(doc.revision()),
         });
         Ok(())
     }
@@ -1094,6 +1138,14 @@ impl Queue {
 }
 
 impl super::Desired {
+    fn seed_controls(&mut self, session: &EngineSession) {
+        let handles = session.confirmed_dynamic_routes();
+        if handles.is_some() {
+            self.dynamic_lanes.receipt(false, true, handles.clone());
+        }
+        self.dynamic_controls = handles;
+    }
+
     fn finish_negotiation(&mut self, dynamic: bool) {
         self.awaiting_mixer = false;
         if std::mem::take(&mut self.awaiting_transfer)
@@ -1152,9 +1204,22 @@ impl Queue {
         self.desired().ok()?.routing.clone()
     }
 
+    #[cfg(test)]
     pub(in crate::engine) fn activate_mixer(&self, startup: &MixerStartup) {
+        self.install_mixer(startup, None);
+    }
+
+    pub(in crate::engine) fn activate_admitted_mixer(
+        &self,
+        startup: &MixerStartup,
+        session: &EngineSession,
+    ) {
+        self.install_mixer(startup, Some(session));
+    }
+
+    fn install_mixer(&self, startup: &MixerStartup, session: Option<&EngineSession>) {
         match startup {
-            MixerStartup::Routing(route, ..) => self.install_routing(route, false),
+            MixerStartup::Routing(route, ..) => self.install_routing(route, false, session),
             MixerStartup::Effects(fixed) => {
                 let Ok(mut state) = self.desired() else {
                     return;
@@ -1184,27 +1249,32 @@ impl Queue {
         &self,
         session: &EngineSession,
     ) -> Result<(), String> {
-        let handles = session.confirmed_dynamic_routes();
-        let mut desired = self.desired()?;
-        if handles.is_some() {
-            desired.dynamic_lanes.receipt(false, true, handles.clone());
-        }
-        desired.dynamic_controls = handles;
+        self.desired()?.seed_controls(session);
         Ok(())
     }
 
     /// Shared sessions have no fixed-rack fallback. Install exactly the
     /// routing layout the running engine acknowledged.
     pub(in crate::engine) fn activate_routing(&self, route: &Arc<LiveMixerRoutingStartup>) {
-        self.install_routing(route, true);
+        self.install_routing(route, true, None);
     }
 
-    fn install_routing(&self, route: &Arc<LiveMixerRoutingStartup>, shared: bool) {
+    fn install_routing(
+        &self,
+        route: &Arc<LiveMixerRoutingStartup>,
+        shared: bool,
+        session: Option<&EngineSession>,
+    ) {
         let Ok(mut state) = self.desired() else {
             return;
         };
         state.shared_routes = shared.then(SharedRouteFeedback::default);
         state.finish_negotiation(route.is_dynamic());
+        // Ordinary Score previews can start as soon as this lock is released.
+        // Publish only the handles confirmed by this admission, before any drag.
+        if let Some(session) = session {
+            state.seed_controls(session);
+        }
         state.audible_rack = Some(route.initial().clone());
         let unadmitted = state.unadmitted.take();
         let switches = std::mem::take(&mut state.admission_switches);
@@ -1225,7 +1295,11 @@ impl Queue {
                 // A saved delay can start off Master. Position alone can
                 // distinguish a later move in same_routes.
                 transfer: route.startup_warm_transfer(),
-                cold: Vec::new(),
+                cold: state
+                    .gate_owners
+                    .as_ref()
+                    .map(|owners| owners.cold_placements().to_vec())
+                    .unwrap_or_default(),
                 private_gain: None,
                 parked: false,
                 return_decision: None,
@@ -1540,6 +1614,16 @@ impl Queue {
             });
         let insert_change = cold_change || gain_change || delay_change;
         let mut deferred_inserts = false;
+        // Some rejected inserts compile successfully and fail only when
+        // resolved against the last delivery. Only the manual Send that
+        // this revision actually switched off may close on that receipt.
+        if cold_change
+            && let Some(confirmed) = &owners
+            && let Ok(closure) = document.live_mixer_send_closure(&layout, confirmed)
+        {
+            candidate = Ok(closure);
+            deferred_inserts = true;
+        }
         if block_open && layout.is_dynamic() {
             if owners.as_ref().and_then(|o| o.warm_placement()).is_some()
                 && let Ok(proposal) = &candidate
@@ -1567,7 +1651,7 @@ impl Queue {
                     deferred_switch = true;
                 }
             }
-            if gate {
+            if gate && !candidate.as_ref().is_ok_and(|c| c.send_closure()) {
                 deferred_inserts = insert_change;
                 candidate = self.compiled(document.live_mixer_routing_gates(&layout));
             }

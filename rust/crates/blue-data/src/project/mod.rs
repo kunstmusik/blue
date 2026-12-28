@@ -236,12 +236,20 @@ pub struct ProjectDocument {
     history_state: HistoryState,
     next_redo: Option<HistoryState>,
     revision: u32,
+    // Only a single Send-off operation on this revision may request a
+    // closure against retained inserts. Never infer intent from the graph.
+    last_send_off: Option<editing::identity::NodeId>,
     // Recovery may still inspect or save the previous project after a rejected
     // replacement. Playback must target a successfully loaded document.
     load_failed: bool,
 }
 
 impl ProjectDocument {
+    fn set_revision(&mut self, revision: u32) {
+        self.revision = revision;
+        self.last_send_off = None;
+    }
+
     /// Parse a replacement in isolation. The caller must provide a fresh ID
     /// namespace per load (e.g. a UUID). Only missing parameter IDs use it.
     pub fn load_xml(&mut self, xml: &str, label: &str, id_prefix: &str) -> LoadReport {
@@ -259,7 +267,7 @@ impl ProjectDocument {
                 self.identities = identities;
                 self.history_state = HistoryState::default();
                 self.next_redo = None;
-                self.revision = 0;
+                self.set_revision(0);
                 self.current = Some(project);
             }
             Err(issue) => issues.push(*issue),

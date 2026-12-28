@@ -513,7 +513,7 @@ impl ProjectDocument {
         }
         validate_sample_rate(project)?;
         let playback = &plan.playback;
-        let layout = playback.live_mixer.as_ref().ok_or_else(|| {
+        let layout = playback.live_mixer.as_ref().filter(|_| startup_site_count(&project.mixer, 2).is_some()).ok_or_else(|| {
             error("Live inserts need a compatible stereo Mixer. Start with empty chains when panning is enabled. Otherwise use only Sends outside Master and at most one manual Master Pre gain.")
         })?;
         if uses_reserved_names(&playback.csd_text) {
@@ -820,6 +820,23 @@ pub(super) fn startup_site_count(mixer: &Mixer, count: u32) -> Option<usize> {
     .then_some(sites)
 }
 
+// Keep strip spans for the ordered Score companion without widening
+// admission to either legacy path. The full walk authenticates each entry.
+pub(super) fn ordered_site_count(mixer: &Mixer, count: u32) -> Option<usize> {
+    let sites = 2 * (mixer.sources.len() + mixer.subs.len() + 1);
+    (count == 2
+        && mixer.enabled
+        && !mixer.panning
+        && sites <= MAX_SITES
+        && mixer.channels().any(|(_, c)| {
+            c.chains
+                .iter()
+                .flatten()
+                .any(|e| matches!(e, Entry::Effect(_)))
+        }))
+    .then_some(sites)
+}
+
 const MAX_SOURCE_PRE_SENDS: usize = 2;
 
 // Source Pre Sends share a site. Routing checks automation separately.
@@ -978,7 +995,9 @@ fn build_startup(
     }
     let mut output = String::with_capacity(stock.len() + 20_000);
     output.push_str(stock.get(..bank)?);
-    emit_bank(&mut output, layout.site_count, post_site, initial, None);
+    let mut rows = vec![Vec::new(); layout.site_count];
+    rows[post_site].extend(initial_owners(initial).map(|(slot, _)| slot as u16));
+    emit_bank(&mut output, &rows);
     startup::definitions(&mut output, initial, plan)?;
     output.push_str(header);
     initial.emit_bind(&mut output, plan, has_pre)?;
@@ -1003,26 +1022,14 @@ fn initial_owners(
         .filter(|(_, processor)| processor.enabled)
 }
 
-fn emit_bank(
-    out: &mut String,
-    sites: usize,
-    processor_site: usize,
-    initial: &LiveMixerCandidate,
-    routing: Option<&LiveMixerRoutingGraph>,
-) {
+fn emit_bank(out: &mut String, rows: &[Vec<u16>]) {
     out.push_str(
         ";@blue-live-mixer-v1\n;@blue-live-mixer-cold-bank-v1\n;@blue-live-mixer-instr-v1\n",
     );
-    for site in 0..sites {
+    for row in rows {
         out.push_str(";@blue-live-mixer-site");
-        if site == processor_site {
-            for (slot, _) in initial_owners(initial) {
-                write!(out, " {slot}").unwrap();
-            }
-        } else if let Some(graph) = routing {
-            for token in &graph.chains[site] {
-                write!(out, " {token}").unwrap();
-            }
+        for token in row {
+            write!(out, " {token}").unwrap();
         }
         out.push('\n');
     }

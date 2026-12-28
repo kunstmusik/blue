@@ -125,10 +125,16 @@ fn cold_order_is_separate_from_send_tokens_and_uses_physical_slots_only_after_re
 fn cold_delay_copy_has_a_distinct_key_and_restoration_needs_a_new_installation() {
     let xml = include_str!("../../../../../../../../../fixtures/live-delay.blue");
     let doc = load(xml);
-    assert!(
-        doc.prepare_cold_mixer_routing(&doc.to_realtime_engine_plan().unwrap())
-            .is_err()
+    let saved = prepare(&doc);
+    let owners = saved.dynamic_owners().unwrap();
+    assert!(owners.supports_cold_placements());
+    assert_eq!(owners.warm_placement(), None);
+    assert_eq!(
+        owners.cold_placements().len(),
+        saved.initial().processors.len()
     );
+    assert_eq!(owners.cold_placements()[0].1, saved.post_site);
+    assert!(owners.matches_cold_inserts(&doc.live_mixer_routing_update(&saved).unwrap()));
     let delay = xml
         .split_once("<code>")
         .unwrap()
@@ -276,4 +282,5 @@ fn a_stateless_master_program_can_change_in_place_but_cannot_move_in_that_same_p
     assert!(moved.resolve_dynamic(&replaced, 256, 1024).is_ok());
 }
 
+mod occupied;
 mod private;

@@ -34,7 +34,8 @@ fn check_handoff(routed: bool, refuse_release: bool) {
     let writer = plan.controls.iter().find(|p| p.parameter_id == ID).unwrap();
     assert_eq!(writer.owner, owner);
     let fixed = match &startup {
-        MixerStartup::Effects(fixed) | MixerStartup::Routing(_, fixed, _) => fixed,
+        MixerStartup::Effects(fixed) | MixerStartup::Routing(_, Some(fixed), _) => fixed,
+        MixerStartup::Routing(_, None, _) => panic!("a Master gain has a fixed fallback"),
     };
     let mut delivery = Delivery::default();
     let targets = || vec![(owner.clone(), ID.to_owned(), 0.25)];

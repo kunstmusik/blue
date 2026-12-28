@@ -45,7 +45,7 @@ fn held_master_post_gain_hands_off_to_one_point_and_undo_restores_manual_audio()
         PlaybackSnapshot::for_test(doc.clone(), true),
     );
     assert!(request.shared.is_none());
-    let Some(MixerStartup::Routing(layout, fixed, _)) = &request.mixer else {
+    let Some(MixerStartup::Routing(layout, Some(fixed), _)) = &request.mixer else {
         panic!("expected a routed Master Post rack");
     };
     assert!(layout.is_dynamic());

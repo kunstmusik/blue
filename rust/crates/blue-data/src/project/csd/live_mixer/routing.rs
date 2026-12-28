@@ -1291,7 +1291,7 @@ impl ProjectDocument {
         self.prepare_routing(plan, true, false, None)
     }
 
-    /// Opt in to cold processor placement on an initially empty unpanned stereo rack.
+    /// Share ordered placement between startup and new unbound stereo processors.
     /// Startup Sends keep their own identities and remain routing entries.
     pub fn prepare_cold_mixer_routing(
         &self,
@@ -1429,23 +1429,34 @@ impl ProjectDocument {
             ));
         }
         validate_send_profile(self, mixer)?;
-        let (initial, effect) = if shared && super::shared_delay_layout(mixer) {
+        let delay_layout = super::delay::startup_layout(project, plan);
+        let (initial, image, qualified) = if cold {
+            let (image, entries) = dynamic::cold::startup(self, project, delay_layout)?;
+            if shared && !entries.is_empty() {
+                return Err(error(
+                    "The shared insertion profile requires an empty startup rack.",
+                ));
+            }
+            (image.rack(), Some(image), entries)
+        } else if shared && super::shared_delay_layout(mixer) {
             let entry = &mixer.subs[0].chains[MixerTap::Pre.slot()][0];
-            (self.saved_delay_rack(project, entry)?, Some(entry))
+            (self.saved_delay_rack(project, entry)?, None, vec![entry])
         } else {
-            (self.startup_post_chain(project)?, None)
+            if super::startup_site_count(mixer, 2).is_none() {
+                return Err(error(
+                    "This Mixer layout needs ordered processor placement.",
+                ));
+            }
+            (self.startup_post_chain(project)?, None, Vec::new())
         };
         let graph = project_graph(
             mixer,
             true,
             dynamic,
-            effect.as_slice(),
+            &qualified,
             &[],
             shared_sources.as_ref().and_then(SharedSources::track_slot),
         )?;
-        if cold && !initial.processors.is_empty() {
-            return Err(error("Cold routing requires an empty startup rack."));
-        }
         let playback = &plan.playback;
         let layout = playback.live_mixer.as_ref().filter(|layout| layout.routing.is_some()).ok_or_else(|| {
             error("Live routing needs stereo output. Start with empty chains when panning is enabled. Otherwise use only fixed Sends outside Master Post (at most two Pre per source, none on Subchannels).")
@@ -1470,8 +1481,20 @@ impl ProjectDocument {
         }
         let post_site = layout.site_count - 1;
         super::validate_stock(plan)?;
+        let strip_keys: Vec<_> = mixer
+            .channels()
+            .map(|(slot, _)| self.identities.mixer_channel_key(slot))
+            .collect();
+        let placements = image.as_ref().map(|rack| rack.authored_sites(&strip_keys));
         let csd_text = startup_csd(
-            plan, layout, mixer, &graph, post_site, &initial, dynamic, cold,
+            plan,
+            layout,
+            mixer,
+            &graph,
+            post_site,
+            &initial,
+            dynamic,
+            placements.as_deref(),
         )
         .ok_or_else(|| error("Playback Mixer layout no longer matches its CSD."))?;
         let send_keys: Vec<_> = fixed_send_keys(self, mixer).collect();
@@ -1484,7 +1507,6 @@ impl ProjectDocument {
             .zip(&graph.sends)
             .map(|(key, send)| (self.mixer_entry_id(*key), send.token))
             .collect();
-        let delay_layout = super::delay::startup_layout(project, plan);
         let return_state = ReturnState::startup(project, delay_layout.is_some());
         let strips = Arc::new(Strips {
             document: self.document.clone(),
@@ -1501,14 +1523,11 @@ impl ProjectDocument {
                 .zip(self.identities.assignments())
                 .map(|(voice, &key)| (key, voice.id.clone(), voice.enabled))
                 .collect(),
-            strip_keys: mixer
-                .channels()
-                .map(|(slot, _)| self.identities.mixer_channel_key(slot))
-                .collect(),
+            strip_keys,
             send_keys,
         });
         let profile = dynamic
-            .then(|| dynamic::Startup::new(self, project, &strips, &graph, cold, plan))
+            .then(|| dynamic::Startup::new(self, project, &strips, &graph, image, plan))
             .transpose()?;
         let startup = LiveMixerRoutingStartup {
             shared,
@@ -1929,12 +1948,12 @@ enum TapProcessors {
     Warm,
     // A retired startup delay can still be fading when Undo installs a
     // fresh cold processor on the same site. Both run in native row order.
-    SavedDelay,
+    IndexedAndCold,
     Cold,
 }
 
-// Traverse even initially empty taps. The one movable startup processor
-// uses a single private Opcode or bound channel and updates only this local bus.
+// Every tap reads the same indexed startup bank, including taps
+// which start empty. Only the current local bus is updated.
 fn emit_route_tap(
     output: &mut String,
     graph: &LiveMixerRoutingGraph,
@@ -1951,7 +1970,10 @@ fn emit_route_tap(
         kBlueToken, kBlueMode, kBlueElapsed, kBlueHeldGain blueMixerRouteChainEntry kBlueSite, kBlueIndex",
         tap.slot()
     ).unwrap();
-    if matches!(processors, TapProcessors::Warm | TapProcessors::SavedDelay) {
+    if matches!(
+        processors,
+        TapProcessors::Warm | TapProcessors::IndexedAndCold
+    ) {
         super::startup::dispatch(output, "kBlueToken", "kBlueMode", bus);
         output.push_str("if kMixColdStatus != 0 then\nkMixColdOk = 0\nelse\n");
         writeln!(
@@ -1986,7 +2008,10 @@ fn emit_route_tap(
         writeln!(output, "blueMixerRouteAdd kBlueSendTarget, {lane}, ({bus}_{lane} * kBlueSendAmount * kBlueSendGate)").unwrap();
     }
     output.push_str("endif\n");
-    if matches!(processors, TapProcessors::Cold | TapProcessors::SavedDelay) {
+    if matches!(
+        processors,
+        TapProcessors::Cold | TapProcessors::IndexedAndCold
+    ) {
         // Native validates token uniqueness. Preserve the row order while
         // skipping drained tails and latching failures across every tap.
         writeln!(
@@ -2071,16 +2096,21 @@ fn startup_csd(
     post_site: usize,
     initial: &LiveMixerCandidate,
     dynamic: bool,
-    cold: bool,
+    placements: Option<&[(String, usize, usize)]>,
 ) -> Option<String> {
     let stock = &plan.playback.csd_text;
     let positions = layout.routing.as_ref()?;
-    let saved_delay = dynamic && super::shared_delay_layout(mixer);
+    let cold = placements.is_some();
+    let saved_delay = !cold && dynamic && super::shared_delay_layout(mixer);
     let processors = if cold {
-        if !dynamic || !initial.processors.is_empty() {
+        if !dynamic {
             return None;
         }
-        TapProcessors::Cold
+        if super::initial_owners(initial).next().is_some() {
+            TapProcessors::IndexedAndCold
+        } else {
+            TapProcessors::Cold
+        }
     } else if saved_delay || dynamic && dynamic::warm::eligible(mixer, initial) {
         TapProcessors::Warm
     } else {
@@ -2094,17 +2124,33 @@ fn startup_csd(
     }
     let mut output = String::with_capacity(stock.len() + 20_000);
     output.push_str(stock.get(..insert)?);
-    emit_bank(
-        &mut output,
-        layout.site_count,
-        if saved_delay {
+    let mut rows = graph.chains.get(..layout.site_count)?.to_vec();
+    if let Some(sites) = placements {
+        if sites.len() != initial.processors.len() {
+            return None;
+        }
+        // Reverse insertion preserves authored order at tied Send offsets.
+        // The public routing graph stays Send-only, including disabled Sends.
+        for (slot, processor) in initial.processors.iter().enumerate().rev() {
+            let (key, site, before) = &sites[slot];
+            if processor.key != *key || *before > graph.chains.get(*site)?.len() {
+                return None;
+            }
+            if processor.enabled {
+                rows.get_mut(*site)?
+                    .insert(*before, u16::try_from(slot).ok()?);
+            }
+        }
+    } else {
+        let site = if saved_delay {
             mixer.sources.len() * 2
         } else {
             post_site
-        },
-        initial,
-        Some(graph),
-    );
+        };
+        rows.get_mut(site)?
+            .extend(super::initial_owners(initial).map(|(slot, _)| slot as u16));
+    }
+    emit_bank(&mut output, &rows);
     writeln!(output, ";@blue-live-mixer-routing-v1 {STEREO}").unwrap();
     for strip in &graph.strips {
         let level = if strip.level_db == f64::NEG_INFINITY {
@@ -2139,9 +2185,24 @@ fn startup_csd(
     }
     super::startup::definitions(&mut output, initial, plan)?;
     output.push_str(header);
-    if saved_delay {
-        let bus = format!("ga_bluesub_{}", bus_alias(&mixer.subs[0].name));
-        initial.emit_subchannel_bind(&mut output, plan, mixer.sources.len(), &bus)?;
+    let buses: Vec<_> = mixer
+        .channels()
+        .map(|(slot, channel)| match slot {
+            MixerChannelSlot::Source(index) => format!("ga_bluemix_{index}"),
+            MixerChannelSlot::Submix(_) | MixerChannelSlot::Master => {
+                format!("ga_bluesub_{}", bus_alias(&channel.name))
+            }
+        })
+        .collect();
+    if let Some(sites) = placements {
+        super::startup::ordered_bind(&mut output, initial, plan, sites, &buses)?;
+    } else if saved_delay {
+        initial.emit_subchannel_bind(
+            &mut output,
+            plan,
+            mixer.sources.len(),
+            buses.get(mixer.sources.len())?,
+        )?;
     } else {
         initial.emit_bind(&mut output, plan, false)?;
     }
@@ -2154,15 +2215,6 @@ fn startup_csd(
     if dynamic {
         emit_startup_send_gates(&mut output, graph);
     }
-    let buses: Vec<_> = mixer
-        .channels()
-        .map(|(slot, channel)| match slot {
-            MixerChannelSlot::Source(index) => format!("ga_bluemix_{index}"),
-            MixerChannelSlot::Submix(_) | MixerChannelSlot::Master => {
-                format!("ga_bluesub_{}", bus_alias(&channel.name))
-            }
-        })
-        .collect();
     for (slot, bus) in buses.iter().enumerate() {
         for lane in 0..STEREO {
             writeln!(output, "blueMixerRouteSeed {slot}, {lane}, {bus}_{lane}").unwrap();
@@ -2203,7 +2255,10 @@ fn startup_csd(
             if processors != TapProcessors::SendsOnly {
                 emit_route_tap(&mut output, graph, MixerTap::Pre, bus, processors);
             }
-            output.push_str(stock.get(start..post)?);
+            // In the ordered profile the native Pre row already performed
+            // these inserts. Retain just the stock fader between the taps.
+            let fader = if cold { pre_end } else { start };
+            output.push_str(stock.get(fader..post)?);
             emit_post(&mut output, post_site, initial);
             output.push_str(stock.get(master_end..end)?);
         } else {
@@ -2211,7 +2266,7 @@ fn startup_csd(
             // between them and the output gate and meters after Post.
             if dynamic {
                 let pre = if saved_delay && slot == mixer.sources.len() {
-                    TapProcessors::SavedDelay
+                    TapProcessors::IndexedAndCold
                 } else {
                     processors
                 };

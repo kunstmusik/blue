@@ -149,7 +149,7 @@ fn admission_keeps_the_newest_graph_without_losing_fixed_fallback_feedback() {
         let kind = edit(&mut doc, MixerEdit::AddSubchannel {});
         assert!(live.commit(&doc, kind));
         if fallback {
-            let MixerStartup::Routing(_, fixed, _) = startup else {
+            let MixerStartup::Routing(_, Some(fixed), _) = startup else {
                 unreachable!()
             };
             queue.activate_mixer(&MixerStartup::Effects(fixed));

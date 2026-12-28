@@ -1,6 +1,7 @@
 mod cold_inserts;
 mod dynamic;
 mod gain_automation;
+mod ordered;
 mod return_removal;
 mod send_automation;
 mod subchannel_automation;
@@ -424,9 +425,11 @@ fn committed_master_insert_reject_undo_redo_and_pass_fences() {
     };
     insert(&mut doc, "aout1 = ain1 * 0.25\naout2 = ain2 * 0.5");
     let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
-    let admitted = MixerStartup::prepare(&doc, &plan).unwrap();
+    // Exercise the fixed fallback explicitly, even when the same project
+    // can also negotiate ordered live routing.
+    let admitted = MixerStartup::Effects(doc.prepare_live_mixer_startup(&plan).unwrap());
     let MixerStartup::Effects(startup) = &admitted else {
-        panic!("Master Post uses fixed effects playback");
+        unreachable!();
     };
     assert_eq!(startup.initial().processors.len(), 1);
     let mut live = Live::new(plan.clone(), plan.live_state(&doc).unwrap());
@@ -1795,7 +1798,10 @@ impl Queue {
                     panic!("unexpected ordinary write for a delay transfer")
                 };
                 self.deliver_routing_with(update, log, |candidate, _| {
-                    assert_eq!(candidate.warm_transfer(), Some((1, 0)));
+                    assert_eq!(
+                        candidate.cold_placements(),
+                        [(candidate.effect().processors[0].key.clone(), 1, 0)]
+                    );
                     receipts.push(candidate.revision());
                     gain_receipt(candidate.revision(), 1)
                 })
@@ -2447,7 +2453,8 @@ fn master_gain_keeps_its_writer_across_bypass_refusal_and_reorder() {
         let (mut pass, startup, queue) = master_gain_pass(routed);
         let plan = pass.plan.clone();
         let fixed = match &startup {
-            MixerStartup::Effects(fixed) | MixerStartup::Routing(_, fixed, _) => fixed,
+            MixerStartup::Effects(fixed) | MixerStartup::Routing(_, Some(fixed), _) => fixed,
+            MixerStartup::Routing(_, None, _) => panic!("a Master gain has a fixed fallback"),
         };
         let owner = pass.entry("Master", 0);
         let control = plan
@@ -2647,6 +2654,18 @@ struct Sent {
 }
 
 impl Pass {
+    // These cases model a fixed set of strips and a Master Post rack.
+    // The default selector can now admit the same project with dynamic
+    // placements, whose gate proposals still need owner resolution.
+    fn fixed_routes(doc: &ProjectDocument, plan: &blue_data::project::EnginePlan) -> MixerStartup {
+        let routing = doc.prepare_live_mixer_routing(plan).unwrap();
+        assert!(!routing.is_dynamic());
+        let fixed = doc.prepare_live_mixer_startup(plan).unwrap();
+        MixerStartup::routed(doc, plan, routing, Some(fixed))
+            .unwrap()
+            .unwrap()
+    }
+
     fn new(routed: bool) -> Self {
         Self::with_score(routed, "", "<score/>")
     }
@@ -2702,19 +2721,20 @@ impl Pass {
         let report = doc.load_xml(&xml, "edits.blue", "mixer-edits");
         assert!(report.ok, "{report:?}");
         let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
-        let live = match MixerStartup::prepare(&doc, &plan) {
-            Some(startup @ MixerStartup::Routing(..)) if routed => {
-                let MixerStartup::Routing(.., state) = &startup else {
-                    unreachable!()
-                };
-                let live = Live::new(plan.clone(), state.as_ref().clone());
-                live.queue().activate_mixer(&startup);
-                live
-            }
-            _ => {
-                assert!(!routed);
-                Live::new(plan.clone(), plan.live_state(&doc).unwrap())
-            }
+        let live = if routed {
+            let startup = Self::fixed_routes(&doc, &plan);
+            let MixerStartup::Routing(.., state) = &startup else {
+                panic!("expected fixed routing")
+            };
+            let live = Live::new(plan.clone(), state.as_ref().clone());
+            live.queue().activate_mixer(&startup);
+            live
+        } else {
+            assert!(!matches!(
+                MixerStartup::prepare(&doc, &plan),
+                Some(MixerStartup::Routing(..))
+            ));
+            Live::new(plan.clone(), plan.live_state(&doc).unwrap())
         };
         let mut player = crate::engine::Player::default();
         player.position = Some(0.5);
@@ -3172,7 +3192,7 @@ fn a_route_change_before_routing_is_admitted_or_refused_waits() {
     for admitted in [true, false] {
         let mut pass = Pass::new(true);
         let queue = pass.player.live.as_ref().unwrap().queue();
-        let startup = MixerStartup::prepare(&pass.doc, &pass.plan).unwrap();
+        let startup = Pass::fixed_routes(&pass.doc, &pass.plan);
         {
             let mut state = queue.lock();
             (state.routing, state.mixer) = (None, Mailbox::Closed);

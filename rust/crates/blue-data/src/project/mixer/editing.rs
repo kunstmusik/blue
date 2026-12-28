@@ -798,7 +798,7 @@ impl ProjectDocument {
         draft.identities.detach_allocator();
         draft.history_state = Default::default();
         draft.next_redo = None;
-        draft.revision = 0;
+        draft.set_revision(0);
         let edits = if modern {
             vec![]
         } else {

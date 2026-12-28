@@ -1531,12 +1531,14 @@ serve new processors across the Mixer. A bypassed or fading processor can
 still hold a position, and the engine also limits cumulative compilation. Try `(ain1 + ain2) * 0.5` and `(ain1 - ain2) * 0.5`
 as the two output expressions. Replay for arbitrary processors or changed automation.
 
-On a supported stereo Score that starts with an empty Mixer effect chain,
-add a two-channel trim to a source before or after a Send. Moving it ahead
+On a supported stereo Score, start with an empty chain or with compatible
+stereo effects already in place. Add a two-channel trim before or after a Send. Moving it ahead
 of the Send changes what the Send hears. Duplicate the trim and move the
 copy to a Subchannel to control that path independently. Bypass, remove,
 Undo and Redo follow the selected copy. If Blue declines an edit, the last
-confirmed mix continues. Restore the previous chain or replay the Score.
+confirmed mix continues. You can still turn off a manual Send when the
+pending effect is the only obstacle. Restore the previous chain or replay
+the Score before turning that Send on again.
 
 Try [the live delay study](../../rust/fixtures/live-delay.blue) during Score
 playback. Select the first delay under Master Post, press Alt+Down to move

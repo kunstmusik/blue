@@ -29,6 +29,20 @@ impl Lanes {
             .any(|held| held.target() == control.target())
     }
 
+    // A gate-only closure can predate an automation installation. Even
+    // a completed curve or a pending manual handback still owns its slot.
+    pub(super) fn require_manual_send(&self, token: u16) -> DeliveryResult {
+        if self.locked.iter().any(|held| {
+            let target = held.target();
+            target.kind == DynamicMixerKind::Send && target.token == token
+        }) {
+            return Err(DeliveryError::Rejected(
+                "Release Mixer automation before disabling this Send.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn require_retained(&self, proposed: &[DynamicMixerTarget]) -> DeliveryResult {
         if self
             .locked

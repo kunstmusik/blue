@@ -17,7 +17,7 @@ struct Insert {
 
 /// Authored order breaks ties between inserts following the same Send.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Image(Vec<Insert>);
+pub(in super::super) struct Image(Vec<Insert>);
 
 type Site = (String, usize, usize);
 
@@ -37,13 +37,26 @@ impl Image {
                 && old.strip == new.strip && old.tap == new.tap && old.before == new.before)
     }
 
-    pub(super) fn rack(&self) -> LiveMixerCandidate {
+    pub(in super::super) fn rack(&self) -> LiveMixerCandidate {
         LiveMixerCandidate::from(
             self.0
                 .iter()
                 .map(|insert| insert.processor.clone())
                 .collect::<Vec<_>>(),
         )
+    }
+
+    pub(in super::super) fn authored_sites(&self, keys: &[NodeId]) -> Vec<Site> {
+        self.0
+            .iter()
+            .map(|insert| {
+                let ordinal = keys
+                    .iter()
+                    .position(|key| *key == insert.strip)
+                    .expect("qualified Mixer insert strip");
+                insert.site(ordinal)
+            })
+            .collect()
     }
 
     pub(super) fn resolve(
@@ -118,6 +131,32 @@ pub(super) fn project<'a>(
     project: &'a BlueData,
     strips: &Strips,
 ) -> Result<(Image, Vec<&'a Entry>), CompileError> {
+    walk(
+        doc,
+        project,
+        strips.delay_layout,
+        strips.private_gain_ports_clear,
+        strips.shared_sources.is_none(),
+    )
+}
+
+// At startup a private UDO must remain on its dedicated path. Only the
+// ordinary independent processors can share the indexed bank.
+pub(in super::super) fn startup<'a>(
+    doc: &ProjectDocument,
+    project: &'a BlueData,
+    layout: Option<(u32, u32)>,
+) -> Result<(Image, Vec<&'a Entry>), CompileError> {
+    walk(doc, project, layout, false, true)
+}
+
+fn walk<'a>(
+    doc: &ProjectDocument,
+    project: &'a BlueData,
+    layout: Option<(u32, u32)>,
+    private_ports_clear: bool,
+    score: bool,
+) -> Result<(Image, Vec<&'a Entry>), CompileError> {
     let refusal = || {
         error(
             "Cold Mixer inserts require independent unbound stereo lanes, a private gain or a private delay.",
@@ -146,7 +185,13 @@ pub(super) fn project<'a>(
                 if image.0.iter().any(|insert| insert.processor.key == key) {
                     return Err(refusal());
                 }
-                let stateful = LiveMixerDelay::qualify(project, fx);
+                let stateful = LiveMixerDelay::qualify(project, fx).or_else(|| {
+                    if score {
+                        LiveMixerDelay::qualify_shared(project, fx)
+                    } else {
+                        None
+                    }
+                });
                 let mut private = None;
                 let lanes = if fx.opcodes.len() != 0 {
                     let lanes = private_gain::lanes(project, fx).ok_or_else(refusal)?;
@@ -184,15 +229,11 @@ pub(super) fn project<'a>(
     // Private lanes already verified all current writers against their
     // opcode. Also require independent sources at the original startup.
     if image.private_owner().is_some() {
-        if strips.delay_layout.is_none()
-            || !strips.private_gain_ports_clear
-            || !delay::private_gain_ports_clear(project)
-        {
+        if layout.is_none() || !private_ports_clear || !delay::private_gain_ports_clear(project) {
             return Err(refusal());
         }
     } else if !entries.is_empty()
-        && (!delay::independent_sources(project)
-            || !image.rack().matches_delay_layout(strips.delay_layout))
+        && (!delay::independent_sources(project) || !image.rack().matches_delay_layout(layout))
     {
         return Err(refusal());
     }
@@ -213,7 +254,7 @@ impl LiveMixerRoutingOwners {
                 .is_some_and(|(a, b)| a.same_private_site(b))
     }
 
-    /// True only for the opt-in, initially empty processor bank.
+    /// Startup and new inserts share the ordered placement bank.
     pub fn supports_cold_placements(&self) -> bool {
         self.confirmed.cold.is_some()
     }
@@ -257,18 +298,6 @@ impl LiveMixerRoutingCandidate {
         let Some(image) = &projection.cold else {
             return Vec::new();
         };
-        image
-            .0
-            .iter()
-            .map(|insert| {
-                let ordinal = projection
-                    .keys
-                    .strips
-                    .iter()
-                    .position(|key| *key == insert.strip)
-                    .expect("qualified Mixer insert strip");
-                insert.site(ordinal)
-            })
-            .collect()
+        image.authored_sites(&projection.keys.strips)
     }
 }

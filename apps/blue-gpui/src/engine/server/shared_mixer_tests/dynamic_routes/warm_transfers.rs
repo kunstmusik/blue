@@ -100,8 +100,8 @@ fn admitted_transfer_rejects_an_absent_subchannel_without_losing_redo() {
         unreachable!()
     };
     assert_eq!(
-        startup.dynamic_owners().unwrap().warm_placement(),
-        Some((3, 0))
+        startup.dynamic_owners().unwrap().cold_placements(),
+        &[(startup.initial().processors[0].key.clone(), 3, 0)]
     );
     let delay = &startup.initial().processors[0].key;
     for i in 0..=6 {
@@ -224,7 +224,7 @@ fn moving_before_admission_waits_for_the_negotiated_owner() {
             continue;
         }
         let startup = request.mixer.unwrap();
-        let MixerStartup::Routing(_, fixed, _) = &startup else {
+        let MixerStartup::Routing(_, Some(fixed), _) = &startup else {
             unreachable!()
         };
         if fallback {

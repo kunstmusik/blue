@@ -761,7 +761,7 @@ impl Request {
                 }
                 match admission {
                     Ok(session) => {
-                        self.queue.activate_mixer(startup);
+                        self.queue.activate_admitted_mixer(startup, &session);
                         Some(session)
                     }
                     Err(EngineError::UnsupportedCapability(capability)) => {

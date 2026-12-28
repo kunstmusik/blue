@@ -202,17 +202,19 @@ pub(super) fn generate(
         .chain([&m.master])
         .collect();
     let last = channels.len() - 1;
-    let live_site_count =
-        if o.shared && !disk && count == 2 && super::super::live_mixer::shared_delay_layout(m) {
-            Some(strips * 2)
-        } else {
-            super::super::live_mixer::startup_site_count(m, count).filter(|_| {
-                !disk
-                    && (!o.shared
-                        || (m.sources.len() == 1 && m.subs.is_empty() && !m.panning)
-                        || super::super::live_mixer::shared_manual_layout(m))
-            })
-        };
+    let live_site_count = if disk {
+        None
+    } else if !o.shared {
+        super::super::live_mixer::startup_site_count(m, count)
+            .or_else(|| super::super::live_mixer::ordered_site_count(m, count))
+    } else if count == 2 && super::super::live_mixer::shared_delay_layout(m) {
+        Some(strips * 2)
+    } else {
+        super::super::live_mixer::startup_site_count(m, count).filter(|_| {
+            (m.sources.len() == 1 && m.subs.is_empty() && !m.panning)
+                || super::super::live_mixer::shared_manual_layout(m)
+        })
+    };
     let mut master_post = [0; 2];
     let mut routes = Vec::new();
     let mut buses = Vec::new();

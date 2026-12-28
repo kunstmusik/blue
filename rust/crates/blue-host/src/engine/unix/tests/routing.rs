@@ -1,4 +1,5 @@
 mod capacity;
+mod indexed;
 
 use super::*;
 use crate::engine::{MixerApplied, MixerRouteControlKind, RoutedMixerEdit};
@@ -109,7 +110,9 @@ impl Script {
             let length = u32::from_le_bytes(payload[9..13].try_into().unwrap()) as usize;
             let (fence, proposed_graph) = payload[13..].split_at(length);
             let output = if self.audible == 0 { 1 } else { 2 };
-            if mode.starts_with("routing-rack-") {
+            if mode.starts_with("routing-indexed") {
+                assert_eq!(proposed_graph, graph_bytes(indexed::graph()));
+            } else if mode.starts_with("routing-rack-") {
                 assert_eq!(proposed_graph, graph_bytes(capacity::startup_graph()));
             } else if mode == "routing-cold-transfer" || mode.starts_with("routing-gain-") {
                 assert_eq!(proposed_graph, graph_bytes(warm_graph()));
@@ -174,7 +177,9 @@ impl Script {
         let revision = number(24);
         if proposed {
             assert_eq!(&fence[32..34], &512_u16.to_le_bytes());
-            if mode.starts_with("routing-rack-move-") {
+            if mode.starts_with("routing-indexed") {
+                indexed::check_request(request, &fence[34..]);
+            } else if mode.starts_with("routing-rack-move-") {
                 capacity::status::check_move(mode, request, &fence[34..]);
             } else if mode == "routing-rack-capacity" {
                 capacity::check_request(request, &fence[34..]);
@@ -297,7 +302,9 @@ impl Script {
                 self.audible += 1;
                 2
             }
-            0x49 if mode.starts_with("routing-snapshot") => {
+            0x49 if mode.starts_with("routing-snapshot")
+                || mode.starts_with("routing-indexed") && request == 1 =>
+            {
                 self.audible += 1;
                 0
             }
@@ -355,7 +362,11 @@ impl Script {
         let installed = mode == "routing-warm"
             || mode.starts_with("routing-rack-")
             || self.audible != 0 && self.effect && mode != "routing-snapshot-chain";
-        let owners = u16::from(installed);
+        let owners = if mode.starts_with("routing-indexed") {
+            2
+        } else {
+            u16::from(installed)
+        };
         for _ in 0..3 {
             mixer.extend_from_slice(&owners.to_le_bytes());
         }
@@ -369,13 +380,20 @@ impl Script {
             } else {
                 b"host-test"
             });
-            for field in [1_u64, 2, 64] {
+            let revision = if mode.starts_with("routing-indexed") {
+                1
+            } else {
+                2
+            };
+            for field in [1_u64, revision, 64] {
                 mixer.extend_from_slice(&field.to_le_bytes());
             }
             mixer.extend_from_slice(&0_u32.to_le_bytes());
         }
         mixer.extend_from_slice(&512_u16.to_le_bytes());
-        if mode.starts_with("routing-rack-") {
+        if mode.starts_with("routing-indexed") {
+            mixer.extend_from_slice(&indexed::status_rows(mode, self.audible));
+        } else if mode.starts_with("routing-rack-") {
             mixer.extend_from_slice(&capacity::rows(Some(0)));
         } else if mode == "routing-warm" {
             mixer.extend_from_slice(&warm_rows(3));
@@ -437,7 +455,9 @@ impl Script {
         {
             report = warm_graph();
         }
-        if mode.starts_with("routing-rack-") {
+        if mode.starts_with("routing-indexed") {
+            report = indexed::graph();
+        } else if mode.starts_with("routing-rack-") {
             report = capacity::startup_graph();
         }
         bytes.extend_from_slice(&graph_bytes(report));

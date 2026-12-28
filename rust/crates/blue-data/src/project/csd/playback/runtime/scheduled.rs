@@ -473,7 +473,7 @@ impl ScheduledScore {
                 document.piano_roll_patch(roll.id, PianoRollEdit::MoveNotes { notes: moved });
             document.submit(ProjectOperation::PianoRoll(patch)).ok()??;
         }
-        document.revision = newer.revision;
+        document.set_revision(newer.revision);
         Some(document)
     }
 

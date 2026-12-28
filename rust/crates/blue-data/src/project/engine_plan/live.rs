@@ -5,8 +5,9 @@ use super::{EngineControl, EngineControlPolicy, EnginePlan};
 use crate::project::{
     AutomationParameter, ProjectDocument,
     csd::running_gates,
+    editing::identity::NodeId,
     format::blue_number,
-    mixer::{Channel, Entry, Mixer, gates::destination},
+    mixer::{Channel, Entry, Mixer, MixerChannelSlot, gates::destination},
     score::machine::ownership::MachineSource,
 };
 use std::{
@@ -50,6 +51,7 @@ pub struct EngineLiveUpdate {
 
 #[derive(Clone, Debug)]
 struct Switch {
+    source: Option<NodeId>,
     muted: bool,
     solo: bool,
     /// The pass has a gate that follows it.
@@ -74,8 +76,9 @@ fn sound(mixer: &Mixer, channel: &Channel) -> String {
 }
 
 impl Switch {
-    fn new(mixer: &Mixer, channel: &Channel, heard: bool) -> Self {
+    fn new(mixer: &Mixer, channel: &Channel, heard: bool, source: Option<NodeId>) -> Self {
         Self {
+            source,
             muted: channel.muted,
             solo: channel.solo,
             heard,
@@ -336,11 +339,13 @@ impl EnginePlan {
         let switches = heard.as_ref().map_or_else(HashMap::new, |heard| {
             mixer
                 .channels()
-                .map(|(_, channel)| {
+                .map(|(slot, channel)| {
+                    let source = matches!(slot, MixerChannelSlot::Source(_))
+                        .then(|| document.identities.mixer_channel_key(slot));
                     let id = channel.ids[0].clone();
                     // A channel of the pass is never one it lacks, even when
                     // its routes no longer match.
-                    let mut switch = Switch::new(mixer, channel, heard.heard.contains(&id));
+                    let mut switch = Switch::new(mixer, channel, heard.heard.contains(&id), source);
                     switch.heard &= heard.values.is_some();
                     (id, switch)
                 })
@@ -834,14 +839,23 @@ impl EngineLiveState {
     }
 
     /// A folded edit may change a strip switch while its new routing
-    /// cannot be installed. Only switches on surviving owners qualify.
+    /// cannot be installed. Losing or restoring a soloed source needs a
+    /// gate proposal even when a replacement reuses the level identifier.
     pub fn mixer_switches_changed(&self, after: &Self) -> bool {
-        Arc::ptr_eq(&self.generation, &after.generation)
-            && after.switches.iter().any(|(id, now)| {
-                self.switches
-                    .get(id)
-                    .is_some_and(|old| old.value() != now.value())
-            })
+        if !Arc::ptr_eq(&self.generation, &after.generation) {
+            return false;
+        }
+        let source_changed = |switch: &Switch, other: Option<&Switch>| {
+            switch.source.is_some() && other.and_then(|s| s.source) != switch.source
+        };
+        self.switches.iter().any(|(id, old)| {
+            let now = after.switches.get(id);
+            now.is_some_and(|new| old.value() != new.value())
+                || old.solo && source_changed(old, now)
+        }) || after
+            .switches
+            .iter()
+            .any(|(id, now)| now.solo && source_changed(now, self.switches.get(id)))
     }
 
     /// Compare a later projection of this pass, keeping no traffic for a

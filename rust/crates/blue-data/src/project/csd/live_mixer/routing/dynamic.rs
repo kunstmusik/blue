@@ -4,7 +4,8 @@
 use super::*;
 use crate::project::{BlueData, mixer::compiled_writer_targets};
 
-mod cold;
+mod closure;
+pub(super) mod cold;
 pub(super) mod warm;
 
 pub(super) fn qualify(
@@ -40,7 +41,7 @@ pub(super) fn qualify(
 
 #[derive(Debug)]
 pub(super) struct Startup {
-    cold: bool,
+    cold: Option<cold::Image>,
     gain_channel: Option<String>,
     delay_code: Option<String>,
     pub(super) panning: bool,
@@ -59,7 +60,7 @@ impl Startup {
         project: &BlueData,
         strips: &Strips,
         graph: &LiveMixerRoutingGraph,
-        cold: bool,
+        cold: Option<cold::Image>,
         plan: &EnginePlan,
     ) -> Result<Self, CompileError> {
         let mixer = &project.mixer;
@@ -85,7 +86,7 @@ impl Startup {
             .map(|(i, ch)| (strips.strip_keys[mixer.sources.len() + i], ch.name.clone()))
             .collect();
         let bindings = bindings(doc, mixer, strips, graph)?;
-        let delay = super::super::shared_delay_layout(mixer);
+        let delay = cold.is_none() && super::super::shared_delay_layout(mixer);
         if delay
             && !matches!(bindings.as_slice(), [b] if b.kind == DynamicMixerKind::Send && !b.automated)
         {
@@ -94,7 +95,6 @@ impl Startup {
             ));
         }
         Ok(Self {
-            cold,
             delay_code: if delay {
                 let [Entry::Effect(fx)] = mixer.subs[0].chains[MixerTap::Pre.slot()].as_slice()
                 else {
@@ -106,12 +106,15 @@ impl Startup {
             },
             gain_channel: plan.guarded_gain.as_ref().map(|gain| gain.channel.clone()),
             panning: mixer.panning,
-            warm: if delay {
+            warm: if cold.is_some() {
+                None
+            } else if delay {
                 Some(warm::Placement::subchannel(strips, mixer.sources.len()))
             } else {
                 warm::eligible(mixer, &strips.startup_rack)
                     .then(|| warm::Placement::startup(strips))
             },
+            cold,
             graph: graph.clone(),
             switches: switches(mixer),
             revision: doc.revision,
@@ -180,7 +183,7 @@ impl Startup {
                 delay_absent,
                 // Unknown or pending processors may close, never open,
                 // gates on the acknowledged graph.
-                cold: if self.cold {
+                cold: if self.cold.is_some() {
                     cold::project(doc, project, &startup.strips)
                         .ok()
                         .map(|(image, _)| image)
@@ -370,7 +373,7 @@ impl Startup {
             ));
         }
         let processor = self.processor(startup, doc, project)?;
-        let (cold, mut qualified) = if self.cold {
+        let (cold, mut qualified) = if self.cold.is_some() {
             let (image, entries) = cold::project(doc, project, strips)?;
             (Some(image), entries)
         } else {
@@ -498,6 +501,11 @@ enum GatePolicy {
     Routes,
     Only,
     NoOpenings,
+    CloseSend {
+        base: u32,
+        index: usize,
+        key: NodeId,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -879,7 +887,7 @@ impl LiveMixerRoutingStartup {
                 )
             })
             .collect();
-        let startup_sites: Arc<HashMap<_, _>> = if self.shared {
+        let sites: Arc<HashMap<_, _>> = if self.shared || profile.cold.is_some() {
             Arc::new(
                 profile
                     .bindings
@@ -892,18 +900,27 @@ impl LiveMixerRoutingStartup {
             Arc::default()
         };
         Some(LiveMixerRoutingOwners {
-            cold_sites: Arc::default(),
+            cold_sites: profile
+                .cold
+                .as_ref()
+                .map(|image| image.authored_sites(&self.strips.strip_keys))
+                .unwrap_or_default()
+                .into(),
             binding: self.binding.clone(),
             startup: Arc::new((strips.clone(), sends.clone())),
             controls: controls(&profile.bindings, &strips, &sends),
             required: Arc::default(),
-            sites: startup_sites.clone(),
-            startup_sites,
+            startup_sites: if self.shared {
+                sites.clone()
+            } else {
+                Arc::default()
+            },
+            sites,
             fresh_returns: Arc::default(),
             strips,
             sends,
             confirmed: Arc::new(Confirmed {
-                cold: profile.cold.then(cold::Image::default),
+                cold: profile.cold.clone(),
                 warm: profile.warm,
                 delay: profile.saved_delay().then_some(warm::SavedDelay::Original),
                 graph: self.graph.clone(),
@@ -1136,8 +1153,8 @@ fn allocate(
 }
 
 impl Confirmed {
-    /// Rebuild just the mute/solo inputs of the native graph. Missing owners
-    /// keep their last switches. An uninstalled sibling cannot take a slot,
+    /// Rebuild just the mute/solo inputs of the native graph. Missing sources
+    /// keep their last mute. An uninstalled sibling cannot take a slot,
     /// even if it has the same name or occupies the same authored ordinal.
     fn with_gates(&self, projection: &Projection, owners: &Bank) -> Result<Self, CompileError> {
         let mut next = self.clone();
@@ -1148,6 +1165,14 @@ impl Confirmed {
             .enumerate()
             .map(|(i, s)| (s.slot, i))
             .collect();
+        // An orphaned source has no Solo button left. Restore Solo only
+        // from the same authored owner below, leaving confirmed mutes and
+        // the switches of temporarily absent Subchannels intact.
+        for (strip, (_, solo)) in graph.strips.iter().zip(&mut next.switches) {
+            if strip.role == 0 {
+                *solo = false;
+            }
+        }
         for (key, &value) in projection.keys.strips.iter().zip(&projection.switches) {
             if let Some(owner) = owners.get(key) {
                 next.switches[ordinals[&owner.slot]] = value;
@@ -1310,6 +1335,11 @@ impl LiveMixerRoutingCandidate {
                 return Err(error(
                     "Mixer capacity no longer covers its installed gates.",
                 ));
+            }
+            if let GatePolicy::CloseSend { base, index, key } = projection.gates {
+                let next = self.resolve_send_closure(owners, base, index, key)?;
+                self.dynamic.as_mut().unwrap().resolved = true;
+                return Ok(next);
             }
             let confirmed = owners.confirmed.with_gates(projection, &owners.strips)?;
             self.graph = confirmed.graph.clone();

@@ -455,3 +455,359 @@ fn parallel_route_requires_a_confirmed_send_and_preserves_its_completed_curve() 
     sample(&mut audio, "manual handback", both + 0.25);
     audio.verify();
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn indexed_gain_cannot_cross_an_active_send_until_explicit_handback() {
+    use blue_data::project::{AutomationEdit, ProjectOperation};
+    use blue_host::engine::{Curve, CurveKind};
+
+    let mut doc = held(false);
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    edit(
+        &mut doc,
+        MixerEdit::AddEffect {
+            channel: source.clone(),
+            tap: MixerTap::Pre,
+            edits: vec![EffectEdit::Definition {
+                name: "Half".into(),
+                inputs: 2,
+                outputs: 2,
+                modern: true,
+                code: "aout1 = ain1 * 0.5\naout2 = ain2 * 0.5".into(),
+                comments: String::new(),
+            }],
+        },
+    );
+    let gain = doc.mixer_snapshot().channels[0].pre[0].id.clone();
+    let dry = level(-6.);
+    let direct = dry * 0.5;
+    let mut audio = Capture::start_with(&doc, direct, false, true);
+    // Score automation can own a new Send, never the saved manual Send.
+    edit(&mut doc, MixerEdit::AddSubchannel {});
+    let room = doc.mixer_snapshot().channels[1].id.clone();
+    let tap = add_send(&mut doc, &source, MixerTap::Post, &room, 0.25);
+    audio.adopt(&doc, "both paths halved", direct * 1.25);
+    let send = binding(&audio, &tap);
+    let id = send.target().parameter_id.clone();
+    let layer = doc.automation_snapshot().layers[0].id.clone();
+    let assign = doc.automation_patch(
+        layer.clone(),
+        AutomationEdit::Assign {
+            owner: tap.clone(),
+            id: id.clone(),
+            enable: true,
+        },
+    );
+    doc.submit(ProjectOperation::Automation(assign))
+        .unwrap()
+        .unwrap();
+    let curve = |amount| Curve {
+        kind: CurveKind::Step,
+        resolution: "-1".into(),
+        points: vec![(0., amount), (10., amount)],
+    };
+    audio
+        .run
+        .set_dynamic_mixer_automation(&send, Some(curve(0.5)))
+        .unwrap();
+    let publish = |audio: &mut Capture, doc: &ProjectDocument| {
+        let proposal = doc
+            .live_mixer_routing_with_automation(&audio.startup, &audio.plan)
+            .unwrap();
+        audio
+            .run
+            .publish_current_routing_and_effect(proposal, Arc::new(AtomicU32::new(doc.revision())))
+    };
+    assert!(publish(&mut audio, &doc).unwrap().is_none());
+    sample(&mut audio, "active before move", direct * 1.5);
+
+    // The Post Send stays at index zero. Only its upstream processor
+    // changes, so checking the tap, position and token alone is insufficient.
+    edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: gain.clone(),
+            tap: MixerTap::Post,
+            index: 1,
+        },
+    );
+    assert_eq!(doc.mixer_snapshot().channels[0].post[0].id, tap);
+    assert!(matches!(
+        publish(&mut audio, &doc),
+        Err(DeliveryError::Rejected(reason)) if reason.contains("routing site")
+    ));
+    sample(&mut audio, "refused crossing", direct * 1.5);
+    assert!(matches!(
+        audio.run.write_dynamic_mixer_control(&send, 0.),
+        Err(DeliveryError::Rejected(_))
+    ));
+    audio
+        .run
+        .set_dynamic_mixer_automation(&send, Some(curve(0.75)))
+        .unwrap();
+    sample(&mut audio, "same curve owner after refusal", direct * 1.75);
+
+    let remove = doc.automation_patch(
+        layer,
+        AutomationEdit::Remove {
+            owner: tap.clone(),
+            id,
+        },
+    );
+    doc.submit(ProjectOperation::Automation(remove))
+        .unwrap()
+        .unwrap();
+    let retry = |audio: &mut Capture, doc: &ProjectDocument| {
+        let proposal = doc.live_mixer_routing_update(&audio.startup).unwrap();
+        audio
+            .run
+            .publish_current_routing_and_effect(proposal, Arc::new(AtomicU32::new(doc.revision())))
+    };
+    assert!(matches!(
+        retry(&mut audio, &doc),
+        Err(DeliveryError::Rejected(_))
+    ));
+    audio.run.set_dynamic_mixer_automation(&send, None).unwrap();
+    sample(&mut audio, "manual before retry", direct * 1.25);
+    // Handback alone does not authorize replay of a refused revision.
+    assert!(matches!(
+        retry(&mut audio, &doc),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    let reverted = edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: gain,
+            tap: MixerTap::Pre,
+            index: 0,
+        },
+    );
+    assert!(retry(&mut audio, &doc).unwrap().is_none());
+    doc.replay(&reverted.inverse).unwrap();
+    let applied = retry(&mut audio, &doc).unwrap().unwrap();
+    assert_eq!(applied.audible_revision, 2);
+    sample(&mut audio, "only direct path halved", direct + dry * 0.25);
+    assert!(matches!(
+        audio.run.write_dynamic_mixer_control(&send, 0.),
+        Err(DeliveryError::Fenced)
+    ));
+    let current = binding(&audio, &tap);
+    assert_eq!(send.target(), current.target());
+    audio
+        .run
+        .write_dynamic_mixer_control(&current, 0.5)
+        .unwrap();
+    sample(&mut audio, "manual after retry", direct + dry * 0.5);
+    audio.verify();
+}
+
+fn unsupported_master_insert(doc: &mut ProjectDocument) -> blue_data::project::ProjectChange {
+    let channel = doc.mixer_snapshot().channels.last().unwrap().id.clone();
+    edit(
+        doc,
+        MixerEdit::AddEffect {
+            channel,
+            tap: MixerTap::Post,
+            edits: vec![EffectEdit::Definition {
+                name: "Unsupported".into(),
+                inputs: 2,
+                outputs: 2,
+                modern: false,
+                code: "aout1 = ain1 + ain2 * 0.5\naout2 = ain2".into(),
+                comments: String::new(),
+            }],
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn indexed_send_closure_retains_the_confirmed_rack_until_correction() {
+    let mut doc = held(true);
+    let [source, _, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let tap = source.post[0].id.clone();
+    edit(
+        &mut doc,
+        MixerEdit::AddEffect {
+            channel: source.id.clone(),
+            tap: MixerTap::Pre,
+            edits: vec![EffectEdit::Definition {
+                name: "Half".into(),
+                inputs: 2,
+                outputs: 2,
+                modern: true,
+                code: "aout1 = ain1 * 0.5\naout2 = ain2 * 0.5".into(),
+                comments: String::new(),
+            }],
+        },
+    );
+    let direct = 0.5 * level(-6.) * level(-6.);
+    let mut audio = Capture::start_with(&doc, direct * 1.25, false, true);
+    let sibling = add_send(&mut doc, &source.id, MixerTap::Pre, &master.id, 0.125);
+    let mut parallel = doc.live_mixer_routing_update(&audio.startup).unwrap();
+    let initial = audio.startup.dynamic_owners().unwrap();
+    let installed = parallel.resolve_dynamic(&initial, 256, 1024).unwrap();
+    audio.adopt(&doc, "additional path", direct * 1.25 + 0.0625);
+    let old = binding(&audio, &sibling);
+    let invalid = unsupported_master_insert(&mut doc);
+    let disable = edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: tap.clone(),
+            enabled: false,
+        },
+    );
+    assert!(doc.live_mixer_routing_update(&audio.startup).is_err());
+    let closure = doc
+        .live_mixer_send_closure(&audio.startup, &installed)
+        .unwrap();
+    assert!(closure.send_closure() && closure.gates_only() && closure.retain_effect());
+    let mut projection = closure.clone();
+    let closed = projection.resolve_dynamic(&installed, 256, 1024).unwrap();
+    let applied = audio
+        .run
+        .publish_current_routing_and_effect(closure, Arc::new(AtomicU32::new(doc.revision())))
+        .unwrap()
+        .unwrap();
+    assert_eq!(applied.audible_revision, 2);
+    sample(&mut audio, "only original Send closes", direct + 0.0625);
+    assert!(matches!(
+        audio.run.write_dynamic_mixer_control(&old, 0.),
+        Err(DeliveryError::Fenced)
+    ));
+    let current = binding(&audio, &sibling);
+    assert_eq!(old.target(), current.target());
+    audio
+        .run
+        .write_dynamic_mixer_control(&current, 0.5)
+        .unwrap();
+    sample(&mut audio, "sibling still independent", direct + 0.25);
+    audio
+        .run
+        .write_dynamic_mixer_control(&current, 0.125)
+        .unwrap();
+
+    doc.replay(&disable.inverse).unwrap();
+    assert!(
+        doc.live_mixer_send_closure(&audio.startup, &closed)
+            .is_err()
+    );
+    assert!(doc.live_mixer_routing_update(&audio.startup).is_err());
+    sample(&mut audio, "invalid insert cannot reopen", direct + 0.0625);
+    doc.replay(&invalid.inverse).unwrap();
+    let restored = doc.live_mixer_routing_update(&audio.startup).unwrap();
+    let applied = audio
+        .run
+        .publish_current_routing_and_effect(restored, Arc::new(AtomicU32::new(doc.revision())))
+        .unwrap()
+        .unwrap();
+    assert_eq!(applied.audible_revision, 3);
+    sample(
+        &mut audio,
+        "corrected graph reopens",
+        direct * 1.25 + 0.0625,
+    );
+    audio.verify();
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn indexed_send_closure_cannot_steal_an_installed_writer() {
+    use blue_host::engine::{Curve, CurveKind};
+    let mut doc = held(false);
+    let dry = level(-6.);
+    let mut audio = Capture::start_with(&doc, dry, false, true);
+    edit(&mut doc, MixerEdit::AddSubchannel {});
+    let [source, room, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let tap = add_send(&mut doc, &source.id, MixerTap::Pre, &room.id, 0.25);
+    let sibling = add_send(&mut doc, &source.id, MixerTap::Post, &room.id, 0.125);
+    let parallel = dry * 1.125;
+    let installed = doc
+        .live_mixer_routing_update(&audio.startup)
+        .unwrap()
+        .resolve_dynamic(&audio.startup.dynamic_owners().unwrap(), 256, 1024)
+        .unwrap();
+    audio.adopt(&doc, "manual", parallel + 0.25);
+    let send = binding(&audio, &tap);
+    unsupported_master_insert(&mut doc);
+    let disabled = edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: tap,
+            enabled: false,
+        },
+    );
+    let closure = doc
+        .live_mixer_send_closure(&audio.startup, &installed)
+        .unwrap();
+    // A lock can arrive after the UI prepared a manual closure.
+    audio
+        .run
+        .set_dynamic_mixer_automation(
+            &send,
+            Some(Curve {
+                kind: CurveKind::Step,
+                resolution: "-1".into(),
+                points: vec![(0., 0.5), (10., 0.5)],
+            }),
+        )
+        .unwrap();
+    let desired = Arc::new(AtomicU32::new(doc.revision()));
+    assert!(
+        matches!(audio.run.publish_current_routing_and_effect(closure.clone(),desired.clone()),
+        Err(DeliveryError::Rejected(message)) if message.contains("automation"))
+    );
+    sample(&mut audio, "writer still owns Send", parallel + 0.5);
+    audio.run.set_dynamic_mixer_automation(&send, None).unwrap();
+    assert!(matches!(
+        audio
+            .run
+            .publish_current_routing_and_effect(closure, desired),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    sample(&mut audio, "handback does not retry", parallel + 0.25);
+
+    // Disabling B leaves two differences. Undoing B leaves only A's
+    // refused closure, but the new revision still belongs to B.
+    let sibling_off = edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: sibling.clone(),
+            enabled: false,
+        },
+    );
+    assert!(
+        doc.live_mixer_send_closure(&audio.startup, &installed)
+            .is_err()
+    );
+    doc.replay(&sibling_off.inverse).unwrap();
+    assert!(
+        doc.live_mixer_send_closure(&audio.startup, &installed)
+            .is_err()
+    );
+    assert_eq!(binding(&audio, &sibling).target().amount, 0.125);
+    sample(
+        &mut audio,
+        "sibling switches leave both paths sounding",
+        parallel + 0.25,
+    );
+
+    let undo = doc.replay(&disabled.inverse).unwrap();
+    assert!(
+        doc.live_mixer_send_closure(&audio.startup, &installed)
+            .is_err()
+    );
+    doc.replay(&undo.inverse).unwrap();
+    let retry = doc
+        .live_mixer_send_closure(&audio.startup, &installed)
+        .unwrap();
+    let applied = audio
+        .run
+        .publish_current_routing_and_effect(retry, Arc::new(AtomicU32::new(doc.revision())))
+        .unwrap()
+        .unwrap();
+    assert_eq!(applied.audible_revision, 2);
+    sample(&mut audio, "fresh manual closure", parallel);
+    audio.verify();
+}

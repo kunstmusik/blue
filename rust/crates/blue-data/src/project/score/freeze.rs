@@ -150,7 +150,7 @@ impl ProjectDocument {
         // Rebuilding the shortened timeline can reuse a key from a different
         // live placement. Give the detached document independent edit authority.
         self.document = document_id("freeze-render")?;
-        self.revision = 0;
+        self.set_revision(0);
         self.history_state = Default::default();
         self.next_redo = None;
         Ok(self)

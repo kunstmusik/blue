@@ -266,6 +266,8 @@ The [shared Mixer architecture](roadmap.md#shared-mixer-architecture-before-addi
 
 Before whole Subchannel removal, verify shared startup placement and recovered physical rows against the Score path (303e–303f). Successful Score placement alone cannot establish shared playback behavior.
 
+[Occupied Score chains](specs/csd-generation/evidence.md#phase-303c-ordered-processor-placement) — Compatible unbound stereo processors at startup and live additions share one placement model. Captured audio covers movement across a Send, copying, bypass, removal and Undo. The first saved Send preview and cancellation have separate evidence. Additional control types and shared playback remain partial.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

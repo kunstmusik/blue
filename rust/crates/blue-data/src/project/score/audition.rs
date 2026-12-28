@@ -101,7 +101,7 @@ impl ProjectDocument {
         project.properties.disk_entire = false;
         self.identities = IdentityIndex::build(project).map_err(|error| error.to_string())?;
         self.document = document_id("score-audition").map_err(|error| error.to_string())?;
-        self.revision = 0;
+        self.set_revision(0);
         self.history_state = Default::default();
         self.next_redo = None;
         Ok(self)

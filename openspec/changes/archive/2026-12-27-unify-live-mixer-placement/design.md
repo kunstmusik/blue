@@ -10,6 +10,8 @@ Represent qualified unbound stereo startup and runtime processors with a single 
 
 Materialize native rows from confirmed and proposed owners. Keep a retained processor and its control bindings independent of the site. Give copies and replacements distinct lifetimes. Preserve Master last, bypassed reservations and delayed retirement. Verify reorder across a Send, identity, failure recovery, automation isolation and held stereo audio.
 
+Each committed edit, Undo or Redo identifies the Send actually switched off in the current document revision. When preparation or a prior delivery fails, the ordinary Score can close that one manual Send on the confirmed image. Compare the target, revision, slot and lifetime at receipt. Do not publish the pending insert or switch an automated owner. The first drag uses controls from the admitted session. Apply Solo changes against surviving source identities during partial arrangement removal and Undo.
+
 ## Risks / Trade-offs
 
 Start with proven compatible unpanned stereo programs. Retain the established fallback and specialized writer protections for unsupported programs, and reject any unproven automation transfer. Rebase the pending Subchannel work on this design. Do not add a route or processor exception for a test fixture.

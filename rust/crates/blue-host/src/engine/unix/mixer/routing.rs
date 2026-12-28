@@ -54,8 +54,8 @@ pub(in crate::engine) struct Startup {
     owners: Option<Box<LiveMixerRoutingOwners>>,
     mutes: Vec<bool>,
     post_site: usize,
-    // Only the saved shared delay starts outside Master Post. Its site
-    // remains fixed, unlike processors that started on Master.
+    // Legacy single-site racks use this origin. Indexed placements carry
+    // their own physical sites, independent of the Master Post fallback.
     initial_site: usize,
     initial: LiveMixerCandidate,
     delay_layout: Option<(u32, u32)>,
@@ -216,7 +216,11 @@ impl Startup {
             initial_site = site;
         }
         if cold::placements(owners.as_deref()).is_some_and(|positions| {
-            !positions.is_empty() || !startup.initial().processors.is_empty()
+            owners
+                .as_deref()
+                .and_then(LiveMixerRoutingOwners::warm_placement)
+                .is_some()
+                || !cold::valid_order(positions, startup.initial())
         }) || !wire::document_id(document)
             || startup.initial().processors.len() > super::MAX_LIVE_MIXER_PROCESSORS
             || !startup
@@ -324,7 +328,16 @@ impl Peer<'_> {
         deadline: Instant,
     ) -> Result<EngineState, EngineError> {
         let mut effect = EffectChain::startup(&startup.initial);
-        let tokens: Vec<_> = effect.owners.iter().map(super::Owner::token).collect();
+        // The indexed path has an ordinal for every authored insert, even
+        // disabled ones. Only sounding owners appear in the native rows.
+        let rows = if let Some(positions) = cold::placements(startup.owners.as_deref()) {
+            cold::rows(&startup.graph, positions, &effect.owners).map_err(|_| malformed())?
+        } else {
+            let mut rows = startup.graph.chains.clone();
+            *rows.get_mut(startup.initial_site).ok_or_else(malformed)? =
+                effect.owners.iter().map(super::Owner::token).collect();
+            rows
+        };
         loop {
             let observed = status(self.send(Request::RouteStatus, &[], deadline)?)?;
             if observed.epoch != startup.graph.ingress_epoch
@@ -338,12 +351,7 @@ impl Peer<'_> {
             if let (true, Some(snapshot)) = (observed.mixer.ready, observed.mixer.snapshot) {
                 if !observed.mixer.cold
                     || !snapshot.document.is_empty()
-                    || !matches_chains(
-                        &snapshot.chains,
-                        &startup.graph,
-                        startup.initial_site,
-                        &tokens,
-                    )
+                    || snapshot.chains != rows
                     || f64::from(snapshot.rate) != state.sample_rate
                     || state.ksmps == 0
                 {
@@ -519,6 +527,30 @@ impl RackCapacity {
     }
 }
 
+// The model checks the authored owner and attachment. Independently
+// constrain the physical change against the last acknowledged wire image.
+fn closed_send(current: &LiveMixerRoutingGraph, next: &LiveMixerRoutingGraph) -> Option<u16> {
+    if current.ingress_epoch != next.ingress_epoch
+        || current.strips != next.strips
+        || current.chains != next.chains
+        || current.sends.len() != next.sends.len()
+    {
+        return None;
+    }
+    let mut changed = current
+        .sends
+        .iter()
+        .zip(&next.sends)
+        .filter(|(a, b)| a != b);
+    let (before, after) = changed.next()?;
+    let closed = LiveMixerRouteSend {
+        enabled: false,
+        gate: 0.,
+        ..*before
+    };
+    (before.enabled && *after == closed && changed.next().is_none()).then_some(before.token)
+}
+
 impl Session {
     fn changes_retained_rack(&self, edit: &RoutedMixerEdit) -> bool {
         let Some(owners) = self.startup.owners.as_deref() else {
@@ -568,6 +600,7 @@ impl Session {
         // leave the worker's last confirmed owners intact.
         let mut next_owners = None;
         let mut gates_only = false;
+        let mut send_closure = false;
         let private;
         let (mut graph, rack, mutes, transferred) = match edit {
             RoutedMixerEdit::Qualified(mut candidate) => {
@@ -580,6 +613,7 @@ impl Session {
                 }
                 if let Some(owners) = &self.startup.owners {
                     gates_only = candidate.gates_only();
+                    send_closure = candidate.send_closure();
                     if gates_only
                         && (self.refusal != Refusal::None
                             || !self
@@ -752,6 +786,20 @@ impl Session {
         }
         let previous = cold::placements(self.startup.owners.as_deref());
         let proposed = cold::placements(next_owners.as_deref());
+        if send_closure {
+            if !gates_only || previous.is_none() || rack.is_some() || mutes != self.startup.mutes {
+                return Err(DeliveryError::Unsupported);
+            }
+            let token = closed_send(&self.audible, &graph).ok_or(DeliveryError::Unsupported)?;
+            if let Err(error) = self.automation.require_manual_send(token) {
+                // Releasing the writer later must not replay this closure.
+                // Preserve any earlier refusal and all acknowledged owners.
+                if desired.load(Ordering::Acquire) == revision {
+                    self.startup.revision = revision;
+                }
+                return Err(error);
+            }
+        }
         if previous.is_some() != proposed.is_some() || (gates_only && previous != proposed) {
             return Err(DeliveryError::Unsupported);
         }
@@ -1544,6 +1592,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn indexed_rows_preserve_disabled_ordinals_and_validate_each_site_and_offset() {
+        let mut doc = blue_data::project::ProjectDocument::default();
+        let xml = include_str!("../../../../../../fixtures/live-delay.blue");
+        assert!(doc.load_xml(xml, "study.blue", "live-delay").ok);
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let startup = doc.prepare_live_mixer_startup(&plan).unwrap();
+        let mut rack = startup.initial().clone();
+        rack.processors.truncate(3);
+        rack.processors[1].enabled = false;
+        let keys: Vec<_> = rack.processors.iter().map(|p| p.key.clone()).collect();
+        let chain = EffectChain::startup(&rack);
+        let graph = saved_delay_graph();
+        let mut positions = [
+            (keys[0].clone(), 1, 0),
+            (keys[1].clone(), 1, 1),
+            (keys[2].clone(), 1, 1),
+        ];
+        assert!(cold::valid_order(&positions, &rack));
+        let rows = cold::rows(&graph, &positions, &chain.owners).unwrap();
+        assert_eq!(rows[1], [0, 1024, 2]);
+        positions.swap(0, 2);
+        assert!(!cold::valid_order(&positions, &rack));
+        assert!(cold::rows(&graph, &positions, &chain.owners).is_err());
+        positions.swap(0, 2);
+        positions[1].2 = 2;
+        assert!(cold::rows(&graph, &positions, &chain.owners).is_err());
+        positions[1].2 = 1;
+        positions[1].1 = 511;
+        assert!(cold::rows(&graph, &positions, &chain.owners).is_err());
+    }
+
+    #[test]
     fn master_bypass_preserves_transfer_authority_but_undo_after_retirement_cannot_revive_it() {
         let mut doc = blue_data::project::ProjectDocument::default();
         let xml = include_str!("../../../../../../fixtures/live-delay.blue");
@@ -1696,6 +1776,41 @@ mod tests {
         graph.chains[1].push(1024);
         assert!(graph.valid_fixed_layout());
         graph
+    }
+
+    #[test]
+    fn closure_changes_only_one_installed_send_switch_and_gate() {
+        let current = saved_delay_graph();
+        let mut next = current.clone();
+        assert_eq!(closed_send(&current, &next), None);
+        next.sends[0].enabled = false;
+        assert_eq!(closed_send(&current, &next), None);
+        next.sends[0].gate = 0.;
+        assert_eq!(closed_send(&current, &next), Some(1024));
+        assert_eq!(closed_send(&next, &current), None);
+        let rejected = |mutate: fn(&mut LiveMixerRoutingGraph)| {
+            let mut invalid = next.clone();
+            mutate(&mut invalid);
+            assert_eq!(closed_send(&current, &invalid), None);
+        };
+        rejected(|g| g.sends[0].amount = 0.75);
+        rejected(|g| g.sends[0].destination = 2);
+        rejected(|g| g.sends[0].incarnation += 1);
+        rejected(|g| g.chains.swap(0, 1));
+        rejected(|g| g.strips[0].gate = 0.);
+        rejected(|g| g.sends.push(g.sends[0]));
+        let mut both = current.clone();
+        both.sends.push(LiveMixerRouteSend {
+            token: 1025,
+            ..current.sends[0]
+        });
+        both.chains[1].push(1025);
+        let mut two = both.clone();
+        for send in &mut two.sends {
+            send.enabled = false;
+            send.gate = 0.;
+        }
+        assert_eq!(closed_send(&both, &two), None);
     }
 
     #[test]

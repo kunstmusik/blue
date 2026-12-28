@@ -67,7 +67,67 @@ pub(super) fn definitions(
     Some(())
 }
 
+// Csound numbers stock effects in DSP order. Slot ownership instead
+// follows stored strip and entry order. Resolve the two exactly once and
+// verify each live delay at its compiled tap before referencing its UDO.
+pub(super) fn ordered_bind(
+    out: &mut String,
+    initial: &LiveMixerCandidate,
+    plan: &EnginePlan,
+    sites: &[(String, usize, usize)],
+    buses: &[String],
+) -> Option<()> {
+    out.push_str(super::BIND);
+    if !initial.has_delay() {
+        storage(out, initial, 0);
+        return Some(());
+    }
+    let positions = plan.playback.live_mixer.as_ref()?.routing.as_ref()?;
+    let mut ids = vec![None; sites.len()];
+    let mut id = 0;
+    for strip in &positions.strips {
+        let bus = buses.get(strip.slot)?;
+        let [start, pre_end, post, post_end, _] = strip.dsp;
+        for (tap, span) in [start..pre_end, post..post_end].into_iter().enumerate() {
+            let calls = plan.playback.csd_text.get(span)?;
+            for (slot, (_, site, _)) in sites.iter().enumerate() {
+                if *site != strip.slot * 2 + tap {
+                    continue;
+                }
+                if ids[slot].replace(id).is_some() {
+                    return None;
+                }
+                let processor = &initial.processors[slot];
+                if processor.enabled && processor.stateful.is_some() {
+                    verify_delay(calls, bus, id)?;
+                }
+                id += 1;
+            }
+        }
+    }
+    if id != sites.len() {
+        return None;
+    }
+    storage_with_ids(out, initial, |slot| {
+        ids[slot].expect("verified Mixer processor site")
+    });
+    Some(())
+}
+
+pub(super) fn verify_delay(calls: &str, bus: &str, id: usize) -> Option<()> {
+    let call = format!("aBlueWet{id}_0, aBlueWet{id}_1 = blueEffect{id}({bus}_0, {bus}_1)");
+    (calls.lines().filter(|line| *line == call).count() == 1).then_some(())
+}
+
 pub(super) fn storage(out: &mut String, initial: &LiveMixerCandidate, first: usize) {
+    storage_with_ids(out, initial, |slot| first + slot);
+}
+
+fn storage_with_ids(
+    out: &mut String,
+    initial: &LiveMixerCandidate,
+    stock_id: impl Fn(usize) -> usize,
+) {
     if initial_owners(initial).next().is_none() {
         return;
     }
@@ -81,7 +141,7 @@ pub(super) fn storage(out: &mut String, initial: &LiveMixerCandidate, first: usi
     .unwrap();
     for (slot, p) in initial_owners(initial) {
         let name = if p.stateful.is_some() {
-            format!("blueEffect{}", first + slot)
+            format!("blueEffect{}", stock_id(slot))
         } else {
             format!("blueMixerWarmStage{slot}")
         };

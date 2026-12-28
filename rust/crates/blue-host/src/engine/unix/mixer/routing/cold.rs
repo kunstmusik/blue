@@ -10,6 +10,19 @@ pub(super) fn placements(owners: Option<&LiveMixerRoutingOwners>) -> Option<&[Pl
         .map(LiveMixerRoutingOwners::cold_placements)
 }
 
+pub(super) fn valid_order(positions: &[Placement], rack: &LiveMixerCandidate) -> bool {
+    positions.len() == rack.processors.len()
+        && positions
+            .iter()
+            .zip(&rack.processors)
+            .all(|((key, ..), processor)| {
+                !key.is_empty()
+                    && key == &processor.key
+                    && processor.binding.is_none()
+                    && processor.lanes.iter().all(|lane| lane.gain.is_finite())
+            })
+}
+
 pub(super) fn materialize(
     graph: &LiveMixerRoutingGraph,
     current: &[Placement],
@@ -35,16 +48,14 @@ pub(super) fn materialize(
                 .iter()
                 .all(|o| o.processor.stateful.is_none() && o.processor.binding.is_none())
             && rack.processors.iter().all(|p| p.stateful.is_none());
-        if rack.processors.len() != next.len()
-            || rack.processors.iter().any(|p| {
-                p.binding.is_some()
-                    || !next.iter().any(|(key, ..)| *key == p.key)
-                    || !replace_lanes
-                        && chain
-                            .owners
-                            .iter()
-                            .any(|o| o.processor.key == p.key && !o.matches(p))
-            })
+        if !valid_order(next, rack)
+            || !replace_lanes
+                && rack.processors.iter().any(|p| {
+                    chain
+                        .owners
+                        .iter()
+                        .any(|o| o.processor.key == p.key && !o.matches(p))
+                })
         {
             return Err(DeliveryError::Unsupported);
         }
@@ -52,6 +63,20 @@ pub(super) fn materialize(
         return Err(DeliveryError::Unsupported);
     }
 
+    let rows = rows(graph, next, &effect.next)?;
+    let sounding = |p: &&Placement| effect.next.iter().any(|o| o.processor.key == p.0);
+    let moved = !current
+        .iter()
+        .filter(sounding)
+        .eq(next.iter().filter(sounding));
+    Ok((rows, moved))
+}
+
+pub(super) fn rows(
+    graph: &LiveMixerRoutingGraph,
+    next: &[Placement],
+    owners: &[super::super::Owner],
+) -> Result<Vec<Vec<u16>>, DeliveryError> {
     let mut rows = graph.chains.clone();
     let mut installed = 0;
     // Work backwards. Offsets count only preceding Sends. Inserts tied
@@ -71,18 +96,13 @@ pub(super) fn materialize(
         }
         // An initially disabled insert has no native definition until
         // first enabled. A previously audible bypass keeps its own token.
-        if let Some(owner) = effect.next.iter().find(|o| o.processor.key == *key) {
+        if let Some(owner) = owners.iter().find(|o| o.processor.key == *key) {
             rows[*site].insert(*before, owner.token());
             installed += 1;
         }
     }
-    if installed != effect.next.len() {
+    if installed != owners.len() {
         return Err(DeliveryError::Unsupported);
     }
-    let sounding = |p: &&Placement| effect.next.iter().any(|o| o.processor.key == p.0);
-    let moved = !current
-        .iter()
-        .filter(sounding)
-        .eq(next.iter().filter(sounding));
-    Ok((rows, moved))
+    Ok(rows)
 }

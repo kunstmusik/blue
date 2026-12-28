@@ -13,3 +13,14 @@ Qualified effects already present when audio starts and qualified live additions
 
 - **WHEN** a replacement conflicts with an existing writer, is superseded or cannot be prepared
 - **THEN** the last confirmed audio and automation remain authoritative and explicit recovery can proceed without resurrecting the refused edit
+
+#### Scenario: Silence a manual Send after a refused insert
+
+- **WHEN** a supported ordinary Score cannot apply a processor change and the user turns off one manual Send
+- **THEN** only that Send may close on its confirmed graph and processor ownership stays unchanged
+- **AND** a superseded owner, active writer, mismatched graph or switch of another Send cannot authorize the change
+
+#### Scenario: Preserve existing controls during playback
+
+- **WHEN** playback admits an occupied chain with a saved manual Send or the user temporarily removes a soloed source
+- **THEN** the first drag and cancellation address the admitted Send immediately, and only surviving or restored source identities contribute their Solo switches

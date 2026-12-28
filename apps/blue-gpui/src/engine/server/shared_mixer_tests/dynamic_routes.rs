@@ -36,6 +36,118 @@ fn ordinary_score_without_taps_or_returns_requests_dynamic_routing() {
     assert_dynamic(&request);
 }
 
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn first_ordinary_score_drag_previews_and_cancels_the_saved_send_with_master_trim() {
+    use blue_data::project::EffectEdit;
+
+    // Same graph as ordered::saved(false), with distinct tones for the two
+    // trim lanes. Reopen so even the trim addition predates this document.
+    let xml = include_str!("../../../../../../rust/fixtures/live-terminal-return.blue")
+        .replace("44100", "48000")
+        .replace("0.16, 440", "0.16, 448\naSide poscil 0.08, 712")
+        .replace("aTone, aTone * 0.5", "aTone, aSide")
+        .replace(
+            "<outChannel>Room</outChannel>",
+            "<outChannel>Master</outChannel>",
+        );
+    let mut source = load(&xml, "trim-setup");
+    let master = source.mixer_snapshot().channels.last().unwrap().id.clone();
+    let patch = source.mixer_patch(MixerEdit::AddEffect {
+        channel: master,
+        tap: MixerTap::Post,
+        edits: vec![EffectEdit::Definition {
+            name: "Trim".into(),
+            inputs: 2,
+            outputs: 2,
+            modern: true,
+            code: "aout1 = ain1 * 0.5\naout2 = ain2 * 0.25".into(),
+            comments: String::new(),
+        }],
+    });
+    source
+        .submit(ProjectOperation::Mixer(patch))
+        .unwrap()
+        .unwrap();
+    let saved = source.project().unwrap().checked_save_xml().unwrap();
+    let doc = load(&saved, "first-drag");
+    let send = doc.mixer_snapshot().channels[0].post[0].clone();
+    let amount = send.send.unwrap();
+    assert_eq!(amount.amount, 0.25);
+    let targets = |value| vec![(send.id.clone(), amount.parameter_id.clone(), value)];
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut player = Player::default();
+    player.test_capture_path = Some(dir.path().join("first-drag.pcm"));
+    let mut request = play_as_workbench(
+        &mut player,
+        &doc,
+        PlaybackSnapshot::for_test(doc.clone(), false),
+    );
+    assert!(request.shared.is_none() && !request.shared_writer);
+    let Some(MixerStartup::Routing(layout, fixed, _)) = &mut request.mixer else {
+        panic!("expected ordinary Score routing");
+    };
+    assert!(layout.dynamic_owners().unwrap().supports_cold_placements());
+    assert_eq!(layout.graph.sends.len(), 1);
+    assert_eq!(layout.initial().processors.len(), 1);
+    // An older engine's fixed fallback can preview via a different writer.
+    // Require the routed session to supply the first gesture's actual handle.
+    assert!(fixed.take().is_some());
+
+    let mut stage = 0;
+    let mut drag = None;
+    let mut run = None;
+    let stereo = perform_stereo(&mut player, request, |player, elapsed| {
+        if stage == 2 || elapsed < (stage + 1) as f64 {
+            return;
+        }
+        let server = player.server.as_ref().unwrap();
+        let token = server.token();
+        let (first, epoch) = run.get_or_insert_with(|| (token.clone(), server.latest.epoch));
+        assert!(Arc::ptr_eq(first, &token));
+        assert_eq!(*epoch, server.latest.epoch);
+        if stage == 0 {
+            let lease = player
+                .preview(doc.document_id(), doc.revision(), targets(amount.amount))
+                .expect("first preview needs the admitted Send handle before any project edit");
+            assert!(lease.update(targets(0.75)));
+            drag = Some(lease);
+        } else {
+            drop(drag.take().unwrap());
+        }
+        stage += 1;
+    });
+    assert_eq!(stage, 2);
+    assert!(
+        !player
+            .messages()
+            .to_lowercase()
+            .contains("using ordinary mixer playback")
+    );
+    assert_eq!(doc.revision(), 0);
+    let fader = gain(-6.);
+    for (signal, hz, input, trim) in [
+        (&stereo[0], 448., 0.16, 0.5),
+        (&stereo[1], 712., 0.08, 0.25),
+    ] {
+        let initial = window(signal, 0.5, 0.125);
+        for (time, value) in [(0.5, 0.25), (1.5, 0.75), (2.5, 0.25)] {
+            let observed = window(signal, time, 0.125);
+            let mix = 1. + value * fader;
+            close(tone(observed, hz), input * trim * fader * mix);
+            let ratio = mix / (1. + 0.25 * fader);
+            assert!(
+                observed
+                    .iter()
+                    .zip(initial)
+                    .all(|(a, b)| (a - b * ratio).abs() < 1e-5),
+                "{hz} Hz at {time} s"
+            );
+        }
+    }
+}
+
 fn step(history: &mut ProjectHistory, index: usize) {
     if (9..=11).contains(&index) {
         // Undo removal, redo it and restore the same authorship once more.

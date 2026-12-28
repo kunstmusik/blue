@@ -8,20 +8,37 @@ use crate::history::ProjectHistory;
 const DELAYS: &str = include_str!("../../../../../../../rust/fixtures/live-delay.blue");
 
 fn start() -> (ProjectHistory, Live, MixerStartup) {
+    start_profile(true)
+}
+
+fn start_profile(indexed: bool) -> (ProjectHistory, Live, MixerStartup) {
     let mut xml = DELAYS.to_owned();
     let after = xml.find("</effect>").unwrap() + "</effect>".len();
     xml.replace_range(after..xml.find("</effectsChain>").unwrap(), "");
     let mut doc = ProjectDocument::default();
     assert!(doc.load_xml(&xml, "delay.blue", "transfer").ok);
     let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
-    let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+    let startup = if indexed {
+        MixerStartup::prepare(&doc, &plan).unwrap()
+    } else {
+        let layout = doc.prepare_dynamic_mixer_routing(&plan).unwrap();
+        MixerStartup::routed(&doc, &plan, layout, None)
+            .unwrap()
+            .unwrap()
+    };
     let MixerStartup::Routing(layout, _, state) = &startup else {
         panic!("expected a routed startup")
     };
-    assert_eq!(
-        layout.dynamic_owners().unwrap().warm_placement(),
-        Some((3, 0))
-    );
+    let owners = layout.dynamic_owners().unwrap();
+    assert_eq!(owners.supports_cold_placements(), indexed);
+    if indexed {
+        assert_eq!(
+            owners.cold_placements(),
+            &[(layout.initial().processors[0].key.clone(), 3, 0)]
+        );
+    } else {
+        assert_eq!(owners.warm_placement(), Some((3, 0)));
+    }
     let live = Live::new(plan, state.as_ref().clone());
     (ProjectHistory::new(doc), live, startup)
 }
@@ -71,7 +88,8 @@ fn transfer_history_orders_placement_only_edits_and_preserves_the_sounding_owner
         queue
             .deliver_routing_with(pop(&queue), &Log::default(), |mut candidate, _| {
                 owners = candidate.resolve_dynamic(&owners, 256, 1024).unwrap();
-                assert_eq!(owners.warm_placement(), Some(expected));
+                let (site, offset) = expected;
+                assert_eq!(owners.cold_placements(), &[(key.clone(), site, offset)]);
                 assert_eq!(candidate.effect(), layout.initial());
                 gain_receipt(candidate.revision(), u64::from(candidate.revision()))
             })
@@ -141,7 +159,10 @@ fn refused_or_superseded_transfer_keeps_the_confirmed_rack_and_recovery_path() {
         queue
             .deliver_routing_with(update, &Log::default(), |candidate, _| {
                 assert!(!stale);
-                assert_eq!(candidate.warm_transfer(), Some((0, 0)));
+                assert_eq!(
+                    candidate.cold_placements(),
+                    [(candidate.effect().processors[0].key.clone(), 0, 0)]
+                );
                 Err(DeliveryError::Rejected("transfer refused".into()))
             })
             .unwrap();
@@ -150,8 +171,8 @@ fn refused_or_superseded_transfer_keeps_the_confirmed_rack_and_recovery_path() {
             let state = queue.lock();
             assert_eq!(state.audible_rack, initial);
             assert_eq!(
-                state.gate_owners.as_ref().unwrap().warm_placement(),
-                Some((3, 0)),
+                state.gate_owners.as_ref().unwrap().cold_placements(),
+                &[(master.post[0].id.clone(), 3, 0)],
                 "a declined or stale transfer must leave the delay on Master Post"
             );
             assert!(
@@ -165,7 +186,10 @@ fn refused_or_superseded_transfer_keeps_the_confirmed_rack_and_recovery_path() {
         assert!(!live.commit(history.document(), history.live_change(true).unwrap()));
         queue
             .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
-                assert_eq!(candidate.warm_transfer(), None);
+                assert_eq!(
+                    candidate.cold_placements(),
+                    [(master.post[0].id.clone(), 3, 0)]
+                );
                 Ok(None)
             })
             .unwrap();
@@ -175,12 +199,12 @@ fn refused_or_superseded_transfer_keeps_the_confirmed_rack_and_recovery_path() {
 }
 
 #[test]
-fn other_racks_and_capability_refusal_keep_the_existing_fixed_path() {
+fn multi_effect_startup_and_capability_refusal_keep_the_existing_fixed_fallback() {
     let mut full = ProjectDocument::default();
     assert!(full.load_xml(DELAYS, "delay.blue", "full").ok);
     assert!(matches!(
         MixerStartup::prepare(&full, &full.to_realtime_engine_plan().unwrap()),
-        Some(MixerStartup::Effects(_))
+        Some(MixerStartup::Routing(layout, Some(_), _)) if layout.dynamic_owners().unwrap().cold_placements().len() == 3
     ));
     let (mut history, mut live, mut startup) = start();
     let queue = live.queue();
@@ -302,7 +326,10 @@ fn transferred_bypass_and_history_keep_the_confirmed_owner_without_replay_notice
         );
         queue
             .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
-                assert_eq!(candidate.warm_transfer(), Some((0, 0)));
+                assert_eq!(
+                    candidate.cold_placements(),
+                    [(candidate.effect().processors[0].key.clone(), 0, 0)]
+                );
                 assert!(!candidate.retain_effect());
                 assert_eq!(candidate.effect().processors[0].enabled, enabled);
                 gain_receipt(candidate.revision(), u64::from(candidate.revision()))
@@ -319,12 +346,13 @@ fn transferred_bypass_and_history_keep_the_confirmed_owner_without_replay_notice
 #[test]
 fn blocked_bypass_cannot_ride_an_unrelated_subchannel_undo() {
     for fold_gates in [false, true] {
-        check_declined_bypass(fold_gates);
+        check_declined_bypass(fold_gates, true);
+        check_declined_bypass(fold_gates, false);
     }
 }
 
-fn check_declined_bypass(fold_gates: bool) {
-    let (mut history, mut live, startup) = start();
+fn check_declined_bypass(fold_gates: bool, indexed: bool) {
+    let (mut history, mut live, startup) = start_profile(indexed);
     let queue = live.queue();
     queue.activate_mixer(&startup);
     let [source, master] = history
@@ -358,26 +386,41 @@ fn check_declined_bypass(fold_gates: bool) {
         update.block_open = blocked;
         update.gate = blocked && fold_gates;
         let mut sent_gate = false;
+        let owners = queue.lock().gate_owners.clone().unwrap();
         queue
-            .deliver_routing_with(update, &Log::default(), |candidate, _| {
+            .deliver_routing_with(update, &Log::default(), |mut candidate, _| {
                 assert!(blocked && fold_gates && candidate.gates_only());
                 sent_gate = true;
+                // Indexed bypass changes the insert image. While pending,
+                // the host allows only an actual gate closure, never a no-op.
+                let resolved = candidate.resolve_dynamic(&owners, 256, 1024);
+                assert_eq!(resolved.is_err(), indexed);
+                resolved.map_err(|e| DeliveryError::InvalidInput(e.to_string()))?;
                 Ok(None)
             })
             .unwrap();
         assert_eq!(sent_gate, blocked && fold_gates);
-        assert!(queue.lock().blocked_warm_switch);
+        assert_eq!(queue.lock().cold_delivery_refusal.is_some(), indexed);
+        assert_eq!(queue.lock().blocked_warm_switch, !indexed);
+        assert!(queue.lock().gate_owners.is_some());
         assert!(queue.take_notice().is_some());
         assert!(queue.lock().audible_rack.as_ref().unwrap().processors[0].enabled);
     }
     history.travel(false).unwrap().unwrap();
     assert!(!live.commit(history.document(), history.live_change(true).unwrap()));
+    let owners = queue.lock().gate_owners.clone().unwrap();
+    let mut restored = false;
     queue
-        .deliver_routing_with(pop(&queue), &Log::default(), |candidate, _| {
+        .deliver_routing_with(pop(&queue), &Log::default(), |mut candidate, _| {
             assert!(candidate.effect().processors[0].enabled);
+            assert!(!candidate.gates_only());
+            candidate.resolve_dynamic(&owners, 256, 1024).unwrap();
+            restored = true;
             Ok(None)
         })
         .unwrap();
+    assert!(restored);
+    assert!(queue.lock().cold_delivery_refusal.is_none());
     assert!(!queue.lock().blocked_warm_switch);
     history.travel(true).unwrap().unwrap();
     assert!(!live.commit(history.document(), history.live_change(false).unwrap()));
@@ -392,16 +435,18 @@ fn check_declined_bypass(fold_gates: bool) {
 
 #[test]
 fn removing_an_incompatible_sibling_does_not_retry_a_declined_bypass() {
-    check_sibling_removal(false);
+    check_sibling_removal(false, true);
+    check_sibling_removal(false, false);
 }
 
 #[test]
 fn a_later_refusal_cannot_release_an_earlier_queued_bypass() {
-    check_sibling_removal(true);
+    check_sibling_removal(true, true);
+    check_sibling_removal(true, false);
 }
 
-fn check_sibling_removal(overlap: bool) {
-    let (mut history, mut live, startup) = start();
+fn check_sibling_removal(overlap: bool, indexed: bool) {
+    let (mut history, mut live, startup) = start_profile(indexed);
     let queue = live.queue();
     queue.activate_mixer(&startup);
     let [source, master] = history
@@ -472,13 +517,33 @@ fn check_sibling_removal(overlap: bool) {
             }
         ));
         assert!(!live.commit(history.document(), history.live_change(false).unwrap()));
+        let owners = queue.lock().gate_owners.clone().unwrap();
+        let mut sent = false;
         queue
-            .deliver_routing_with(pop(&queue), &Log::default(), |c, _| {
+            .deliver_routing_with(pop(&queue), &Log::default(), |mut c, _| {
                 assert!(c.gates_only());
+                sent = true;
+                let resolved = c.resolve_dynamic(&owners, 256, 1024);
+                assert_eq!(resolved.is_err(), indexed && !muted);
+                resolved.map_err(|e| DeliveryError::InvalidInput(e.to_string()))?;
                 gain_receipt(c.revision(), u64::from(c.revision()))
             })
             .unwrap();
+        assert!(sent);
         assert!(queue.lock().declined_bypasses.contains_key(key));
+        assert_eq!(
+            queue
+                .lock()
+                .audible_graph
+                .as_ref()
+                .unwrap()
+                .strips
+                .last()
+                .unwrap()
+                .gate,
+            if muted || indexed { 0. } else { 1. }
+        );
+        assert_eq!(queue.take_notice().is_some(), indexed && !muted);
     }
     // Both barriers capture the refusal. The first full receipt must
     // release the explicit retry already waiting behind the restoration.
@@ -488,11 +553,16 @@ fn check_sibling_removal(overlap: bool) {
     }
     for enabled in [true, false] {
         let mut sent = false;
+        let owners = queue.lock().gate_owners.clone().unwrap();
         queue
-            .deliver_routing_with(pop(&queue), &Log::default(), |c, _| {
+            .deliver_routing_with(pop(&queue), &Log::default(), |mut c, _| {
                 sent = true;
+                assert!(!c.gates_only());
                 assert_eq!(c.effect().processors[0].enabled, enabled);
-                if enabled {
+                c.resolve_dynamic(&owners, 256, 1024).unwrap();
+                assert_eq!(c.graph().strips.last().unwrap().gate, 1.);
+                // The indexed path still owes the previously blocked unmute.
+                if enabled && !indexed {
                     Ok(None)
                 } else {
                     gain_receipt(c.revision(), u64::from(c.revision()))
@@ -501,6 +571,23 @@ fn check_sibling_removal(overlap: bool) {
             .unwrap();
         assert!(sent);
         assert!(queue.lock().declined_bypasses.is_empty());
+        assert!(queue.lock().cold_delivery_refusal.is_none());
+        assert_eq!(
+            queue.lock().audible_rack.as_ref().unwrap().processors[0].enabled,
+            enabled
+        );
+        assert_eq!(
+            queue
+                .lock()
+                .audible_graph
+                .as_ref()
+                .unwrap()
+                .strips
+                .last()
+                .unwrap()
+                .gate,
+            1.
+        );
     }
 }
 
@@ -608,7 +695,7 @@ fn check_switch_receipt(delayed: bool, applied: bool) {
     if applied {
         assert!(queue.take_notice().unwrap().contains("Restore"));
     } else {
-        assert!(!queue.lock().blocked_warm_switch);
+        assert!(queue.lock().cold_delivery_refusal.is_none());
         assert!(queue.lock().declined_bypasses.is_empty());
     }
 }

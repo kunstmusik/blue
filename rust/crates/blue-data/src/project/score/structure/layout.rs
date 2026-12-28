@@ -1254,7 +1254,7 @@ impl ProjectDocument {
         self.document = document;
         self.history_state = Default::default();
         self.next_redo = None;
-        self.revision = 0;
+        self.set_revision(0);
         Ok(())
     }
 }

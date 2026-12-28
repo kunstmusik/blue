@@ -457,11 +457,7 @@ impl LiveMixerCandidate {
             if processor.stateful.is_none() {
                 continue;
             }
-            let id = first + slot;
-            let call = format!("aBlueWet{id}_0, aBlueWet{id}_1 = blueEffect{id}({bus}_0, {bus}_1)");
-            if calls.lines().filter(|line| *line == call).count() != 1 {
-                return None;
-            }
+            super::startup::verify_delay(calls, bus, first + slot)?;
         }
         super::startup::storage(out, self, first);
         Some(())

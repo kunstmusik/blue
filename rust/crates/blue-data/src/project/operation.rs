@@ -611,8 +611,10 @@ impl ProjectDocument {
     /// Several edits made on a copy and published together count as one
     /// revision after `base`, so that a running pass stays in step.
     pub fn publish_as_one(&mut self, base: u32) {
-        if self.revision > base {
-            self.revision = base + 1;
+        // A single published edit retains its own intent. A compound
+        // revision cannot borrow the final constituent's Send switch.
+        if self.revision > base.saturating_add(1) {
+            self.set_revision(base + 1);
         }
     }
 
@@ -766,6 +768,16 @@ impl ProjectDocument {
         };
         let before = self.history_state();
         let direction = self.publish_revision(next, travel);
+        // The inverse holds the displaced value on commit and both replay
+        // directions. Restoring "on" proves this transition switched it off.
+        if live_edit == Some(LiveEdit::MixerSendEnabled)
+            && let UndoOperation::Mixer(MixerAction::RestoreEntryEnabled {
+                target,
+                enabled: true,
+            }) = &operation
+        {
+            self.last_send_off = self.resolve_mixer_entry(target).ok().map(|(key, _)| key);
+        }
         Ok(Some(ProjectChange {
             kind,
             inverse: UndoRecord {
@@ -796,7 +808,7 @@ impl ProjectDocument {
     }
 
     fn publish_revision(&mut self, next: u32, travel: Option<&UndoRecord>) -> Direction {
-        self.revision = next;
+        self.set_revision(next);
         let Some(record) = travel else {
             self.next_redo = None;
             self.history_state = HistoryState::default();

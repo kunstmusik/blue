@@ -315,3 +315,4 @@ fn retained_delay_follows_sends_return_and_history_including_the_tail() {
 
 mod bypass;
 mod cold;
+mod ordered;
