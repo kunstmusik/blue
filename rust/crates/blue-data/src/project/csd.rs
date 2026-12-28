@@ -24,7 +24,8 @@ pub use playback::{
     MixerGate, MixerGateBindings, PannerBindings, PlaybackParameter, PreparedClip,
     PreparedClipEvent, PreparedClipScore, PreparedClipUpdate, PreparedTrackEvent,
     PreparedTrackScore, PreparedTrackStretch, RenderCsdResult, RuntimeScoreCsd, ScheduledNoteMove,
-    ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint, StringChannelBinding,
+    ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint, SharedLiveOrchestraPlan,
+    StringChannelBinding,
 };
 pub(super) use playback::{authored_tempo, gates::GateHistory, running_gates};
 

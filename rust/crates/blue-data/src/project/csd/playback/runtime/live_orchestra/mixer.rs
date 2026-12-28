@@ -6,7 +6,7 @@ use crate::project::mixer::{LEVEL_INDEX, MixerChannelSlot};
 
 const SLOTS: [MixerChannelSlot; 2] = [MixerChannelSlot::Source(0), MixerChannelSlot::Master];
 const BUS: [&str; 2] = ["ga_bluemix_0_0", "ga_bluemix_0_1"];
-const ADDRESS: u32 = 80; // After the startup voice 64 and private revisions 65..79.
+const ADDRESS: u32 = LAST_PRIVATE_ADDRESS + 1;
 
 #[derive(Clone, Debug)]
 pub(super) struct Program {
@@ -83,10 +83,18 @@ impl Writer {
         doc: &ProjectDocument,
         engine: &EnginePlan,
     ) -> Result<Self, CompileError> {
+        if !engine.is_score_writer() || engine.playback.meter_binding_map.is_some() {
+            return Err(unavailable());
+        }
+        Self::capture_strips(doc, engine)
+    }
+
+    pub(super) fn capture_strips(
+        doc: &ProjectDocument,
+        engine: &EnginePlan,
+    ) -> Result<Self, CompileError> {
         let strips = strips(doc)?;
         if !engine.matches_document(doc)
-            || !engine.is_score_writer()
-            || engine.playback.meter_binding_map.is_some()
             || engine.controls.len() != 2
             || engine.controls.iter().zip(&strips).any(|(control, strip)| {
                 control.parameter_id != strip.parameter
@@ -139,6 +147,16 @@ impl Writer {
         self: &Arc<Self>,
         doc: &ProjectDocument,
     ) -> Result<LiveOrchestraPlan, CompileError> {
+        let snapshot = self.seeded_snapshot(doc)?;
+        let mut next = snapshot.prepare_orchestra(false, Some(self.clone()))?;
+        next.score.source = Arc::new(doc.clone());
+        Ok(next)
+    }
+
+    pub(super) fn seeded_snapshot(
+        &self,
+        doc: &ProjectDocument,
+    ) -> Result<ProjectDocument, CompileError> {
         if !self.matches_layout(doc) {
             return Err(unavailable());
         }
@@ -156,9 +174,7 @@ impl Writer {
             c.muted = muted;
             c.solo = solo;
         }
-        let mut next = snapshot.prepare_orchestra(false, Some(self.clone()))?;
-        next.score.source = Arc::new(doc.clone());
-        Ok(next)
+        Ok(snapshot)
     }
 }
 
@@ -168,7 +184,25 @@ pub(super) fn check_program(
     voice_end: usize,
 ) -> Result<Program, CompileError> {
     let startup = &score.startup;
-    let text = &startup.csd_text;
+    if startup.meter_binding_map.is_some() {
+        return Err(unavailable());
+    }
+    check_image(
+        startup,
+        &startup.csd_text,
+        &score.instrument_numbers,
+        source,
+        voice_end,
+    )
+}
+
+pub(super) fn check_image(
+    startup: &crate::project::RenderCsdResult,
+    text: &str,
+    numbers: &[u32],
+    source: &str,
+    voice_end: usize,
+) -> Result<Program, CompileError> {
     let mut lines = source.lines().rev();
     // scheduled::orchestra already confines the authored final
     // blueMixerOut to two declared local signals. Check its expansion too.
@@ -187,7 +221,7 @@ pub(super) fn check_program(
     }
     // Derive the expected spelling from the same numeric allocation as
     // ordinary playback. Never infer addresses from user text or markers.
-    let address = MixerAddress::for_numbers(&score.instrument_numbers)?;
+    let address = MixerAddress::for_numbers(numbers)?;
     let header = address.header();
     let event = address.shared_event();
     let mut headers = text.match_indices(&header);
@@ -203,7 +237,6 @@ pub(super) fn check_program(
             .as_ref()
             .is_none_or(|g| g.gates.len() != 2)
         || startup.panner_bindings.is_some()
-        || startup.meter_binding_map.is_some()
         || startup.live_only_always_on_notes.as_slice() != [event.as_str()]
         || headers.next().is_some()
         || start < voice_end

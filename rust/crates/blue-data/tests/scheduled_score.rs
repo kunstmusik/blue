@@ -679,7 +679,7 @@ fn direct_builder() -> String {
         .replace("blueMixerOut aTone, aTone", "outs aTone, aTone")
 }
 
-fn edit_builder_body(
+pub(super) fn edit_builder_body(
     document: &mut ProjectDocument,
     edit: impl FnOnce(&mut blue_data::project::InstrumentEdit),
 ) -> ProjectChange {

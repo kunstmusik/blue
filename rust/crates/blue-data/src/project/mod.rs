@@ -187,7 +187,7 @@ pub use csd::{
     MixerGateBindings, PannerBindings, PlaybackParameter, PreparedClip, PreparedClipEvent,
     PreparedClipScore, PreparedClipUpdate, PreparedTrackEvent, PreparedTrackScore,
     PreparedTrackStretch, RenderCsdResult, RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore,
-    ScheduledScoreEvent, ScheduledTempoPoint, StringChannelBinding,
+    ScheduledScoreEvent, ScheduledTempoPoint, SharedLiveOrchestraPlan, StringChannelBinding,
 };
 use format::blue_number;
 pub use format::java_double;

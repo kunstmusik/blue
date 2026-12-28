@@ -466,6 +466,8 @@ Phase 315a [writer protection across Save As](specs/desktop-workbench/evidence.m
 
 Phase 315b [routing ownership](specs/csd-generation/evidence.md#phase-315b-keep-shared-routing-authority-with-the-restored-owner) checks held voices after linked group rename and XML reload, Master fallback during removal, restored meter ownership and refusal of stale previews. These are controlled Clips-first cases.
 
+[Shared Orchestra preparation](specs/csd-generation/evidence.md#phase-316a-prepare-a-shared-instrument-for-explicit-audio-changes) preserves a numeric assignment’s public target and original Clip schedule. Body edits cannot change event requirements beyond the initial contract.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

@@ -14,9 +14,12 @@ use std::{ops::Range, sync::Arc};
 
 mod mixer;
 mod retire;
+mod shared;
 pub use retire::LiveOrchestraOwnerChange;
+pub use shared::SharedLiveOrchestraPlan;
 
 const PATH: &str = "/blueData/arrangement";
+const LAST_PRIVATE_ADDRESS: u32 = 79;
 const MARKER: &str = ";@blue-live-orchestra-";
 const VOICE_START: &str = concat!(
     "iBlueSharedTarget = p1\niBlueSharedClock = p2\niBlueSharedDuration = p3\n",
@@ -191,32 +194,7 @@ impl ProjectDocument {
         let target = *target;
         let declaration = voice_block(&score.startup.csd_text, target)?;
         let dependency_declaration = voice_block(&score.startup_dependency_signature, target)?;
-        let (_, body) = score.startup.csd_text[declaration.clone()]
-            .split_once('\n')
-            .ok_or_else(unavailable)?;
-        let body = body
-            .strip_prefix(SHARED_VOICE_PREFIX)
-            .and_then(|body| body.strip_suffix("\tendin\n\n"))
-            .and_then(|body| body.strip_suffix(SHARED_VOICE_SUFFIX))
-            .ok_or_else(unavailable)?;
-        let source = statements(body).collect::<Vec<_>>().join("\n");
-        // The existing oscillator profile admits deterministic seed writes.
-        // Private versions must keep the entire running project's RNG intact.
-        if source.is_empty()
-            || !source.is_ascii()
-            // StockOrchestraRevision reserves the host prefix, including
-            // variable-rate variants such as aBlueTone, in any case.
-            || source.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
-                .any(|token| {
-                    let lower = token.to_ascii_lowercase();
-                    lower.starts_with("blue") || lower.strip_prefix(['a','i','k','b','s','f','w']).is_some_and(|rest| rest.starts_with("blue"))
-                })
-            || source.lines().any(|line| {
-                line.split_ascii_whitespace().next() == Some("seed") || line.contains('\0')
-            })
-        {
-            return Err(unavailable());
-        }
+        let source = voice_source(&score.startup.csd_text[declaration.clone()])?;
         let mixer_program = mixer
             .as_ref()
             .map(|_| mixer::check_program(&score, &source, declaration.end))
@@ -433,12 +411,12 @@ impl LiveOrchestraPlan {
         } else {
             String::new()
         };
-        csd.replace_range(
+        lower_voice(
+            &mut csd,
             self.declaration.clone(),
-            &format!(
-                "{MARKER}v1\n{MARKER}source {} 64 65 79\n{route}instr 64\n{VOICE_START}{}\n{VOICE_END}endin\n\n",
-                self.target, self.source
-            ),
+            self.target,
+            &self.source,
+            route,
         );
         csd
     }
@@ -693,4 +671,49 @@ fn unavailable() -> CompileError {
         PATH,
         "Live Orchestra requires one eligible numeric GenericInstrument or BlueSynthBuilder with direct output.",
     )
+}
+
+fn voice_source(declaration: &str) -> Result<String, CompileError> {
+    let (_, body) = declaration.split_once('\n').ok_or_else(unavailable)?;
+    let body = body
+        .strip_prefix(SHARED_VOICE_PREFIX)
+        .and_then(|body| body.strip_suffix("\tendin\n\n"))
+        .and_then(|body| body.strip_suffix(SHARED_VOICE_SUFFIX))
+        .ok_or_else(unavailable)?;
+    let source = statements(body).collect::<Vec<_>>().join("\n");
+    // The existing oscillator profile admits deterministic seed writes.
+    // Private versions must keep the entire running project's RNG intact.
+    if source.is_empty()
+        || !source.is_ascii()
+        // StockOrchestraRevision reserves the host prefix, including
+        // variable-rate variants such as aBlueTone, in any case.
+        || source.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+            .any(|token| {
+                let lower = token.to_ascii_lowercase();
+                lower.starts_with("blue")
+                    || lower.strip_prefix(['a', 'i', 'k', 'b', 's', 'f', 'w'])
+                        .is_some_and(|rest| rest.starts_with("blue"))
+            })
+            || source.lines().any(|line| {
+                line.split_ascii_whitespace().next() == Some("seed") || line.contains('\0')
+            })
+    {
+        return Err(unavailable());
+    }
+    Ok(source)
+}
+
+fn lower_voice(
+    csd: &mut String,
+    declaration: Range<usize>,
+    target: u32,
+    source: &str,
+    route: String,
+) {
+    csd.replace_range(
+        declaration,
+        &format!(
+            "{MARKER}v1\n{MARKER}source {target} 64 65 {LAST_PRIVATE_ADDRESS}\n{route}instr 64\n{VOICE_START}{source}\n{VOICE_END}endin\n\n",
+        ),
+    );
 }

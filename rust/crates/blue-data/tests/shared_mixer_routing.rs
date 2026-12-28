@@ -719,6 +719,7 @@ fn pending_shared_startup_matches_the_exact_send_layout_but_not_manual_amounts()
 mod delay;
 mod multi;
 mod nested;
+mod orchestra;
 mod ordered;
 mod outputs;
 mod paired;
