@@ -3872,3 +3872,20 @@ A bare manual stereo layout can enter the shared launcher with panning enabled. 
 The portable shared routing suite passed 103 cases. Two guarded powered Clips-first cases compare independent left and right tones in 125 ms windows anchored to scene activation. One uses width 0.5 and the −6 dB law. The other swaps hard left and right with Dual Pan and −3 dB boost compensation. Each checks the original panner, added Subchannel, Post only, Pre and Post together, manual preview, cancellation, a committed quarter position, Undo and Redo. The workbench uses typed fixtures and Mixer history. It checks the active run and held Clip. Independent review confirmed the catalog limits and recommended checking both forms of deferred-playback notice. The final test includes that guard.
 
 Full portable verification passed, including native, Node and Chromium WASM. `pnpm rust:ui:verify` passed 2,892 ordinary cases, both Clippy checks and the linked binary. No hardware, arbitrary pan matrix, in-place mode change or live Score pan automation claim. Original Rust and existing controlled fixtures.
+
+## Phase 322 Distinguish meter readings from unavailable shared audio
+
+A guarded shared playback study reads a saved stereo delay, removes its Subchannel, checks the route to Master and restores it with Undo. It covers preview cancellation, Redo, fresh restoration and a mute cycle. At each stable routing plateau a new Master frame is compared against the measured peak and RMS of each channel in 100 ms of captured PCM. The meter stream has its own cadence. This is a steady-state comparison, not timestamp synchronization. The first attempt assumed the final telemetry pair belonged to Master. Dynamic meters follow compiled lanes, so the test locates Master by strip identity. Master remains last in processing order.
+
+A muted, restored Subchannel must supply a newer frame on its own topic with zero peak and RMS. A stale clear for the prior incarnation must fail. The request for the current identity succeeds. After shutdown the observation is Idle. Disabling meters and starting another run produces Unmetered while the expected audio continues. Undo restores the saved state. Telemetry and clear requests do not add history.
+
+The shared capture verifies clear eligibility. The synthetic tests `clear_uses_the_current_pass_and_preserves_other_strips` and `clear_ignores_queued_peaks_for_only_the_cleared_strip` separately verify retention and reset. The focused ordinary filter ran 18 cases. Independent review requested a stronger measured-silence check and verified the resulting test.
+
+| Setting                              | Effect                                                                        |
+| ------------------------------------ | ----------------------------------------------------------------------------- |
+| Meter profile                        | Stored project edit, updates display scaling without recompiling              |
+| Enable meters                        | New engine subscription at startup. Disabling also clears the current display |
+| Mixer enablement, panning enablement | Compiled layout on the next performance                                       |
+| Extra render time                    | Compiled length on the next applicable generation                             |
+
+These classifications follow `project/operation/live.rs` and `workbench/mixer/meters.rs`. The guarded restart specifically exercised meter enablement. The integration tree passed `pnpm rust:ui:verify` with 2,892 ordinary cases, both Clippy checks and the linked binary. The meter study used a paced silent engine on macOS. No new assets or dependencies.

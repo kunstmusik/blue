@@ -205,6 +205,10 @@ fn delete_saved_subchannel_and_restore_its_fader_on_held_clips(cx: &mut TestAppC
                     assert_eq!(send.amount, 0.375);
                 }
             });
+            // The advisory topic has its own cadence, so compare
+            // a fresh complete window on the same plateau, not its timestamp.
+            let expected = captured_master(witness.path);
+            let mut baseline = None;
             let deadline = Instant::now() + Duration::from_secs(3);
             loop {
                 let observation = cx.update(|_, cx| player.read(cx).consume_meters());
@@ -221,6 +225,26 @@ fn delete_saved_subchannel_and_restore_its_fader_on_held_clips(cx: &mut TestAppC
                     if current.is_some() == present && strips.len() == 2 + usize::from(present) {
                         assert_eq!(frame.layout.nchnls(), 2);
                         assert_eq!(frame.lanes.len(), strips.len() * 2);
+                        // The dynamic meter topic is appended after compiled lanes.
+                        // Its order is independent of Master-last execution.
+                        let index = strips
+                            .iter()
+                            .position(|s| s.strip_id == initial[2].id)
+                            .unwrap();
+                        let master = &frame.lanes.as_chunks::<2>().0[index];
+                        if frame.sequence <= *baseline.get_or_insert(frame.sequence)
+                            || !master.iter().zip(expected).all(|(lane, (peak, rms))| {
+                                (f64::from(lane.peak) - peak).abs() < 0.004
+                                    && (f64::from(lane.rms) - rms).abs() < 0.004
+                            })
+                        {
+                            assert!(
+                                Instant::now() < deadline,
+                                "{label}: Master {master:?}, captured {expected:?}"
+                            );
+                            drive(cx);
+                            continue;
+                        }
                         let fixed = [key(&initial[0].id).unwrap(), key(&initial[2].id).unwrap()];
                         assert_eq!(fixed, *surviving.get_or_insert_with(|| fixed.clone()));
                         if !present {
@@ -307,9 +331,99 @@ fn delete_saved_subchannel_and_restore_its_fader_on_held_clips(cx: &mut TestAppC
         Output::Delay,
         false,
     );
+    // A missing meter packet is not a measurement of silence. The
+    // restored Subchannel uses the dynamic topic's own sequence.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut first = None;
+    loop {
+        let observation = cx.update(|_, cx| player.read(cx).consume_meters());
+        if let MeterObservation::Data(frame) = &observation {
+            assert_eq!(frame.pass.run, witness.run);
+            let index = frame
+                .layout
+                .strips()
+                .iter()
+                .position(|s| &s.strip_id == owner)
+                .unwrap();
+            let sequence = frame
+                .dynamic
+                .filter(|(start, _, _)| index >= *start)
+                .map_or(frame.sequence, |(_, seq, _)| seq);
+            if sequence > *first.get_or_insert(sequence)
+                && frame.lanes.as_chunks::<2>().0[index]
+                    .iter()
+                    .all(|lane| lane.peak == 0. && lane.rms == 0.)
+            {
+                break;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "waiting for measured silence: {observation:?}"
+        );
+        drive(cx);
+    }
     cx.dispatch_action(crate::UndoProject);
     cx.run_until_parked();
     check(cx, &mut witness, "unmuted", true);
     click_transport(cx, "blue-audio");
     witness.await_retirement(cx, &lease);
+    let (old_pass, old_key) = active_meter.take().unwrap();
+    cx.update(|_, cx| {
+        assert!(matches!(
+            player.read(cx).consume_meters(),
+            MeterObservation::Idle
+        ));
+        let history = project.read(cx).history().unwrap();
+        assert!(!history.dirty());
+    });
+
+    // Disable the subscription for the next run. Audio remains measurable
+    // and the previous strip identity can no longer clear a retained peak.
+    apply(&shell, cx, |doc| {
+        ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetMetersEnabled { enabled: false }))
+            .into()
+    });
+    let plain = dir.path().join("unmetered.pcm");
+    let player = capture(&shell, cx, &plain);
+    power_and_launch(&shell, &player, cx);
+    let mut second = Witness::new(cx, &plain, &player, true);
+    assert_ne!(second.run, witness.run);
+    measure(
+        &mut second,
+        cx,
+        "meters disabled",
+        0.375,
+        Output::Delay,
+        false,
+    );
+    let lease = cx.update(|_, cx| {
+        let p = player.read(cx);
+        assert!(matches!(p.consume_meters(), MeterObservation::Unmetered));
+        assert_eq!(p.clear_meter_peaks(old_pass, owner, &old_key), None);
+        let history = project.read(cx).history().unwrap();
+        assert_eq!(history.undo_label(), Some("Disable Mixer Meters"));
+        p.clips_status().unwrap().input.lease().unwrap()
+    });
+    click_transport(cx, "blue-audio");
+    second.await_retirement(cx, &lease);
+    apply(&shell, cx, |_| Command::Undo);
+    cx.update(|_, cx| assert!(!project.read(cx).history().unwrap().dirty()));
+}
+
+fn captured_master(path: &Path) -> [(f64, f64); 2] {
+    let bytes = fs::read(path).unwrap();
+    assert_eq!(&bytes[..8], b"BLUEMAST");
+    let frames = bytes[16..].as_chunks::<16>().0;
+    std::array::from_fn(|lane| {
+        let mut peak = 0.0_f64;
+        let mut squares = 0.;
+        for frame in &frames[frames.len() - WINDOW..] {
+            let sample = f64::from_le_bytes(frame.as_chunks::<8>().0[lane]);
+            peak = peak.max(sample.abs());
+            squares += sample * sample;
+        }
+        assert!(peak > 0.01);
+        (peak, (squares / WINDOW as f64).sqrt())
+    })
 }

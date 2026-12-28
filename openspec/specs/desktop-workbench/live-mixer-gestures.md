@@ -318,6 +318,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Shared stereo controls](../desktop-workbench/evidence.md#phase-321-keep-shared-panning-through-routing-changes) cover compiled width, swapped Dual Pan, different pan laws, boost, Pre and Post taps and one live Balance coordinate on a new Subchannel.
 
+[Meter observations](../desktop-workbench/evidence.md#phase-322-distinguish-meter-readings-from-unavailable-shared-audio) follow a physical strip key and performance identity, independent of processing order. Active silence, an absent meter stream and idle playback have separate checks.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
