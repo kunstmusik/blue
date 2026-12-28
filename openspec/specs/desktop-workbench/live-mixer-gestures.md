@@ -182,6 +182,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Remove automation, Undo and Redo](../desktop-workbench/evidence.md#phase-307h5-deliver-score-gain-release-and-restoration) — On an acknowledged private Score gain, restore the authored amount and return to the elapsed line. Both sites have queue coverage. The desktop stereo capture uses Master Post. Generic knob previews remain unavailable.
 
+[Change the fixed amount after removal](../host-execution/evidence.md#phase-307h6-update-a-released-private-gain-amount) — The host accepts an amount-only change on the released processor. A retained line, binding, order or clock mismatch disqualifies it. The null capture follows history through reassignment on Master Post.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

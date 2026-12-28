@@ -495,6 +495,16 @@ impl ProjectDocument {
         self.inserted_gain_proposal(startup, plan, GatePolicy::Mode)
     }
 
+    /// Compare a committed fixed amount against an already released writer.
+    /// This does not authorize releasing the curve or writing a preview.
+    pub fn live_mixer_inserted_gain_amount(
+        &self,
+        startup: &LiveMixerRoutingStartup,
+        plan: &EnginePlan,
+    ) -> Result<LiveMixerRoutingCandidate, CompileError> {
+        self.inserted_gain_proposal(startup, plan, GatePolicy::Amount)
+    }
+
     fn inserted_gain_proposal(
         &self,
         startup: &LiveMixerRoutingStartup,
@@ -638,9 +648,15 @@ impl LiveMixerRoutingStartup {
             .into_iter()
             .find(|p| p.owner == owner && p.id == binding.parameter_id())?;
         let manual_value = if parameter.enabled {
+            if policy == GatePolicy::Amount {
+                return None;
+            }
             None
         } else {
-            if !matches!(policy, GatePolicy::Mode | GatePolicy::Only) {
+            if !matches!(
+                policy,
+                GatePolicy::Mode | GatePolicy::Amount | GatePolicy::Only
+            ) {
                 return None;
             }
             let value = binding.cold_value(effect)?;
@@ -700,6 +716,9 @@ impl LiveMixerRoutingOwners {
         if proposal.inserted_gain_mode_only() {
             return Err(error("A mode proposal cannot replace a gain curve."));
         }
+        if proposal.inserted_gain_amount_only() {
+            return Err(error("An amount proposal cannot replace a gain curve."));
+        }
         self.with_inserted_gain_control(proposal, max_strips, max_sends)
     }
 
@@ -713,6 +732,19 @@ impl LiveMixerRoutingOwners {
     ) -> Result<Self, CompileError> {
         if !proposal.inserted_gain_mode_only() {
             return Err(error("Expected a dedicated inserted gain mode proposal."));
+        }
+        self.with_inserted_gain_control(proposal, max_strips, max_sends)
+    }
+
+    /// Replace just the fixed amount on a confirmed released Score writer.
+    pub fn with_inserted_gain_amount(
+        &self,
+        proposal: LiveMixerRoutingCandidate,
+        max_strips: usize,
+        max_sends: usize,
+    ) -> Result<Self, CompileError> {
+        if !proposal.inserted_gain_amount_only() {
+            return Err(error("Expected a dedicated inserted gain amount proposal."));
         }
         self.with_inserted_gain_control(proposal, max_strips, max_sends)
     }
@@ -741,7 +773,12 @@ impl LiveMixerRoutingOwners {
             return Err(mismatch());
         };
         let old = Arc::make_mut(only.automation.as_mut().ok_or_else(mismatch)?);
-        if proposal.inserted_gain_mode_only() {
+        if proposal.inserted_gain_amount_only() {
+            if old.manual_value.is_none() || lane.manual_value.is_none() {
+                return Err(mismatch());
+            }
+            old.manual_value = lane.manual_value;
+        } else if proposal.inserted_gain_mode_only() {
             // Rapid Undo/Redo can return to the sounding mode before a
             // queued transition is delivered. An exact newer receipt
             // fences the older revision without changing the writer.
@@ -878,6 +915,7 @@ impl LiveMixerRoutingOwners {
     pub fn matches_cold_inserts(&self, candidate: &LiveMixerRoutingCandidate) -> bool {
         self.supports_cold_placements()
             && !candidate.inserted_gain_mode_only()
+            && !candidate.inserted_gain_amount_only()
             && candidate.matches_binding(&self.binding)
             && candidate
                 .dynamic
@@ -914,7 +952,7 @@ impl LiveMixerRoutingCandidate {
             && self.dynamic.as_ref().map(|p| &p.cold) == queued.dynamic.as_ref().map(|p| &p.cold)
     }
 
-    /// Neither kind of control proposal can publish a routing revision.
+    /// A control proposal cannot publish a routing revision.
     pub fn inserted_gain_control_only(&self) -> bool {
         self.dynamic
             .as_ref()
@@ -928,6 +966,13 @@ impl LiveMixerRoutingCandidate {
             .is_some_and(|p| p.gates == GatePolicy::Mode)
     }
 
+    /// Only the fixed amount receipt path may consume this proposal.
+    pub fn inserted_gain_amount_only(&self) -> bool {
+        self.dynamic
+            .as_ref()
+            .is_some_and(|p| p.gates == GatePolicy::Amount)
+    }
+
     /// Only the curve receipt path may consume this proposal.
     pub fn inserted_gain_curve_only(&self) -> bool {
         self.dynamic
@@ -935,7 +980,7 @@ impl LiveMixerRoutingCandidate {
             .is_some_and(|p| p.gates == GatePolicy::Curve)
     }
 
-    /// The projected Score lane, for installation, point replacement or mode comparison.
+    /// The projected Score lane, for installation or a private control comparison.
     pub fn inserted_gain_automation(&self) -> Option<&LiveMixerGainAutomation> {
         if self.gates_only() || self.retain_effect() {
             return None;

@@ -555,6 +555,7 @@ enum GatePolicy {
     Routes,
     Curve,
     Mode,
+    Amount,
     Only,
     NoOpenings,
     CloseSend {
@@ -566,7 +567,7 @@ enum GatePolicy {
 
 impl GatePolicy {
     fn control_only(self) -> bool {
-        matches!(self, Self::Curve | Self::Mode)
+        matches!(self, Self::Curve | Self::Mode | Self::Amount)
     }
 }
 

@@ -2134,7 +2134,7 @@ impl EngineSession {
         self.dynamic_controls.clone()
     }
 
-    /// Refresh after every successful routing or curve update.
+    /// Refresh after every successful routing or inserted gain update.
     pub fn confirmed_inserted_gain(&self) -> Option<&InsertedGainControl> {
         self.inserted_gain.as_ref()
     }
@@ -2146,7 +2146,7 @@ impl EngineSession {
         current: &InsertedGainControl,
         candidate: blue_data::project::LiveMixerRoutingCandidate,
     ) -> Result<(), DeliveryError> {
-        if candidate.inserted_gain_mode_only() {
+        if candidate.inserted_gain_mode_only() || candidate.inserted_gain_amount_only() {
             return Err(DeliveryError::Unsupported);
         }
         self.update_inserted_gain(current, candidate)
@@ -2160,6 +2160,19 @@ impl EngineSession {
         candidate: blue_data::project::LiveMixerRoutingCandidate,
     ) -> Result<(), DeliveryError> {
         if !candidate.inserted_gain_mode_only() {
+            return Err(DeliveryError::Unsupported);
+        }
+        self.update_inserted_gain(current, candidate)
+    }
+
+    /// Commit one fixed amount on the acknowledged released Score writer.
+    /// This updates its private automation definition, never a raw port.
+    pub fn replace_inserted_gain_amount(
+        &mut self,
+        current: &InsertedGainControl,
+        candidate: blue_data::project::LiveMixerRoutingCandidate,
+    ) -> Result<(), DeliveryError> {
+        if !candidate.inserted_gain_amount_only() {
             return Err(DeliveryError::Unsupported);
         }
         self.update_inserted_gain(current, candidate)

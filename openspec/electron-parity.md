@@ -364,6 +364,8 @@ Phase 307e — [Host automation for a pasted gain](specs/host-execution/evidence
 
 [Removing Score gain automation and using history](specs/desktop-workbench/evidence.md#phase-307h5-deliver-score-gain-release-and-restoration) works for one eligible inserted ordinary Score gain. Simulated desktop commands and keyboard history reached the real engine. Hearing subsequent knob changes and dragging remain separate checks.
 
+[Committed private gain amounts after removal](specs/host-execution/evidence.md#phase-307h6-update-a-released-private-gain-amount) have native model, scripted host and real stereo coverage for one compatible ordinary Score processor. Desktop gestures and drag delivery remain separate.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

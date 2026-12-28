@@ -17,6 +17,10 @@ const FOREIGN_RATE: &str = "routing-gain-automated-foreign-rate";
 const FOREIGN_QUANTUM: &str = "routing-gain-automated-foreign-quantum";
 const DISAPPEARED_PASS: &str = "routing-gain-automated-disappeared-pass";
 const NO_PASS: &str = "routing-gain-automated-no-pass";
+const RENEW_FOREIGN: &str = "routing-gain-automated-renew-foreign";
+const AMOUNT: &str = "routing-gain-automated-amount";
+const AMOUNT_REFUSED: &str = "routing-gain-automated-amount-refused";
+const AMOUNT_BAD_ACK: &str = "routing-gain-automated-amount-bad-ack";
 const RELEASE_REFUSED: &str = "routing-gain-automated-release-refused";
 const RESTORE_REFUSED: &str = "routing-gain-automated-restore-refused";
 const UPDATE_REFUSED: &str = "routing-gain-automated-update-refused";
@@ -69,6 +73,7 @@ impl Script {
         } else if self.audible != 0 {
             match mode {
                 REGRESSED => state["sampleFrames"] = 32.into(),
+                RENEW_FOREIGN if self.gain_curve.updates > 0 => state["passId"] = 38.into(),
                 FOREIGN_PASS => state["passId"] = 38.into(),
                 FOREIGN_RATE => state["sampleRate"] = 44100.into(),
                 FOREIGN_QUANTUM => state["ksmps"] = 64.into(),
@@ -90,6 +95,7 @@ impl Script {
             let slot = stage.installed.unwrap();
             // A refusal leaves the same transition pending until a later edit.
             let restoring = match mode {
+                AMOUNT => stage.updates == 4,
                 RELEASE_REFUSED => false,
                 RESTORE_REFUSED => stage.updates > 0,
                 _ => stage.updates % 2 == 1,
@@ -130,6 +136,29 @@ impl Script {
         if code == 0x21 {
             assert!(!stage.gain_withdrawn);
             let slot = stage.installed.unwrap();
+            if matches!(mode, AMOUNT | AMOUNT_REFUSED | AMOUNT_BAD_ACK) {
+                // Release was the paired update. Fixed edits must never
+                // rewrite the mode port or restart the retained curve.
+                let value = if mode == AMOUNT && stage.updates == 2 {
+                    0.75
+                } else {
+                    0.25
+                };
+                let curve = Curve {
+                    kind: CurveKind::Linear,
+                    resolution: "-1".into(),
+                    points: vec![(0., value), (1., value)],
+                };
+                assert_eq!(payload, protocol::automate(&alias(slot), &curve));
+                stage.updates += 1;
+                return match mode {
+                    AMOUNT_REFUSED if stage.updates == 2 => {
+                        (1, b"[AUTOMATION_BUSY] refused".to_vec())
+                    }
+                    AMOUNT_BAD_ACK => (0, vec![1]),
+                    _ => (0, vec![]),
+                };
+            }
             let mut points = vec![(0., 0.75), (4., 0.25)];
             if mode == UPDATE_REFUSED || stage.updates.is_multiple_of(2) {
                 points.insert(1, (2., 0.125));
@@ -1121,4 +1150,188 @@ fn state_before_the_confirmed_processor_frame_cannot_change_its_mode() {
     assert!(run.confirmed_inserted_gain().is_none());
     assert_reaped(&trace);
     assert_eq!(mutations(&trace), [0x27, 0x48, 0x49]);
+}
+
+fn edit_released_amount(doc: &mut ProjectDocument) -> ProjectChange {
+    use blue_data::project::{BsbEdit, EffectEdit, MixerEdit};
+    let target = doc.mixer_snapshot().channels.pop().unwrap().post[0]
+        .id
+        .clone();
+    let widget = doc.effect_snapshot(&target).unwrap().interface.widgets[1]
+        .id
+        .clone();
+    capacity::edit(
+        doc,
+        MixerEdit::EditEffect {
+            target,
+            edits: vec![EffectEdit::Widget {
+                edit: BsbEdit::SetValue {
+                    widget,
+                    value: 0.25,
+                },
+            }],
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn committed_knob_history_only_writes_the_released_amount_and_fences_stale_receipts() {
+    let private = Private::new().unwrap();
+    let (config, trace) = scripted(&private, AMOUNT);
+    let (mut doc, startup, plan, mut run) = cold_score(config);
+    insert(&mut doc);
+    publish(&mut run, &doc, &startup, &plan).unwrap().unwrap();
+    let original = run.confirmed_inserted_gain().unwrap().clone();
+    let (_, removed) = assign_then_edit(&mut doc, &run, true);
+    let mode = |doc: &ProjectDocument| doc.live_mixer_inserted_gain_mode(&startup, &plan).unwrap();
+    let amount = |doc: &ProjectDocument| {
+        doc.live_mixer_inserted_gain_amount(&startup, &plan)
+            .unwrap()
+    };
+    run.replace_inserted_gain_mode(&original, mode(&doc))
+        .unwrap();
+    let fixed = run.confirmed_inserted_gain().unwrap().clone();
+    let change = edit_released_amount(&mut doc);
+    let proposal = amount(&doc);
+    assert!(
+        run.replace_inserted_gain_curve(&fixed, proposal.clone())
+            .is_err()
+    );
+    assert!(
+        run.replace_inserted_gain_mode(&fixed, proposal.clone())
+            .is_err()
+    );
+    assert!(
+        run.replace_inserted_gain_amount(&original, proposal.clone())
+            .is_err()
+    );
+    run.replace_inserted_gain_amount(&fixed, proposal).unwrap();
+    let changed = run.confirmed_inserted_gain().unwrap().clone();
+    assert_eq!(changed.lane().manual_value, Some(0.25));
+    let redo = doc.replay(&change.inverse).unwrap();
+    run.replace_inserted_gain_amount(&changed, amount(&doc))
+        .unwrap();
+    let undone = run.confirmed_inserted_gain().unwrap().clone();
+    assert_eq!(undone.lane(), fixed.lane());
+    let undo = doc.replay(&redo.inverse).unwrap();
+    assert!(
+        run.replace_inserted_gain_amount(&fixed, amount(&doc))
+            .is_err()
+    );
+    run.replace_inserted_gain_amount(&undone, amount(&doc))
+        .unwrap();
+    let redone = run.confirmed_inserted_gain().unwrap().clone();
+    assert_eq!(redone.lane(), changed.lane());
+
+    // Coalesce the last Undo and reassignment into one mode change.
+    doc.replay(&undo.inverse).unwrap();
+    doc.replay(&removed.inverse).unwrap();
+    let restore = mode(&doc);
+    assert!(
+        run.replace_inserted_gain_amount(&redone, restore.clone())
+            .is_err()
+    );
+    run.replace_inserted_gain_mode(&redone, restore).unwrap();
+    assert_eq!(
+        run.confirmed_inserted_gain().unwrap().lane(),
+        original.lane()
+    );
+    assert_private_writers(&mut run);
+    run.stop().unwrap();
+    assert_reaped(&trace);
+    assert_eq!(
+        mutations(&trace),
+        [0x27, 0x48, 0x49, 0x28, 0x21, 0x21, 0x21, 0x28]
+    );
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn refused_fixed_amount_can_be_revisited_but_uncertain_delivery_retires_authority() {
+    for mode in [AMOUNT_REFUSED, AMOUNT_BAD_ACK] {
+        let private = Private::new().unwrap();
+        let (config, trace) = scripted(&private, mode);
+        let (mut doc, startup, plan, mut run) = cold_score(config);
+        insert(&mut doc);
+        publish(&mut run, &doc, &startup, &plan).unwrap().unwrap();
+        let original = run.confirmed_inserted_gain().unwrap().clone();
+        assign_then_edit(&mut doc, &run, true);
+        let release = doc.live_mixer_inserted_gain_mode(&startup, &plan).unwrap();
+        run.replace_inserted_gain_mode(&original, release).unwrap();
+        let fixed = run.confirmed_inserted_gain().unwrap().clone();
+        let amount = |doc: &ProjectDocument| {
+            doc.live_mixer_inserted_gain_amount(&startup, &plan)
+                .unwrap()
+        };
+        let edit = edit_released_amount(&mut doc);
+        let result = run.replace_inserted_gain_amount(&fixed, amount(&doc));
+        assert!(
+            run.replace_inserted_gain_amount(&fixed, amount(&doc))
+                .is_err()
+        );
+        assert_eq!(mutations(&trace), [0x27, 0x48, 0x49, 0x28, 0x21]);
+        if mode == AMOUNT_REFUSED {
+            assert!(
+                matches!(result, Err(DeliveryError::Rejected(_))),
+                "{result:?}"
+            );
+            assert_eq!(run.confirmed_inserted_gain().unwrap().lane(), fixed.lane());
+            let redo = doc.replay(&edit.inverse).unwrap();
+            run.replace_inserted_gain_amount(&fixed, amount(&doc))
+                .unwrap();
+            let renewed = run.confirmed_inserted_gain().unwrap().clone();
+            assert_eq!(renewed.lane(), fixed.lane());
+            doc.replay(&redo.inverse).unwrap();
+            assert!(
+                run.replace_inserted_gain_amount(&fixed, amount(&doc))
+                    .is_err()
+            );
+            run.replace_inserted_gain_amount(&renewed, amount(&doc))
+                .unwrap();
+            assert_eq!(
+                run.confirmed_inserted_gain().unwrap().lane().manual_value,
+                Some(0.25)
+            );
+            run.stop().unwrap();
+            assert_eq!(mutations(&trace), [0x27, 0x48, 0x49, 0x28, 0x21, 0x21]);
+        } else {
+            assert!(
+                matches!(result, Err(DeliveryError::Unresolved(_))),
+                "{result:?}"
+            );
+            assert!(run.confirmed_inserted_gain().is_none());
+        }
+        assert_reaped(&trace);
+    }
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn a_matching_amount_cannot_renew_a_receipt_on_a_different_pass() {
+    let private = Private::new().unwrap();
+    let (config, trace) = scripted(&private, RENEW_FOREIGN);
+    let (mut doc, startup, plan, mut run) = cold_score(config);
+    insert(&mut doc);
+    publish(&mut run, &doc, &startup, &plan).unwrap().unwrap();
+    let original = run.confirmed_inserted_gain().unwrap().clone();
+    assign_then_edit(&mut doc, &run, true);
+    let release = doc.live_mixer_inserted_gain_mode(&startup, &plan).unwrap();
+    run.replace_inserted_gain_mode(&original, release).unwrap();
+    let fixed = run.confirmed_inserted_gain().unwrap().clone();
+    // Undo supersedes the edit before delivery. The fixed amount still
+    // matches, but the peer changed passes just after the paired release.
+    let edit = edit_released_amount(&mut doc);
+    doc.replay(&edit.inverse).unwrap();
+    let renewed = doc
+        .live_mixer_inserted_gain_amount(&startup, &plan)
+        .unwrap();
+    let result = run.replace_inserted_gain_amount(&fixed, renewed);
+    assert!(
+        matches!(result, Err(DeliveryError::Unresolved(_))),
+        "{result:?}"
+    );
+    assert!(run.confirmed_inserted_gain().is_none());
+    assert_eq!(mutations(&trace), [0x27, 0x48, 0x49, 0x28]);
+    assert_reaped(&trace);
 }

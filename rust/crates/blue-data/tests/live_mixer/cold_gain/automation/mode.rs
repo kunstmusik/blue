@@ -1,4 +1,5 @@
 //! Only a confirmed private writer can release and restore its Score line.
+mod amount;
 use super::*;
 use blue_data::project::{
     EnginePlan, LiveMixerGainAutomation, LiveMixerRoutingOwners, LiveMixerRoutingStartup,

@@ -228,6 +228,16 @@ fn check_curve_edit(seconds: f64, index: usize) {
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
 fn inserted_gain_mode_release_and_undo_follow_the_elapsed_score_in_stereo() {
+    check_released_gain(false);
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn released_gain_knob_edit_undo_and_redo_ramp_on_the_same_stereo_voice_before_reassignment() {
+    check_released_gain(true);
+}
+
+fn check_released_gain(edit_amount: bool) {
     use blue_data::project::{AutomationEdit, ProjectOperation};
 
     let mut doc = held(false);
@@ -260,16 +270,26 @@ fn inserted_gain_mode_release_and_undo_follow_the_elapsed_score_in_stereo() {
             id,
         },
     );
-    let publish = |doc: &ProjectDocument, audio: &mut Capture, manual| {
+    let publish = |doc: &ProjectDocument, audio: &mut Capture, manual, amount_only| {
         let handle = audio.run.confirmed_inserted_gain().unwrap().clone();
-        let candidate = doc
-            .live_mixer_inserted_gain_mode(&audio.startup, &audio.plan)
-            .unwrap();
         let before = audio.run.state().unwrap().sample_frames;
-        audio
-            .run
-            .replace_inserted_gain_mode(&handle, candidate)
-            .unwrap();
+        if amount_only {
+            let candidate = doc
+                .live_mixer_inserted_gain_amount(&audio.startup, &audio.plan)
+                .unwrap();
+            audio
+                .run
+                .replace_inserted_gain_amount(&handle, candidate)
+                .unwrap();
+        } else {
+            let candidate = doc
+                .live_mixer_inserted_gain_mode(&audio.startup, &audio.plan)
+                .unwrap();
+            audio
+                .run
+                .replace_inserted_gain_mode(&handle, candidate)
+                .unwrap();
+        }
         let after = audio.run.state().unwrap();
         assert_eq!(after.pass_id, Some(audio.pass));
         assert!(audio.run.confirmed_manual_gains().is_empty());
@@ -280,9 +300,37 @@ fn inserted_gain_mode_release_and_undo_follow_the_elapsed_score_in_stereo() {
         (before as usize, after.sample_frames as usize)
     };
     let fixed = 0.75;
-    let release_window = publish(&doc, &mut audio, Some(fixed));
+    let release_window = publish(&doc, &mut audio, Some(fixed), false);
+    let mut changes = vec![(release_window, fixed)];
+    if edit_amount {
+        let target = doc.mixer_snapshot().channels.pop().unwrap().post[0]
+            .id
+            .clone();
+        let widget = doc.effect_snapshot(&target).unwrap().interface.widgets[1]
+            .id
+            .clone();
+        let value = 0.5;
+        let mut change = edit(
+            &mut doc,
+            MixerEdit::EditEffect {
+                target,
+                edits: vec![EffectEdit::Widget {
+                    edit: BsbEdit::SetValue { widget, value },
+                }],
+            },
+        );
+        // A final Undo returns history to the point where removing the
+        // assignment can itself be undone.
+        for (step, target) in [value, fixed, value, fixed].into_iter().enumerate() {
+            if step > 0 {
+                change = doc.replay(&change.inverse).unwrap();
+            }
+            let window = publish(&doc, &mut audio, Some(target), true);
+            changes.push((window, target));
+        }
+    }
     doc.replay(&removed.inverse).unwrap();
-    let restore_window = publish(&doc, &mut audio, None);
+    let restore_window = publish(&doc, &mut audio, None, false);
     assert_eq!(audio.run.confirmed_inserted_gain().unwrap().lane(), &lane);
     doc.replay(&assigned.inverse).unwrap();
     doc.replay(&pasted.inverse).unwrap();
@@ -307,21 +355,36 @@ fn inserted_gain_mode_release_and_undo_follow_the_elapsed_score_in_stereo() {
             (before.next_multiple_of(block)..=after + block)
                 .step_by(block)
                 .find(|&start| !(start..start + block).all(|i| matches(i, prior(i))))
-                .unwrap_or_else(|| panic!("missing mode change near {before}..{after}"))
+                .unwrap_or_else(|| panic!("missing gain change near {before}..{after}"))
         };
         assert!(install + ramp < release_window.0);
-        assert!(release_window.1 + block + ramp < restore_window.0);
         assert!(restore_window.1 + block < retired && retired < 3 * RATE);
-        let release = locate(release_window, &curve);
+        let mut transitions = Vec::new();
+        let mut prior = None;
+        for (window, target) in changes {
+            let start = locate(window, &|i| prior.unwrap_or_else(|| curve(i)));
+            let from = prior.unwrap_or_else(|| curve(start - block));
+            transitions.push((start, from, target));
+            prior = Some(target);
+        }
         let restore = locate(restore_window, &|_| fixed);
-        let previous = curve(release - block);
+        let release = transitions[0].0;
+        for (i, &(start, _, _)) in transitions.iter().enumerate() {
+            let end = transitions.get(i + 1).map_or(restore, |change| change.0);
+            assert!(start + ramp < end, "{transitions:?}, restore at {restore}");
+        }
         for frame in install..retired {
             let gain = if frame < release {
                 let wet = ((frame - install) as f64 / (ramp - 1) as f64).min(1.);
                 1. + (curve(frame) - 1.) * wet
             } else if frame < restore {
-                let weight = ((frame - release) as f64 / (ramp - 1) as f64).min(1.);
-                previous + (fixed - previous) * weight
+                let &(start, from, to) = transitions
+                    .iter()
+                    .rev()
+                    .find(|change| change.0 <= frame)
+                    .unwrap();
+                let weight = ((frame - start) as f64 / (ramp - 1) as f64).min(1.);
+                from + (to - from) * weight
             } else {
                 curve(frame)
             };

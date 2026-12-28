@@ -120,6 +120,8 @@ impl Session {
         let mode_change = candidate.inserted_gain_mode_only();
         let proposed = if mode_change {
             owners.with_inserted_gain_mode(candidate, strips, sends)
+        } else if candidate.inserted_gain_amount_only() {
+            owners.with_inserted_gain_amount(candidate, strips, sends)
         } else {
             owners.with_inserted_gain_curve(candidate, strips, sends)
         }
@@ -134,6 +136,24 @@ impl Session {
         // or supersede an undelivered edit. Fence the older revision even
         // when no native update is needed. Rejection retains the old writer.
         self.startup.revision = revision;
+        // A matching Undo still renews authority. Check the performer
+        // even when no automation write is needed.
+        let pass = self.native_pass.ok_or(DeliveryError::Unsupported)?;
+        let check = |state: &crate::engine::EngineState| {
+            if !state.running
+                || state.pass_id != Some(pass)
+                || state.sample_frames < self.completed_frame
+                || state.sample_rate != f64::from(self.rate)
+                || state.ksmps != self.quantum
+                || state.lifecycle != crate::engine::Lifecycle::Running
+                || state.stop_reason != crate::engine::StopReason::None
+            {
+                return Err(DeliveryError::Unresolved(EngineError::Protocol(
+                    "Inserted gain playback pass or clock changed",
+                )));
+            }
+            Ok(())
+        };
         if current.lane().manual_value != next.lane().manual_value
             || current.lane().automation != next.lane().automation
         {
@@ -141,23 +161,9 @@ impl Session {
             if mode_change {
                 updates.push(mode_control(mode, next.lane()));
             }
-            // Even a session without project observations must prove the
-            // native pass and its elapsed-time clock on the final STATE.
-            let pass = self.native_pass.ok_or(DeliveryError::Unsupported)?;
-            peer.update_automations_checked(&updates, deadline, |state| {
-                if state.pass_id != Some(pass)
-                    || state.sample_frames < self.completed_frame
-                    || state.sample_rate != f64::from(self.rate)
-                    || state.ksmps != self.quantum
-                    || state.lifecycle != crate::engine::Lifecycle::Running
-                    || state.stop_reason != crate::engine::StopReason::None
-                {
-                    return Err(DeliveryError::Unresolved(EngineError::Protocol(
-                        "Inserted gain playback pass or clock changed",
-                    )));
-                }
-                Ok(())
-            })?;
+            peer.update_automations_checked(&updates, deadline, check)?;
+        } else {
+            check(&peer.state(deadline).map_err(DeliveryError::Unresolved)?)?;
         }
         self.startup.owners = Some(Box::new(proposed));
         self.inserted_gain = Some(next);
