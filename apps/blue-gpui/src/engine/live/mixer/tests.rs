@@ -304,6 +304,11 @@ fn a_route_change_on_a_channel_added_during_the_pass_says_it_waits() {
 
 #[test]
 fn routed_gates_and_manual_levels_keep_edit_order() {
+    check_routed_gate_order(true);
+    check_routed_gate_order(false);
+}
+
+fn check_routed_gate_order(ordered: bool) {
     use crate::engine::live::{Delivery, Write};
 
     let mut doc = ProjectDocument::default();
@@ -315,7 +320,17 @@ fn routed_gates_and_manual_levels_keep_edit_order() {
     let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
     let mut live = Live::new(plan.clone(), plan.live_state(&doc).unwrap());
     let queue = live.queue();
-    queue.activate_mixer(&MixerStartup::prepare(&doc, &plan).unwrap());
+    let startup = if ordered {
+        MixerStartup::prepare(&doc, &plan).unwrap()
+    } else {
+        Pass::fixed_routes(&doc, &plan)
+    };
+    let MixerStartup::Routing(layout, ..) = &startup else {
+        panic!("expected routing");
+    };
+    assert_eq!(layout.is_dynamic(), ordered);
+    let mut owners = layout.dynamic_owners();
+    queue.activate_mixer(&startup);
     let source = doc.mixer_snapshot().channels[0].id.clone();
     let gate = |muted| MixerEdit::SetChannelGates {
         target: source.clone(),
@@ -381,10 +396,31 @@ fn routed_gates_and_manual_levels_keep_edit_order() {
             update.document.revision()
         );
         if update.gate {
-            // The unsupported chain stays out of the candidate, so the
-            // Mute before and after it still reaches the engine.
-            let candidate = update.document.live_mixer_routing_candidate(&update.layout);
-            let gate = candidate.unwrap().strips[0].gate;
+            // Resolve each independent switch against the last receipt,
+            // without recompiling the unsupported effect.
+            let gate = if let Some(previous) = &mut owners {
+                let mut candidate = update.decision.as_deref().unwrap().clone();
+                assert!(candidate.gates_only());
+                // An unresolved insert permits tightening a gate but
+                // cannot open it again on an unconfirmed signal path.
+                if !gates.is_empty() {
+                    let Err(error) = candidate.resolve_dynamic(previous, 256, 1024) else {
+                        panic!("an unsupported insert allowed the gate to open");
+                    };
+                    assert!(error.to_string().contains("prevents opening this gate"));
+                    return Err(DeliveryError::Rejected(error.to_string()));
+                }
+                *previous = candidate.resolve_dynamic(previous, 256, 1024).unwrap();
+                assert_eq!(candidate.graph().strips[0].gate, 0.0);
+                0.0
+            } else {
+                update
+                    .document
+                    .live_mixer_routing_candidate(&update.layout)
+                    .unwrap()
+                    .strips[0]
+                    .gate
+            };
             if gate == 1.0 {
                 return Err(DeliveryError::Rejected("gate refused".into()));
             }

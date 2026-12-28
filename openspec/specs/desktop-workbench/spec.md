@@ -7388,3 +7388,13 @@ The desktop SHALL deliver an eligible automated Master Post gain on its matching
 
 - **WHEN** a request or reply belongs to a retired routing layout
 - **THEN** it neither publishes a new gain nor changes the replacement session's recorded rack, switches or graph
+
+### Requirement: Preserve ordered Mixer eligibility with an unused Subchannel
+
+The desktop SHALL try the ordered Mixer when an otherwise qualified empty ordinary Score layout contains a single unused Subchannel and all non-Master outputs feed Master directly.
+
+#### Scenario: Paste with an empty parallel strip
+
+- **WHEN** the user plays the qualified project and pastes a supported private filter on Master Post
+- **THEN** only the confirmed placement affects the mix and Undo restores the dry output while retaining the Subchannel
+- **AND** the existing admission checks and fallback remain in force

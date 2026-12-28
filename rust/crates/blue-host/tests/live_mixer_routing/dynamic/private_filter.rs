@@ -21,7 +21,34 @@ fn paste_filter(doc: &ProjectDocument) -> MixerEdit {
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
 fn private_filter_preserves_the_dry_lane_and_survives_refusal_and_history() {
+    check_filter(held(false));
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn private_filter_keeps_an_unused_subchannel_on_the_same_pass() {
     let mut doc = held(false);
+    edit(&mut doc, MixerEdit::AddSubchannel {});
+    let xml = doc.project().unwrap().checked_save_xml().unwrap();
+    let mut reopened = ProjectDocument::default();
+    assert!(
+        reopened
+            .load_xml(&xml, "empty.blue", "unused-subchannel")
+            .ok
+    );
+    assert_eq!(reopened.mixer_snapshot().channels.len(), 3);
+    check_filter(reopened);
+}
+
+fn check_filter(mut doc: ProjectDocument) {
+    let strips = |doc: &ProjectDocument| {
+        doc.mixer_snapshot()
+            .channels
+            .into_iter()
+            .map(|channel| (channel.id, channel.output_target))
+            .collect::<Vec<_>>()
+    };
+    let initial = strips(&doc);
     let mut audio = Capture::start_with(&doc, level(-6.), false, true);
     let paste = paste_filter(&doc);
     edit(&mut doc, paste);
@@ -74,6 +101,7 @@ fn private_filter_preserves_the_dry_lane_and_survives_refusal_and_history() {
     doc.replay(&undo.inverse).unwrap();
     audio.adopt(&doc, "restore again", dry);
 
+    assert_eq!(strips(&doc), initial);
     audio.run.stop().unwrap();
     let pcm = fs::read(audio.path).unwrap();
     let [start, pasted, removed, restored, redone, last] = audio.changes[..] else {

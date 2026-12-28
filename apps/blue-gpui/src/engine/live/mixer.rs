@@ -333,7 +333,11 @@ fn ordered_send_layout(mixer: &MixerSnapshot) -> bool {
     sources
         .clone()
         .all(|strip| strip.output_target.as_ref() == Some(&master.id))
-        && sources.any(|strip| !strip.pre.is_empty())
+        // An unused Subchannel does not force an otherwise empty
+        // graph onto the fixed profile. Keep Post-only Send previews
+        // on their original path.
+        && (sources.any(|strip| !strip.pre.is_empty())
+            || mixer.channels.iter().all(|strip| strip.pre.is_empty() && strip.post.is_empty()))
 }
 
 impl MixerStartup {

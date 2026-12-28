@@ -212,6 +212,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Private low-pass](../csd-generation/evidence.md#phase-308a-install-a-private-low-pass-on-master-post) verifies one pasted Classic a/ak opcode, no widgets, Master Post only. A changed body is refused while the confirmed sound continues. The saved version has XML and CSD evidence. No live editing claim for saved filters.
 
+[Empty Subchannel startup](../desktop-workbench/evidence.md#phase-308b-keep-an-unused-subchannel-eligible-for-live-processing) preserves ordered eligibility, the fixed fallback, and the authored output and owner throughout insertion, refusal, removal and Undo. A Source routed through the Subchannel or containing a Post-only Send keeps its existing path.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

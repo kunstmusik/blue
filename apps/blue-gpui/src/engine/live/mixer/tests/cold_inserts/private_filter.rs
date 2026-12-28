@@ -3,13 +3,79 @@ use blue_data::project::ProjectOpcodeEdit;
 
 #[test]
 fn a_private_filter_rejects_a_changed_body_until_undo_and_reinstalls_after_removal() {
-    let (mut doc, mut live, startup) = start();
+    let (doc, live, startup) = start();
+    check_filter(doc, live, startup, 3);
+}
+
+const STUDY: &str = include_str!("../../../../../../../../rust/fixtures/live-private-filter.blue");
+
+fn room_with_empty_rack() -> ProjectDocument {
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(STUDY, "room.blue", "room").ok);
+    let [_, room, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+    assert!(room.pre.is_empty() && room.post.is_empty());
+    assert_eq!(room.output_target.as_ref(), Some(&master.id));
+    edit(
+        &mut doc,
+        MixerEdit::RemoveEntry {
+            target: master.post[0].id.clone(),
+        },
+    );
+    doc
+}
+
+#[test]
+fn a_post_send_or_routed_source_does_not_select_the_empty_profile() {
+    for post in [false, true] {
+        let mut doc = room_with_empty_rack();
+        let [source, room, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+        let route = if post {
+            MixerEdit::AddSend {
+                channel: source.id,
+                tap: MixerTap::Post,
+                destination: room.id,
+            }
+        } else {
+            MixerEdit::SetOutput {
+                target: source.id,
+                destination: room.id,
+            }
+        };
+        edit(&mut doc, route);
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+        assert!(!matches!(startup, MixerStartup::Routing(ref layout, ..)
+            if layout.dynamic_owners().is_some_and(|owners| owners.supports_cold_placements())));
+    }
+}
+
+#[test]
+fn one_unused_subchannel_keeps_the_ordered_master_site() {
+    let doc = room_with_empty_rack();
+    let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+    let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+    let MixerStartup::Routing(layout, Some(_), state) = &startup else {
+        panic!("expected ordered routing with Room and a fixed fallback");
+    };
+    assert!(layout.dynamic_owners().unwrap().supports_cold_placements());
+    let live = Live::new(plan, state.as_ref().clone());
+    check_filter(doc, live, startup, 5);
+}
+
+fn check_filter(mut doc: ProjectDocument, mut live: Live, startup: MixerStartup, post_site: usize) {
+    let strips = |doc: &ProjectDocument| {
+        doc.mixer_snapshot()
+            .channels
+            .into_iter()
+            .map(|channel| (channel.id, channel.output_target))
+            .collect::<Vec<_>>()
+    };
+    let initial = strips(&doc);
     let queue = live.queue();
     queue.activate_mixer(&startup);
 
-    let xml = include_str!("../../../../../../../../rust/fixtures/live-private-filter.blue");
     let mut source = ProjectDocument::default();
-    assert!(source.load_xml(xml, "filter.blue", "filter").ok);
+    assert!(source.load_xml(STUDY, "filter.blue", "filter").ok);
     let post = source.mixer_snapshot().channels.pop().unwrap().post[0]
         .id
         .clone();
@@ -25,7 +91,7 @@ fn a_private_filter_rejects_a_changed_body_until_undo_and_reinstalls_after_remov
     let key = doc.mixer_snapshot().channels.pop().unwrap().post[0]
         .id
         .clone();
-    let site = [(key.clone(), 3, 0)];
+    let site = [(key.clone(), post_site, 0)];
     assert!(
         queue
             .lock()
@@ -97,4 +163,5 @@ fn a_private_filter_rejects_a_changed_body_until_undo_and_reinstalls_after_remov
     assert!(!live.commit(&doc, reinserted.inverse.live_edit().unwrap()));
     installed(&queue, &site);
     assert_eq!(queue.lock().audible_rack.as_ref(), Some(&original));
+    assert_eq!(strips(&doc), initial);
 }

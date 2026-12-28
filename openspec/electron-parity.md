@@ -394,6 +394,8 @@ The [shared seek capture](specs/host-execution/evidence.md#phase-307r-follow-an-
 
 The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-private-low-pass-on-master-post) works on Master Post during ordinary Score playback with ordered routing and no startup processors. The fixture also compares saved generation with Electron. Filter controls, file access, changed definitions and shared playback need separate qualification.
 
+[Starting with one unused Subchannel](specs/desktop-workbench/evidence.md#phase-308b-keep-an-unused-subchannel-eligible-for-live-processing) now permits the same ordered Master Post filter as a bare Score. The desktop test verifies selection and history. The separate silent host run uses a reopened project.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
