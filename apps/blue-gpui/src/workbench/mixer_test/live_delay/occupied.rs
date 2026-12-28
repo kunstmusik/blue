@@ -1,5 +1,6 @@
 //! Drive the same local clipboard commands before and during ordinary Score playback.
 mod creation;
+mod dependent;
 mod grouped;
 pub(super) mod reference;
 

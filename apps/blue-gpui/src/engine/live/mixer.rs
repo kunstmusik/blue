@@ -14,6 +14,9 @@ use std::sync::{
     atomic::{AtomicU32, Ordering},
 };
 
+mod dependency;
+pub(super) use dependency::Dependencies;
+
 pub(super) type RoutedState = (Arc<LiveMixerRoutingStartup>, Arc<EngineLiveState>);
 pub(super) struct Routes {
     // Authored positions can look identical after replacing a return or Send.
@@ -539,6 +542,7 @@ impl ParallelOrigin {
 }
 
 pub(super) struct RoutingUpdate {
+    dependency: Option<dependency::Stage>,
     // Freeze the refusal in force at this barrier. A later invalid toggle
     // cannot release an earlier edit still awaiting delivery.
     declined_bypasses: DeclinedBypasses,
@@ -864,6 +868,7 @@ impl super::Desired {
             self.pending_inserts = Arc::downgrade(&fence);
         }
         let update = Pending::Routing(RoutingUpdate {
+            dependency: None,
             declined_bypasses: self.declined_bypasses.clone(),
             cold_refusal: self.blocked_cold_inserts,
             decision,
@@ -1137,6 +1142,15 @@ impl Live {
         }
         let close_only = closure.is_some();
         let rack = (!close_only).then(|| queued_rack(&self.queue, doc, routes.as_ref()));
+        let movement = if !close_only
+            && !waits
+            && next.is_ok()
+            && let (Some(layout), Some(final_routes)) = (&routing, &routes)
+        {
+            self.release_move(doc, layout, final_routes)
+        } else {
+            None
+        };
         let mut desired = self.queue.desired()?;
         if desired.epoch != self.epoch || !matches!(desired.mixer, Mailbox::Active(_)) {
             return Err("This pass cannot change the live mixer.".into());
@@ -1156,7 +1170,12 @@ impl Live {
             } else {
                 return_decision(&routes)
             };
-            desired.queue_route(layout, snapshot, gate, barrier, decision)?;
+            if let Some(movement) = movement {
+                self.dependencies
+                    .queue_pair(&mut desired, layout, movement, snapshot, decision)?;
+            } else {
+                desired.queue_route(layout, snapshot, gate, barrier, decision)?;
+            }
             if !close_only {
                 desired.routed_queued = routes.or(desired.routed_queued.take());
             }
@@ -1449,6 +1468,7 @@ impl Queue {
                     continue;
                 };
                 let update = RoutingUpdate {
+                    dependency: None,
                     declined_bypasses: state.declined_bypasses.clone(),
                     cold_refusal: state.blocked_cold_inserts,
                     decision: Some(Box::new(switch)),
@@ -1647,6 +1667,7 @@ impl Queue {
     ) -> Result<(), DeliveryError> {
         self.delivery_check()?;
         let RoutingUpdate {
+            dependency,
             declined_bypasses,
             cold_refusal,
             decision,
@@ -1667,6 +1688,11 @@ impl Queue {
                     state.pending_switch =
                         Some(revision.max(state.pending_switch.unwrap_or_default()));
                 }
+                return Ok(());
+            }
+            if let Some(stage) = dependency
+                && !stage.ready(&state, &layout)
+            {
                 return Ok(());
             }
             (
@@ -1991,7 +2017,10 @@ impl Queue {
             }
             // The host rejects unavailable ordered groups before publication.
             // A contradictory success cannot authorize even the Send handles.
-            if ordered_publication && applied.is_none_or(|receipt| receipt.retained_rack) {
+            if (ordered_publication || dependency.is_some())
+                && applied
+                    .is_none_or(|receipt| receipt.retained_rack || receipt.revision != revision)
+            {
                 return Err(delivery_failure(
                     "Could not confirm the complete Mixer routing and processor order.".into(),
                 ));
@@ -2234,6 +2263,14 @@ impl Queue {
         outcome: Result<Option<MixerApplied>, DeliveryError>,
         log: &Log,
     ) -> Result<(), DeliveryError> {
+        #[cfg(test)]
+        if let Ok(Some(receipt)) = &outcome {
+            log.lock().unwrap().record_mixer_adoption(
+                receipt.revision,
+                receipt.audible_revision,
+                receipt.sample_frame,
+            );
+        }
         match outcome {
             Ok(receipt) => {
                 let detail = receipt.map_or_else(

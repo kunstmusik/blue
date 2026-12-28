@@ -357,6 +357,7 @@ pub(super) struct Live {
     /// The state with routed Sends for the current revision. It replaces
     /// `state` once the worker reports admitted routing, until a commit there.
     pub(super) routed: Option<mixer::RoutedState>,
+    dependencies: mixer::Dependencies,
     revision: u32,
     bindings_current: bool,
     queue: Queue,
@@ -371,6 +372,7 @@ impl Live {
             held_layout: false,
             layout_ready: false,
             handover_graph: None,
+            dependencies: mixer::Dependencies::new(plan.source_publication(), plan.revision),
             revision: plan.revision,
             bindings_current: true,
             ordinary_panners: false,
@@ -396,6 +398,7 @@ impl Live {
             held_layout: false,
             layout_ready: false,
             handover_graph: None,
+            dependencies: mixer::Dependencies::new(plan.source_publication(), plan.revision),
             revision: plan.revision,
             bindings_current: true,
             ordinary_panners: false,
@@ -476,7 +479,12 @@ impl Live {
         };
         let checking_layout = self.catching_up || self.held_layout;
         self.layout_ready = false;
+        let cancelled = self.dependencies.cancel_delivery();
+        let previous = self.revision;
         let result = self.try_commit(doc, kind);
+        if result.is_ok() {
+            self.dependencies.accepted(doc, kind, previous);
+        }
         if let Err(reason) = &result
             && self.queue.check().is_ok()
         {
@@ -486,6 +494,7 @@ impl Live {
             {
                 self.remember_declined_bypass(doc);
             }
+            self.observe_blocked_placement(doc);
             // A copy made while bypassed has a confirmed placement but no
             // audible processor against which to check a declined enable.
             if matches!(
@@ -553,6 +562,11 @@ impl Live {
         }
         if earlier.as_deref().is_some_and(deferred) && self.plan.compiled_from(doc) {
             earlier = None;
+        }
+        if cancelled && desired.blocked_cold_inserts.is_some() && desired.notice.is_none() {
+            desired.notice = Some(format!(
+                "{DEFERRED} The pending Mixer placement was interrupted."
+            ));
         }
         let waits = desired.notice.is_some();
         self.layout_ready = checking_layout

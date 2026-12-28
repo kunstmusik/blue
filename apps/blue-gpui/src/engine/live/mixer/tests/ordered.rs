@@ -1,4 +1,5 @@
 //! Score playback with saved inserts and new inserts in one ordered rack.
+mod dependent;
 mod retirement;
 use super::dynamic::edit;
 use super::*;

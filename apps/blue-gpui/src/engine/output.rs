@@ -36,6 +36,15 @@ impl LogPosition {
 }
 
 impl super::Player {
+    // The visible notice is replaced at the next confirmation. A test
+    // observing one active run must see even adjacent block adoptions.
+    #[cfg(test)]
+    pub(crate) fn watch_mixer_adoptions(&self) -> std::sync::mpsc::Receiver<(u32, u64, u64)> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.log.lock().unwrap().mixer_adoptions = Some(tx);
+        rx
+    }
+
     pub(crate) fn has_output_notice(&self) -> bool {
         self.messages.header != 0
     }
@@ -122,6 +131,8 @@ impl PublishedLog {
 
 #[derive(Default)]
 pub(crate) struct LogTail {
+    #[cfg(test)]
+    mixer_adoptions: Option<std::sync::mpsc::Sender<(u32, u64, u64)>>,
     position: LogPosition,
     bytes: VecDeque<u8>,
     notice: Option<String>,
@@ -130,6 +141,14 @@ pub(crate) struct LogTail {
 }
 
 impl LogTail {
+    #[cfg(test)]
+    pub(super) fn record_mixer_adoption(&self, revision: u32, audible: u64, frame: u64) {
+        if let Some(observer) = &self.mixer_adoptions {
+            // The observing test may already have dropped its receiver.
+            let _ = observer.send((revision, audible, frame));
+        }
+    }
+
     // Keep the last delivery result above noisy startup and compiler output.
     pub(super) fn notice(&mut self, notice: String) {
         self.position.notices += 1;

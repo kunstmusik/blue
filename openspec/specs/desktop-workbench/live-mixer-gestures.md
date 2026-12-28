@@ -112,6 +112,8 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 
 **305f, project only.** [Prove placement order](../project-editing/evidence.md#phase-305f-ordered-mixer-dependency-proof) when a cross-strip move precedes a pending anchor, an effect group precedes the mover and the anchor is explicitly removed. Replayed, folded or missing steps cannot supply the proof. Audio delivery is separate.
 
+**305f2.** [Removal releases the move and then the paste](../host-execution/evidence.md#phase-305f2-release-ordered-mixer-dependencies) on source Post, with a retained Send, Subchannel and Master delay. A failed or stale acknowledgement cannot authorize the second stage. This qualifies a locally excluded insert in ordinary Score only.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

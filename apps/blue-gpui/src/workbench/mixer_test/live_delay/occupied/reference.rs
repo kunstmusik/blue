@@ -1,5 +1,6 @@
 //! Independent stereo histories for the two live-delay.blue processors.
 pub(super) mod creation;
+pub(super) mod dependent;
 pub(super) mod disk;
 pub(super) mod grouped;
 pub(in super::super) mod silent;

@@ -294,6 +294,8 @@ Phase 305e verifies [preparing a silent Subchannel](specs/desktop-workbench/evid
 
 Phase 305f adds a [portable placement proof](specs/project-editing/evidence.md#phase-305f-ordered-mixer-dependency-proof) for consecutive mixed-strip effect edits. It distinguishes a move and a following group from the same final image reached after history travel. The playback checks are tracked separately.
 
+[Phase 305f2](specs/host-execution/evidence.md#phase-305f2-release-ordered-mixer-dependencies) exercises ordinary Score recovery from a locally excluded insert. A cross-strip move precedes a two-effect paste after explicit removal. Coverage uses typed project operations, keyboard Undo and Redo and a private stereo engine capture. Other dependency orders remain partial.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
