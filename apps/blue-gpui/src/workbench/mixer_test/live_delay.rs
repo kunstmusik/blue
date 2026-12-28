@@ -1,6 +1,7 @@
 //! Master Post controls must move the selected delay, even when the other
 //! end of the chain contains an identically named processor.
 mod insertion;
+mod occupied;
 use super::{
     ProjectEditor, Workbench, assert_history, click, key, menu, mixer, project_key,
     setup_with_xml_focus,

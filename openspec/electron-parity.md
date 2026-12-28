@@ -282,6 +282,8 @@ The shared delay and Score use the same placement rules where qualified. The sav
 
 Ordinary Score [removal and Undo with two Pre processors](specs/host-execution/evidence.md#phase-304c-ordered-score-processor-retirement) now have native stereo evidence including two Post Sends and a surviving delay. The desktop worker has separate simulated fader and refusal checks. This leaves shared-session admission, physical audio and pointer coverage open for this combination.
 
+Ordinary Score [Paste into an occupied chain](specs/desktop-workbench/evidence.md#phase-305-paste-into-occupied-score-chains) covers a saved Master feedback delay, selection between a trim and a Send, keyboard moves, Undo to clean, Redo and save/reopen on Pre and Post. A stale anchor is checked separately from intentional append. Mixed groups and library drag targets remain separate.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

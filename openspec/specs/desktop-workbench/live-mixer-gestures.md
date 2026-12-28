@@ -100,6 +100,8 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 
 **304c · Ordinary Score.** [One adoption for a Subchannel and its ordered Pre chain](../host-execution/evidence.md#phase-304c-ordered-score-processor-retirement) redirects two half-level Post Sends to Master. Undo restores the original bypass state and starts a fresh delay. A later enable preserves the new delay. A second capture covers a surviving stereo delay and repeated Undo and Redo. Rapid Undo overlapping the correction is refused in a scripted peer. Shared sessions and more general chains remain separate.
 
+**305 · Selected Paste.** [Occupied Pre and Post](../desktop-workbench/evidence.md#phase-305-paste-into-occupied-score-chains) use the desktop context menu and keyboard to copy a saved Master delay and move the new processor through a trim and a Send. Reordering must preserve both independent feedback histories. The stale selection check uses a simulated player.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
