@@ -149,7 +149,7 @@ pub struct EngineLiveState {
     /// Only Subchannels added during playback use these native writers.
     routed_levels: HashMap<String, String>,
     // Committed amounts still travel with the route image, even during bypass.
-    routed_gains: HashMap<String, (LiveMixerGain, f64)>,
+    routed_gains: HashMap<(String, String), (LiveMixerGain, f64)>,
     // Only position has a native writer. Width, left and right are
     // stored for inactive modes on this qualified Balance owner.
     routed_pans: HashMap<String, [String; 4]>,
@@ -741,15 +741,16 @@ impl EngineLiveState {
         parameter_id: &str,
         value: f64,
     ) -> Option<(&LiveMixerGain, f64)> {
-        let (binding, fixed) = self.routed_gains.get(owner)?;
+        let (binding, fixed) = self
+            .routed_gains
+            .get(&(owner.to_owned(), parameter_id.to_owned()))?;
         if !matches!(
             self.dynamic_routes,
             DynamicRoutes::Ordinary {
                 publishable: true,
                 ..
             }
-        ) || binding.parameter_id() != parameter_id
-            || !(0.0..=1.0).contains(&value)
+        ) || !(0.0..=1.0).contains(&value)
         {
             return None;
         }
@@ -1007,8 +1008,7 @@ impl EngineLiveState {
             if after.routed_levels.get(&current.owner) == Some(&current.id)
                 || after
                     .routed_gains
-                    .get(&current.owner)
-                    .is_some_and(|(gain, _)| gain.parameter_id() == current.id)
+                    .contains_key(&(current.owner.clone(), current.id.clone()))
                 || after
                     .routed_pans
                     .get(&current.owner)
@@ -1166,7 +1166,12 @@ impl EngineLiveState {
         self.routed_gains = candidate
             .cold_manual_gains()
             .into_iter()
-            .map(|(key, gain, fixed)| (key.to_owned(), (gain.clone(), fixed)))
+            .map(|(key, gain, fixed)| {
+                (
+                    (key.to_owned(), gain.parameter_id().to_owned()),
+                    (gain.clone(), fixed),
+                )
+            })
             .collect();
         let inserts = !candidate.retain_effect() && !candidate.effect().processors.is_empty();
         // The route projection validates every non-Master effect before

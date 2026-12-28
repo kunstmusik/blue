@@ -130,7 +130,7 @@ impl<'a> NumericBatch<'a> {
 }
 
 pub(super) struct Cold<'a> {
-    pub initial_gain: Option<f64>,
+    pub initial_gains: &'a [f64],
     pub opcode: &'a str,
     pub source: &'a str,
     pub slot: u16,
@@ -179,9 +179,11 @@ pub(super) fn candidate_chains<'a, 'b>(
     for cold in cold {
         let opcode = cold.opcode.as_bytes();
         if cold.slot >= MAX_SLOTS
+            || cold.initial_gains.len() > usize::from(MAX_NUMERIC_PORTS)
             || cold
-                .initial_gain
-                .is_some_and(|value| !(0.0..=1.0).contains(&value))
+                .initial_gains
+                .iter()
+                .any(|value| !(0.0..=1.0).contains(value))
             || !tokens.contains(&cold.slot)
             || opcode.len() > MAX_NAME
             || !opcode.first().is_some_and(u8::is_ascii_alphabetic)
@@ -201,9 +203,9 @@ pub(super) fn candidate_chains<'a, 'b>(
         name(&mut bytes, cold.opcode);
         bytes.extend_from_slice(&(cold.source.len() as u32).to_le_bytes());
         bytes.extend_from_slice(cold.source.as_bytes());
-        bytes.extend_from_slice(&u16::from(cold.initial_gain.is_some()).to_le_bytes());
-        if let Some(value) = cold.initial_gain {
-            name(&mut bytes, &numeric_port(cold.slot, 0));
+        bytes.extend_from_slice(&(cold.initial_gains.len() as u16).to_le_bytes());
+        for (ordinal, value) in cold.initial_gains.iter().enumerate() {
+            name(&mut bytes, &numeric_port(cold.slot, ordinal as u16));
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         bytes.extend_from_slice(&0u16.to_le_bytes()); // No string ports.
@@ -625,7 +627,7 @@ mod tests {
             let tokens = (0..count).collect::<Vec<_>>();
             let definitions = tokens.iter().map(|&slot| Cold {
                 slot,
-                initial_gain: None,
+                initial_gains: &[],
                 opcode: "test",
                 source: "fixture",
             });

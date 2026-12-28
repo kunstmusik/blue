@@ -1304,7 +1304,7 @@ fn carries_gain(
         || candidate.effect().processors.iter().any(|processor| {
             processor.enabled
                 && processor.key == owner
-                && processor.binding.as_ref() == Some(binding)
+                && processor.manual_bindings().contains(binding)
         })
 }
 

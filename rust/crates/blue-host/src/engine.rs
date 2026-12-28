@@ -647,7 +647,8 @@ pub struct ManualGainControl(Arc<ManualGainBinding>);
 
 struct ManualGainBinding {
     owner: String,
-    binding: blue_data::project::LiveMixerGain,
+    bindings: Arc<[blue_data::project::LiveMixerGain]>,
+    ordinal: u16,
     amount: f64,
     slot: u16,
 }
@@ -667,7 +668,7 @@ impl ManualGainControl {
     }
 
     pub fn binding(&self) -> &blue_data::project::LiveMixerGain {
-        &self.0.binding
+        &self.0.bindings[usize::from(self.0.ordinal)]
     }
 
     /// Last confirmed scalar, independent of transient writes.

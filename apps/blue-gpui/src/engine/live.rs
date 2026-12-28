@@ -1481,7 +1481,7 @@ impl Player {
                 let handle = desired
                     .manual_gains
                     .iter()
-                    .find(|control| control.owner() == owner)?;
+                    .find(|control| control.owner() == owner && control.binding() == binding)?;
                 if live.live_input
                     || !Arc::ptr_eq(routing.as_ref()?, desired.routing.as_ref()?)
                     || !desired.pending.is_empty()
@@ -1491,7 +1491,6 @@ impl Player {
                     || desired.blocked_warm_switch
                     || !desired.declined_bypasses.is_empty()
                     || !matches!(desired.mixer, mixer::Mailbox::Active(None))
-                    || handle.binding() != binding
                     || handle.amount() != committed
                     || !desired
                         .gate_owners

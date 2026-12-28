@@ -16,7 +16,7 @@ fn sample(audio: &mut Capture, name: &'static str, scale: f64) {
     let state = audio.run.state().unwrap();
     assert_eq!(state.pass_id, Some(audio.pass));
     let start = master_windows(&mut audio.run, state.sample_frames);
-    audio.changes.push((name, start, scale));
+    audio.changes.push((name, start, [scale; 2]));
 }
 
 #[test]

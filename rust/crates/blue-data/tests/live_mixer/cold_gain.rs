@@ -27,7 +27,11 @@ fn paste(doc: &mut ProjectDocument, effect: EffectTransfer) -> ProjectChange {
 }
 
 fn set(doc: &mut ProjectDocument, target: &str, value: f64) -> ProjectChange {
-    let widget = doc.effect_snapshot(target).unwrap().interface.widgets[1]
+    set_knob(doc, target, 1, value)
+}
+
+fn set_knob(doc: &mut ProjectDocument, target: &str, index: usize, value: f64) -> ProjectChange {
+    let widget = doc.effect_snapshot(target).unwrap().interface.widgets[index]
         .id
         .clone();
     edit(
@@ -630,4 +634,298 @@ fn bypass_defers_only_the_disabled_owners_and_never_masks_a_replacement() {
     assert!(replacement.resolve_dynamic(&all, 16, 16).is_err());
     add(&mut doc, MixerTap::Post, GAIN);
     assert!(doc.live_mixer_routing_update(&cold).is_err());
+}
+
+const STEREO: &str = include_str!("../../../../fixtures/mixer-stereo-gain.blue");
+
+#[test]
+fn stereo_ports_follow_the_code_and_hold_both_committed_values_during_bypass() {
+    let startup = load(STEREO, "startup-pair");
+    let stock = startup.to_realtime_engine_plan().unwrap();
+    assert!(startup.prepare_live_mixer_startup(&stock).is_err());
+    assert!(startup.prepare_cold_mixer_routing(&stock).is_err());
+
+    let (mut doc, copy) = empty(STEREO);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    paste(&mut doc, copy);
+    let mut first = doc.live_mixer_routing_update(&cold).unwrap();
+    let installed = first
+        .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
+        .unwrap();
+    assert_eq!(first.effect().processors.len(), 1);
+    assert!(first.cold_manual_gain().is_none() && installed.cold_manual_gain().is_none());
+    let gains = installed.cold_manual_gains();
+    let [(key, left, 0.75), (other, right, 0.25)] = gains[..] else {
+        panic!("expected independent left and right knobs")
+    };
+    assert_eq!(key, other);
+    assert_ne!(left.parameter_id(), right.parameter_id());
+    let ports = first.effect().processors[0].manual_bindings();
+    assert_eq!(ports, &[left.clone(), right.clone()]);
+    assert_eq!(
+        installed.cold_manual_processors(),
+        [(key, ports, &[0.75, 0.25][..])]
+    );
+
+    let before = cold.installed_controls(&plan, &doc).unwrap();
+    let change = set_knob(&mut doc, key, 2, 0.5);
+    let after = cold.installed_controls(&plan, &doc).unwrap();
+    let update = before.update_to(&after).unwrap();
+    assert!(update.values.is_empty() && update.deferred.is_none());
+    for (port, value) in [(left, 0.75), (right, 0.5)] {
+        assert_eq!(
+            after.manual_gain_preview(key, port.parameter_id(), 0.4),
+            Some((port, value))
+        );
+    }
+    let mut next = doc.live_mixer_routing_update(&cold).unwrap();
+    assert_eq!(first.effect(), next.effect());
+    let heard = next.resolve_dynamic(&installed, 16, 16).unwrap();
+    assert_eq!(
+        heard.cold_manual_gains(),
+        [(key, left, 0.75), (key, right, 0.5)]
+    );
+    doc.replay(&change.inverse).unwrap();
+    let mut restored = doc.live_mixer_routing_update(&cold).unwrap();
+    assert_eq!(
+        restored
+            .resolve_dynamic(&heard, 16, 16)
+            .unwrap()
+            .cold_manual_gains(),
+        gains
+    );
+
+    let switch = |enabled| MixerEdit::SetEntryEnabled {
+        target: key.into(),
+        enabled,
+    };
+    edit(&mut doc, switch(false));
+    let muted = doc
+        .live_mixer_routing_update(&cold)
+        .unwrap()
+        .resolve_dynamic(&installed, 16, 16)
+        .unwrap();
+    set(&mut doc, key, 0.125);
+    set_knob(&mut doc, key, 2, 0.875);
+    let mut held = doc.live_mixer_routing_update(&cold).unwrap();
+    assert!(held.hold_bypassed_gain(&muted));
+    assert_eq!(held.cold_manual_gains(), gains);
+    let pending = held.resolve_dynamic(&muted, 16, 16).unwrap();
+    edit(&mut doc, switch(true));
+    let mut open = doc.live_mixer_routing_update(&cold).unwrap();
+    let active = open.resolve_dynamic(&pending, 16, 16).unwrap();
+    assert_eq!(
+        active.cold_manual_gains(),
+        [(key, left, 0.125), (key, right, 0.875)]
+    );
+}
+
+#[test]
+fn a_stereo_gain_requires_two_distinct_exact_lanes_and_preserves_the_ordered_pair() {
+    let (mut doc, copy) = empty(STEREO);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    paste(&mut doc, copy);
+    let mut first = doc.live_mixer_routing_update(&cold).unwrap();
+    let installed = first
+        .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
+        .unwrap();
+    let target = first.effect().processors[0].key.clone();
+    let definition = |code: &str| MixerEdit::EditEffect {
+        target: target.clone(),
+        edits: vec![EffectEdit::Definition {
+            name: "Gain".into(),
+            inputs: 2,
+            outputs: 2,
+            modern: false,
+            code: code.into(),
+            comments: String::new(),
+        }],
+    };
+    for code in [
+        "aout1 = ain1 * <gain>\naout2 = ain2 * <gain>",
+        "aout1 = ain1 * <gain>\naout2 = ain1 * <rightGain>",
+        "aout1 = ain1 * <gain>\naout2 = ain2 * <rightGain> + 0.1",
+        "aout1 = ain1 * <gain>\naout2 = ain2 * <rightGain>\nprints \"extra\"",
+    ] {
+        let change = edit(&mut doc, definition(code));
+        assert!(doc.live_mixer_routing_update(&cold).is_err(), "{code}");
+        doc.replay(&change.inverse).unwrap();
+    }
+    edit(
+        &mut doc,
+        definition("aout1 = ain1 * <rightGain>\naout2 = ain2 * <gain>"),
+    );
+    let mut swapped = doc.live_mixer_routing_update(&cold).unwrap();
+    let controls = cold.installed_controls(&plan, &doc).unwrap();
+    for (owner, gain, _) in installed.cold_manual_gains() {
+        let (port, _) = controls
+            .manual_gain_preview(owner, gain.parameter_id(), 0.2)
+            .unwrap();
+        assert_ne!(port, gain);
+    }
+    assert_ne!(first.effect(), swapped.effect());
+    assert!(swapped.resolve_dynamic(&installed, 16, 16).is_err());
+}
+
+#[test]
+fn a_bad_right_port_refuses_the_entire_processor() {
+    let xml = STEREO
+        .replace(
+            "<maximum>1</maximum><value>0.25",
+            "<maximum>2</maximum><value>0.25",
+        )
+        .replace(r#"max="1" value="0.25""#, r#"max="2" value="0.25""#);
+    let (mut doc, copy) = empty(&xml);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    paste(&mut doc, copy);
+    assert!(doc.live_mixer_routing_update(&cold).is_err());
+}
+
+#[test]
+fn recreating_the_right_knob_invalidates_both_port_previews() {
+    use blue_data::project::BsbWidgetType;
+    const ID: &str = "bsb-design-replacement-parameter-1";
+    let xml = STEREO
+        .replace("master-post-rightGain", ID)
+        .replace("post-right-knob", "replacement");
+    let mut doc = load(&xml, "recreated-control");
+    let target = doc.mixer_snapshot().channels.last().unwrap().post[0]
+        .id
+        .clone();
+    let removed = edit(
+        &mut doc,
+        MixerEdit::RemoveEntry {
+            target: target.clone(),
+        },
+    );
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    doc.replay(&removed.inverse).unwrap();
+    let mut first = doc.live_mixer_routing_update(&cold).unwrap();
+    let installed = first
+        .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
+        .unwrap();
+    let widget = |edit| EffectEdit::Widget { edit };
+    let definition = |code: &str| EffectEdit::Definition {
+        name: "Gain".into(),
+        inputs: 2,
+        outputs: 2,
+        modern: false,
+        code: code.into(),
+        comments: String::new(),
+    };
+    for edits in [
+        vec![
+            definition("aout1 = ain1 * <gain>\naout2 = ain2 * 0.75"),
+            widget(BsbEdit::RemoveWidgets {
+                widgets: vec!["replacement".into()],
+            }),
+        ],
+        vec![
+            widget(BsbEdit::AddWidget {
+                parent: None,
+                widget: "replacement".into(),
+                kind: BsbWidgetType::Knob,
+                x: 12,
+                y: 36,
+            }),
+            widget(BsbEdit::RenameWidget {
+                widget: "replacement".into(),
+                name: "rightGain".into(),
+            }),
+            definition("aout1 = ain1 * <gain>\naout2 = ain2 * <rightGain>"),
+        ],
+    ] {
+        edit(
+            &mut doc,
+            MixerEdit::EditEffect {
+                target: target.clone(),
+                edits,
+            },
+        );
+    }
+    let mut next = doc.live_mixer_routing_update(&cold).unwrap();
+    let controls = cold.installed_controls(&plan, &doc).unwrap();
+    let old = installed.cold_manual_gains();
+    assert_eq!(old[1].1.parameter_id(), ID);
+    let replacements = next.cold_manual_gains();
+    assert_eq!(replacements.len(), 2);
+    for ((owner, binding, _), (next_owner, port, _)) in old.into_iter().zip(replacements) {
+        assert_eq!(owner, next_owner);
+        assert_eq!(port.parameter_id(), binding.parameter_id());
+        assert_ne!(port, binding);
+        let (preview, _) = controls
+            .manual_gain_preview(owner, binding.parameter_id(), 0.2)
+            .unwrap();
+        assert_eq!(preview, port);
+    }
+    assert!(next.resolve_dynamic(&installed, 16, 16).is_err());
+}
+
+#[test]
+fn automating_just_the_right_knob_disqualifies_both_lanes() {
+    let (mut doc, copy) = empty(STEREO);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    paste(&mut doc, copy);
+    let candidate = doc.live_mixer_routing_update(&cold).unwrap();
+    let target = &candidate.effect().processors[0].key;
+    let layer = doc.automation_snapshot().layers[0].id.clone();
+    let patch = doc.automation_patch(
+        layer,
+        AutomationEdit::Assign {
+            owner: target.clone(),
+            id: candidate.cold_manual_gains()[1].1.parameter_id().to_owned(),
+            enable: true,
+        },
+    );
+    doc.submit(ProjectOperation::Automation(patch))
+        .unwrap()
+        .unwrap();
+    assert!(doc.live_mixer_routing_update(&cold).is_err());
+    assert!(
+        doc.live_mixer_routing_with_automation(&cold, &plan)
+            .is_err()
+    );
+}
+
+#[test]
+fn a_held_pair_keeps_both_values_while_a_shared_sibling_changes() {
+    let (mut doc, copy) = empty(STEREO);
+    let (_, single) = empty(&manual_gain_study());
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    paste(&mut doc, copy);
+    let sibling = doc.detached_effect_transfer(&single.xml()).unwrap();
+    paste(&mut doc, sibling);
+    let mut first = doc.live_mixer_routing_update(&cold).unwrap();
+    let installed = first
+        .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
+        .unwrap();
+    let groups = installed.cold_manual_processors();
+    let pair = groups.iter().find(|g| g.1.len() == 2).unwrap().0;
+    let scalar = groups.iter().find(|g| g.1.len() == 1).unwrap().0;
+    edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: pair.into(),
+            enabled: false,
+        },
+    );
+    set_knob(&mut doc, pair, 2, 0.625);
+    set(&mut doc, scalar, 0.375);
+    let mut proposal = doc.live_mixer_routing_update(&cold).unwrap();
+    assert!(proposal.hold_bypassed_gain(&installed));
+    let muted = proposal.resolve_dynamic(&installed, 16, 16).unwrap();
+    for (key, _, values) in muted.cold_manual_processors() {
+        if key == pair {
+            assert_eq!(values, [0.75, 0.25]);
+        } else {
+            assert_eq!(key, scalar);
+            assert_eq!(values, [0.375]);
+        }
+    }
 }

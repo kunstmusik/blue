@@ -287,7 +287,7 @@ fn exercise(mut doc: ProjectDocument, mut audio: Capture, case: Case, mix: &Mix)
         audio.changes.push((
             "restored Post preview",
             start,
-            mix.restored - level(-6.) * level(-9.) * 0.25 * level(-6.),
+            [mix.restored - level(-6.) * level(-9.) * 0.25 * level(-6.); 2],
         ));
     }
     audio.verify_with(|pcm| {

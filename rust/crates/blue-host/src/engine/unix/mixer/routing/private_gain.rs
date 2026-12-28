@@ -1,5 +1,5 @@
-//! A cold private gain has exactly one owner-scoped numeric port. Keep its
-//! token through scalar changes so the two processors never fade in series.
+//! One logical gain owns one shared port or two independent lane ports.
+//! Keep its token through edits so two processors never fade in series.
 use super::wire::NumericWrite;
 use super::*;
 use crate::engine::unix::mixer::{ColdDefinition, Owner};
@@ -8,24 +8,23 @@ use blue_data::project::{LiveMixerGain, LiveMixerInput, LiveMixerProcessor};
 const OPCODE: &str = "blueRustMixerGain";
 // Retime from the current sample, including a second edit during the ramp.
 // Cold preparation initializes the port before the instrument is constructed.
-const SOURCE: &str = ";@blue-live-mixer-instr-v1
+const HEADER: &str = ";@blue-live-mixer-instr-v1
 ;@blue-live-mixer-body
 iLast = max(1, round(sr * 0.010) - 1)
-kFrom init i(gkPrivateTarget)
-kTarget init i(gkPrivateTarget)
-kAge init iLast
-if kTarget != gkPrivateTarget then
-  kFrom = kFrom + (kTarget - kFrom) * (kAge / iLast)
-  kTarget = gkPrivateTarget
-  kAge = 0
-endif
 aPhase phasor sr / ksmps
 aIndex = int(aPhase * ksmps + 0.5) % ksmps
-aProgress limit (kAge + aIndex) / iLast, 0, 1
-aGain = kFrom + (kTarget - kFrom) * aProgress
-gaBlueMixerColdOut1 = gaBlueMixerColdIn1 * aGain
-gaBlueMixerColdOut2 = gaBlueMixerColdIn2 * aGain
-kAge = min(iLast, kAge + ksmps)
+";
+const RAMP: &str = "kFromN init i(gkPrivateTarget)
+kTargetN init i(gkPrivateTarget)
+kAgeN init iLast
+if kTargetN != gkPrivateTarget then
+  kFromN = kFromN + (kTargetN - kFromN) * (kAgeN / iLast)
+  kTargetN = gkPrivateTarget
+  kAgeN = 0
+endif
+aProgressN limit (kAgeN + aIndex) / iLast, 0, 1
+aGainN = kFromN + (kTargetN - kFromN) * aProgressN
+kAgeN = min(iLast, kAgeN + ksmps)
 ";
 
 pub(super) fn propose(
@@ -74,24 +73,34 @@ pub(super) fn propose(
         && let [owner] = result.next.as_mut_slice()
     {
         owner.numeric_ports = 1;
-        *definition = gain_definition(definition.slot, left.gain);
+        *definition = gain_definition(definition.slot, &[left.gain]);
     }
     Ok(result)
 }
 
-fn gain_definition(slot: u16, value: f64) -> ColdDefinition {
+fn gain_definition(slot: u16, values: &[f64]) -> ColdDefinition {
+    let mut source = String::from(HEADER);
+    for ordinal in 0..values.len() {
+        source.push_str(
+            &RAMP
+                .replace('N', &ordinal.to_string())
+                .replace("gkPrivateTarget", &wire::numeric_port(slot, ordinal as u16)),
+        );
+    }
+    let right = if values.len() == 2 { 1 } else { 0 };
+    source.push_str(&format!("gaBlueMixerColdOut1 = gaBlueMixerColdIn1 * aGain0\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2 * aGain{right}\n"));
     ColdDefinition {
         slot,
         opcode: OPCODE.into(),
-        source: SOURCE.replace("gkPrivateTarget", &wire::numeric_port(slot, 0)),
-        initial_gain: Some(value),
+        source,
+        initial_gains: values.to_vec(),
     }
 }
 
-type Gain<'a> = (&'a str, &'a LiveMixerGain, f64);
+type Gain<'a> = (&'a str, &'a [LiveMixerGain], &'a [f64]);
 
-// Unlike a compiled gain, a cold manual gain has no startup writer. Its
-// only port belongs to a logical token and lasts until confirmed removal.
+// Unlike compiled gains, cold manual gains have no startup writers.
+// All ports on one logical token live until confirmed removal.
 pub(super) fn manual(
     chain: &EffectChain,
     rack: &LiveMixerCandidate,
@@ -100,8 +109,8 @@ pub(super) fn manual(
     next: &LiveMixerRoutingOwners,
 ) -> Result<EffectProposal, DeliveryError> {
     use DeliveryError::Unsupported;
-    let old = current.cold_manual_gains();
-    let gains = next.cold_manual_gains();
+    let old = current.cold_manual_processors();
+    let gains = next.cold_manual_processors();
     validate(
         chain.owners.iter().map(|o| &o.processor),
         &old,
@@ -113,31 +122,38 @@ pub(super) fn manual(
         .iter()
         .any(|(key, ..)| !gains.iter().any(|g| g.0 == *key));
     let mut proposal = EffectProposal::default();
-    for (processor, (key, _, value)) in rack.processors.iter().zip(gains) {
+    for (processor, (key, _, values)) in rack.processors.iter().zip(gains) {
         // Position determines execution order only. A surviving key must
         // keep the entire binding and the same physical control destination.
-        let (slot, numeric_ports) = if let Some(index) = old.iter().position(|g| g.0 == key) {
+        let numeric_ports = values.len() as u16; // validate admits one or two controls
+        let slot = if let Some(index) = old.iter().position(|g| g.0 == key) {
             let owner = &chain.owners[index];
-            let changed = old[index].2 != value;
-            if owner.numeric_ports != 1
-                || !owner.matches(processor)
-                || (changed && !processor.enabled)
-            {
+            if owner.numeric_ports != numeric_ports || !owner.matches(processor) {
                 return Err(Unsupported);
             }
-            // A bypass can fence an earlier queued restoration. Re-arm the
-            // authored value on resume even if the scalar is unchanged.
-            if changed || (processor.enabled && !owner.processor.enabled) {
-                proposal.numeric.push(NumericWrite::gain(owner.slot, value));
+            // A bypass can fence earlier queued restorations. Re-arm every
+            // port on resume, even when the scalars are unchanged.
+            for (ordinal, &value) in values.iter().enumerate() {
+                let changed = old[index].2[ordinal] != value;
+                if changed && !processor.enabled {
+                    return Err(Unsupported);
+                }
+                if changed || (processor.enabled && !owner.processor.enabled) {
+                    proposal.numeric.push(NumericWrite {
+                        slot: owner.slot,
+                        ordinal: ordinal as u16,
+                        value,
+                    });
+                }
             }
-            (owner.slot, owner.numeric_ports)
+            owner.slot
         } else {
             if removing || !processor.enabled {
                 return Err(Unsupported);
             }
             let slot = chain.fresh_slot(proposal.definitions.len())?;
-            proposal.definitions.push(gain_definition(slot, value));
-            (slot, 1)
+            proposal.definitions.push(gain_definition(slot, values));
+            slot
         };
         let owner = Owner {
             processor: processor.clone(),
@@ -160,7 +176,8 @@ fn validate<'a>(
     if gains.len() != sites.len() || processors.len() != gains.len() {
         return Err(DeliveryError::Unsupported);
     }
-    for (index, (processor, &(key, binding, value))) in processors.zip(gains).enumerate() {
+    let mut parameters = std::collections::BTreeSet::new();
+    for (index, (processor, &(key, bindings, values))) in processors.zip(gains).enumerate() {
         let [left, right] = processor.lanes;
         let (placed, site, before) = &sites[index];
         if key.is_empty()
@@ -168,12 +185,14 @@ fn validate<'a>(
             || *site != post_site
             || *before != 0
             || key != processor.key
-            || binding.parameter_id().is_empty()
-            || gains[..index]
-                .iter()
-                .any(|g| g.0 == key || g.1.parameter_id() == binding.parameter_id())
-            || processor.binding.as_ref() != Some(binding)
-            || !(0.0..=1.0).contains(&value)
+            || gains[..index].iter().any(|g| g.0 == key)
+            || !matches!(bindings.len(), 1 | 2)
+            || bindings.len() != values.len()
+            || processor.manual_bindings() != bindings
+            || bindings.iter().any(|binding| {
+                binding.parameter_id().is_empty() || !parameters.insert(binding.parameter_id())
+            })
+            || values.iter().any(|value| !(0.0..=1.0).contains(value))
             || processor.stateful.is_some()
             || left.input != LiveMixerInput::Left
             || right.input != LiveMixerInput::Right
@@ -187,11 +206,11 @@ fn validate<'a>(
 }
 
 fn matches(handle: &ManualGainControl, owner: &Owner) -> bool {
-    owner.numeric_ports == 1
+    usize::from(owner.numeric_ports) == handle.0.bindings.len()
         && owner.processor.enabled
         && owner.slot == handle.0.slot
         && owner.processor.key == handle.owner()
-        && owner.processor.binding.as_ref() == Some(handle.binding())
+        && owner.processor.manual_bindings() == handle.0.bindings.as_ref()
 }
 
 /// Pending only confirms enqueue. A gate can open before a queued restore
@@ -200,20 +219,23 @@ fn matches(handle: &ManualGainControl, owner: &Owner) -> bool {
 pub(super) fn restore_preview(
     effect: &mut EffectProposal,
     handles: &[ManualGainControl],
-    queued: &[u16],
+    queued: &[(u16, u16)],
 ) {
     for handle in handles {
         let slot = handle.0.slot;
-        if queued.contains(&slot)
+        let ordinal = handle.0.ordinal;
+        if queued.contains(&(slot, ordinal))
             && effect.next.iter().any(|owner| matches(handle, owner))
             && !effect
                 .numeric
                 .iter()
-                .any(|write| write.slot == slot && write.ordinal == 0)
+                .any(|write| write.slot == slot && write.ordinal == ordinal)
         {
-            effect
-                .numeric
-                .push(NumericWrite::gain(slot, handle.amount()));
+            effect.numeric.push(NumericWrite {
+                slot,
+                ordinal,
+                value: handle.amount(),
+            });
         }
     }
 }
@@ -227,27 +249,32 @@ pub(super) fn bind(
     let Some(owners) = owners else {
         return Vec::new();
     };
-    let gains = owners.cold_manual_gains();
+    let gains = owners.cold_manual_processors();
     if gains.len() != chain.owners.len() {
         return Vec::new();
     }
     let mut handles = Vec::new();
-    for (owner, (key, binding, amount)) in chain.owners.iter().zip(gains) {
-        if owner.numeric_ports != 1
+    for (owner, (key, bindings, values)) in chain.owners.iter().zip(gains) {
+        if usize::from(owner.numeric_ports) != bindings.len()
             || owner.processor.key != key
-            || owner.processor.binding.as_ref() != Some(binding)
+            || owner.processor.manual_bindings() != bindings
+            || values.len() != bindings.len()
         {
             return Vec::new();
         }
         if owner.processor.enabled {
-            handles.push(ManualGainControl(Arc::new(
-                crate::engine::ManualGainBinding {
-                    owner: key.into(),
-                    binding: binding.clone(),
-                    amount,
-                    slot: owner.slot,
-                },
-            )));
+            let bindings: Arc<[LiveMixerGain]> = bindings.into();
+            for (ordinal, &amount) in values.iter().enumerate() {
+                handles.push(ManualGainControl(Arc::new(
+                    crate::engine::ManualGainBinding {
+                        owner: key.into(),
+                        bindings: bindings.clone(),
+                        ordinal: ordinal as u16,
+                        amount,
+                        slot: owner.slot,
+                    },
+                )));
+            }
         }
     }
     handles
@@ -260,13 +287,18 @@ pub(super) fn confirmed_slot(
     chain: &EffectChain,
     value: f64,
 ) -> Result<u16, DeliveryError> {
-    let gains = owners.ok_or(DeliveryError::Fenced)?.cold_manual_gains();
+    let gains = owners
+        .ok_or(DeliveryError::Fenced)?
+        .cold_manual_processors();
     if !current
         .iter()
         .any(|active| Arc::ptr_eq(&active.0, &handle.0))
         || gains.len() != chain.owners.len()
         || !chain.owners.iter().zip(gains).any(|(owner, gain)| {
-            matches(handle, owner) && gain == (handle.owner(), handle.binding(), handle.amount())
+            matches(handle, owner)
+                && gain.0 == handle.owner()
+                && gain.1 == handle.0.bindings.as_ref()
+                && gain.2.get(usize::from(handle.0.ordinal)) == Some(&handle.amount())
         })
     {
         return Err(DeliveryError::Fenced);

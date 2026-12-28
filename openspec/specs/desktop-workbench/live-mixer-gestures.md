@@ -148,6 +148,8 @@ Phase 306d — [Host numeric staging](../host-execution/evidence.md#phase-306d-s
 
 Phase 306e — [Duplicate a manual gain while playing](../host-execution/evidence.md#phase-306e-control-independent-installed-gains). Paste, Duplicate, edit in two detached frames, Escape, release and Undo use distinct effect, parameter and widget identities. A host capture checks both ramps from one receipt. The desktop checks the carry decision separately.
 
+Phase 306f — [Independent left and right controls](../host-execution/evidence.md#phase-306f-install-independent-stereo-gain-ports). Right-first parameter storage still produces left-first lane execution. Confirmed both channels through initial admission and concurrent restore and commit. An active detached GPUI frame previews, cancels, commits and undoes the right knob.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

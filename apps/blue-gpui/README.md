@@ -1583,6 +1583,11 @@ paste another supported gain in the same Master Post chain. Each knob
 controls its own effect, even when the names match. Bypass one to hear
 the other in isolation.
 
+For separate left and right levels, try the [stereo gain study](../../rust/fixtures/mixer-stereo-gain.blue)
+as a copy source. Paste its Master Post gain into a compatible Score pass
+that started with an empty rack. The two manual knobs adjust the two
+channels independently. Bypass switches the whole effect.
+
 A stereo Master Post gain can also use a single manual knob already in
 the effect when Play starts. For a knob named `gain`, the two lines are
 `aout1 = ain1 * <gain>` and `aout2 = ain2 * <gain>`. Start with the

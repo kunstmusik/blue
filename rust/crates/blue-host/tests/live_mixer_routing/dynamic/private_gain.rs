@@ -87,7 +87,7 @@ fn routed_private_gain_stays_at_the_confirmed_tap_after_a_body_edit() {
     let first = audio.changes[0].1;
     audio.changes.insert(
         audio.changes.len() - 1,
-        ("held after refusal", measured, dry + send * 0.75),
+        ("held after refusal", measured, [dry + send * 0.75; 2]),
     );
     audio.verify_with(|pcm| {
         let sample = |frame: usize, lane: usize| {

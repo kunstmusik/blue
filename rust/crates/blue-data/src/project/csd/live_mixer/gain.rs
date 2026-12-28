@@ -1,13 +1,27 @@
 //! A warm gain reads a stock Mixer writer. An isolated cold gain reads
 //! a separate numeric port allocated by its delivery owner.
 //! Its value may change independently of chain adoption and is never a literal.
-use super::{Effect, EnginePlan, LiveMixerCandidate, LiveMixerInput, LiveMixerLane};
+use super::{
+    Effect, EnginePlan, LiveMixerCandidate, LiveMixerInput, LiveMixerLane, LiveMixerProcessor,
+};
 use crate::project::{
     BsbKind, EngineControl, EngineControlPolicy, bsb::KnobIdentity, engine_plan::GuardedGain,
 };
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct LiveMixerGain {
+pub struct LiveMixerGain(Binding);
+
+#[derive(Clone, Debug, PartialEq)]
+enum Binding {
+    Shared(Knob),
+    // Each flattened preview handle must prove its port and both knob
+    // incarnations, even when the sibling alone has been replaced.
+    Port(std::sync::Arc<[Knob; 2]>, usize),
+    Independent(Box<[LiveMixerGain; 2]>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Knob {
     id: String,
     name: String,
     widget: KnobIdentity,
@@ -45,7 +59,9 @@ impl super::ProjectDocument {
         }
         let (_, gain) = super::stereo_lanes(effect)?;
         let binding = gain?;
-        let writer = controls.iter().find(|c| c.parameter_id == binding.id)?;
+        let writer = controls
+            .iter()
+            .find(|c| c.parameter_id == binding.parameter_id())?;
         Some(GuardedGain {
             binding,
             owner: writer.owner.clone(),
@@ -81,27 +97,41 @@ impl EnginePlan {
         (!guard.clear
             || !super::delay::bound_gain_ports_clear(project, &guard.channel)
             || !current.is_some_and(|effect| guard.binding.matches_template(effect)))
-        .then_some(guard.binding.id.as_str())
+        .then_some(guard.binding.parameter_id())
     }
 }
 
 impl LiveMixerGain {
-    /// The parameter on this entry. Compare the entire binding for ownership:
-    /// a replacement knob may have the same serialized parameter ID.
+    /// The first parameter of a processor, or the individual parameter
+    /// for an element of manual_bindings(). Compare the entire owner before
+    /// reuse: a replacement knob may have the same serialized parameter ID.
     pub fn parameter_id(&self) -> &str {
-        &self.id
+        match &self.0 {
+            Binding::Shared(knob) => &knob.id,
+            Binding::Port(pair, lane) => &pair[*lane].id,
+            Binding::Independent(pair) => pair[0].parameter_id(),
+        }
     }
 
-    /// Only after stereo_lanes has proved the exact manual knob and code.
+    pub(super) fn controls(&self) -> &[Self] {
+        match &self.0 {
+            Binding::Shared(_) | Binding::Port(..) => std::slice::from_ref(self),
+            Binding::Independent(pair) => pair.as_slice(),
+        }
+    }
+
+    /// Only after qualification has proved the exact manual knob and code.
     pub(super) fn cold_value(&self, effect: &Effect) -> Option<f64> {
-        let [parameter] = effect.parameters.as_slice() else {
-            return None;
+        let knob = match &self.0 {
+            Binding::Shared(knob) => knob,
+            Binding::Port(pair, lane) => &pair[*lane],
+            Binding::Independent(_) => return None,
         };
+        let parameter = effect.parameters.iter().find(|p| p.id == knob.id)?;
         let value = parameter.automation.fixed;
-        (parameter.id == self.id
-            && !self.id.is_empty()
+        (!knob.id.is_empty()
             && !parameter.automation.enabled
-            && self.bounds == (0.0, 1.0)
+            && knob.bounds == (0.0, 1.0)
             && (0.0..=1.0).contains(&value))
         .then_some(value)
     }
@@ -120,69 +150,101 @@ impl LiveMixerGain {
     }
 
     pub(super) fn qualify(effect: &Effect) -> Option<Self> {
-        let [parameter] = effect.parameters.as_slice() else {
+        Self::manual(effect, false)
+    }
+
+    // A pair is admitted only on a cold Master Post pass. Never infer
+    // a second compiled startup writer from the first knob.
+    pub(super) fn cold_pair(effect: &Effect) -> Option<Self> {
+        if effect.inputs != 2
+            || effect.outputs != 2
+            || effect.opcodes.len() != 0
+            || effect.interface.requires_string_channels()
+        {
             return None;
-        };
+        }
+        Self::manual(effect, true)
+    }
+
+    fn manual(effect: &Effect, independent: bool) -> Option<Self> {
+        let count = if independent { 2 } else { 1 };
+        if effect.parameters.len() != count {
+            return None;
+        }
         let interface = effect
             .interface
             .root
             .projection(&effect.parameters, None, vec![], effect.interface.grid())
             .ok()?;
-        let mut controls = interface
+        let controls = interface
             .widgets
             .iter()
-            .filter(|widget| !matches!(widget.kind, BsbKind::Label { .. }));
-        let knob = controls.next()?;
-        let BsbKind::Knob {
-            min,
-            max,
-            value,
-            binding,
-            ..
-        } = &knob.kind
-        else {
-            return None;
-        };
-        if controls.next().is_some()
-            || binding.manual_id() != Some(parameter.id.as_str())
-            || parameter.control().bounds != (*min, *max)
-            || *value != parameter.automation.fixed
-            || !(*min..=*max).contains(value)
-            || knob.name != parameter.name
-            || knob.name.is_empty()
-            || !knob
-                .name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
+            .filter(|widget| !matches!(widget.kind, BsbKind::Label { .. }))
+            .collect::<Vec<_>>();
+        if controls.len() != count {
             return None;
         }
-        let token = format!("<{}>", knob.name);
         let mut lines = effect
             .code
             .lines()
             .map(|line| line.split(';').next().unwrap_or_default().trim())
             .filter(|line| !line.is_empty());
-        for lane in ["1", "2"] {
+        // Formula order fixes the ports, irrespective of parameter or widget order.
+        let mut lane = |number: &str| {
             let (output, expression) = lines.next()?.split_once('=')?;
             let (input, scale) = expression.split_once('*')?;
-            if output.trim() != format!("aout{lane}")
-                || input.trim() != format!("ain{lane}")
-                || scale.trim() != token
+            if output.trim() != format!("aout{number}") || input.trim() != format!("ain{number}") {
+                return None;
+            }
+            let name = scale.trim().strip_prefix('<')?.strip_suffix('>')?;
+            let knob = controls.iter().find(|widget| widget.name == name)?;
+            let parameter = effect.parameters.iter().find(|p| p.name == name)?;
+            let BsbKind::Knob {
+                min,
+                max,
+                value,
+                binding,
+                ..
+            } = &knob.kind
+            else {
+                return None;
+            };
+            if binding.manual_id() != Some(parameter.id.as_str())
+                || parameter.control().bounds != (*min, *max)
+                || *value != parameter.automation.fixed
+                || !(*min..=*max).contains(value)
+                || knob.name != parameter.name
+                || knob.name.is_empty()
+                || !knob
+                    .name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
             {
                 return None;
             }
-        }
+            Some(Knob {
+                id: parameter.id.clone(),
+                widget: effect.interface.root.bound_knob(parameter, &knob.id)?,
+                name: parameter.name.clone(),
+                bounds: parameter.control().bounds,
+                resolution: parameter.automation.resolution_text().into(),
+            })
+        };
+        let left = lane("1")?;
+        let right = lane("2")?;
         if lines.next().is_some() {
             return None;
         }
-        Some(Self {
-            id: parameter.id.clone(),
-            widget: effect.interface.root.bound_knob(parameter, &knob.id)?,
-            name: parameter.name.clone(),
-            bounds: parameter.control().bounds,
-            resolution: parameter.automation.resolution_text().into(),
-        })
+        if independent {
+            if left.id == right.id {
+                return None;
+            }
+            let pair = std::sync::Arc::new([left, right]);
+            let controls = [0, 1].map(|lane| Self(Binding::Port(pair.clone(), lane)));
+            Some(Self(Binding::Independent(Box::new(controls))))
+        } else {
+            Some(Self(Binding::Shared(left)))
+        }
     }
 
     pub(super) fn lanes() -> [LiveMixerLane; 2] {
@@ -193,10 +255,13 @@ impl LiveMixerGain {
     /// Check the actual writer and generated symbol at its original ordinal.
     /// No authored text or caller-provided channel name becomes Csound code.
     pub(super) fn channel<'a>(&self, plan: &'a EnginePlan, key: &str) -> Option<&'a str> {
+        let Binding::Shared(knob) = &self.0 else {
+            return None;
+        };
         if plan
             .guarded_gain
             .as_ref()
-            .is_some_and(|guard| guard.binding.id == self.id && !guard.clear)
+            .is_some_and(|guard| guard.binding.parameter_id() == knob.id && !guard.clear)
         {
             return None;
         }
@@ -204,7 +269,7 @@ impl LiveMixerGain {
             .controls
             .iter()
             .enumerate()
-            .filter(|(_, c)| c.parameter_id == self.id);
+            .filter(|(_, c)| c.parameter_id == knob.id);
         let (index, writer) = writers.next()?;
         let compiled = plan.playback.parameters.get(index)?;
         (writers.next().is_none()
@@ -213,12 +278,12 @@ impl LiveMixerGain {
             && !writer.manual_locked
             && writer.automation.is_none()
             && writer.value == compiled.value
-            && (writer.min, writer.max) == self.bounds
-            && writer.resolution == self.resolution
+            && (writer.min, writer.max) == knob.bounds
+            && writer.resolution == knob.resolution
             && writer.channel == format!("gk_blue_auto{index}")
             && compiled.compilation_var_name == writer.channel
-            && compiled.unique_id == self.id
-            && compiled.name == self.name
+            && compiled.unique_id == knob.id
+            && compiled.name == knob.name
             && !compiled.automation_enabled
             && compiled.private.is_none()
             && !plan
@@ -227,6 +292,13 @@ impl LiveMixerGain {
                 .enumerate()
                 .any(|(i, c)| i != index && c.channel == writer.channel))
         .then_some(writer.channel.as_str())
+    }
+}
+
+impl LiveMixerProcessor {
+    /// One shared knob, or two independent knobs ordered by output lane.
+    pub fn manual_bindings(&self) -> &[LiveMixerGain] {
+        self.binding.as_ref().map_or(&[], LiveMixerGain::controls)
     }
 }
 

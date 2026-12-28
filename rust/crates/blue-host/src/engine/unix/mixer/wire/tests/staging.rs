@@ -80,7 +80,7 @@ fn validate_the_entire_batch_before_prepare() {
 
 #[test]
 fn initial_gain_is_unchanged_and_checked_before_installation() {
-    let encode = |value| {
+    let encode = |values: &[f64]| {
         candidate(
             &[],
             1,
@@ -90,7 +90,7 @@ fn initial_gain_is_unchanged_and_checked_before_installation() {
                 slot: 13,
                 opcode: "blueRustMixerGain",
                 source: "fixture",
-                initial_gain: Some(value),
+                initial_gains: values,
             }),
         )
     };
@@ -98,9 +98,16 @@ fn initial_gain_is_unchanged_and_checked_before_installation() {
     name(&mut initial, "gk_blueRustMixerGain_13");
     initial.extend_from_slice(&0.75_f64.to_le_bytes());
     initial.extend_from_slice(&0_u16.to_le_bytes()); // no strings
-    assert!(encode(0.75).unwrap().ends_with(&initial));
-    assert!(encode(f64::NAN).is_err());
-    assert!(encode(1.25).is_err());
+    assert!(encode(&[0.75]).unwrap().ends_with(&initial));
+    initial.truncate(initial.len() - 2);
+    initial[..2].copy_from_slice(&2_u16.to_le_bytes());
+    name(&mut initial, "gk_blueRustMixerGain_1037");
+    initial.extend_from_slice(&0.25_f64.to_le_bytes());
+    initial.extend_from_slice(&0_u16.to_le_bytes());
+    assert!(encode(&[0.75, 0.25]).unwrap().ends_with(&initial));
+    assert!(encode(&[0.75, f64::NAN]).is_err());
+    assert!(encode(&[1.25]).is_err());
+    assert!(encode(&[0.; MAX_NUMERIC_PORTS as usize + 1]).is_err());
 }
 
 #[derive(Default)]

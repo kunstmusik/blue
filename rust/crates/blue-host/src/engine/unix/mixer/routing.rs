@@ -323,7 +323,7 @@ pub(in crate::engine::unix) struct Session {
     effect: EffectChain,
     scoped_numeric: bool,
     manual_gains: Vec<ManualGainControl>,
-    preview_slots: Vec<u16>,
+    preview_ports: Vec<(u16, u16)>,
     capacity: RackCapacity,
     automation: automation::Lanes,
 }
@@ -415,7 +415,7 @@ impl Peer<'_> {
                 };
                 self.routing = Some(Session {
                     manual_gains: Vec::new(),
-                    preview_slots: Vec::new(),
+                    preview_ports: Vec::new(),
                     scoped_numeric,
                     audible: startup.graph.clone(),
                     retired_strip: None,
@@ -655,11 +655,11 @@ impl Session {
                         .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
                     // Only a full rack attests numeric values. Gate projections
                     // must retain exactly all acknowledged bindings and scalars.
-                    if proposed.cold_manual_gains()
+                    if proposed.cold_manual_processors()
                         != if gates_only {
-                            owners.cold_manual_gains()
+                            owners.cold_manual_processors()
                         } else {
-                            candidate.cold_manual_gains()
+                            candidate.cold_manual_processors()
                         }
                     {
                         return Err(DeliveryError::Unsupported);
@@ -914,7 +914,7 @@ impl Session {
             && [self.startup.owners.as_deref(), next_owners.as_deref()]
                 .into_iter()
                 .flatten()
-                .any(|o| !o.cold_manual_gains().is_empty());
+                .any(|o| !o.cold_manual_processors().is_empty());
         let (mut effect, retained_rack) = if manual {
             if private || !self.scoped_numeric || !self.startup.initial.processors.is_empty() {
                 return Err(DeliveryError::Unsupported);
@@ -1109,7 +1109,7 @@ impl Session {
         // same physical row including the retained token.
         let candidate = encode(&fence, &graph, &rows, &effect)
             .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
-        private_gain::restore_preview(&mut effect, &self.manual_gains, &self.preview_slots);
+        private_gain::restore_preview(&mut effect, &self.manual_gains, &self.preview_ports);
         let batch = effect.batch()?;
         self.request = request;
         self.startup.revision = revision;
@@ -1212,7 +1212,7 @@ impl Session {
         self.retired_strip = retired_strip;
         self.audible = graph;
         self.effect.adopt(effect);
-        self.preview_slots.clear();
+        self.preview_ports.clear();
         if peer.ordered_mixer_preview {
             self.manual_gains = private_gain::bind(self.startup.owners.as_deref(), &self.effect);
         }
@@ -1334,7 +1334,13 @@ impl Session {
             base: self.base,
             desired: self.startup.revision,
         };
-        let payload = wire::NumericWrite::gain(slot, value).encode(&fence.encode());
+        let ordinal = handle.0.ordinal;
+        let payload = wire::NumericWrite {
+            slot,
+            ordinal,
+            value,
+        }
+        .encode(&fence.encode());
         self.request = request;
         let reply = peer
             .send(Request::MixerNumeric, &payload, deadline)
@@ -1344,8 +1350,8 @@ impl Session {
         let receipt = wire::control_receipt(reply, &fence).map_err(DeliveryError::Unresolved)?;
         match receipt.outcome {
             wire::Outcome::Pending => {
-                if !self.preview_slots.contains(&slot) {
-                    self.preview_slots.push(slot);
+                if !self.preview_ports.contains(&(slot, ordinal)) {
+                    self.preview_ports.push((slot, ordinal));
                 }
                 Ok(())
             }

@@ -35,7 +35,7 @@ fn manual_gain_requires_a_confirmed_matching_owner_and_a_fresh_token_after_retir
         assert!(
             validate(
                 rack.processors.iter(),
-                &[(&processor.key, binding, bad)],
+                &[(&processor.key, std::slice::from_ref(binding), &[bad])],
                 &confirmed,
                 post
             )
@@ -45,16 +45,17 @@ fn manual_gain_requires_a_confirmed_matching_owner_and_a_fresh_token_after_retir
     assert!(manual(&chain, rack, post - 1, &empty, &confirmed).is_err());
     assert!(chain.propose(rack.clone()).is_err());
     let refused = manual(&chain, rack, post, &empty, &confirmed).unwrap();
-    assert_eq!(refused.definitions[0].initial_gain, Some(value));
+    assert_eq!(refused.definitions[0].initial_gains, [value]);
     assert_eq!(refused.tokens, [0]);
     chain.reserve(&refused);
     assert!(manual(&chain, rack, post, &confirmed, &confirmed).is_err());
     let fresh = manual(&chain, rack, post, &empty, &confirmed).unwrap();
     assert_eq!(fresh.tokens, [1]);
-    assert_eq!(
-        fresh.definitions[0].source,
-        SOURCE.replace("gkPrivateTarget", &wire::numeric_port(1, 0))
-    );
+    let source = &fresh.definitions[0].source;
+    assert!(source.contains("kTarget0 init i(gk_blueRustMixerGain_1)"));
+    assert!(source.contains("gaBlueMixerColdOut1 = gaBlueMixerColdIn1 * aGain0"));
+    assert!(source.contains("gaBlueMixerColdOut2 = gaBlueMixerColdIn2 * aGain0"));
+    assert!(!source.contains("kTarget1"));
     chain.reserve(&fresh);
     chain.adopt(fresh);
     let handles = bind(Some(&confirmed), &chain);
@@ -68,7 +69,7 @@ fn manual_gain_requires_a_confirmed_matching_owner_and_a_fresh_token_after_retir
     let mut retained = chain.propose_routed(None).unwrap();
     restore_preview(&mut retained, &handles, &[]);
     assert!(retained.numeric.is_empty());
-    restore_preview(&mut retained, &handles, &[1]);
+    restore_preview(&mut retained, &handles, &[(1, 0)]);
     assert_eq!(retained.numeric, [NumericWrite::gain(1, value)]);
     assert!(retained.batch().is_ok());
     retained.numeric.push(NumericWrite {
@@ -79,10 +80,10 @@ fn manual_gain_requires_a_confirmed_matching_owner_and_a_fresh_token_after_retir
     assert!(retained.batch().is_err());
     retained.numeric.clear();
     retained.next[0].processor.enabled = false;
-    restore_preview(&mut retained, &handles, &[1]);
+    restore_preview(&mut retained, &handles, &[(1, 0)]);
     assert!(retained.numeric.is_empty());
     retained.next.clear();
-    restore_preview(&mut retained, &handles, &[1]);
+    restore_preview(&mut retained, &handles, &[(1, 0)]);
     assert!(retained.numeric.is_empty());
     let clone = handle.clone();
     assert!(slot(&[clone], Some(&confirmed), &chain, 0.5).is_ok());
@@ -142,7 +143,7 @@ fn manual_gain_requires_a_confirmed_matching_owner_and_a_fresh_token_after_retir
     let mut write = manual(&chain, update.effect(), post, &confirmed, &pending).unwrap();
     assert!(slot(&handles, Some(&pending), &chain, 0.5).is_err());
     assert_eq!(write.numeric, [NumericWrite::gain(1, 0.25)]);
-    restore_preview(&mut write, &handles, &[1]);
+    restore_preview(&mut write, &handles, &[(1, 0)]);
     assert_eq!(write.numeric, [NumericWrite::gain(1, 0.25)]);
     assert!(!chain.unchanged(&write));
     assert!(write.definitions.is_empty());
@@ -244,7 +245,7 @@ fn each_definition_initializes_its_own_slot_and_reordering_never_rebinds_a_port(
     assert_eq!(proposal.cold().len(), 6);
     for (i, cold) in proposal.cold().enumerate() {
         assert_eq!(cold.slot, i as u16);
-        assert_eq!(cold.initial_gain, Some(i as f64 / 8.));
+        assert_eq!(cold.initial_gains, [i as f64 / 8.]);
         assert!(cold.source.contains(&wire::numeric_port(cold.slot, 0)));
     }
     chain.reserve(&proposal);
@@ -266,7 +267,7 @@ fn each_definition_initializes_its_own_slot_and_reordering_never_rebinds_a_port(
     let (moved, mut proposal) = propose_bank(&doc, &pass, &chain, &installed);
     assert_eq!(proposal.tokens, [5, 0, 1, 2, 3, 4]);
     assert!(proposal.definitions.is_empty());
-    restore_preview(&mut proposal, &active, &[1, 5]);
+    restore_preview(&mut proposal, &active, &[(1, 0), (5, 0)]);
     assert_eq!(
         proposal.batch().unwrap().writes(),
         [
@@ -305,7 +306,7 @@ fn committing_a_sibling_restores_only_queued_ports_and_bypass_holds_only_its_own
     set(&mut doc, b, 0.5);
     let (changed, mut commit) = propose_bank(&doc, &pass, &chain, &pair);
     assert_eq!(commit.numeric, [NumericWrite::gain(1, 0.5)]);
-    restore_preview(&mut commit, &handles, &[0]);
+    restore_preview(&mut commit, &handles, &[(0, 0)]);
     assert_eq!(
         commit.batch().unwrap().writes(),
         [NumericWrite::gain(1, 0.5), NumericWrite::gain(0, 0.75)]
@@ -324,7 +325,11 @@ fn committing_a_sibling_restores_only_queued_ports_and_bypass_holds_only_its_own
     assert!(gate.cold_manual_gains().is_empty());
     let gated = gate.resolve_dynamic(&changed, 256, 1024).unwrap();
     let mut retained = chain.propose_routed(None).unwrap();
-    restore_preview(&mut retained, &bind(Some(&changed), &chain), &[0, 1]);
+    restore_preview(
+        &mut retained,
+        &bind(Some(&changed), &chain),
+        &[(0, 0), (1, 0)],
+    );
     assert_eq!(
         retained.batch().unwrap().writes(),
         [NumericWrite::gain(0, 0.75), NumericWrite::gain(1, 0.5)]
@@ -335,7 +340,7 @@ fn committing_a_sibling_restores_only_queued_ports_and_bypass_holds_only_its_own
     };
     edit(&mut doc, toggle(false));
     let (muted, mut bypass) = propose_bank(&doc, &pass, &chain, &gated);
-    restore_preview(&mut bypass, &bind(Some(&gated), &chain), &[0, 1]);
+    restore_preview(&mut bypass, &bind(Some(&gated), &chain), &[(0, 0), (1, 0)]);
     assert_eq!(bypass.numeric, [NumericWrite::gain(1, 0.5)]);
     chain.adopt(bypass);
     let controls = bind(Some(&muted), &chain);
@@ -398,5 +403,110 @@ fn installing_too_many_gains_does_not_consume_slots_or_displace_an_existing_owne
     assert_eq!(
         bind(Some(&original), &chain).len(),
         usize::from(wire::MAX_COLD_STAGES)
+    );
+}
+
+#[test]
+fn stereo_installation_preserves_both_bindings_and_stages_only_affected_ports() {
+    let mut doc = ProjectDocument::default();
+    let xml = include_str!("../../../../../../../../fixtures/mixer-stereo-gain.blue");
+    assert!(doc.load_xml(xml, "stereo.blue", "stereo").ok);
+    let master = doc.mixer_snapshot().channels.pop().unwrap();
+    let target = master.post[0].id.clone();
+    let removed = doc
+        .submit(ProjectOperation::Mixer(doc.mixer_patch(
+            MixerEdit::RemoveEntry {
+                target: target.clone(),
+            },
+        )))
+        .unwrap()
+        .unwrap();
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let pass = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    let mut chain = EffectChain::startup(pass.initial());
+    doc.replay(&removed.inverse).unwrap();
+    let (installed, install) = propose_bank(&doc, &pass, &chain, &pass.dynamic_owners().unwrap());
+    assert_eq!(install.tokens, [0]);
+    let [definition] = install.definitions.as_slice() else {
+        panic!("expected one installed processor")
+    };
+    assert_eq!(definition.initial_gains, [0.75, 0.25]);
+    for (ordinal, lane) in [(0, 1), (1, 2)] {
+        assert!(definition.source.contains(&format!(
+            "kTarget{ordinal} init i({})",
+            wire::numeric_port(0, ordinal)
+        )));
+        assert!(definition.source.contains(&format!(
+            "gaBlueMixerColdOut{lane} = gaBlueMixerColdIn{lane} * aGain{ordinal}"
+        )));
+    }
+    chain.reserve(&install);
+    chain.adopt(install);
+    let controls = bind(Some(&installed), &chain);
+    assert_eq!(controls.len(), 2);
+    for (i, control) in controls.iter().enumerate() {
+        assert_eq!(control.owner(), target);
+        assert_eq!(control.0.ordinal, i as u16);
+        assert_eq!(control.amount(), [0.75, 0.25][i]);
+        assert_eq!(
+            confirmed_slot(&controls, control, Some(&installed), &chain, 0.5).unwrap(),
+            0
+        );
+    }
+    let mut image = doc.live_mixer_routing_update(&pass).unwrap();
+    image.resolve_dynamic(&installed, 256, 1024).unwrap();
+    let processor = &image.effect().processors[0];
+    let ports = processor.manual_bindings();
+    for (bindings, values) in [
+        (&ports[..1], &[0.75, 0.25][..]),
+        (ports, &[0.75][..]),
+        (ports, &[0.75, f64::NAN][..]),
+    ] {
+        assert!(
+            validate(
+                image.effect().processors.iter(),
+                &[(&target, bindings, values)],
+                &installed,
+                pass.post_site
+            )
+            .is_err()
+        );
+    }
+    let mut retained = chain.propose_routed(None).unwrap();
+    let right = NumericWrite {
+        slot: 0,
+        ordinal: 1,
+        value: 0.25,
+    };
+    restore_preview(&mut retained, &controls, &[(0, 1)]);
+    assert_eq!(retained.batch().unwrap().writes(), [right]);
+    set(&mut doc, &target, 0.5);
+    let (changed, mut commit) = propose_bank(&doc, &pass, &chain, &installed);
+    assert_eq!(commit.numeric, [NumericWrite::gain(0, 0.5)]);
+    restore_preview(&mut commit, &controls, &[(0, 0), (0, 1)]);
+    assert_eq!(
+        commit.batch().unwrap().writes(),
+        [NumericWrite::gain(0, 0.5), right]
+    );
+    assert!(commit.definitions.is_empty());
+    chain.adopt(commit);
+    let renewed = bind(Some(&changed), &chain);
+    assert!(confirmed_slot(&renewed, &controls[1], Some(&changed), &chain, 0.5).is_err());
+    let toggle = |enabled| MixerEdit::SetEntryEnabled {
+        target: target.clone(),
+        enabled,
+    };
+    edit(&mut doc, toggle(false));
+    let (disabled, mut bypass) = propose_bank(&doc, &pass, &chain, &changed);
+    restore_preview(&mut bypass, &renewed, &[(0, 0), (0, 1)]);
+    assert!(bypass.numeric.is_empty());
+    chain.adopt(bypass);
+    assert!(bind(Some(&disabled), &chain).is_empty());
+    edit(&mut doc, toggle(true));
+    let (_, resume) = propose_bank(&doc, &pass, &chain, &disabled);
+    assert_eq!(resume.tokens, [0]);
+    assert_eq!(
+        resume.batch().unwrap().writes(),
+        [NumericWrite::gain(0, 0.5), right]
     );
 }

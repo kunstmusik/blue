@@ -330,6 +330,8 @@ Phase 306d adds [atomic staging of numeric writes](specs/host-execution/evidence
 
 Phase 306e verifies [independent same-name installed gains](specs/host-execution/evidence.md#phase-306e-control-independent-installed-gains) in a gain-only Master Post chain during ordinary Score playback. The model and host cover more than two owners. Silent stereo and desktop interaction checks cover two. Mixed processor families, automation and other placements remain separate.
 
+Phase 306f verifies [one installed effect with two controls](specs/host-execution/evidence.md#phase-306f-install-independent-stereo-gain-ports) in an ordinary Score pass. This proves the specified stereo multiply, including right-only preview and both waveform lanes. It does not cover arbitrary BSB definitions or automation.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

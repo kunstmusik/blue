@@ -41,7 +41,7 @@ struct Capture {
     pass: u64,
     path: PathBuf,
     ramps: Vec<(usize, f64, f64)>,
-    changes: Vec<(&'static str, usize, f64)>,
+    changes: Vec<(&'static str, usize, [f64; 2])>,
     plan: blue_data::project::EnginePlan,
     startup: blue_data::project::LiveMixerRoutingStartup,
     _dir: Scratch,
@@ -91,7 +91,7 @@ impl Capture {
             pass,
             path,
             ramps: Vec::new(),
-            changes: vec![("startup", first, gain)],
+            changes: vec![("startup", first, [gain; 2])],
             plan,
             startup,
             _dir: dir,
@@ -99,6 +99,10 @@ impl Capture {
     }
 
     fn adopt(&mut self, doc: &ProjectDocument, name: &'static str, gain: f64) {
+        self.adopt_stereo(doc, name, [gain; 2]);
+    }
+
+    fn adopt_stereo(&mut self, doc: &ProjectDocument, name: &'static str, gain: [f64; 2]) {
         let next = doc
             .live_mixer_routing_update(&self.startup)
             .unwrap_or_else(|e| panic!("{name} projection: {e}"));
@@ -159,9 +163,10 @@ impl Capture {
             }
         }
         // A 50 ms window is exactly 22 periods at 440 Hz.
-        for (name, start, scale) in self.changes {
+        for (name, start, scales) in self.changes {
             let rms = stereo_rms(&pcm, start);
             for (lane, amplitude) in [0.16, 0.08].into_iter().enumerate() {
+                let scale = scales[lane];
                 let expected = amplitude * scale * level(-6.) / std::f64::consts::SQRT_2;
                 assert!(
                     (rms[lane] - expected).abs() < 1e-4,
@@ -169,7 +174,7 @@ impl Capture {
                 );
                 for frame in start..start + RATE / 20 {
                     let reference = first + (frame - first) % (RATE / 20);
-                    let expected = sample(reference, lane) * scale / dry;
+                    let expected = sample(reference, lane) * scale / dry[lane];
                     assert!(
                         (sample(frame, lane) - expected).abs() < 1e-5,
                         "{name} frame {frame} lane {lane}"

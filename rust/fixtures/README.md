@@ -1,5 +1,9 @@
 # Rust project fixtures
 
+[mixer-stereo-gain.blue](mixer-stereo-gain.blue) adapts the GPL-3.0-or-later
+[Mixer insert study](mixer-insert-study.blue) below. Its single Master Post
+gain has two independent knobs with the parameters serialized right first.
+
 [live-private-gain.blue](live-private-gain.blue) adapts Blue’s GPL-3.0-or-later
 [automation gain study](automation-gain.blue) with one Master Post UDO. The held
 stereo tone exposes changes of level and phase through edits and replay.

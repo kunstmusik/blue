@@ -12,7 +12,7 @@ struct Insert {
     private: Option<private_gain::Owner>,
     // The proposal carries the committed value separately from the
     // processor's definition so a knob write does not allocate a new token.
-    manual_value: Option<f64>,
+    manual_values: Vec<f64>,
     strip: NodeId,
     tap: MixerTap,
     before: usize,
@@ -62,18 +62,33 @@ impl Image {
     pub(super) fn manual_bank(&self) -> bool {
         self.0
             .first()
-            .is_some_and(|entry| entry.manual_value.is_some())
+            .is_some_and(|entry| !entry.manual_values.is_empty())
+    }
+
+    fn manual_processors(&self) -> Vec<(&str, &[LiveMixerGain], &[f64])> {
+        self.0
+            .iter()
+            .filter(|entry| !entry.manual_values.is_empty())
+            .map(|entry| {
+                (
+                    entry.processor.key.as_str(),
+                    entry.processor.manual_bindings(),
+                    entry.manual_values.as_slice(),
+                )
+            })
+            .collect()
     }
 
     fn manual_gains(&self) -> Vec<(&str, &LiveMixerGain, f64)> {
         self.0
             .iter()
-            .filter_map(|entry| {
-                Some((
-                    entry.processor.key.as_str(),
-                    entry.processor.binding.as_ref()?,
-                    entry.manual_value?,
-                ))
+            .flat_map(|entry| {
+                entry
+                    .processor
+                    .manual_bindings()
+                    .iter()
+                    .zip(&entry.manual_values)
+                    .map(|(binding, &value)| (entry.processor.key.as_str(), binding, value))
             })
             .collect()
     }
@@ -82,7 +97,10 @@ impl Image {
         let [only] = self.0.as_slice() else {
             return None;
         };
-        Some((only.processor.binding.as_ref()?, only.manual_value?))
+        let [value] = only.manual_values.as_slice() else {
+            return None;
+        };
+        Some((only.processor.binding.as_ref()?, *value))
     }
 
     // Authored keys are unique in both images. All common keys must
@@ -121,7 +139,7 @@ impl Image {
             let Some(prior) = old.0.iter().find(|p| p.processor.key == new.processor.key) else {
                 return false;
             };
-            new.manual_value = prior.manual_value;
+            new.manual_values.clone_from(&prior.manual_values);
             true
         });
         (effective != *self).then_some(effective)
@@ -325,7 +343,7 @@ fn walk<'a>(
                     DirectTaps::Score => LiveMixerDelay::independent(project, fx, true),
                 });
                 let mut private = None;
-                let mut manual_value = None;
+                let mut manual_values = Vec::new();
                 let mut binding = None;
                 let lanes = if fx.opcodes.len() != 0 {
                     let lanes = private_gain::lanes(project, fx).ok_or_else(refusal)?;
@@ -334,7 +352,14 @@ fn walk<'a>(
                 } else if stateful.is_some() {
                     LiveMixerGain::lanes()
                 } else {
-                    let (lanes, gain) = stereo_lanes(fx).ok_or_else(refusal)?;
+                    let (lanes, gain) = if allow_manual && fx.parameters.len() == 2 {
+                        (
+                            LiveMixerGain::lanes(),
+                            Some(LiveMixerGain::cold_pair(fx).ok_or_else(refusal)?),
+                        )
+                    } else {
+                        stereo_lanes(fx).ok_or_else(refusal)?
+                    };
                     if let Some(gain) = gain {
                         if !allow_manual
                             || slot != MixerChannelSlot::Master
@@ -344,30 +369,30 @@ fn walk<'a>(
                         }
                         // The widget proves a local binding. The project inventory
                         // additionally rejects ambiguous IDs across owners.
-                        if !parameters
-                            .get_or_insert_with(|| doc.automation_parameters())
-                            .iter()
-                            .any(|p| {
+                        let inventory =
+                            parameters.get_or_insert_with(|| doc.automation_parameters());
+                        for control in gain.controls() {
+                            if !inventory.iter().any(|p| {
                                 p.owner == key
-                                    && p.id == gain.parameter_id()
+                                    && p.id == control.parameter_id()
                                     && p.eligible
                                     && !p.enabled
-                            })
-                        {
-                            return Err(refusal());
+                            }) {
+                                return Err(refusal());
+                            }
+                            manual_values.push(control.cold_value(fx).ok_or_else(refusal)?);
                         }
-                        manual_value = Some(gain.cold_value(fx).ok_or_else(refusal)?);
                         binding = Some(gain);
                     }
                     lanes
                 };
-                if !image.0.is_empty() && image.manual_bank() != manual_value.is_some() {
+                if !image.0.is_empty() && image.manual_bank() == manual_values.is_empty() {
                     return Err(refusal());
                 }
                 entries.push(entry);
                 image.0.push(Insert {
                     private,
-                    manual_value,
+                    manual_values,
                     processor: LiveMixerProcessor {
                         key,
                         enabled: fx.enabled,
@@ -412,6 +437,14 @@ fn walk<'a>(
 
 impl LiveMixerRoutingOwners {
     /// Confirmed manual processors in authored order, including bypassed owners.
+    pub fn cold_manual_processors(&self) -> Vec<(&str, &[LiveMixerGain], &[f64])> {
+        self.confirmed
+            .cold
+            .as_ref()
+            .map_or_else(Vec::new, Image::manual_processors)
+    }
+
+    /// Confirmed manual knobs in processor then lane order, including bypassed owners.
     pub fn cold_manual_gains(&self) -> Vec<(&str, &LiveMixerGain, f64)> {
         self.confirmed
             .cold
@@ -489,6 +522,16 @@ impl LiveMixerRoutingCandidate {
     }
 
     /// Proposed manual processors in authored order. A gate-only proposal
+    /// carries no control updates, even when confirmed owners still exist.
+    pub fn cold_manual_processors(&self) -> Vec<(&str, &[LiveMixerGain], &[f64])> {
+        self.dynamic
+            .as_ref()
+            .filter(|_| !self.gates_only())
+            .and_then(|projection| projection.cold.as_ref())
+            .map_or_else(Vec::new, Image::manual_processors)
+    }
+
+    /// Proposed manual knobs in processor then lane order. A gate-only proposal
     /// carries no control updates, even when confirmed owners still exist.
     pub fn cold_manual_gains(&self) -> Vec<(&str, &LiveMixerGain, f64)> {
         self.dynamic

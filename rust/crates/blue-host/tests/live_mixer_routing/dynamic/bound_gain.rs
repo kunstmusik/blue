@@ -93,7 +93,7 @@ fn moving_a_bound_gain_preserves_its_writer_and_held_voice() {
     audio.changes.push((
         "declined retirement",
         master_windows(&mut audio.run, now),
-        dry + send * gain,
+        [dry + send * gain; 2],
     ));
     doc.replay(&removed.inverse).unwrap();
     let restored = doc.live_mixer_routing_update(&audio.startup).unwrap();
@@ -137,7 +137,7 @@ fn moving_a_bound_gain_preserves_its_writer_and_held_voice() {
     audio.changes.push((
         "Subchannel knob",
         master_windows(&mut audio.run, state.sample_frames),
-        dry + send * 0.5,
+        [dry + send * 0.5; 2],
     ));
     audio.verify();
 }
@@ -265,7 +265,7 @@ fn inserted_knob_previews_cancel_and_release_without_stale_writes() {
         let state = audio.run.state().unwrap();
         assert_eq!(state.pass_id, Some(audio.pass));
         let window = master_windows(&mut audio.run, state.sample_frames);
-        windows.push((name, window, dry * gain));
+        windows.push((name, window, [dry * gain; 2]));
         window
     };
     audio.run.write_manual_gain(&installed, 0.25).unwrap();
@@ -431,7 +431,7 @@ fn independent_installed_copies_restore_a_sibling_preview_on_commit() {
         let state = audio.run.state().unwrap();
         assert_eq!(state.pass_id, Some(audio.pass));
         let start = master_windows(&mut audio.run, state.sample_frames);
-        windows.push((name, start, dry * gain));
+        windows.push((name, start, [dry * gain; 2]));
     };
     let gains = audio.run.confirmed_manual_gains();
     assert_eq!(gains.len(), 2);
@@ -493,3 +493,5 @@ fn independent_installed_copies_restore_a_sibling_preview_on_commit() {
         }
     });
 }
+
+mod stereo;

@@ -136,7 +136,7 @@ struct ColdDefinition {
     slot: u16,
     opcode: String,
     source: String,
-    initial_gain: Option<f64>,
+    initial_gains: Vec<f64>,
 }
 
 #[derive(Default)]
@@ -159,7 +159,7 @@ impl EffectProposal {
 
     fn cold(&self) -> impl ExactSizeIterator<Item = wire::Cold<'_>> {
         self.definitions.iter().map(|definition| wire::Cold {
-            initial_gain: definition.initial_gain,
+            initial_gains: &definition.initial_gains,
             opcode: &definition.opcode,
             source: &definition.source,
             slot: definition.slot,
@@ -298,7 +298,7 @@ impl EffectChain {
                         slot,
                         opcode,
                         source,
-                        initial_gain: None,
+                        initial_gains: Vec::new(),
                     });
                     (slot, 0)
                 };
