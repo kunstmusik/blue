@@ -709,7 +709,10 @@ enum RouteControl {
 }
 
 enum RoutedMixerEdit {
-    Qualified(Box<blue_data::project::LiveMixerRoutingCandidate>),
+    Qualified(
+        Box<blue_data::project::LiveMixerRoutingCandidate>,
+        Option<Arc<crate::PreparedMixerSample>>,
+    ),
     #[cfg(test)]
     Fixture {
         graph: blue_data::project::LiveMixerRoutingGraph,
@@ -2108,6 +2111,28 @@ impl EngineSession {
         candidate: blue_data::project::LiveMixerRoutingCandidate,
         desired: Arc<AtomicU32>,
     ) -> Result<Option<MixerApplied>, DeliveryError> {
+        self.publish_routing_candidate(candidate, None, desired)
+    }
+
+    /// Install the first sample reader from an explicitly authorized capture.
+    /// The worker validates the request and stages only the captured audio.
+    /// The caller owns the project grant and must capture for this pass and
+    /// this exact edit. A relative filename alone does not identify a project.
+    pub fn publish_current_routing_with_sample(
+        &mut self,
+        candidate: blue_data::project::LiveMixerRoutingCandidate,
+        sample: Arc<crate::PreparedMixerSample>,
+        desired: Arc<AtomicU32>,
+    ) -> Result<Option<MixerApplied>, DeliveryError> {
+        self.publish_routing_candidate(candidate, Some(sample), desired)
+    }
+
+    fn publish_routing_candidate(
+        &mut self,
+        candidate: blue_data::project::LiveMixerRoutingCandidate,
+        sample: Option<Arc<crate::PreparedMixerSample>>,
+        desired: Arc<AtomicU32>,
+    ) -> Result<Option<MixerApplied>, DeliveryError> {
         let binding = self
             .routing_binding
             .as_ref()
@@ -2124,7 +2149,7 @@ impl EngineSession {
         }
         self.deliver_routing(
             candidate.revision(),
-            RoutedMixerEdit::Qualified(Box::new(candidate)),
+            RoutedMixerEdit::Qualified(Box::new(candidate), sample),
             desired,
         )
     }

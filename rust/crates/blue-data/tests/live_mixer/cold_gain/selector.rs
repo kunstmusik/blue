@@ -410,7 +410,11 @@ fn other_code_strings_sites_controls_and_automation_are_not_selector_updates() {
 
 #[test]
 fn startup_cannot_claim_logical_or_physical_selector_ports() {
-    for symbol in ["gS_blueRustMixerGain_0", "gS_BlueMixerRack0_0"] {
+    for symbol in [
+        "gS_blueRustMixerGain_0",
+        "gS_BlueMixerRack0_0",
+        "gS_blueRustMixerSample_0",
+    ] {
         let xml = XML.replace(
             "aTone poscil",
             &format!("{symbol} init \"foreign\"\naTone poscil"),

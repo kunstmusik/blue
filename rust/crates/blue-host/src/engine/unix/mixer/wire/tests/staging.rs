@@ -95,6 +95,7 @@ fn initial_gain_is_unchanged_and_checked_before_installation() {
                 source: "fixture",
                 initial_gains: values,
                 initial_selector: None,
+                recording: None,
             }),
         )
     };
@@ -176,7 +177,7 @@ impl Script {
             .dispatch(
                 &candidate,
                 batch,
-                &desired,
+                || desired.load(Ordering::Acquire) == fence.desired,
                 &fence,
                 &bytes,
                 |kind, payload| {
@@ -366,6 +367,7 @@ fn selector_descriptor_and_staging_use_only_known_labels_on_an_active_logical_to
                 source: "fixture",
                 initial_gains: &[0.25],
                 initial_selector: Some(label),
+                recording: None,
             }),
         )
         .unwrap();

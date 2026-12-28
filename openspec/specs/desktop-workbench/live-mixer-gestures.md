@@ -240,6 +240,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [309h](../host-execution/evidence.md#phase-309h-identify-a-live-sample-request-without-granting-access) separates an eligible sample request from a running reader. Changed selector identity, extra processors and conflicting automation fail closed. Safety mute remains available.
 
+[309i](../host-execution/evidence.md#phase-309i-stage-a-private-sample-for-live-mixer-publication) measured the fixed Master Pre sample reader through insertion and removal after three refusals. A replaced file and superseding revision after preparation both cancel before adoption. Conflicting receipts retire the pass.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

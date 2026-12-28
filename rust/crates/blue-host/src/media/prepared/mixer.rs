@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{media::finite_samples, wav_header};
 use std::{
-    io::Cursor,
+    io::{Cursor, Write},
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
@@ -94,6 +94,68 @@ pub fn prepare_mixer_sample(
 }
 
 impl PreparedMixerSample {
+    pub(crate) fn verify_until(
+        &self,
+        deadline: Instant,
+        current: impl Fn() -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let mut check = || {
+            current()?;
+            check_grant(&self.revoked)?;
+            super::check(&self.cancelled, deadline, "publish Mixer sample")
+        };
+        check()?;
+        self.source.verify(&self.search, &self.path, &mut check)?;
+        check()
+    }
+
+    pub(crate) fn matches_request(&self, authored: &str, rate: u32) -> bool {
+        self.source.authored.contains(authored)
+            && matches!(self.source.reply, HostReply::Audio { sample_rate, .. } if sample_rate == rate)
+    }
+
+    /// The original file is an upper bound on the size of the sanitized copy.
+    pub(crate) fn staging_budget(&self) -> u64 {
+        self.source.recording.bytes.len() as u64
+    }
+
+    /// Revalidate around the copy using one deadline. Never reopen the
+    /// authored path to supply bytes to the engine.
+    pub(crate) fn stage_wave(
+        &self,
+        deadline: Instant,
+        target: &mut std::fs::File,
+        current: impl Fn() -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let mut check = sample_check(&self.revoked, &self.cancelled, self.timeout)?;
+        let mut check_stage = || {
+            current()?;
+            check()?;
+            super::check(&self.cancelled, deadline, "stage Mixer sample")
+        };
+        check_stage()?;
+        self.source
+            .verify(&self.search, &self.path, &mut check_stage)?;
+        let bytes = &self.source.recording.bytes;
+        let format = wav_header(&mut Cursor::new(bytes), bytes.len() as u64).map_err(media_read)?;
+        let start = format.data_offset as usize;
+        let size = format.frames as usize * format.align;
+        let write = |e| EngineError::Io("Write private Mixer sample", e);
+        check_stage()?;
+        crate::media::preview::write_wave_header(target, &format, size as u64).map_err(write)?;
+        for chunk in bytes[start..start + size].chunks(CHUNK_BYTES) {
+            check_stage()?;
+            target.write_all(chunk).map_err(write)?;
+        }
+        if !size.is_multiple_of(2) {
+            target.write_all(&[0]).map_err(write)?;
+        }
+        target.flush().map_err(write)?;
+        self.source
+            .verify(&self.search, &self.path, &mut check_stage)?;
+        check_stage()
+    }
+
     /// Recheck on a worker immediately before publication. Only the private
     /// capture can supply audio, even if the source changes after this check.
     pub fn verify(&self) -> Result<(), EngineError> {

@@ -42,6 +42,9 @@ fn missing_or_unsupported_selection_can_be_corrected_within_the_grant() {
     assert!(prepare_mixer_sample(NAME, &options, 44_100).is_err());
     let sample = prepare_mixer_sample(NAME, &options, RATE).unwrap();
     sample.verify().unwrap();
+    assert!(sample.matches_request(NAME, RATE));
+    assert!(!sample.matches_request(NAME, RATE + 1));
+    assert!(!sample.matches_request("./present sample.wav", RATE));
     let source = &sample.source;
     assert_eq!(source.recording.bytes, mono());
     assert!(matches!(source.reply, HostReply::Audio { frames: 64, .. }));

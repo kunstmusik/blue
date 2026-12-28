@@ -1976,6 +1976,7 @@ fn loopback_tcp_bound_probes_both_ports_before_reporting_ready() {
             pub_port,
         },
         track_copies: Vec::new(),
+        mixer_samples: Default::default(),
         child_reaped: false,
         verified: false,
     };

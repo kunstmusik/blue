@@ -8,6 +8,7 @@ mod delivery;
 mod managed_input;
 mod meters;
 mod mixer;
+mod mixer_sample;
 pub(super) use mixer::{
     Startup as LiveMixerPreparation, routing::Startup as LiveRoutingPreparation,
 };
@@ -221,6 +222,7 @@ struct Private {
     endpoints: EndpointKind,
     // Pin each file through removal so its ID cannot be reused after unlink.
     track_copies: Vec<(BoundPath, File)>,
+    mixer_samples: mixer_sample::Budget,
     child_reaped: bool,
     verified: bool,
 }
@@ -292,6 +294,7 @@ impl Private {
             writer,
             endpoints,
             track_copies: Vec::new(),
+            mixer_samples: Default::default(),
             child_reaped: true,
             verified: false,
         })

@@ -211,6 +211,7 @@ impl<'a> ScopedBatch<'a> {
 pub(super) struct Cold<'a> {
     pub initial_gains: &'a [f64],
     pub initial_selector: Option<Selector>,
+    pub recording: Option<&'a str>,
     pub opcode: &'a str,
     pub source: &'a str,
     pub slot: u16,
@@ -259,6 +260,12 @@ pub(super) fn candidate_chains<'a, 'b>(
     for cold in cold {
         let opcode = cold.opcode.as_bytes();
         if cold.slot >= MAX_SLOTS
+            || cold.recording.is_some_and(|path| {
+                cold.initial_selector.is_some()
+                    || path.is_empty()
+                    || path.len() > 4096
+                    || path.contains('\0')
+            })
             || cold.initial_gains.len() > usize::from(MAX_NUMERIC_PORTS)
             || cold
                 .initial_gains
@@ -288,9 +295,14 @@ pub(super) fn candidate_chains<'a, 'b>(
             name(&mut bytes, &numeric_port(cold.slot, ordinal as u16));
             bytes.extend_from_slice(&value.to_le_bytes());
         }
-        bytes.extend_from_slice(&u16::from(cold.initial_selector.is_some()).to_le_bytes());
+        bytes.extend_from_slice(
+            &u16::from(cold.initial_selector.is_some() || cold.recording.is_some()).to_le_bytes(),
+        );
         if let Some(label) = cold.initial_selector {
             label.append(&mut bytes, cold.slot);
+        } else if let Some(path) = cold.recording {
+            name(&mut bytes, &super::routing::sample::port(cold.slot));
+            name(&mut bytes, path);
         }
     }
     Ok(bytes)
@@ -766,6 +778,7 @@ mod tests {
                 slot,
                 initial_gains: &[],
                 initial_selector: None,
+                recording: None,
                 opcode: "test",
                 source: "fixture",
             });

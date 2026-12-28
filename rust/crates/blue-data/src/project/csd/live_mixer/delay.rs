@@ -21,6 +21,7 @@ pub(super) fn uses_private_gain_port(code: &str) -> bool {
         || code.contains("gk_blueRustMixerGain_")
         || code.contains("gS_BlueMixerRack")
         || code.contains("gS_blueRustMixerGain_")
+        || code.contains("gS_blueRustMixerSample_")
 }
 
 // A channel name can be assembled at performance time. Restrict only

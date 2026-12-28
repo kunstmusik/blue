@@ -26,6 +26,7 @@ mod automation;
 mod cold;
 mod private_gain;
 mod rows;
+pub(super) mod sample;
 mod transition;
 use rows::Layout;
 
@@ -473,7 +474,7 @@ impl Peer<'_> {
         desired: &AtomicU32,
         deadline: Instant,
     ) -> Result<RoutingReply, DeliveryError> {
-        if matches!(&edit, RoutedMixerEdit::Qualified(candidate) if candidate.dynamic_routes_resolved())
+        if matches!(&edit, RoutedMixerEdit::Qualified(candidate, _) if candidate.dynamic_routes_resolved())
         {
             return Err(DeliveryError::InvalidInput(
                 "Mixer routing candidate has already been resolved.".into(),
@@ -482,7 +483,7 @@ impl Peer<'_> {
         let mut session = self.routing.take().ok_or(DeliveryError::Unsupported)?;
         let rack_change = session.changes_retained_rack(&edit);
         let cold_update = cold::placements(session.startup.owners.as_deref()).is_some()
-            && matches!(&edit, RoutedMixerEdit::Qualified(candidate) if !candidate.gates_only());
+            && matches!(&edit, RoutedMixerEdit::Qualified(candidate, _) if !candidate.gates_only());
         let result = session
             .publish(self, revision, edit, desired, deadline)
             .map(|applied| {
@@ -644,7 +645,7 @@ impl Session {
             return false;
         };
         match edit {
-            RoutedMixerEdit::Qualified(candidate) => {
+            RoutedMixerEdit::Qualified(candidate, _) => {
                 if (owners.warm_placement().is_none() && owners.saved_delay_present().is_none())
                     || !candidate.is_dynamic()
                     || candidate.gates_only()
@@ -690,8 +691,10 @@ impl Session {
         let mut send_closure = false;
         let mut ordered_change = None;
         let private;
+        let recording;
         let (mut graph, rack, mutes, transferred) = match edit {
-            RoutedMixerEdit::Qualified(mut candidate) => {
+            RoutedMixerEdit::Qualified(mut candidate, sample) => {
+                recording = sample;
                 candidate.retain_unavailable_effects_against(
                     self.effect.owners.iter().map(|owner| &owner.processor),
                     self.startup.owners.as_deref(),
@@ -796,6 +799,7 @@ impl Session {
             #[cfg(test)]
             RoutedMixerEdit::Fixture { graph, effect } => {
                 private = false;
+                recording = None;
                 (graph, effect, self.startup.mutes.clone(), false)
             }
         };
@@ -992,8 +996,64 @@ impl Session {
             .into_iter()
             .flatten()
             .any(|o| o.inserted_gain_automation().is_some());
+        let cancellation = peer.cancellation;
+        let check_reader = || {
+            if desired.load(Ordering::Acquire) != revision {
+                return Err(EngineError::Cancelled);
+            }
+            cancellation.check()
+        };
+        // Refuse a missing grant without treating the unchanged dry rack as
+        // an unsuccessful switch. Never relax an earlier rack refusal.
+        if recording.is_none()
+            && self.effect.owners.is_empty()
+            && !gates_only
+            && rack.as_ref().is_some_and(
+                |r| matches!(&r.processors[..], [reader] if reader.sample_request().is_some()),
+            )
+        {
+            self.startup.revision = revision;
+            return Err(DeliveryError::InvalidInput(
+                "A live Mixer sample requires an authorized, prepared recording.".into(),
+            ));
+        }
         let mut change = automated_gain::Change::Keep;
-        let (mut effect, retained_rack) = if automated {
+        let (mut effect, retained_rack) = if let Some(sample) = &recording {
+            if automated
+                || private
+                || manual
+                || gates_only
+                || self.refusal != Refusal::None
+                || ordered_change.is_some()
+                || graph != self.audible
+                || mutes != self.startup.mutes
+                || !self.scoped_controls
+                || peer.clips.is_some()
+                || !self.startup.initial.processors.is_empty()
+            {
+                return Err(DeliveryError::Unsupported);
+            }
+            let proposal = sample::prepare(
+                &self.effect,
+                rack.as_ref().ok_or(DeliveryError::Unsupported)?,
+                proposed.ok_or(DeliveryError::Unsupported)?,
+                &graph,
+                sample,
+                |capture| {
+                    peer.private
+                        .stage_mixer_sample(capture, deadline, check_reader)
+                },
+            );
+            if check_reader().is_err() {
+                return Err(DeliveryError::Fenced);
+            }
+            if matches!(proposal, Err(DeliveryError::InvalidInput(_))) {
+                // No native request or reservation. Consume this revision,
+                // allowing an explicit correction against the same dry rack.
+                self.startup.revision = revision;
+            }
+            (proposal?, false)
+        } else if automated {
             if manual
                 || private
                 || !self.scoped_controls
@@ -1243,9 +1303,33 @@ impl Session {
             self.refusal = Refusal::Cold;
             return Err(DeliveryError::Fenced);
         }
+        let mut sample_error = None;
         let receipt = peer
-            .mixer_transaction(ROUTING, &candidate, batch, desired, &fence, deadline)
+            .mixer_transaction(
+                ROUTING,
+                &candidate,
+                batch,
+                |confirm_by| {
+                    // Leave the second half of the transaction budget to
+                    // prove cancellation even if the final file check stalls.
+                    if let Some(sample) = &recording {
+                        sample_error = sample.verify_until(confirm_by, check_reader).err();
+                        sample_error.is_none()
+                    } else {
+                        desired.load(Ordering::Acquire) == revision
+                    }
+                },
+                &fence,
+                deadline,
+            )
             .map_err(DeliveryError::Unresolved)?;
+        // Publication was withheld. Even an apparent adoption cannot
+        // authorize a reader after the final verification failed.
+        if sample_error.is_some()
+            && (receipt.outcome != wire::Outcome::Cancelled || receipt.audible != self.base)
+        {
+            return Err(DeliveryError::Unresolved(malformed()));
+        }
         let (applied, observed_frame) = match receipt.outcome {
             wire::Outcome::Applied => (receipt.applied, receipt.applied.frame),
             wire::Outcome::Unknown | wire::Outcome::Stale => {
@@ -1268,6 +1352,7 @@ impl Session {
                     self.quantum,
                     &rows,
                     if automated
+                        || recording.is_some()
                         || next_owners
                             .as_deref()
                             .is_some_and(|owners| !owners.cold_selectors().is_empty())
@@ -1286,6 +1371,14 @@ impl Session {
             }
             wire::Outcome::Cancelled => {
                 change.settle(&mut self.gain_pass, peer, false, deadline)?;
+                if let Some(error) = sample_error {
+                    if check_reader().is_err() {
+                        return Err(DeliveryError::Fenced);
+                    }
+                    // The engine confirmed this exact request did not adopt.
+                    // Preserve dry ownership and permit a fresh correction.
+                    return Err(DeliveryError::Rejected(error.to_string()));
+                }
                 if proposed.is_some() && !gates_only {
                     self.refusal = Refusal::Cold;
                 } else if warm_switch || presence_change {

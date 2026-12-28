@@ -436,6 +436,7 @@ mod controls;
 mod edges;
 mod private_filter;
 mod private_gain;
+mod sample;
 mod selector;
 mod stereo_filter;
 

@@ -635,9 +635,14 @@ fn walk<'a>(
     {
         return Err(refusal());
     }
-    // Both numeric profiles use the same native ports. Check current
+    // Numeric and string controls share native rack aliases. Check current
     // sources and the original pass even if its code has since changed.
-    if (image.private_owner().is_some() || image.manual_bank())
+    if (image.private_owner().is_some()
+        || image.manual_bank()
+        || image
+            .0
+            .iter()
+            .any(|entry| entry.processor.sample_request().is_some()))
         && (layout.is_none() || !private_ports_clear || !delay::private_gain_ports_clear(project))
     {
         return Err(refusal());

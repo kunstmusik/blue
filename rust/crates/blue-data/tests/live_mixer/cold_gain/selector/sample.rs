@@ -197,20 +197,62 @@ fn a_new_automation_lane_may_close_but_cannot_reopen_a_sample_gate() {
     doc.submit(ProjectOperation::Automation(patch))
         .unwrap()
         .unwrap();
+    assert_only_mute(&mut doc, &cold, &installed, source);
+}
+
+#[test]
+fn a_reader_reserves_its_logical_and_physical_string_ports() {
+    use blue_data::project::{InstrumentEdit, ProjectEdit};
+    for probe in [
+        "gS_BlueMixerRack1_0 init \"x\"",
+        "gS_blueRustMixerSample_0 init \"x\"",
+        "SReader chnget SName",
+    ] {
+        let (mut doc, _, cold, _) = study(SAMPLE);
+        let installed = doc
+            .live_mixer_routing_update(&cold)
+            .unwrap()
+            .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
+            .unwrap();
+        let source = doc.mixer_snapshot().channels[0].id.clone();
+        let owner = doc.instrument_targets().remove(0);
+        let patch = doc.patch(
+            None,
+            ProjectEdit {
+                instrument: Some(InstrumentEdit {
+                    target: owner.id,
+                    text: format!("{probe}\n{}", owner.text.unwrap()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        doc.submit(ProjectOperation::Text(patch)).unwrap().unwrap();
+        assert!(doc.live_mixer_routing_update(&cold).is_err(), "{probe}");
+        assert_only_mute(&mut doc, &cold, &installed, source);
+    }
+}
+
+fn assert_only_mute(
+    doc: &mut ProjectDocument,
+    cold: &LiveMixerRoutingStartup,
+    installed: &blue_data::project::LiveMixerRoutingOwners,
+    source: String,
+) {
     let gate = |muted| MixerEdit::SetChannelGates {
         target: source.clone(),
         muted: Some(muted),
         solo: None,
     };
-    edit(&mut doc, gate(true));
+    edit(doc, gate(true));
     let muted = doc
-        .live_mixer_routing_gates(&cold)
+        .live_mixer_routing_gates(cold)
         .unwrap()
-        .resolve_dynamic(&installed, 16, 16)
+        .resolve_dynamic(installed, 16, 16)
         .unwrap();
-    edit(&mut doc, gate(false));
+    edit(doc, gate(false));
     assert!(
-        doc.live_mixer_routing_gates(&cold)
+        doc.live_mixer_routing_gates(cold)
             .unwrap()
             .resolve_dynamic(&muted, 16, 16)
             .is_err()

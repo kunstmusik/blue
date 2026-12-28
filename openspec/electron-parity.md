@@ -422,6 +422,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Phase 309h](specs/host-execution/evidence.md#phase-309h-identify-a-live-sample-request-without-granting-access) compares the saved sample selector with Electron. Rust refuses ungranted generation. Opening the project cannot authorize playback.
 
+[Phase 309i](specs/host-execution/evidence.md#phase-309i-stage-a-private-sample-for-live-mixer-publication) verifies the host’s actual reader on one ordinary stereo Score through refusal, correction and removal with a silent child. No desktop action or general sample replacement is claimed.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

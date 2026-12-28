@@ -21,6 +21,7 @@ pub(super) fn reserved_control(name: &str) -> bool {
     name.starts_with("blue_route_")
         || name.starts_with(GAIN_PREFIX)
         || name.starts_with(SELECTOR_PREFIX)
+        || name.starts_with("gS_blueRustMixerSample_")
         || name.starts_with("gS_BlueMixerRack")
 }
 
@@ -149,6 +150,7 @@ struct ColdDefinition {
     source: String,
     initial_gains: Vec<f64>,
     initial_selector: Option<wire::Selector>,
+    recording: Option<String>,
 }
 
 #[derive(Default)]
@@ -185,6 +187,7 @@ impl EffectProposal {
         self.definitions.iter().map(|definition| wire::Cold {
             initial_gains: &definition.initial_gains,
             initial_selector: definition.initial_selector,
+            recording: definition.recording.as_deref(),
             opcode: &definition.opcode,
             source: &definition.source,
             slot: definition.slot,
@@ -341,6 +344,7 @@ impl EffectChain {
                     source,
                     initial_gains: Vec::new(),
                     initial_selector: None,
+                    recording: None,
                 });
                 (slot, 0)
             };
@@ -408,7 +412,7 @@ impl RevisionRequests {
         self,
         candidate: &[u8],
         batch: wire::ScopedBatch<'_>,
-        desired: &AtomicU32,
+        mut current: impl FnMut() -> bool,
         fence: &Fence<'_>,
         bytes: &[u8],
         mut request: impl FnMut(Request, &[u8]) -> Result<Receipt, EngineError>,
@@ -438,7 +442,7 @@ impl RevisionRequests {
             }
         };
         for (kind, payload) in batch.messages(bytes) {
-            if desired.load(Ordering::Acquire) != fence.desired {
+            if !current() {
                 return cancel_batch(request(self.cancel, bytes));
             }
             let staged = request(kind, &payload).map_err(|_| inconsistent())?;
@@ -459,7 +463,7 @@ impl RevisionRequests {
                 _ => return Err(inconsistent()),
             }
         }
-        if desired.load(Ordering::Acquire) == fence.desired {
+        if current() {
             request(self.publish, bytes)
         } else if batch.is_empty() {
             request(self.cancel, bytes)
@@ -549,7 +553,7 @@ impl Peer<'_> {
         commands: RevisionRequests,
         candidate: &[u8],
         batch: wire::ScopedBatch<'_>,
-        desired: &AtomicU32,
+        mut current: impl FnMut(Instant) -> bool,
         fence: &Fence<'_>,
         deadline: Instant,
     ) -> Result<Receipt, EngineError> {
@@ -559,9 +563,21 @@ impl Peer<'_> {
         let now = Instant::now();
         let confirm_by = now + deadline.saturating_duration_since(now) / 2;
         let early = commands
-            .dispatch(candidate, batch, desired, fence, &bytes, |kind, payload| {
-                self.mixer_request(kind, payload, fence, confirm_by)
-            })
+            .dispatch(
+                candidate,
+                batch,
+                || current(confirm_by),
+                fence,
+                &bytes,
+                |kind, payload| {
+                    // A late local check has sent nothing. Preserve the clean
+                    // socket for the cancellation below and its full deadline.
+                    if Instant::now() >= confirm_by {
+                        return Err(EngineError::Timeout("verify Mixer revision"));
+                    }
+                    self.mixer_request(kind, payload, fence, confirm_by)
+                },
+            )
             .and_then(|reply| {
                 self.settle_mixer(commands.inspect, reply, &bytes, fence, confirm_by)
             });
@@ -685,7 +701,14 @@ impl Session {
         self.startup.revision = revision;
 
         let reply = peer
-            .mixer_transaction(FIXED, &candidate, batch, desired, &fence, deadline)
+            .mixer_transaction(
+                FIXED,
+                &candidate,
+                batch,
+                |_| desired.load(Ordering::Acquire) == revision,
+                &fence,
+                deadline,
+            )
             .map_err(DeliveryError::Unresolved)?;
         match reply.outcome {
             Outcome::Applied => {

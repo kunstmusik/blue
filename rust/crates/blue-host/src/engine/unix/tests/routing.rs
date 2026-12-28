@@ -3,6 +3,7 @@ mod capacity;
 mod indexed;
 mod ordered;
 mod paste;
+mod sample;
 mod selector;
 
 use super::*;
@@ -43,6 +44,7 @@ pub(super) fn capabilities(mode: &str) -> Vec<u8> {
         features.push("ordered-mixer-preview-v1".into());
     }
     if selector::active(mode)
+        || sample::active(mode)
         || mode == "routing-gain-decline-manual"
         || (mode.starts_with("routing-gain-preview") && mode != "routing-gain-preview-legacy")
     {
@@ -116,6 +118,7 @@ pub(super) struct Script {
     restored: capacity::status::Restored,
     gain_revision: u64,
     ordered: ordered::Recovery,
+    sample: sample::Reader,
     gain_curve: automated_gain::Stage,
     gain_receipt: (u64, u64),
     shared_document: Option<Vec<u8>>,
@@ -157,7 +160,10 @@ impl Script {
                 assert_eq!(proposed_graph, graph_bytes(indexed::graph()));
             } else if mode.starts_with("routing-rack-") {
                 assert_eq!(proposed_graph, graph_bytes(capacity::startup_graph()));
-            } else if mode == "routing-cold-transfer" || mode.starts_with("routing-gain-") {
+            } else if matches!(mode, "routing-cold-transfer")
+                || sample::active(mode)
+                || mode.starts_with("routing-gain-")
+            {
                 let mut graph = warm_graph();
                 if matches!(mode, automated_gain::GATES | automated_gain::MUTED_REFUSAL)
                     && self.audible == 1
@@ -235,6 +241,17 @@ impl Script {
         let request = number(8);
         let base = number(16);
         let revision = number(24);
+        if sample::active(mode) {
+            assert_eq!(base, self.audible);
+            return self.sample.reply(
+                mode,
+                kind,
+                request,
+                revision,
+                &fence[32..],
+                &mut self.audible,
+            );
+        }
         if proposed {
             assert_eq!(&fence[32..34], &512_u16.to_le_bytes());
             if mode.starts_with("routing-paste-") {
@@ -519,7 +536,7 @@ impl Script {
 
     fn status(&self, mode: &str) -> Vec<u8> {
         let mut mixer = vec![111]; // Configured + ready + cold + resources + snapshot.
-        if mode.starts_with("routing-gain-") {
+        if sample::active(mode) || mode.starts_with("routing-gain-") {
             mixer[0] |= match mode {
                 "routing-gain-no-numeric" => 128,
                 "routing-gain-no-scoping" => 16,
@@ -692,6 +709,7 @@ impl Script {
             report.strips[0].incarnation += 1;
         }
         if matches!(mode, "routing-warm" | "routing-cold-transfer")
+            || sample::active(mode)
             || mode.starts_with("routing-gain-")
         {
             report = warm_graph();

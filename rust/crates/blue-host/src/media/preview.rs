@@ -113,7 +113,11 @@ pub fn prepare_audio_preview(
     })
 }
 
-fn write_wave_header(target: &mut File, format: &WavHeader, bytes: u64) -> io::Result<()> {
+pub(super) fn write_wave_header(
+    target: &mut File,
+    format: &WavHeader,
+    bytes: u64,
+) -> io::Result<()> {
     // Drop input metadata and arbitrary chunks before handing audio to Csound.
     // The shared parser guarantees that this smaller canonical file fits RIFF
     // and that the byte-rate and the narrow format fields are representable.

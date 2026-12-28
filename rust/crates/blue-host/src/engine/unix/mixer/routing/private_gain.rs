@@ -126,6 +126,7 @@ fn gain_processor(
     ColdDefinition {
         slot,
         initial_selector: selector,
+        recording: None,
         opcode: OPCODE.into(),
         source,
         initial_gains: values.to_vec(),
