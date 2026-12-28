@@ -22,6 +22,8 @@ use std::{
 mod automation;
 mod cold;
 mod private_gain;
+mod rows;
+use rows::Layout;
 
 const VERSION: u8 = 1;
 const ROUTING: RevisionRequests = RevisionRequests {
@@ -330,14 +332,10 @@ impl Peer<'_> {
         let mut effect = EffectChain::startup(&startup.initial);
         // The indexed path has an ordinal for every authored insert, even
         // disabled ones. Only sounding owners appear in the native rows.
-        let rows = if let Some(positions) = cold::placements(startup.owners.as_deref()) {
-            cold::rows(&startup.graph, positions, &effect.owners).map_err(|_| malformed())?
-        } else {
-            let mut rows = startup.graph.chains.clone();
-            *rows.get_mut(startup.initial_site).ok_or_else(malformed)? =
-                effect.owners.iter().map(super::Owner::token).collect();
-            rows
-        };
+        let rows = cold::placements(startup.owners.as_deref())
+            .map_or(Layout::Rack(startup.initial_site), Layout::Ordered)
+            .materialize(&startup.graph, &effect.owners)
+            .map_err(|_| malformed())?;
         loop {
             let observed = status(self.send(Request::RouteStatus, &[], deadline)?)?;
             if observed.epoch != startup.graph.ingress_epoch
@@ -829,7 +827,6 @@ impl Session {
                 revision,
             )?
         };
-        let mut cold_rows = None;
         let mut moved = false;
         if let Some((old, new)) = previous.zip(proposed) {
             if retained_rack
@@ -842,7 +839,7 @@ impl Session {
                     "Restore the confirmed Mixer inserts before applying further changes.".into(),
                 ));
             }
-            let (rows, changed) = cold::materialize(
+            moved = cold::validate_movement(
                 &graph,
                 old,
                 new,
@@ -851,8 +848,6 @@ impl Session {
                 &self.effect,
                 &effect,
             )?;
-            cold_rows = Some(rows);
-            moved = changed;
         }
         if let Some((_, next)) = retirement
             && (retained_rack || !next.matches(&effect.next, &self.startup.initial))
@@ -890,7 +885,10 @@ impl Session {
                     || snapshot.document != self.startup.document
                     || snapshot.rate != self.rate
                     || Some(snapshot.applied) != self.last_applied
-                    || !matches_chains(&snapshot.chains, &self.audible, site, &effect.tokens)
+                    || snapshot.chains
+                        != Layout::Rack(site)
+                            .materialize(&self.audible, &self.effect.owners)
+                            .map_err(|_| DeliveryError::Unresolved(malformed()))?
                 {
                     return Err(DeliveryError::Unresolved(malformed()));
                 }
@@ -944,6 +942,17 @@ impl Session {
                 "Subchannel removal requires the confirmed Master chain.".into(),
             ));
         }
+        let layout = if let Some(positions) = proposed {
+            Layout::Ordered(positions)
+        } else if retirement.is_some() {
+            // Absent or restored delays reserve the approved exclusive site.
+            Layout::Rack(placement.ok_or(DeliveryError::Unsupported)?.0)
+        } else if let Some((site, offset)) = placement.filter(|&position| away(position)) {
+            Layout::Warm(site, offset)
+        } else {
+            Layout::Rack(self.startup.post_site)
+        };
+        let rows = layout.materialize(&graph, &effect.next)?;
         // Compiled strip levels use ordinary channel writes. New Subchannels
         // take their level from the graph, so compare the entire image.
         let unchanged = if next_owners.is_some() {
@@ -994,25 +1003,6 @@ impl Session {
         // Keep the published graph Send-only for gate reconciliation.
         // Both wire encoding and uncertain receipt recovery must see the
         // same physical row including the retained token.
-        let rows = if let Some(rows) = cold_rows {
-            rows
-        } else {
-            let mut rows = graph.chains.clone();
-            if retirement.is_some() {
-                // The absent delay reserves its home site. A restored
-                // delay follows its confirmed nonzero token to either site.
-                let (site, _) = placement.ok_or(DeliveryError::Unsupported)?;
-                if !rows[site].is_empty() {
-                    return Err(DeliveryError::Unsupported);
-                }
-                rows[site].clone_from(&effect.tokens);
-            } else if let Some((site, offset)) = placement.filter(|&position| away(position)) {
-                rows[site] = warm_row(&graph, site, offset, &effect.tokens)?;
-            } else {
-                rows[self.startup.post_site].clone_from(&effect.tokens);
-            }
-            rows
-        };
         let candidate = encode(&fence, &graph, &rows, &effect)
             .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
         self.request = request;
@@ -1255,8 +1245,6 @@ impl Session {
                     // still holds the old cancellation amounts, so never
                     // rebase over a change to those values or their owners.
                     let snapshot = observed.mixer.snapshot.ok_or(DeliveryError::Fenced)?;
-                    let tokens: Vec<_> =
-                        self.effect.owners.iter().map(super::Owner::token).collect();
                     if !observed.mixer.ready
                         || !observed.mixer.cold
                         || observed.mixer.generation != self.generation
@@ -1264,12 +1252,10 @@ impl Session {
                         || observed.mixer.audible < receipt.audible
                         || snapshot.document != self.startup.document
                         || snapshot.rate != self.rate
-                        || !matches_chains(
-                            &snapshot.chains,
-                            &self.audible,
-                            self.startup.post_site,
-                            &tokens,
-                        )
+                        || snapshot.chains
+                            != Layout::Rack(self.startup.post_site)
+                                .materialize(&self.audible, &self.effect.owners)
+                                .map_err(|_| DeliveryError::Fenced)?
                     {
                         return Err(DeliveryError::Fenced);
                     }
@@ -1397,30 +1383,6 @@ fn warm_token(tokens: &[u16]) -> bool {
     matches!(tokens, [0] | [wire::BYPASS])
 }
 
-/// A validated route graph contains only Send tokens. Count disabled
-/// Sends too, just as the native authored chain does.
-fn warm_row(
-    graph: &LiveMixerRoutingGraph,
-    site: usize,
-    offset: usize,
-    tokens: &[u16],
-) -> Result<Vec<u16>, DeliveryError> {
-    let row = graph.chains.get(site).ok_or(DeliveryError::Unsupported)?;
-    if !warm_token(tokens)
-        || offset > row.len()
-        || !graph
-            .strips
-            .iter()
-            .any(|strip| usize::from(strip.slot) == site / 2)
-        || row.iter().any(|&token| token < wire::SEND_OFFSET)
-    {
-        return Err(DeliveryError::Unsupported);
-    }
-    let mut row = row.clone();
-    row.insert(offset, tokens[0]);
-    Ok(row)
-}
-
 fn encode(
     fence: &wire::Fence<'_>,
     graph: &LiveMixerRoutingGraph,
@@ -1461,32 +1423,6 @@ fn encode_graph(bytes: &mut Vec<u8>, graph: &LiveMixerRoutingGraph) {
         bytes.extend_from_slice(&send.amount.to_le_bytes());
         bytes.extend_from_slice(&send.gate.to_le_bytes());
     }
-}
-
-fn chains<'a>(
-    graph: &'a LiveMixerRoutingGraph,
-    target: usize,
-    row: &'a [u16],
-) -> impl ExactSizeIterator<Item = &'a [u16]> {
-    graph.chains.iter().enumerate().map(move |(site, chain)| {
-        if site == target {
-            row
-        } else {
-            chain.as_slice()
-        }
-    })
-}
-
-fn matches_chains(
-    observed: &[Vec<u16>],
-    graph: &LiveMixerRoutingGraph,
-    target: usize,
-    row: &[u16],
-) -> bool {
-    observed
-        .iter()
-        .map(Vec::as_slice)
-        .eq(chains(graph, target, row))
 }
 
 struct Status<'a> {
@@ -1610,17 +1546,31 @@ mod tests {
             (keys[2].clone(), 1, 1),
         ];
         assert!(cold::valid_order(&positions, &rack));
-        let rows = cold::rows(&graph, &positions, &chain.owners).unwrap();
+        let rows = Layout::Ordered(&positions)
+            .materialize(&graph, &chain.owners)
+            .unwrap();
         assert_eq!(rows[1], [0, 1024, 2]);
         positions.swap(0, 2);
         assert!(!cold::valid_order(&positions, &rack));
-        assert!(cold::rows(&graph, &positions, &chain.owners).is_err());
+        assert!(
+            Layout::Ordered(&positions)
+                .materialize(&graph, &chain.owners)
+                .is_err()
+        );
         positions.swap(0, 2);
         positions[1].2 = 2;
-        assert!(cold::rows(&graph, &positions, &chain.owners).is_err());
+        assert!(
+            Layout::Ordered(&positions)
+                .materialize(&graph, &chain.owners)
+                .is_err()
+        );
         positions[1].2 = 1;
         positions[1].1 = 511;
-        assert!(cold::rows(&graph, &positions, &chain.owners).is_err());
+        assert!(
+            Layout::Ordered(&positions)
+                .materialize(&graph, &chain.owners)
+                .is_err()
+        );
     }
 
     #[test]
@@ -1679,6 +1629,11 @@ mod tests {
         assert!(!Restored.accepts(&disabled, &initial));
         let removal = chain.propose(LiveMixerCandidate::default()).unwrap();
         assert!(Absent.matches(&removal.next, &initial));
+        let graph = saved_delay_graph();
+        assert_eq!(
+            Layout::Rack(2).materialize(&graph, &removal.next).unwrap(),
+            graph.chains
+        );
         chain.adopt(removal);
         let refused = chain.propose(initial.clone()).unwrap();
         chain.reserve(&refused);
@@ -1694,6 +1649,12 @@ mod tests {
         let moved = chain.propose(initial.clone()).unwrap();
         assert!(chain.unchanged(&moved));
         assert_eq!(moved.tokens, [2]);
+        for site in [2, 5] {
+            let rows = Layout::Rack(site).materialize(&graph, &moved.next).unwrap();
+            assert_eq!(rows[site], [2]);
+            assert_eq!(rows.iter().flatten().count(), 2);
+            assert_eq!(rows[1], [1024]);
+        }
         assert!(moved.definitions.is_empty());
         chain.adopt(moved);
         let off = chain.propose(LiveMixerCandidate::default()).unwrap();
@@ -1701,6 +1662,57 @@ mod tests {
         let fresh = chain.propose(initial).unwrap();
         assert_eq!(fresh.tokens, [3]);
         assert_eq!(fresh.definitions.len(), 1);
+    }
+
+    fn delay_owner(slot: u16, enabled: bool) -> super::super::Owner {
+        let mut doc = blue_data::project::ProjectDocument::default();
+        let xml = include_str!("../../../../../../fixtures/live-delay.blue");
+        assert!(doc.load_xml(xml, "study.blue", "delay-owner").ok);
+        let mut processor = doc.live_master_rack().unwrap().processors.remove(0);
+        processor.enabled = enabled;
+        super::super::Owner { slot, processor }
+    }
+
+    #[test]
+    fn ordered_rows_resolve_keys_to_actual_tokens_and_reject_aliases() {
+        let mut graph = saved_delay_graph();
+        graph.sends[0].enabled = false;
+        graph.sends[0].gate = 0.;
+        graph.strips[1].slot = 7;
+        graph.sends[0].destination = 7;
+        assert!(graph.valid_dynamic_layout());
+        let first = delay_owner(5, false);
+        let mut second = delay_owner(8, true);
+        second.processor.key.push('x');
+        let mut owners = [second, first];
+        let a = owners[1].processor.key.clone();
+        let b = owners[0].processor.key.clone();
+        let tied = [(a.clone(), 1, 1), (b.clone(), 1, 1)];
+        let rows = Layout::Ordered(&tied).materialize(&graph, &owners).unwrap();
+        assert_eq!(rows[1], [1024, wire::BYPASS | 5, 8]);
+        let moved = [(a.clone(), 14, 0), (b.clone(), 5, 0)];
+        let rows = Layout::Ordered(&moved)
+            .materialize(&graph, &owners)
+            .unwrap();
+        assert_eq!(rows[1], [1024]);
+        assert_eq!(rows[14], [wire::BYPASS | 5]);
+        assert_eq!(rows[5], [8]); // terminal Master precedes the new physical slot
+        assert!(Layout::Rack(1).materialize(&graph, &[]).is_err());
+        assert!(
+            Layout::Ordered(&moved[..1])
+                .materialize(&graph, &owners)
+                .is_err()
+        );
+        let duplicate = [(a.clone(), 1, 0), (a, 1, 1)];
+        assert!(
+            Layout::Ordered(&duplicate)
+                .materialize(&graph, &owners[1..])
+                .is_err()
+        );
+        owners[0].slot = 5;
+        assert!(Layout::Ordered(&tied).materialize(&graph, &owners).is_err());
+        owners[0].slot = wire::SEND_OFFSET;
+        assert!(Layout::Ordered(&tied).materialize(&graph, &owners).is_err());
     }
 
     #[test]
@@ -1721,33 +1733,44 @@ mod tests {
         };
         graph.chains[14] = vec![1026, 1024];
         graph.chains[15] = vec![1025];
+        let mut owners = [delay_owner(0, true)];
         for (site, offset, expected) in [
             (14, 0, vec![0, 1026, 1024]),
             (14, 1, vec![1026, 0, 1024]),
             (14, 2, vec![1026, 1024, 0]),
             (15, 1, vec![1025, 0]),
         ] {
-            let row = warm_row(&graph, site, offset, &[0]).unwrap();
-            assert_eq!(row, expected);
-            let observed: Vec<_> = chains(&graph, site, &row).map(<[u16]>::to_vec).collect();
-            assert!(matches_chains(&observed, &graph, site, &row));
-            assert!(!matches_chains(&observed, &graph, 3, &[0]));
+            let observed = Layout::Warm(site, offset)
+                .materialize(&graph, &owners)
+                .unwrap();
+            assert_eq!(observed[site], expected);
             assert_eq!(observed.iter().flatten().filter(|&&v| v == 0).count(), 1);
         }
         assert_eq!(graph.chains[14], [1026, 1024]);
         for (site, offset) in [(4, 0), (512, 0), (14, 3)] {
-            assert!(warm_row(&graph, site, offset, &[0]).is_err());
+            assert!(
+                Layout::Warm(site, offset)
+                    .materialize(&graph, &owners)
+                    .is_err()
+            );
         }
-        let disabled = warm_row(&graph, 14, 1, &[wire::BYPASS]).unwrap();
-        assert_eq!(disabled, [1026, wire::BYPASS, 1024]);
-        let observed: Vec<_> = chains(&graph, 14, &disabled).map(<[u16]>::to_vec).collect();
-        assert!(matches_chains(&observed, &graph, 14, &disabled));
-        assert!(!matches_chains(&observed, &graph, 14, &[1026, 0, 1024]));
-        for wrong in [&[][..], &[1], &[wire::BYPASS | 1], &[0, 0]] {
-            assert!(warm_row(&graph, 14, 0, wrong).is_err());
+        owners[0].processor.enabled = false;
+        let disabled = Layout::Warm(14, 1).materialize(&graph, &owners).unwrap();
+        assert_eq!(disabled[14], [1026, wire::BYPASS, 1024]);
+        assert!(Layout::Warm(14, 0).materialize(&graph, &[]).is_err());
+        assert!(
+            Layout::Warm(14, 0)
+                .materialize(&graph, &[delay_owner(0, true), delay_owner(1, true)])
+                .is_err()
+        );
+        owners[0].slot = 1;
+        for enabled in [false, true] {
+            owners[0].processor.enabled = enabled;
+            assert!(Layout::Warm(14, 0).materialize(&graph, &owners).is_err());
         }
+        owners[0].slot = 0;
         graph.chains[14].push(0);
-        assert!(warm_row(&graph, 14, 0, &[0]).is_err());
+        assert!(Layout::Warm(14, 0).materialize(&graph, &owners).is_err());
     }
 
     fn saved_delay_graph() -> LiveMixerRoutingGraph {
@@ -1881,11 +1904,16 @@ mod tests {
     #[test]
     fn a_saved_delay_receipt_needs_the_original_site_and_the_complete_send_row() {
         let mut graph = saved_delay_graph();
-        let mut rows = graph.chains.clone();
-        rows[2] = warm_row(&graph, 2, 0, &[0]).unwrap();
-        assert!(matches_chains(&rows, &graph, 2, &[0]));
-        assert!(!matches_chains(&rows, &graph, 5, &[0]));
-        assert!(!matches_chains(&rows, &graph, 2, &[wire::BYPASS]));
+        let owners = [delay_owner(0, true)];
+        let rows = Layout::Rack(2).materialize(&graph, &owners).unwrap();
+        assert_eq!(rows[2], [0]);
+        assert_ne!(rows, Layout::Rack(5).materialize(&graph, &owners).unwrap());
+        assert_ne!(
+            rows,
+            Layout::Rack(2)
+                .materialize(&graph, &[delay_owner(0, false)])
+                .unwrap()
+        );
 
         // An uncertain retarget cannot be acknowledged by a receipt
         // that moves the delay to Master or loses the saved Send.

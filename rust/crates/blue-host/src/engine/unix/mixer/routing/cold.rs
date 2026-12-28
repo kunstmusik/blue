@@ -2,7 +2,7 @@
 //! graph.chains Send-only so gate-only updates cannot resurrect inserts.
 use super::*;
 
-type Placement = (String, usize, usize);
+pub(super) type Placement = (String, usize, usize);
 
 pub(super) fn placements(owners: Option<&LiveMixerRoutingOwners>) -> Option<&[Placement]> {
     owners
@@ -23,7 +23,7 @@ pub(super) fn valid_order(positions: &[Placement], rack: &LiveMixerCandidate) ->
             })
 }
 
-pub(super) fn materialize(
+pub(super) fn validate_movement(
     graph: &LiveMixerRoutingGraph,
     current: &[Placement],
     next: &[Placement],
@@ -31,7 +31,7 @@ pub(super) fn materialize(
     rack: Option<&LiveMixerCandidate>,
     chain: &EffectChain,
     effect: &EffectProposal,
-) -> Result<(Vec<Vec<u16>>, bool), DeliveryError> {
+) -> Result<bool, DeliveryError> {
     if let Some(rack) = rack {
         // Only an authenticated private gain can replace its numeric
         // factors outside Master Post. A simultaneous move cannot qualify.
@@ -63,46 +63,10 @@ pub(super) fn materialize(
         return Err(DeliveryError::Unsupported);
     }
 
-    let rows = rows(graph, next, &effect.next)?;
     let sounding = |p: &&Placement| effect.next.iter().any(|o| o.processor.key == p.0);
     let moved = !current
         .iter()
         .filter(sounding)
         .eq(next.iter().filter(sounding));
-    Ok((rows, moved))
-}
-
-pub(super) fn rows(
-    graph: &LiveMixerRoutingGraph,
-    next: &[Placement],
-    owners: &[super::super::Owner],
-) -> Result<Vec<Vec<u16>>, DeliveryError> {
-    let mut rows = graph.chains.clone();
-    let mut installed = 0;
-    // Work backwards. Offsets count only preceding Sends. Inserts tied
-    // at one offset keep their authored order, including retained bypasses.
-    for (index, (key, site, before)) in next.iter().enumerate().rev() {
-        let sends = graph.chains.get(*site).ok_or(DeliveryError::Unsupported)?;
-        if *before > sends.len()
-            || !graph
-                .strips
-                .iter()
-                .any(|s| usize::from(s.slot) == *site / 2)
-            || next[..index]
-                .iter()
-                .any(|(k, s, b)| k == key || (s == site && b > before))
-        {
-            return Err(DeliveryError::Unsupported);
-        }
-        // An initially disabled insert has no native definition until
-        // first enabled. A previously audible bypass keeps its own token.
-        if let Some(owner) = owners.iter().find(|o| o.processor.key == *key) {
-            rows[*site].insert(*before, owner.token());
-            installed += 1;
-        }
-    }
-    if installed != owners.len() {
-        return Err(DeliveryError::Unsupported);
-    }
-    Ok(rows)
+    Ok(moved)
 }

@@ -88,6 +88,8 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 
 [Runtime storage comparison](../host-execution/evidence.md#phase-303d-runtime-storage-experiment) — The test-only 16 and 32 position banks preserve fresh delay state through reuse, stale rejection and cancellation. The shipping capacity remains sixteen. Simulated block durations do not establish device safety.
 
+[Physical row checks](../host-execution/evidence.md#phase-303e-shared-mixer-row-materialization) — One builder interleaves installed tokens with Sends on admission, delivery and recovery. It distinguishes uninstalled effects, bypassed processors, a dedicated rack, the original movable owner and a reinstated processor at a different physical slot.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

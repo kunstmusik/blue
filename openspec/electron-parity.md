@@ -270,6 +270,8 @@ Before whole Subchannel removal, verify shared startup placement and recovered p
 
 [Live installation capacity](specs/host-execution/evidence.md#phase-303d-runtime-storage-experiment) remains sixteen. A test-only build with 32 positions completed eight replacement cycles and verified stereo output. Mixed timing evidence and untested concurrency leave expansion unqualified.
 
+[Processor order](specs/host-execution/evidence.md#phase-303e-shared-mixer-row-materialization) — Score and shared playback use the same host check for the rows sent to Blue Engine and for recovered status. Verified layouts do not imply arbitrary new writer transfers.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
