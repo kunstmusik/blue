@@ -342,6 +342,8 @@ Phase 306f verifies [one installed effect with two controls](specs/host-executio
 
 [Phase 307c](specs/host-execution/evidence.md#phase-307c-measure-inserted-gain-adoption) verifies ordinary stock Score automation at the first adopted block in two silent native fixtures. The production processor’s admission fade and desktop Paste remain unverified for this case.
 
+Phase 307d verifies [native automation recovery](specs/host-execution/evidence.md#phase-307d-verify-automation-publication-after-retirement-pressure) after a forced full snapshot queue. It covers the serialized batch update and a previously unresolved binding. Desktop insertion is still pending.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

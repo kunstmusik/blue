@@ -160,6 +160,8 @@ Phase 307b — [Original-clock projection](../csd-generation/evidence.md#phase-3
 
 Phase 307c — [Native first-block check](../host-execution/evidence.md#phase-307c-measure-inserted-gain-adoption) covers preparation, cancellation, opposite-curve replacement and refusal of a competing manual value. This tests the stock native engine directly.
 
+Phase 307d — [Automation retirement pressure](../host-execution/evidence.md#phase-307d-verify-automation-publication-after-retirement-pressure). Normal batch reclamation allowed the new binding to evaluate on the first block after a forced deferral. This is a manager test without a desktop gesture or audio device.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
