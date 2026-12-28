@@ -431,34 +431,48 @@ std::string repeatedStartupMacroCalls() {
   return orchestra + "endin\n#undef BLUE_REPEAT_PANNER\n";
 }
 
+struct Samples {
+  std::filesystem::path directory = std::filesystem::temp_directory_path() /
+      ("blue-live-mixer-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  Samples() {
+    require(std::filesystem::create_directory(directory), "Could not create mixer sample fixture");
+  }
+  Samples(const Samples &) = delete;
+  Samples &operator=(const Samples &) = delete;
+  void removeChecked() {
+    const auto removed = std::filesystem::remove_all(directory);
+    directory.clear();
+    require(removed == 4, "Incomplete reader fixture cleanup");
+  }
+  ~Samples() {
+    if (directory.empty())
+      return;
+    std::error_code ignored;
+    std::filesystem::remove_all(directory, ignored);
+  }
+  void write(const char *name, unsigned frames, unsigned char high = 0x20, unsigned char low = 0x20) const {
+    // Mono signed 16-bit PCM at 48 kHz with a single-byte RIFF size.
+    require(frames > 0 && frames <= 109, "Unsupported mixer sample length");
+    const unsigned char header[]{'R','I','F','F',static_cast<unsigned char>(36 + 2 * frames),0,0,0,
+        'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,1,0,0x80,0xbb,0,0,0,0x77,1,0,2,0,16,0,
+        'd','a','t','a',static_cast<unsigned char>(2 * frames),0,0,0};
+    std::filesystem::create_directory(directory / "Samples");
+    std::ofstream file(directory / "Samples" / name, std::ios::binary);
+    file.write(reinterpret_cast<const char *>(header), sizeof(header));
+    for (unsigned frame = 0; frame < frames; ++frame)
+      file.put(0).put(static_cast<char>(frame < frames / 2 ? high : low));
+    file.close();
+    require(file.good(), "Could not write the mixer sample fixture");
+  }
+};
+
 void checkColdStockBank(std::string directive = {}, const char *macroOption = nullptr,
                         uint64_t earliestSecondFrame = 0, const std::string &startupSuffix = {}) {
   constexpr size_t captureFrames = 20 * 48000;
   // Two complete pulse periods cover both delay lengths, regardless of the
   // phase at which the processor was added.
   constexpr uint64_t effectFrames = 2 * 17 * quantum;
-  struct Samples {
-    std::filesystem::path directory = std::filesystem::temp_directory_path() /
-        ("blue-live-mixer-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    Samples() {
-      require(std::filesystem::create_directories(directory / "Samples"), "Could not create mixer sample fixture");
-    }
-    ~Samples() {
-      std::error_code ignored;
-      std::filesystem::remove_all(directory, ignored);
-    }
-    void write(const char *name, unsigned frames) const {
-      // Mono signed 16-bit PCM at 48 kHz. The different lengths distinguish the two paths.
-      const unsigned char header[]{'R','I','F','F',static_cast<unsigned char>(36 + 2 * frames),0,0,0,
-          'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,1,0,0x80,0xbb,0,0,0,0x77,1,0,2,0,16,0,
-          'd','a','t','a',static_cast<unsigned char>(2 * frames),0,0,0};
-      std::ofstream file(directory / "Samples" / name, std::ios::binary);
-      file.write(reinterpret_cast<const char *>(header), sizeof(header));
-      for (unsigned frame = 0; frame < frames; ++frame)
-        file.write("\x00\x20", 2);
-      require(file.good(), "Could not write the dollar-sign sample fixture");
-    }
-  } samples;
+  Samples samples;
   samples.write("$Room.wav", 8);
   samples.write("$Hall.wav", 16);
   const auto sampleSearch = "--env:SSDIR=\"" + samples.directory.generic_u8string() + "\"";
@@ -732,6 +746,146 @@ void checkUnverifiedProjectMacros() {
               "The stock project's macro or the preceding mix changed after a refusal");
     }
   }
+}
+
+// A stale 64-frame output block must not pass as a repeating sample.
+constexpr size_t secondReaderPeriod = 96;
+
+void exerciseColdSampleReader(const Samples &samples, bool instrument) {
+  const std::string source = R"(
+sr = 48000
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+blueMixerCold0@global:Opcode = create(opcoderef("abs"))
+;@blue-live-mixer-v1
+;@blue-live-mixer-cold-bank-v1
+;@blue-live-mixer-site
+;@blue-live-mixer-instr-v1
+gaBlueMixerColdIn1_0 init 0
+gaBlueMixerColdIn2_0 init 0
+gaBlueMixerColdOut1_0 init 0
+gaBlueMixerColdOut2_0 init 0
+instr +blueMixerColdRunner0
+endin
+blueMixerColdDef0:InstrDef init nstrnum("blueMixerColdRunner0")
+blueMixerColdInstr0@global:Instr = create(blueMixerColdDef0)
+iBlueMixerColdReady0 init blueMixerColdInstr0
+instr +blueMixerColdCleanup0
+  xtratim 0
+  delete blueMixerColdInstr0
+  blueMixerColdReleased 0
+endin
+instr 1
+  iRegistered blueMixerBind
+  aLeft = 0.5
+  aRight = 0.375
+  kStatus = 0
+  kCount blueMixerCount 0
+  if kCount > 0 then
+    kEntry, kMode, kElapsed, kGain blueMixerEntry 0, 0
+    if kEntry == -2 then
+      aWetL, aWetR perf blueMixerCold0, aLeft, aRight
+    elseif kEntry == -)" + std::to_string(MixerMaxColdStages + 2) + R"( then
+      gaBlueMixerColdIn1_0 = aLeft
+      gaBlueMixerColdIn2_0 = aRight
+      kStatus perf blueMixerColdInstr0
+      aWetL = gaBlueMixerColdOut1_0
+      aWetR = gaBlueMixerColdOut2_0
+    elseif kEntry != -1 then
+      kStatus = -1
+    endif
+    if kEntry != -1 then
+      aFade blueMixerGain kMode, kElapsed, kGain
+      aLeft += (aWetL - aLeft) * aFade
+      aRight += (aWetR - aRight) * aFade
+    endif
+  endif
+  outc aLeft, aRight
+  if kStatus == 0 then
+    kComplete blueMixerEnd
+  endif
+endin
+)";
+  CsoundEngine engine;
+  require(engine.create(), engine.getLastError());
+  require(engine.setOption("-+rtaudio=null -odac -b128 -B256 -d -m0"), engine.getLastError());
+  require(engine.compileOrc(source), engine.getLastError());
+  require(engine.readScore("i1 0 -1\nf0 z"), engine.getLastError());
+  require(engine.observeMaster(48000 * 20), "Could not arm reader capture");
+  require(engine.start(), engine.getLastError());
+  const auto status = test::waitForMixer([&]() -> std::optional<MixerRevisionStatus> {
+    const auto state = engine.mixerRevisionStatus();
+    return state.flags & MixerReady ? std::optional(state) : std::nullopt;
+  });
+  const auto reader = [&](const std::string &name, const char *file) {
+    const auto selector = "gS_" + name + "_0";
+    const auto definition = instrument
+        ? ";@blue-live-mixer-instr-v1\n;@blue-live-mixer-body\naSample diskin2 " + selector +
+          ", 1, 0, 1\ngaBlueMixerColdOut1 = gaBlueMixerColdIn1 * 0.8 + aSample * 0.1\n"
+          "gaBlueMixerColdOut2 = gaBlueMixerColdIn2\n"
+        : "opcode " + name + ", aa, aa\naL, aR xin\naSample diskin2 " +
+        selector + ", 1, 0, 1\nxout aL * 0.8 + aSample * 0.1, aR\nendop\n";
+    const auto path = (samples.directory / "Samples" / file).generic_u8string();
+    return MixerColdDescriptor{0, true, name, definition, {}, {{selector, path}}};
+  };
+  const auto apply = [&](uint64_t revision, MixerChains chains, std::vector<MixerColdDescriptor> cold) {
+    const MixerRevisionFence fence{"reader", status.engineGeneration, revision, revision - 1, revision};
+    const auto prepared = engine.prepareMixerRevision({fence, std::move(chains), std::move(cold)});
+    require(prepared.outcome == MixerOutcome::Prepared, "Reader preparation failed: " + prepared.detail);
+    engine.publishMixerRevision(fence);
+    const auto receipt = test::waitForMixerReceipt(engine, fence);
+    require(receipt.outcome == MixerOutcome::Applied && receipt.audibleRevision == revision &&
+            receipt.requestId == revision && receipt.sampleFrame % quantum == 0,
+            "Reader edit missing its block receipt");
+    return receipt.sampleFrame;
+  };
+  const auto settle = [&](uint64_t boundary, uint64_t released, uint16_t owned) {
+    test::waitForMixer([&]() -> std::optional<bool> {
+      require(engine.isRunning(), "Sample reader stopped playback");
+      const auto state = engine.mixerRevisionStatus();
+      if (state.currentFrame < boundary + 1024 || state.released != released || state.coldOwned != owned)
+        return std::nullopt;
+      return true;
+    });
+  };
+  settle(0, 0, 0);
+  const auto first = apply(1, {{0}}, {reader("FirstReader", "first take.wav")});
+  settle(first, 0, 1);
+  const auto removed = apply(2, {{}}, {});
+  settle(removed, 1, 0);
+  const auto second = apply(3, {{0}}, {reader("SecondReader", "second take.wav")});
+  settle(second, 1, 1);
+  engine.stop();
+  const auto capture = engine.readMaster(0, 0);
+  require(capture.closed && !capture.overflow && capture.frame == 0 &&
+          first >= quantum && removed >= first + 1024 && second >= removed + 1024 &&
+          capture.samples.size() / channels >= second + 1024, "Incomplete reader capture");
+  // A half-period change distinguishes looping from a held sample. Check all 480
+  // transition samples as well as the dry gap and the settled loops.
+  for (size_t frame = 0; frame < capture.samples.size() / channels; ++frame) {
+    const bool high = frame < second ? frame % quantum < quantum / 2
+                                     : (frame - second) % secondReaderPeriod < secondReaderPeriod / 2;
+    const double sample = frame < second ? (high ? 0.25 : 0.125) : (high ? 0.5 : 0.375);
+    const double wet = 0.5 * 0.8 + sample * 0.1;
+    const double weight = frame < first ? 0.0 : frame < removed ? std::min(1.0, (frame - first) / 479.0)
+        : frame < second ? std::max(0.0, 1.0 - (frame - removed) / 479.0)
+                         : std::min(1.0, (frame - second) / 479.0);
+    const auto expected = 0.5 + (wet - 0.5) * weight;
+    if (!(std::abs(capture.samples[2 * frame] - expected) < 1e-12 && capture.samples[2 * frame + 1] == 0.375))
+      throw std::runtime_error("Reader stereo mismatch at frame " + std::to_string(frame));
+  }
+}
+
+void checkColdSampleReader() {
+  Samples samples;
+  samples.write("first take.wav", quantum, 0x20, 0x10);
+  samples.write("second take.wav", secondReaderPeriod, 0x40, 0x30);
+  exerciseColdSampleReader(samples, false);
+  exerciseColdSampleReader(samples, true);
+  // Both engines have been destroyed. Report locked files on platforms
+  // where they block deletion. The destructor covers exceptional exits.
+  samples.removeChecked();
 }
 
 void checkColdSelectorPublication() {
@@ -1619,6 +1773,7 @@ int main(int argc, char **argv) {
       checkUnverifiedProjectMacros();
       checkColdStockRestoration();
       checkColdSelectorPublication();
+      checkColdSampleReader();
       checkColdScoreAutomation(true);
       checkColdScoreAutomation(false);
       checkColdScoreGainMode();

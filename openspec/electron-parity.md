@@ -416,6 +416,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Selector and horizontal slider](specs/host-execution/evidence.md#phase-309e-bind-a-horizontal-slider-to-a-live-selector) now match the reference control types in the qualified Master Pre program. Model, host, desktop queue and recorded audio checks are distinct from direct pointer interaction or sample playback.
 
+[Native Mixer sample reading](specs/host-execution/evidence.md#phase-309f-verify-a-private-sample-reader-in-the-ordered-mixer) confirms per-frame stereo output and return to dry after retirement with controlled files. User project sample loading through a live edit remains open.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

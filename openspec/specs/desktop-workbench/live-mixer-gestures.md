@@ -234,6 +234,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Horizontal slider and selector](../host-execution/evidence.md#phase-309e-bind-a-horizontal-slider-to-a-live-selector) share a publication. Evidence includes label-only and paired changes, history, invalid steps, refusal, removal and restoration. File names are still comparison values.
 
+[Successive mono readers](../host-execution/evidence.md#phase-309f-verify-a-private-sample-reader-in-the-ordered-mixer) in physical slot zero identify two private test WAVs across adoption, retirement and reuse. Both native processing paths passed. This is a single execution site, without a project grant or dependent edits.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
