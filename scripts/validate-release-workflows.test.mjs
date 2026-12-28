@@ -143,6 +143,26 @@ test('required checks cannot be dropped or made optional while keeping setup ste
   }
 });
 
+test('Linux and Windows lint all default targets and the Blue zoom probe binary', () => {
+  const probe = '--bin Blue --features zoom-probe,gpui-kit/test-support';
+  for (const platform of ['Linux', 'Windows']) {
+    for (const [from, to] of [
+      ['--all-targets -- -D warnings', '--bin Blue -- -D warnings'],
+      [probe, '--bin Blue --features zoom-probe'],
+      [probe, '--bin Blue --features gpui-kit/test-support'],
+      [probe, '--tests --features zoom-probe,gpui-kit/test-support'],
+    ]) {
+      rejected(checks, 'DESKTOP_CHECKS', (draft) => {
+        const step = draft.jobs['gpui-cross-platform'].steps.find(
+          (entry) => entry.if?.includes(platform) && entry.run?.includes(from),
+        );
+        assert.ok(step, platform + ' ' + from);
+        step.run = step.run.replace(from, to);
+      });
+    }
+  }
+});
+
 test('Windows lint and headless steps cannot be dropped or made optional', () => {
   const windows = (draft) =>
     draft.jobs['gpui-cross-platform'].steps.filter((step) =>

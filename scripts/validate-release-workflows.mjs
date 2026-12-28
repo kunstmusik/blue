@@ -381,11 +381,14 @@ export function checkDesktopWorkflow(name, workflow) {
       [
         [/^cargo build --locked --bin Blue$/m],
         [/^cargo clippy --locked --all-targets -- -D warnings$/m, linux],
-        [/^cargo clippy --locked --all-targets --features zoom-probe -- -D warnings$/m, linux],
+        [
+          /^cargo clippy --locked --bin Blue --features zoom-probe,gpui-kit\/test-support -- -D warnings$/m,
+          linux,
+        ],
         [/^cargo test --locked --bin Blue$/m, linux],
         [/^cargo clippy --locked --all-targets -- -D warnings$/m, windowsBuilt],
         [
-          /^cargo clippy --locked --all-targets --features zoom-probe -- -D warnings$/m,
+          /^cargo clippy --locked --bin Blue --features zoom-probe,gpui-kit\/test-support -- -D warnings$/m,
           windowsBuilt,
         ],
         [/^cargo test --locked --bin Blue \| tee "\$log" \|\| result=\$\?$/m, windowsBuilt],

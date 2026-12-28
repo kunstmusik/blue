@@ -673,3 +673,20 @@ The last two pushes differ only in two TypeScript test files. From `gh api repos
 | [0bb2097b6](https://github.com/kunstmusik/blue/actions/runs/52323304755) | 410 / 502 / 99                     | 1076 / 85                  | 986 / 990                      | 69.13            | 17.93         |
 
 Ubuntu 24.04 desktop, parity and MIDI and the Windows installer passed. Both Ubuntu 22.04 installers missed the Rust release cache and failed the AppImage empty-profile probe **after** building Blue (732 / 601 s), the engine (138 / 131 s) and the client. Both Windows 2022 check lanes failed. [Windows host](https://github.com/kunstmusik/blue/actions/runs/52321525108/job/161817241139) rejected four Mixer sample paths and [Windows desktop](https://github.com/kunstmusik/blue/actions/runs/52321525108/job/161817240900) reported 46 headless failures on the first push. Cache state for the remaining jobs was not controlled. Keep those results visible when comparing later jobs. A timing difference between these runs does not demonstrate an improvement.
+
+## Phase 325 Desktop verification scope
+
+In the [baseline exports](#phase-324-verification-baseline), run `node rust/toolchain.mjs gpui clippy --locked --all-targets -- -D warnings` first. Keep that pass and the normal linked build. Only the second pass changes. The binary includes the entire optional zoom runner. No probe-specific test branch was found. The default pass checks the test harness and shared zoom helpers. Revisit both passes if a test-only probe branch appears.
+
+In the first Mac export the all-target zoom pass took 27.82 s initially and 10.03 / 10.00 s after touching `apps/blue-gpui/src/zoom_probe.rs`. Binary-only with `zoom-probe` took 22.50 then 2.81 / 3.18 s but initially checked another 15 dependencies. The reviewer requested a non-incremental comparison.
+
+In the second export set `CARGO_INCREMENTAL=0` like CI. After the unchanged 47.28 s default pass, all-target zoom took 22.38 s. Binary-only zoom took 19.93 s and selected a different graph. Explicit test support reused the prior binary check (0.46 s, excluded from comparisons). Touch the probe file before **every** measurement, changing the second pass only, in binary / all / all / binary order. Elapsed seconds:
+
+| Second Clippy scope                                      | First | Repeat |
+| -------------------------------------------------------- | ----: | -----: |
+| `--all-targets --features zoom-probe`                    | 22.88 |  22.69 |
+| `--bin Blue --features zoom-probe,gpui-kit/test-support` |  8.53 |   8.36 |
+
+Adopt the second form. It avoids repeating test lint with the probe feature enabled and keeps the GPUI dependency features of the original lint graph on this host. No application feature or runtime command changes. Keep the separate unified-library suite because its feature combination differs from full portable verification, and the live SQLite peer requires its own executable lookup. Keep Chromium, the macOS MIDI checks, Windows named and full tests and every installer. Hosted time savings are unmeasured.
+
+The integrated macOS `pnpm rust:ui:verify` passed 2,892 tests with 272 ignored, both lint passes and the normal build. Workflow validation, 16 workflow tests and 26 governance tests passed. Independent review checked the actual probe graph, Windows and macOS checks, library selections and timed commands.

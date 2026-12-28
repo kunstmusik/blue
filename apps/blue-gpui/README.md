@@ -2067,7 +2067,7 @@ To verify a library instrument through Copy, Paste, Undo, Redo, Save, reopen and
 node rust/toolchain.mjs gpui test --locked --features gpui-kit/test-support -- --ignored library_generic_instrument_save_reopen_and_render --test-threads=1
 ```
 
-From the root, `pnpm rust:ui:verify` or `node rust/dev.mjs ui-verify` runs the locked desktop CI checks, including ordinary tests, formatting, Clippy (default and `zoom-probe`), and the default build. Use `pnpm rust:ui:test <filter>` during editing. No reference build or audio device is needed.
+From the root, `pnpm rust:ui:verify` or `node rust/dev.mjs ui-verify` runs the locked desktop CI checks, including ordinary tests, formatting, Clippy (all default targets and the `Blue` binary with `zoom-probe`), and the default build. Use `pnpm rust:ui:test <filter>` during editing. No reference build or audio device is needed.
 
 For editor changes use [session ownership](../../docs/modularization.md#rust-and-gpui-ownership), the [Electron comparison procedure](../../DESIGN.md#gpui-ports) and the [delivery checklist](../../openspec/delivery.md).
 
@@ -2078,8 +2078,10 @@ cargo test --locked
 cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked
-cargo clippy --locked --all-targets --features zoom-probe -- -D warnings
+cargo clippy --locked --bin Blue --features zoom-probe,gpui-kit/test-support -- -D warnings
 ```
+
+The first Clippy pass covers all default targets, including tests. The second checks the probe binary and explicitly enables `gpui-kit/test-support` to reuse the dependency features selected by the first pass. The ordinary build and runtime probe commands keep their original features.
 
 For [zoom checks](../../openspec/changes/add-app-zoom/evidence.md), the
 optional probe launches two real workbenches per process using temporary

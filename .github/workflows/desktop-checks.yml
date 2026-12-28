@@ -229,7 +229,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo clippy --locked --all-targets -- -D warnings
-          cargo clippy --locked --all-targets --features zoom-probe -- -D warnings
+          cargo clippy --locked --bin Blue --features zoom-probe,gpui-kit/test-support -- -D warnings
       - name: Run the full Linux headless suite
         if: runner.os == 'Linux'
         run: cargo test --locked --bin Blue
@@ -256,7 +256,7 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Check Windows desktop with the zoom probe
         if: ${{ !cancelled() && runner.os == 'Windows' && steps.desktop_build.outcome == 'success' }}
-        run: cargo clippy --locked --all-targets --features zoom-probe -- -D warnings
+        run: cargo clippy --locked --bin Blue --features zoom-probe,gpui-kit/test-support -- -D warnings
       - name: Run the full Windows headless suite
         if: ${{ !cancelled() && runner.os == 'Windows' && steps.desktop_build.outcome == 'success' }}
         run: |
