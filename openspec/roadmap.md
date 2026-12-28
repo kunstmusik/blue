@@ -811,7 +811,7 @@ Revisit the [Phase 217 audit](specs/rust-development/evidence.md#phase-217-engin
 - **326.** [Host integration linking](specs/rust-development/evidence.md#phase-326-host-integration-linking) groups seven playback suites. Keep process-sensitive suites and the explicitly located library peer separate.
 - **327.** [Optional desktop tests](specs/rust-development/evidence.md#phase-327-optional-desktop-tests) retains existing opt-in commands and test discovery. Measured edit savings did not justify another integration build and lint graph.
 - **328.** [Installer dependency reuse](specs/rust-development/evidence.md#phase-328-installer-dependency-reuse) keeps release-optimized, commit-specific macOS, Windows and Linux downloads on every covered push and PR. The client and Cargo reuse trials passed locally. Check new hosted installers and cache restores on subsequent runs.
-- **329. Test synchronization and fixtures.** Replace avoidable waits with deterministic synchronization and reduce unnecessary full Workbench setup. Consolidate only demonstrably duplicate scenarios. Preserve distinct cross-layer Mixer and audio checks, process termination coverage and the 100-cycle zoom acceptance test.
+- **329.** [Deterministic desktop tests](specs/rust-development/evidence.md#phase-329-deterministic-desktop-tests) uses real lock contention and a smaller dialog fixture. The full project, audio, process and zoom workflows stay covered.
 - **330. Desktop libraries and dependencies.** Trial extracting desktop libraries and optimizing dependencies against the same incremental edits and test links as 324. Keep portable and desktop builds independent. Adopt only changes with a measured benefit that justifies their maintenance cost.
 
 ### Parallel platform work

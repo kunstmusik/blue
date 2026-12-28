@@ -729,3 +729,20 @@ Keep the [release-optimized installer jobs](../../../.github/workflows/desktop-p
 On Linux a minimal SquashFS with an echo-only AppRun and the checksum-verified [pinned runtime](../../../apps/blue-gpui/packaging/appimage-tools.sh) left an extracted tree in the profile under `APPIMAGE_EXTRACT_AND_RUN=1`. Separating runtime scratch left the profile empty. The new launcher restores Blue's temp and runtime directories to the checked profile for verification. The local wrapper simulation exercises the actual launcher script, Python verifier and downloaded-image workflow including direct AppRun. Deliberate writes to HOME, TMPDIR, XDG_RUNTIME_DIR or XDG_STATE_HOME failed both paths.
 
 All 111 workflow checks, 18 workflow test groups, 26 governance tests, shell checks, `pnpm test` and `pnpm lint` passed. Independent review checked the release paths and artifact matrix. Hosted cold and warm cache results, new downloadable installers and real packaged launches remain unverified until the next runs.
+
+## Phase 329 Deterministic desktop tests
+
+The two [media import tests](../../../apps/blue-gpui/src/workbench/timeline/audio/import/tests.rs) now wait for real contention on a test-private folder mutex. Workers notify once on a failed acquisition while the parent holds the guard. The parent releases the guard before checking notifications and joining. A ten-second timeout is a failure bound. Neither production locking nor the interrupted cleanup and destination checks change.
+
+The five [capture dialog tests](../../../apps/blue-gpui/src/workbench/code_repository/capture/tests.rs) exercise a Kit Root, window, real input and disposable profile where needed. They no longer parse a project and mount a Workbench. Keep the full integration tests for dispatch, insertion and the owning project. The process lifecycle, cross-layer Mixer and audio cases and 100-cycle zoom test exercise different behavior and remain separate.
+
+In the first [Mac export](#phase-324-verification-baseline), run `node rust/toolchain.mjs gpui test --locked --bin Blue -- workbench::code_repository:: workbench::timeline::audio::import::tests:: --test-threads=1` on each version. Both runs passed 50 tests with two ignored. Run that executable directly with one test thread five times per set and version. The harness reported these elapsed seconds, excluding build and process launch.
+
+| Filters                                                                                                       | Original                     | Revised                      |
+| ------------------------------------------------------------------------------------------------------------- | ---------------------------- | ---------------------------- |
+| `workbench::code_repository::capture::tests::`                                                                | 0.30, 0.30, 0.28, 0.29, 0.32 | 0.06, 0.06, 0.06, 0.06, 0.06 |
+| `a_folder_removed_before_the_lock_is_made_again` and `finding_and_removing_a_media_folder_exclude_each_other` | 0.45, 0.44, 0.45, 0.44, 0.45 | 0.03, 0.02, 0.02, 0.03, 0.03 |
+
+Other verification ran concurrently. The change removes two fixed 200 ms waits and five unnecessary Workbench setups. The samples do not establish a full-suite speedup.
+
+The integrated macOS `pnpm rust:ui:verify` passed 2,892 tests with 272 ignored, including the 100-cycle test among the passes. Both Clippy scopes and the linked desktop build passed. Independent review confirmed the waiting threads contend on the same lock and that the larger dispatch tests still open the Workbench.

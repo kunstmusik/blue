@@ -1,5 +1,11 @@
 use super::*;
 use crate::test_support::write_track_wave;
+use std::{
+    cell::Cell,
+    sync::{TryLockError, mpsc},
+    thread,
+    time::Duration,
+};
 
 struct Fixture {
     _project: tempfile::TempDir,
@@ -154,7 +160,7 @@ fn changed_staging_contents_are_neither_adopted_nor_removed_on_abandon() {
     use std::{
         fs::{FileTimes, OpenOptions},
         io::SeekFrom,
-        time::{Duration, SystemTime},
+        time::SystemTime,
     };
 
     for adopt in [false, true] {
@@ -252,21 +258,58 @@ fn cleanup_keeps_a_folder_that_replaced_the_one_it_made() {
     assert!(f.media().is_dir());
 }
 
+// Only disposable workers use a private lock. Observe their first actual
+// acquisition attempt, without coordinating unrelated imports in other tests.
+thread_local! {
+    static PRIVATE_FOLDERS: Cell<Option<&'static Mutex<()>>> = const { Cell::new(None) };
+    static ON_CONTENTION: Cell<Option<mpsc::Sender<()>>> = const { Cell::new(None) };
+}
+
+pub(super) fn folder_lock(default: &'static Mutex<()>) -> &'static Mutex<()> {
+    let folders = PRIVATE_FOLDERS.get().unwrap_or(default);
+    if let Some(signal) = ON_CONTENTION.take()
+        && matches!(folders.try_lock(), Err(TryLockError::WouldBlock))
+    {
+        let _ = signal.send(());
+    }
+    folders
+}
+
+fn contender<T>(
+    folders: &'static Mutex<()>,
+    work: impl FnOnce() -> T,
+) -> (impl FnOnce() -> T, mpsc::Receiver<()>) {
+    let (signal, blocked) = mpsc::channel();
+    let run = move || {
+        PRIVATE_FOLDERS.set(Some(folders));
+        ON_CONTENTION.set(Some(signal));
+        work()
+    };
+    (run, blocked)
+}
+
+const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+
 #[test]
 fn finding_and_removing_a_media_folder_exclude_each_other() {
-    use std::{thread, time::Duration};
-
+    static FOLDERS: Mutex<()> = Mutex::new(());
     let f = Fixture::new();
     let pending = f.stage("media").unwrap();
-    // Another import is between finding the folder and occupying it.
-    let other = media_folders();
+    let (cleanup, removing) = contender(&FOLDERS, move || drop(pending));
+    let (stage, staging) = contender(&FOLDERS, || f.stage("media"));
     thread::scope(|scope| {
-        let cleanup = scope.spawn(move || drop(pending));
-        let next = scope.spawn(|| f.stage("media"));
-        thread::sleep(Duration::from_millis(200));
-        assert!(!cleanup.is_finished() && f.media().is_dir());
-        assert!(!next.is_finished());
+        // Another import is between finding the folder and occupying it.
+        let other = FOLDERS.lock().unwrap();
+        let cleanup = scope.spawn(cleanup);
+        let next = scope.spawn(stage);
+        let removing = removing.recv_timeout(LOCK_TIMEOUT);
+        let staging = staging.recv_timeout(LOCK_TIMEOUT);
+        let waiting = !cleanup.is_finished() && !next.is_finished();
+        let intact = f.media().is_dir();
         drop(other);
+        removing.expect("cleanup must wait for the folder lock");
+        staging.expect("staging must wait for the folder lock");
+        assert!(waiting && intact);
         cleanup.join().unwrap();
         let next = next.join().unwrap().unwrap();
         assert!(next.staged.path().is_file());
@@ -275,27 +318,30 @@ fn finding_and_removing_a_media_folder_exclude_each_other() {
 
 #[test]
 fn a_folder_removed_before_the_lock_is_made_again() {
-    use std::{thread, time::Duration};
-
+    static FOLDERS: Mutex<()> = Mutex::new(());
     let f = Fixture::new();
     fs::create_dir(f.media()).unwrap();
-    let cleanup = media_folders();
+    let (stage, staging) = contender(&FOLDERS, || f.stage("media"));
     thread::scope(|scope| {
-        let next = scope.spawn(|| f.stage("media"));
-        thread::sleep(Duration::from_millis(200));
+        let cleanup = FOLDERS.lock().unwrap();
+        let next = scope.spawn(stage);
+        let staging = staging.recv_timeout(LOCK_TIMEOUT);
         // What another import's cleanup does while it holds the lock.
-        fs::remove_dir(f.media()).unwrap();
+        let removed = fs::remove_dir(f.media());
         drop(cleanup);
-        next.join().unwrap().unwrap();
+        staging.expect("staging must wait for the folder lock");
+        removed.unwrap();
+        let next = next.join().unwrap().unwrap();
+        assert!(next.staged.path().is_file());
     });
 }
 
 /// Run on another thread, so that a deadlock fails instead of hanging.
 fn finishes<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
-    let (done, result) = std::sync::mpsc::channel();
-    std::thread::spawn(move || done.send(work()));
+    let (done, result) = mpsc::channel();
+    thread::spawn(move || done.send(work()));
     result
-        .recv_timeout(std::time::Duration::from_secs(10))
+        .recv_timeout(LOCK_TIMEOUT)
         .expect("the import is waiting for a lock")
 }
 
@@ -331,12 +377,6 @@ fn an_adopted_import_is_dropped_without_the_folder_lock() {
     let _other = media_folders();
     finishes(move || pending.adopt(|_, _| true).unwrap());
     assert!(f.media().join("Percussion.wav").is_file());
-}
-
-// Only the disposable worker selects a private lock. Other imports and
-// tests continue to coordinate through their usual process-wide lock.
-thread_local! {
-    pub(super) static PRIVATE_FOLDERS: std::cell::Cell<Option<&'static Mutex<()>>> = const { std::cell::Cell::new(None) };
 }
 
 #[test]

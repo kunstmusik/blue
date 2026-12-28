@@ -3,11 +3,29 @@ use crate::{test_support, workbench::code_repository::open_with};
 use blue_host::code_repository::{Profile, Snapshot};
 use gpui_kit as gpui;
 use gpui_kit::{
-    Entity, EntityInputHandler, Focusable, Modifiers, TestAppContext, VisualTestContext,
-    component::WindowExt,
+    AppContext as _, EmptyView, Entity, EntityInputHandler, Focusable, Modifiers, TestAppContext,
+    VisualTestContext,
+    component::{Root, WindowExt},
+    px, size,
 };
 
 const CODE: &str = "\tπ🎵 = p4\n\n";
+
+fn dialog_window(cx: &mut TestAppContext) -> VisualTestContext {
+    test_support::init(cx);
+    let window = cx.open_window(size(px(1300.), px(920.)), |window, cx| {
+        Root::new(cx.new(|_| EmptyView), window, cx)
+    });
+    let view = VisualTestContext::from_window(window.into(), cx);
+    view.run_until_parked();
+    view
+}
+
+fn dialog_profile(cx: &mut TestAppContext) -> (tempfile::TempDir, Profile, VisualTestContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = Profile::at(dir.path(), &dir.path().join("codeRepository.xml")).unwrap();
+    (dir, profile, dialog_window(cx))
+}
 
 fn fixture(profile: &Profile) -> Snapshot {
     let empty = profile.load().unwrap();
@@ -57,8 +75,7 @@ fn choose(editor: &Entity<Editor>, id: &str, view: &mut VisualTestContext) {
 
 #[gpui::test]
 fn add_dialog_saves_one_named_snippet_in_the_nested_group(cx: &mut TestAppContext) {
-    let (dir, _, mut view) = test_support::open_score(cx, test_support::SINE, true);
-    let profile = Profile::at(dir.path(), &dir.path().join("codeRepository.xml")).unwrap();
+    let (_dir, profile, mut view) = dialog_profile(cx);
     let before = fixture(&profile);
     let probe = crate::style::probe::Probe::start();
     let editor = open(&mut view, &profile);
@@ -132,8 +149,7 @@ fn add_dialog_saves_one_named_snippet_in_the_nested_group(cx: &mut TestAppContex
 
 #[gpui::test]
 fn add_dialog_reload_retires_a_destination_even_if_its_id_is_reused(cx: &mut TestAppContext) {
-    let (dir, _, mut view) = test_support::open_score(cx, test_support::SINE, true);
-    let profile = Profile::at(dir.path(), &dir.path().join("codeRepository.xml")).unwrap();
+    let (_dir, profile, mut view) = dialog_profile(cx);
     let before = fixture(&profile);
     let editor = open(&mut view, &profile);
     choose(&editor, "echo", &mut view);
@@ -188,8 +204,7 @@ fn add_dialog_reload_retires_a_destination_even_if_its_id_is_reused(cx: &mut Tes
 
 #[gpui::test]
 fn add_dialog_ignores_ime_and_duplicate_saves_and_keeps_later_text(cx: &mut TestAppContext) {
-    let (dir, _, mut view) = test_support::open_score(cx, test_support::SINE, true);
-    let profile = Profile::at(dir.path(), &dir.path().join("codeRepository.xml")).unwrap();
+    let (_dir, profile, mut view) = dialog_profile(cx);
     let before = profile.load().unwrap();
     let editor = open(&mut view, &profile);
     view.update(|window, cx| {
@@ -240,7 +255,7 @@ fn add_dialog_ignores_ime_and_duplicate_saves_and_keeps_later_text(cx: &mut Test
 
 #[gpui::test]
 fn add_dialog_test_capture_requires_an_injected_profile(cx: &mut TestAppContext) {
-    let (_dir, _, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let mut view = dialog_window(cx);
     view.update(|window, cx| {
         assert!(super::super::show_new_snippet(CODE.into(), window, cx).is_none());
         assert!(open_with(None, None, Some(CODE.into()), window, cx).is_none());
@@ -250,8 +265,7 @@ fn add_dialog_test_capture_requires_an_injected_profile(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn add_dialog_cancel_keeps_edited_capture_until_discard(cx: &mut TestAppContext) {
-    let (dir, _, mut view) = test_support::open_score(cx, test_support::SINE, true);
-    let profile = Profile::at(dir.path(), &dir.path().join("codeRepository.xml")).unwrap();
+    let (_dir, profile, mut view) = dialog_profile(cx);
     let before = fixture(&profile);
     let editor = open(&mut view, &profile);
     choose(&editor, "echo", &mut view);

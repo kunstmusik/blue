@@ -239,7 +239,7 @@ fn media_folders() -> MutexGuard<'static, ()> {
     static FOLDERS: Mutex<()> = Mutex::new(());
     let folders = &FOLDERS;
     #[cfg(test)]
-    let folders = tests::PRIVATE_FOLDERS.get().unwrap_or(folders);
+    let folders = tests::folder_lock(folders);
     folders.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
