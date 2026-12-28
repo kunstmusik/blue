@@ -613,7 +613,7 @@ impl ProjectDocument {
     pub fn publish_as_one(&mut self, base: u32) {
         // A single published edit retains its own intent. A compound
         // revision cannot borrow the final constituent's Send switch.
-        if self.revision > base.saturating_add(1) {
+        if !self.routing_projection && self.revision > base.saturating_add(1) {
             self.set_revision(base + 1);
         }
     }
@@ -637,6 +637,7 @@ impl ProjectDocument {
             }
             _ => (false, false),
         };
+        let mut placement = None;
         let kind = match &mut operation {
             UndoOperation::Text { target, edit } => self.swap_text(
                 target.as_deref(),
@@ -683,7 +684,12 @@ impl ProjectDocument {
             UndoOperation::Marker(action) => self.swap_marker(action)?,
             UndoOperation::Automation(action) => self.swap_automation(action)?,
             UndoOperation::AutomationRange(action) => self.swap_automation_range(action)?,
-            UndoOperation::Mixer(action) => self.swap_mixer(action)?,
+            UndoOperation::Mixer(action) => {
+                if travel.is_none() {
+                    placement = super::mixer::PlacementIntent::capture(self, action);
+                }
+                self.swap_mixer(action)?
+            }
             UndoOperation::Placement { target, action } => self.swap_placement(target, action)?,
             UndoOperation::Structure(action) => self.swap_structure(action)?,
             UndoOperation::Freeze(action) => self.swap_freeze(action)?,
@@ -767,7 +773,9 @@ impl ProjectDocument {
             },
         };
         let before = self.history_state();
+        let stamp = placement.map(|intent| (self.publication(), intent));
         let direction = self.publish_revision(next, travel);
+        self.last_placement = stamp;
         // The inverse holds the displaced value on commit and both replay
         // directions. Restoring "on" proves this transition switched it off.
         if live_edit == Some(LiveEdit::MixerSendEnabled)
@@ -796,6 +804,9 @@ impl ProjectDocument {
         document: &str,
         revision: Option<u32>,
     ) -> Result<u32, EditError> {
+        if self.routing_projection {
+            return Err(EditError::HistoryStateMismatch);
+        }
         if document != self.document {
             return Err(EditError::WrongDocument);
         }
@@ -811,7 +822,7 @@ impl ProjectDocument {
         self.set_revision(next);
         let Some(record) = travel else {
             self.next_redo = None;
-            self.history_state = HistoryState::default();
+            self.history_state = self.publication.0.clone();
             return Direction::Undo;
         };
         self.history_state = record.destination.clone();

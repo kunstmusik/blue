@@ -110,6 +110,8 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 
 **305e, ordinary Score.** [Silent Subchannel and first input](../desktop-workbench/evidence.md#phase-305e-effects-on-silent-subchannels) exercise a disabled copy on Pre and Post. Activation precedes a unity Send, bypass suspends processing after its final fade block, and resumption preserves memory. Identity, enabled flags, resolved routing, stopped history and fresh rendering after reopen are checked separately.
 
+**305f, project only.** [Prove placement order](../project-editing/evidence.md#phase-305f-ordered-mixer-dependency-proof) when a cross-strip move precedes a pending anchor, an effect group precedes the mover and the anchor is explicitly removed. Replayed, folded or missing steps cannot supply the proof. Audio delivery is separate.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

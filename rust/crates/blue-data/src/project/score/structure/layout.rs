@@ -1164,6 +1164,9 @@ impl ProjectDocument {
         defaults: &crate::project::NewProjectDefaults,
     ) -> Result<(), EditError> {
         use crate::project::DefaultLayerGroup;
+        if self.routing_projection {
+            return Err(EditError::HistoryStateMismatch);
+        }
         if self.load_failed {
             return Err(EditError::NoProject);
         }

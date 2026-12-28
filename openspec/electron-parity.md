@@ -292,6 +292,8 @@ Phase 305d verifies [occupied Score authoring](specs/desktop-workbench/evidence.
 
 Phase 305e verifies [preparing a silent Subchannel](specs/desktop-workbench/evidence.md#phase-305e-effects-on-silent-subchannels) with a disabled duplicate, first input, bypass and resumed memory on an ordinary Score. The captured sound and confirmed runtime keys distinguish activation, processing and ownership. Undo and Redo here run after playback.
 
+Phase 305f adds a [portable placement proof](specs/project-editing/evidence.md#phase-305f-ordered-mixer-dependency-proof) for consecutive mixed-strip effect edits. It distinguishes a move and a following group from the same final image reached after history travel. The playback checks are tracked separately.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

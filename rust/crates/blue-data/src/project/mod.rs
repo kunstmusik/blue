@@ -75,7 +75,7 @@ pub use mixer::{
     EffectEdit, EffectSnapshot, EffectTransfer, MixerChannel, MixerChannelKind, MixerEdit,
     MixerEntry, MixerEntryKind, MixerEntryTransfer, MixerOutputChoice, MixerPanControl,
     MixerPanMode, MixerPatch, MixerRoutingIssue, MixerSend, MixerSendMoveChoice, MixerSnapshot,
-    MixerTap, SendTransfer,
+    MixerTap, PendingMixerDependency, SendTransfer,
 };
 mod opcode;
 pub use opcode::{
@@ -227,6 +227,11 @@ pub struct LoadReport {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// Identity of a single publication. Undo revisits a history state, but
+/// never republishes with an earlier token, even after revision folding.
+#[derive(Retained, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Publication(HistoryState);
+
 /// Caller-owned slot for a single project. Cloning copies all project data
 /// independently, preserving the original document's identities.
 #[derive(Retained, Clone, Debug, Default)]
@@ -235,20 +240,30 @@ pub struct ProjectDocument {
     document: String,
     identities: IdentityIndex,
     history_state: HistoryState,
+    publication: Publication,
     next_redo: Option<HistoryState>,
     revision: u32,
     // Only a single Send-off operation on this revision may request a
     // closure against retained inserts. Never infer intent from the graph.
     last_send_off: Option<editing::identity::NodeId>,
+    last_placement: Option<(Publication, mixer::PlacementIntent)>,
+    // A detached intermediate image has the real move revision but no edit authority.
+    routing_projection: bool,
     // Recovery may still inspect or save the previous project after a rejected
     // replacement. Playback must target a successfully loaded document.
     load_failed: bool,
 }
 
 impl ProjectDocument {
+    pub fn publication(&self) -> Publication {
+        self.publication.clone()
+    }
+
     fn set_revision(&mut self, revision: u32) {
+        self.publication = Publication::default();
         self.revision = revision;
         self.last_send_off = None;
+        self.last_placement = None;
     }
 
     /// Parse a replacement in isolation. The caller must provide a fresh ID
@@ -269,6 +284,7 @@ impl ProjectDocument {
                 self.history_state = HistoryState::default();
                 self.next_redo = None;
                 self.set_revision(0);
+                self.routing_projection = false;
                 self.current = Some(project);
             }
             Err(issue) => issues.push(*issue),

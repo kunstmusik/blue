@@ -120,6 +120,8 @@ pub struct EnginePlan {
     pub(super) routed: Arc<Mutex<Option<Arc<Strips>>>>,
     #[serde(skip)]
     source_state: super::HistoryState,
+    #[serde(skip)]
+    publication: super::Publication,
     /// The Track and assignment instruments this pass was compiled with, by control owner.
     #[serde(skip)]
     instrument_marks: Arc<HashMap<String, NodeId>>,
@@ -210,6 +212,10 @@ impl EnginePlan {
 
     pub fn source_state(&self) -> &super::HistoryState {
         &self.source_state
+    }
+
+    pub fn source_publication(&self) -> super::Publication {
+        self.publication.clone()
     }
 
     /// Whether the project is again the one this pass was compiled from, as
@@ -572,6 +578,7 @@ impl ProjectDocument {
             binding_generation: Arc::new(()),
             routed: Default::default(),
             source_state: self.history_state.clone(),
+            publication: self.publication(),
             instrument_marks: Arc::new(self.instrument_marks()),
             knob_bindings: Arc::new(knob_bindings(data)),
             track_recordings: Default::default(),
@@ -703,6 +710,7 @@ impl ProjectDocument {
             binding_generation: Arc::new(()),
             routed: Default::default(),
             source_state: self.history_state.clone(),
+            publication: self.publication(),
             instrument_marks: Arc::new(self.instrument_marks()),
             knob_bindings: Arc::new(knob_bindings(data)),
             track_recordings: Default::default(),
