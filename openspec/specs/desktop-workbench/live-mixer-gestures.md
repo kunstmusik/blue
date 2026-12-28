@@ -194,6 +194,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [307j decimal gain](../host-execution/evidence.md#phase-307j-quantize-inserted-gains-on-the-score-clock) — Host capture on Master Post with a 0.10 line, off-grid manual control and Undo. The scripted peer checks decimal text on point changes and restoration. Unit-range and tempo checks precede publication. The new observations use typed edits.
 
+[307k ordinary playback offset](../host-execution/evidence.md#phase-307k-follow-inserted-gains-after-a-score-cut) — Begin at beat 0.25, paste during playback, release and Undo. A held stereo voice follows an independently calculated decimal curve through its turn and after restoration. No UI seek or loop claim.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

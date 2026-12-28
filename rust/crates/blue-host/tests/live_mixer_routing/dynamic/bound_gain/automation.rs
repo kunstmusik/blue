@@ -260,6 +260,12 @@ fn inserted_decimal_gain_follows_both_slopes_and_resumes_after_off_grid_preview(
     check_released_gain(Release::DecimalPreview);
 }
 
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn inserted_decimal_gain_joins_a_cut_score_and_undo_resumes_at_the_elapsed_beat() {
+    check_released_gain(Release::CutPreview);
+}
+
 // Independently count tenths in thousandths of a unit, scaled by the
 // segment length. Falling segments add 99 thousandths before flooring.
 // A 33075-frame leg puts every interior threshold between 64-frame blocks.
@@ -276,6 +282,7 @@ fn decimal_gain(k: usize) -> f64 {
 
 #[derive(PartialEq)]
 enum Release {
+    CutPreview,
     DecimalPreview,
     SteppedPreview,
     ModeOnly,
@@ -286,18 +293,31 @@ enum Release {
 fn check_released_gain(action: Release) {
     use blue_data::project::{AutomationEdit, ProjectOperation};
 
-    let mut doc = held(false);
+    let cut = action == Release::CutPreview;
+    let mut doc = if cut {
+        // A note starting before the cut is skipped. Start the same dry
+        // oscillator at the cut, leaving the authored gain in Score beats.
+        let xml = FIXTURE.replace("i1 0 6", "i1 0.25 5.75").replace(
+            "</blueData>",
+            "<renderStartTime>0.25</renderStartTime></blueData>",
+        );
+        held_from(&xml, false)
+    } else {
+        held(false)
+    };
     let mut audio = Capture::start_with(&doc, level(-6.), false, true);
     let first = audio.changes[0].1;
+    let origin = if cut { RATE / 4 } else { 0 };
+    assert_eq!(audio.plan.render_start, origin as f64 / RATE as f64);
     // Even the highest point on this curve is below the authored knob.
     // At 44.1 kHz, 3.2 seconds is an exact block boundary. Allow
     // scheduling headroom for the preview and history round trips.
     const LAST_STEP: usize = 16 * RATE / 5;
     let stepped = action == Release::SteppedPreview;
-    let decimal = action == Release::DecimalPreview;
+    let decimal = cut || action == Release::DecimalPreview;
     let preview = matches!(
         action,
-        Release::Preview | Release::SteppedPreview | Release::DecimalPreview
+        Release::Preview | Release::SteppedPreview | Release::DecimalPreview | Release::CutPreview
     );
     let pasted = if decimal {
         paste_parameter(
@@ -364,7 +384,8 @@ fn check_released_gain(action: Release) {
         None
     };
     if decimal {
-        // Hear a complete reversal before handing the knob to manual control.
+        // The first turn lands at 0.5 s after the cut (0.75 s uncut).
+        // Hear both directions before handing the knob to manual control.
         assert!(install + RATE / 100 < RATE / 2);
         master_windows(&mut audio.run, RATE as u64);
     }
@@ -491,7 +512,9 @@ fn check_released_gain(action: Release) {
         let authored = |frame: usize| {
             let k = frame - frame % block;
             if decimal {
-                decimal_gain(k)
+                // Floor the pass frame before adding the Score origin.
+                // The cut is 11025 frames, deliberately off the k-grid.
+                decimal_gain(k + origin)
             } else if !stepped {
                 0.375 - 0.25 * k as f64 / (4 * RATE) as f64
             } else if k < RATE / 2 {
@@ -555,7 +578,14 @@ fn check_released_gain(action: Release) {
         let restore = locate(restore_window, &|_| fixed);
         let release = transitions[0].0;
         if decimal {
-            assert!(release > RATE && restore + block < 3 * RATE && retired > 3 * RATE);
+            let last = 3 * RATE - origin;
+            assert!(release > RATE && restore + block < last && retired > last);
+            assert!(
+                (restore..retired)
+                    .step_by(block)
+                    .any(|frame| curve(frame) != curve(restore)),
+                "restored line must advance before retirement"
+            );
         }
         if stepped {
             assert!(restore + block < LAST_STEP && LAST_STEP + block < retired);

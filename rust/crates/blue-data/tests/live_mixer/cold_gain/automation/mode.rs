@@ -200,6 +200,36 @@ fn mode_proof_cannot_install_replace_write_or_claim_a_different_pass() {
 }
 
 #[test]
+fn moving_the_score_start_cannot_retarget_an_installed_gain_on_release() {
+    let (mut doc, plan, cold, active) = assigned();
+    assert_eq!(plan.render_start, 1.);
+    let lane = active.inserted_gain_automation().unwrap();
+    remove(&mut doc, lane);
+
+    let mut patch = doc.transport().unwrap().patch;
+    patch.range.start = 1.5;
+    let cut = doc
+        .submit(ProjectOperation::Transport(patch))
+        .unwrap()
+        .unwrap();
+    let fresh = doc.to_realtime_engine_plan().unwrap();
+    assert_eq!(fresh.render_start, 1.5);
+    // Editing the public start cannot transplant the new cut onto the old clock.
+    let mut retargeted = plan.clone();
+    retargeted.render_start = fresh.render_start;
+    for wrong in [&plan, &fresh, &retargeted] {
+        assert!(doc.live_mixer_inserted_gain_mode(&cold, wrong).is_err());
+    }
+
+    doc.replay(&cut.inverse).unwrap();
+    let release = doc.live_mixer_inserted_gain_mode(&cold, &plan).unwrap();
+    let released = active.with_inserted_gain_mode(release, 16, 16).unwrap();
+    let fixed = released.inserted_gain_automation().unwrap();
+    assert_eq!(fixed.manual_value, Some(0.875));
+    assert_eq!(fixed.automation, lane.automation);
+}
+
+#[test]
 fn changed_retained_points_even_outside_the_cut_and_clock_changes_require_new_proof() {
     let (mut doc, plan, cold, active) = assigned();
     let lane = active.inserted_gain_automation().unwrap();

@@ -376,6 +376,8 @@ Phase 307e — [Host automation for a pasted gain](specs/host-execution/evidence
 
 [Phase 307j decimal gain automation](specs/host-execution/evidence.md#phase-307j-quantize-inserted-gains-on-the-score-clock) covers the current single inserted Score gain. Stereo capture checks rising and falling steps, manual handback and elapsed restoration. Other widgets, shared playback and decimal editing UI remain unverified.
 
+[Phase 307k nonzero Score start](specs/host-execution/evidence.md#phase-307k-follow-inserted-gains-after-a-score-cut) checks insertion at beat 0.25 plus elapsed pass time, including restoration after manual control. This host capture uses a fixed tempo. A running seek and shared playback remain separate.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
