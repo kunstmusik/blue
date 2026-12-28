@@ -217,6 +217,27 @@ pub struct UndoRecord {
     direction: Direction,
 }
 
+impl UndoRecord {
+    /// A text edit immediately following a specific admitted state. Matching
+    /// revision counters alone would also admit edits from another branch.
+    pub(super) fn edited_clip_after<'a>(
+        &self,
+        doc: &'a ProjectDocument,
+        prior: &HistoryState,
+    ) -> Option<&'a str> {
+        let UndoOperation::Clips(action) = &self.operation else {
+            return None;
+        };
+        if self.source != doc.history_state
+            || &self.destination != prior
+            || !matches!(self.direction, Direction::Undo)
+        {
+            return None;
+        }
+        action.edited_text_id(doc.project()?.clips.as_ref()?)
+    }
+}
+
 // Returning to the same savepoint on another branch must not revive an
 // abandoned redo. Each undo issues a fresh ticket and keeps the next one in
 // the returned record so the document needs only the head of the redo chain.

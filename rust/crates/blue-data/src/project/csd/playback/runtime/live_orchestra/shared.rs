@@ -318,29 +318,31 @@ impl SharedOrchestraBank {
             .events
             .iter()
             .chain(score.clips.iter().flat_map(|clip| &clip.events))
-            .all(|event| {
-                let Some(&p1) = event.pfields.first() else {
-                    return false;
-                };
-                let target = p1.trunc() as u32;
-                let (index, voice) = if let Some(index) = self.index(target) {
-                    (index, &self.0.voices[index])
-                } else if moved
-                    && let Some((owner, to)) = self.0.reservation
-                    && target == to
-                {
-                    let Some(index) = self.index(owner) else {
-                        return false;
-                    };
-                    (self.0.voices.len(), &self.0.voices[index])
-                } else {
-                    return false;
-                };
-                // StockOrchestraRevision::admitsP1 checks the least precise address.
-                let last = f64::from(address_of(index) + BANK_WIDTH - 1);
-                let fraction = p1.fract();
-                event.pfields.len() >= voice.required_fields && (last + fraction) - last == fraction
-            })
+            .all(|event| self.accepts_fields(&event.pfields, moved))
+    }
+
+    fn accepts_fields(&self, fields: &[f64], moved: bool) -> bool {
+        let Some(&p1) = fields.first() else {
+            return false;
+        };
+        let target = p1.trunc() as u32;
+        let (index, voice) = if let Some(index) = self.index(target) {
+            (index, &self.0.voices[index])
+        } else if moved
+            && let Some((owner, to)) = self.0.reservation
+            && target == to
+        {
+            let Some(index) = self.index(owner) else {
+                return false;
+            };
+            (self.0.voices.len(), &self.0.voices[index])
+        } else {
+            return false;
+        };
+        // StockOrchestraRevision::admitsP1 checks the least precise address.
+        let last = f64::from(address_of(index) + BANK_WIDTH - 1);
+        let fraction = p1.fract();
+        fields.len() >= voice.required_fields && (last + fraction) - last == fraction
     }
 }
 

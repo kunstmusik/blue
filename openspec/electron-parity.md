@@ -488,6 +488,8 @@ During shared playback, [disabling and restoring a voice](specs/desktop-workbenc
 
 [Score and Clip handoff](specs/desktop-workbench/evidence.md#phase-317-keep-embedded-track-audio-aligned-through-clip-handoff) has paced host and desktop audio evidence for embedded Track writers on the shared Mixer. Silent capture and typed fixture setup are distinct from physical performance.
 
+The [typed Clip refresh](specs/csd-generation/evidence.md#phase-316k-refresh-authored-clips-on-a-moved-assignment) covers one text edit following an admitted number move. It does not redirect existing authored notes or establish automatic desktop dispatch.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

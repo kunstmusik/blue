@@ -1,5 +1,5 @@
 use super::*;
-use blue_data::project::ArrangementEdit;
+use blue_data::project::{ArrangementEdit, ClipsEdit, ClipsSlot};
 
 fn missing_binding(session: &mut EngineSession, score: &PreparedClipScore, id: &str) {
     let ticket = reserve(session, score, id);
@@ -17,6 +17,15 @@ fn missing_binding(session: &mut EngineSession, score: &PreparedClipScore, id: &
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
 fn moving_a_number_keeps_the_writer_and_rejects_departed_attacks_in_both_directions() {
     let xml = sparse_xml()
+        .replace(
+            "</clips>",
+            r##"<scene id="spare" name="Spare" color="#abcdef">
+        <clip id="fresh" groupId="launcher" trackId="second" mode="oneShot">
+        <soundObject type="blue.soundObject.GenericScore">
+        <startTime>0</startTime><subjectiveDuration>2</subjectiveDuration>
+        <name>Fresh</name><timeBehavior>2</timeBehavior><score>i1 0 1.75 440 0.12</score>
+        </soundObject></clip></scene></clips>"##,
+        )
         .replace("i7 0 .75 660", "i7 0 15.9 660")
         .replace(
             "<subjectiveDuration>1</subjectiveDuration>",
@@ -44,24 +53,15 @@ fn moving_a_number_keeps_the_writer_and_rejects_departed_attacks_in_both_directi
     .unwrap();
 
     // A new literal note on the reserved number cannot enter before adoption.
-    let mut next = score.clone();
-    let mut fresh = score
+    let mut early = score.clone();
+    early
         .clips
-        .iter()
-        .find(|c| c.clip_id == "high")
+        .iter_mut()
+        .find(|c| c.clip_id == "fresh")
         .unwrap()
-        .clone();
-    fresh.instance_id = 99;
-    fresh.clip_id = "fresh".into();
-    fresh.looping = false;
-    fresh.length_beats = 2.;
-    let event = &mut fresh.events[0];
-    event.key = 99;
-    event.end_beat = 1.75;
-    event.pfields[0] = 8.;
-    event.pfields[2] = 1.75;
-    next.clips.push(fresh);
-    assert!(session.publish_clips_revision(next.clone(), None).is_err());
+        .events[0]
+        .pfields[0] = 8.;
+    assert!(session.publish_clips_revision(early, None).is_err());
 
     let peer = frame(&launch(&mut session, &score, "short"));
     let start = frame(&launch(&mut session, &score, "low"));
@@ -103,7 +103,9 @@ fn moving_a_number_keeps_the_writer_and_rejects_departed_attacks_in_both_directi
             ..
         },
         sounding,
-    ) = session.move_shared_orchestra(change, version).unwrap()
+    ) = session
+        .move_shared_orchestra(change.clone(), version)
+        .unwrap()
     else {
         panic!("move declined")
     };
@@ -124,10 +126,40 @@ fn moving_a_number_keeps_the_writer_and_rejects_departed_attacks_in_both_directi
         0
     );
     missing_binding(&mut session, &score, "high");
+    let patch = doc.clips_patch(ClipsEdit::SetClipText {
+        slot: ClipsSlot {
+            scene_id: "spare".into(),
+            group_id: "launcher".into(),
+            track_id: "second".into(),
+        },
+        clip_id: "fresh".into(),
+        text: "i8 0 1.75 440 0.12".into(),
+    });
+    let changed = doc.submit(ProjectOperation::Clips(patch)).unwrap().unwrap();
+    let update = first
+        .prepare_moved_clip(&change, &doc, &changed.inverse)
+        .unwrap();
+    let mut next = score.clone();
+    let bin = next
+        .clips
+        .iter_mut()
+        .find(|bin| bin.clip_id == update.clip_id)
+        .unwrap();
+    assert_eq!(update.events[0].pfields[0], 8.);
+    // A changed one-shot keeps its authored ID but needs a new runtime instance.
+    bin.instance_id = score
+        .clips
+        .iter()
+        .map(|clip| clip.instance_id)
+        .max()
+        .unwrap()
+        + 1;
+    bin.events = update.events;
     session.publish_clips_revision(next.clone(), None).unwrap();
     let fresh = frame(&launch(&mut session, &next, "fresh"));
     state_after(&mut session, fresh + 1536);
 
+    doc.replay(&changed.inverse).unwrap();
     doc.replay(&swapped.inverse).unwrap();
     let change = first.prepare_move(&doc).unwrap();
     let version = Arc::new(AtomicU32::new(doc.revision()));

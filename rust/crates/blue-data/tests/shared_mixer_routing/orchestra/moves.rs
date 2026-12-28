@@ -77,3 +77,101 @@ fn one_reserved_target_follows_the_original_owner_and_strip_through_history() {
     edit(&mut doc, ArrangementEdit::ReplaceWithGeneric { target });
     assert!(voice.prepare_move(&doc).is_err());
 }
+
+#[test]
+fn moved_clip_refresh_is_bound_to_one_text_edit_and_the_original_assignment() {
+    use blue_data::project::{ClipsEdit, ClipsSlot};
+    let mut doc = load(&super::super::multi::reversed());
+    let (score, engine) = doc.prepare_clips(false, Default::default()).unwrap();
+    let graph = score.compiled_graph.as_ref().unwrap();
+    let routing = doc.prepare_shared_mixer_routing(&score, &engine).unwrap();
+    let reserve = || {
+        doc.prepare_movable_shared_orchestra_bank(&score, &engine, &routing, 1, 8)
+            .unwrap()
+    };
+    let bank = reserve();
+    let foreign = reserve().voice(1).unwrap();
+    let voice = bank.voice(1).unwrap();
+    let target = voice.owner().to_opaque_id();
+    let rename = edit(
+        &mut doc,
+        ArrangementEdit::Renumber {
+            target: target.clone(),
+            id: "8".into(),
+        },
+    );
+    let moved = voice.prepare_move(&doc).unwrap();
+    let revise = |doc: &mut ProjectDocument, text: &str| {
+        let patch = doc.clips_patch(ClipsEdit::SetClipText {
+            slot: ClipsSlot {
+                scene_id: "loop".into(),
+                group_id: "launcher".into(),
+                track_id: "first".into(),
+            },
+            clip_id: "low".into(),
+            text: text.into(),
+        });
+        doc.submit(ProjectOperation::Clips(patch)).unwrap().unwrap()
+    };
+    for bad in [
+        "i1 0 3.9 330 0.12",
+        "i8 0 3.9 330",
+        "i8.1 0 3.9 330 0.12",
+        "i7 0 3.9 330 0.12",
+    ] {
+        let change = revise(&mut doc, bad);
+        assert!(
+            voice
+                .prepare_moved_clip(&moved, &doc, &change.inverse)
+                .is_err()
+        );
+        doc.replay(&change.inverse).unwrap();
+    }
+    let mut fork = doc.clone();
+    let sibling = revise(&mut fork, "i8 0 3.9 550 0.12");
+    let changed = revise(&mut doc, "i8 0 3.9 330 0.12");
+    assert_eq!(fork.revision(), doc.revision());
+    assert!(
+        voice
+            .prepare_moved_clip(&moved, &doc, &sibling.inverse)
+            .is_err()
+    );
+    assert!(
+        foreign
+            .prepare_moved_clip(&moved, &doc, &changed.inverse)
+            .is_err()
+    );
+    let update = voice
+        .prepare_moved_clip(&moved, &doc, &changed.inverse)
+        .unwrap();
+    assert_eq!(update.clip_id, "low");
+    assert_eq!(update.events[0].pfields[0], 8.);
+    assert_eq!(update.events[0].pfields[3], 330.);
+    assert!(graph.instruments.contains_key(&1) && !graph.instruments.contains_key(&8));
+    assert_eq!(score.clips[0].events[0].pfields[0], 1.);
+    let original = doc
+        .prepare_clip_updates(graph, Some(&["low".into()].into()))
+        .unwrap();
+    assert_eq!(original.refusals.len(), 1);
+    assert!(original.updates.is_empty());
+
+    edit(&mut fork, ArrangementEdit::ReplaceWithGeneric { target });
+    assert!(
+        voice
+            .prepare_moved_clip(&moved, &fork, &sibling.inverse)
+            .is_err()
+    );
+    doc.replay(&changed.inverse).unwrap();
+    doc.replay(&rename.inverse).unwrap();
+    let restored = voice.prepare_move(&doc).unwrap();
+    let next = revise(&mut doc, "i1 0 3.9 330 0.12");
+    assert!(
+        voice
+            .prepare_moved_clip(&moved, &doc, &next.inverse)
+            .is_err()
+    );
+    let update = voice
+        .prepare_moved_clip(&restored, &doc, &next.inverse)
+        .unwrap();
+    assert_eq!(update.events[0].pfields[0], 1.);
+}

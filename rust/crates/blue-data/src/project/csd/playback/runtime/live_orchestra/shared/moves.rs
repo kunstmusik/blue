@@ -1,6 +1,7 @@
 //! Opt-in public-number move. The native transition carries the host's last
 //! confirmed body. The assignment key and physical bus never change hands.
 use super::*;
+use crate::project::{CompiledInstrument, PreparedClipUpdate, UndoRecord};
 
 #[derive(Clone, Debug)]
 pub struct SharedOrchestraMove {
@@ -116,6 +117,83 @@ impl SharedLiveOrchestraPlan {
             revision: doc.revision,
             history: doc.history_state(),
         })
+    }
+
+    /// After native confirmation, prepare one edited dormant bin against
+    /// the moved assignment. The graph is private to this compilation. The
+    /// host still checks active ownership before publishing the refresh.
+    pub fn prepare_moved_clip(
+        &self,
+        change: &SharedOrchestraMove,
+        doc: &ProjectDocument,
+        edit: &UndoRecord,
+    ) -> Result<PreparedClipUpdate, CompileError> {
+        self.check_move(change)?;
+        let admission = &self.bank.0;
+        if doc.routing_projection
+            || doc.document_id() != admission.score.document
+            || doc.revision() <= change.revision
+        {
+            return Err(changed());
+        }
+        let id = edit
+            .edited_clip_after(doc, &change.history)
+            .ok_or_else(changed)?;
+        let voice = self.voice();
+        let key = admission.retained.rows[voice.row].id();
+        let slot = doc.identities.assignment_slot(key).ok_or_else(changed)?;
+        let assignment = doc
+            .compilable()?
+            .assignment
+            .iter()
+            .nth(slot)
+            .ok_or_else(changed)?;
+        if doc.identities.assignment_mark(key) != voice.assignment_mark
+            || assignment.id != change.to.to_string()
+            || !assignment.enabled
+        {
+            return Err(changed());
+        }
+
+        let mut graph = admission.score.compiled_graph.clone().ok_or_else(changed)?;
+        let owner = graph
+            .instruments
+            .remove(&change.target)
+            .ok_or_else(changed)?;
+        if owner != CompiledInstrument::Arrangement(key.scheduled_event_id())
+            || !graph.emitted_targets.remove(&change.target)
+            || !graph.emitted_targets.insert(change.to)
+            || graph.instruments.insert(change.to, owner).is_some()
+        {
+            return Err(changed());
+        }
+        // Do not translate old notes or cached target sets. Regenerate only
+        // this explicit text edit, including a return to the startup text.
+        let mut batch = doc.prepare_clip_updates(&graph, Some(&[id.to_owned()].into()))?;
+        let update = batch.updates.pop().ok_or_else(changed)?;
+        let bin = admission
+            .score
+            .clips
+            .iter()
+            .find(|clip| clip.clip_id == id)
+            .ok_or_else(changed)?;
+        if update.clip_id != id
+            || update.track_key != bin.track_key
+            || update.length_beats != bin.length_beats
+            || update.looping != bin.looping
+            || update.events.is_empty()
+            || update.events.iter().any(|e| {
+                e.pfields
+                    .first()
+                    .is_none_or(|p| p.trunc() != f64::from(change.to))
+                    || !self
+                        .bank
+                        .accepts_fields(&e.pfields, change.to != change.target)
+            })
+        {
+            return Err(changed());
+        }
+        Ok(update)
     }
 
     pub fn check_move(&self, change: &SharedOrchestraMove) -> Result<(), CompileError> {

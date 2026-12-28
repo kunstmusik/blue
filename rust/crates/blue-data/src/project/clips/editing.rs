@@ -573,6 +573,16 @@ pub(in crate::project) struct CellIndex {
     track: String,
 }
 
+impl ClipsAction {
+    pub(in crate::project) fn edited_text_id<'a>(&self, clips: &'a Clips) -> Option<&'a str> {
+        let Self::Restore(Restore::Text { index, .. }) = self else {
+            return None;
+        };
+        clips.scenes.get(index.scene)?;
+        Some(&index.cell(clips)?.clip.as_ref()?.id)
+    }
+}
+
 impl CellIndex {
     fn position(&self, clips: &Clips) -> Option<usize> {
         clips.scenes[self.scene]

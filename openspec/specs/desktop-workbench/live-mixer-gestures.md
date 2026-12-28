@@ -306,6 +306,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Routing during a reserved launch](../desktop-workbench/evidence.md#phase-317-keep-embedded-track-audio-aligned-through-clip-handoff) checks main output and Send changes before takeover, Undo and Redo on Return, a held sibling and unchanged run identity.
 
+[Reauthoring a dormant one-shot](../csd-generation/evidence.md#phase-316k-refresh-authored-clips-on-a-moved-assignment) on a moved assignment keeps the original bank immutable and rejects stale reuse. A changed one-shot gets a fresh instance ID.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
