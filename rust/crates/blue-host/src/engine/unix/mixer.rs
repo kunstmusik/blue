@@ -13,6 +13,13 @@ use std::{
 };
 use wire::{Fence, Outcome, Receipt};
 
+const GAIN_PREFIX: &str = "gk_blueRustMixerGain_";
+
+// A generic control must never become a second owner of a private writer.
+pub(super) fn reserved_control(name: &str) -> bool {
+    name.starts_with("blue_route_") || name.starts_with(GAIN_PREFIX)
+}
+
 pub(in crate::engine) struct Startup {
     document: String,
     revision: u32,

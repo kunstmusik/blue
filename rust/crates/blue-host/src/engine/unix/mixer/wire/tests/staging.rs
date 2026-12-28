@@ -24,11 +24,14 @@ fn numeric_aliases_keep_the_native_decimal_grammar_and_do_not_overlap() {
         (0, 1, "1024"),
         (MAX_SLOTS - 1, MAX_NUMERIC_PORTS - 1, "131071"),
     ] {
-        assert_eq!(
-            numeric_port(slot, ordinal),
-            format!("gk_blueRustMixerGain_{suffix}")
-        );
+        let name = numeric_port(slot, ordinal);
+        assert_eq!(name, format!("gk_blueRustMixerGain_{suffix}"));
+        assert!(crate::engine::unix::mixer::reserved_control(&name));
     }
+    assert!(crate::engine::unix::mixer::reserved_control(
+        "blue_route_send_0_1"
+    ));
+    assert!(!crate::engine::unix::mixer::reserved_control("gain"));
 }
 
 #[test]

@@ -356,6 +356,8 @@ Phase 307e — [Host automation for a pasted gain](specs/host-execution/evidence
 
 [Phase 307h1](specs/host-execution/evidence.md#phase-307h1-measure-automatic-and-manual-gain-transitions) measures changing between automatic and manual control in the native test fixture. It does not expose a manual release gesture in the desktop.
 
+[Phase 307h2](specs/host-execution/evidence.md#phase-307h2-reserve-paired-automatic-gain-controls) verifies automatic operation of the paired host processor with ordinary Score playback. The second port is reserved for a later manual handback. No new desktop command.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

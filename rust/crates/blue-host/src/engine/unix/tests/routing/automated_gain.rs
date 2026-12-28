@@ -1,4 +1,4 @@
-//! Ordinary Score automation has to own the new port before the first
+//! Ordinary Score automation has to own both new ports before the first
 //! processor read. Script the native peer without starting an audio device.
 use super::*;
 use crate::engine::{Curve, CurveKind};
@@ -24,6 +24,9 @@ const DRAIN: &str = "routing-gain-automated-drain";
 const ACCEPT: &str = "routing-gain-automated-adopt";
 const RETRY: &str = "routing-gain-automated-refuse";
 const BAD_ID: &str = "routing-gain-automated-truncated";
+const MISSING_MODE: &str = "routing-gain-automated-missing-mode";
+const PARTIAL_UNDO: &str = "routing-gain-automated-partial-undo";
+const PARTIAL_DELETE: &str = "routing-gain-automated-partial-withdrawal";
 const BAD_DELETE: &str = "routing-gain-automated-withdrawal";
 pub(super) const MISSING: &str = "routing-gain-automated-legacy";
 
@@ -32,7 +35,7 @@ pub(super) fn recover(mode: &str) -> bool {
 }
 
 pub(super) fn refuse(mode: &str, request: u64) -> bool {
-    matches!(mode, RETRY | BAD_DELETE) && request == 1
+    matches!(mode, RETRY | BAD_DELETE | PARTIAL_DELETE | MISSING_MODE) && request == 1
 }
 
 #[derive(Default)]
@@ -40,10 +43,15 @@ pub(super) struct Stage {
     next: u16,
     installed: Option<u16>,
     updates: usize,
+    gain_withdrawn: bool,
 }
 
 fn alias(slot: u16) -> String {
     format!("gk_blueRustMixerGain_{slot}")
+}
+
+fn mode_alias(slot: u16) -> String {
+    format!("gk_blueRustMixerGain_{}", 1024 + slot)
 }
 
 impl Script {
@@ -74,6 +82,7 @@ impl Script {
     ) -> (u8, Vec<u8>) {
         let stage = &mut self.gain_curve;
         if code == 0x21 {
+            assert!(!stage.gain_withdrawn);
             let slot = stage.installed.unwrap();
             let mut points = vec![(0., 0.75), (4., 0.25)];
             if mode == UPDATE_REFUSED || stage.updates.is_multiple_of(2) {
@@ -100,24 +109,39 @@ impl Script {
             };
         }
         if code == 0x22 {
-            let slot = stage.installed.take().unwrap();
-            assert_eq!(payload, format!("{}\0", alias(slot)).as_bytes());
+            let slot = stage.installed.unwrap();
+            let name = if stage.gain_withdrawn {
+                mode_alias(slot)
+            } else {
+                alias(slot)
+            };
+            assert_eq!(payload, format!("{name}\0").as_bytes());
             assert_eq!(
                 self.audible,
                 match mode {
-                    ACCEPT | DRAIN => 2,
+                    ACCEPT | DRAIN | PARTIAL_UNDO => 2,
                     GATES => 4,
                     _ => 0,
                 }
             );
-            if mode == BAD_DELETE {
+            if stage.gain_withdrawn && mode == MISSING_MODE {
+                return (1, b"[AUTOMATION_NOT_FOUND] missing mode".to_vec());
+            }
+            if mode == BAD_DELETE
+                || (stage.gain_withdrawn && matches!(mode, PARTIAL_DELETE | PARTIAL_UNDO))
+            {
                 return (
                     1,
                     b"[AUTOMATION_BUSY] injected withdrawal rejection".to_vec(),
                 );
             }
+            if stage.gain_withdrawn {
+                stage.installed = None;
+            }
+            stage.gain_withdrawn = !stage.gain_withdrawn;
             return (0, vec![]);
         }
+        assert_eq!(code, 0x27);
         let slot = stage.next;
         assert!(stage.installed.replace(slot).is_none());
         stage.next += 1;
@@ -126,13 +150,23 @@ impl Script {
             resolution: "-1".into(),
             points: vec![(0., 0.75), (4., 0.25)],
         };
-        assert_eq!(payload, protocol::automations(&[(&alias(slot), &curve)]));
+        let automatic = Curve {
+            kind: CurveKind::Linear,
+            resolution: "-1".into(),
+            points: vec![(0., 1.), (1., 1.)],
+        };
+        assert_eq!(
+            payload,
+            protocol::automations(&[(&alias(slot), &curve), (&mode_alias(slot), &automatic)])
+        );
         if mode == BAD_ID {
             // Installed but a truncated receipt leaves the owner uncertain.
             return (0, vec![1, 0, 1]);
         }
-        let mut reply = vec![1, 0];
-        reply.extend_from_slice(&u32::from(stage.next).to_le_bytes());
+        let mut reply = vec![2, 0];
+        let id = u32::from(slot) * 2 + 1;
+        reply.extend_from_slice(&id.to_le_bytes());
+        reply.extend_from_slice(&(id + 1).to_le_bytes());
         (0, reply)
     }
 }
@@ -150,12 +184,25 @@ impl Stage {
         assert_eq!(rows, expected);
         assert_eq!(cold[..4], [1, slot as u8, 0, 1]);
 
-        let name = alias(slot);
+        let gain = alias(slot);
+        let mode = mode_alias(slot);
+        let source = String::from_utf8_lossy(cold);
+        assert!(source.contains(&format!(
+            "if {mode} == 1 then\n  kFrom0 = {gain}\n  kTarget0 = {gain}\n  kAge0 = iLast\nendif"
+        )));
         for side in [1, 2] {
-            let line = format!("gaBlueMixerColdOut{side} = gaBlueMixerColdIn{side} * {name}");
-            assert!(cold.windows(line.len()).any(|s| s == line.as_bytes()));
+            assert!(source.contains(&format!(
+                "gaBlueMixerColdOut{side} = gaBlueMixerColdIn{side} * aGain0"
+            )));
         }
-        assert!(!cold.windows(5).any(|s| s == b"kAge0"));
+        let mut ports = vec![2, 0];
+        for (name, value) in [(gain, 0.75_f64), (mode, 1.)] {
+            ports.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            ports.extend_from_slice(name.as_bytes());
+            ports.extend_from_slice(&value.to_le_bytes());
+        }
+        ports.extend_from_slice(&[0, 0]); // No string ports.
+        assert!(cold.ends_with(&ports));
     }
 }
 
@@ -194,7 +241,7 @@ fn mutations(trace: &std::path::Path) -> Vec<u8> {
 
 #[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
-fn insertion_stages_one_curve_and_undo_withdraws_only_after_adoption() {
+fn insertion_stages_a_pair_and_undo_withdraws_only_after_adoption() {
     let private = Private::new().unwrap();
     for mode in [ACCEPT, DRAIN] {
         let (config, trace) = scripted(&private, mode);
@@ -212,13 +259,16 @@ fn insertion_stages_one_curve_and_undo_withdraws_only_after_adoption() {
         assert_eq!(removed.audible_revision, 2);
         run.stop().unwrap();
         assert_reaped(&trace);
-        assert_eq!(mutations(&trace), [0x27, 0x48, 0x49, 0x48, 0x49, 0x22]);
+        assert_eq!(
+            mutations(&trace),
+            [0x27, 0x48, 0x49, 0x48, 0x49, 0x22, 0x22]
+        );
     }
 }
 
 #[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
-fn refused_prepare_withdraws_the_curve_and_reserves_a_fresh_alias_after_undo() {
+fn refused_prepare_withdraws_both_ports_and_reserves_fresh_aliases_after_undo() {
     let private = Private::new().unwrap();
     let (config, trace) = scripted(&private, RETRY);
     let (mut doc, startup, plan, mut run) = cold_score(config);
@@ -227,7 +277,7 @@ fn refused_prepare_withdraws_the_curve_and_reserves_a_fresh_alias_after_undo() {
         publish(&mut run, &doc, &startup, &plan),
         Err(DeliveryError::Rejected(_))
     ));
-    assert_eq!(mutations(&trace), [0x27, 0x48, 0x22]);
+    assert_eq!(mutations(&trace), [0x27, 0x48, 0x22, 0x22]);
     assert!(run.confirmed_manual_gains().is_empty());
     doc.replay(&change.inverse).unwrap();
     assert!(
@@ -235,7 +285,7 @@ fn refused_prepare_withdraws_the_curve_and_reserves_a_fresh_alias_after_undo() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(mutations(&trace), [0x27, 0x48, 0x22]);
+    assert_eq!(mutations(&trace), [0x27, 0x48, 0x22, 0x22]);
 
     insert(&mut doc);
     let applied = publish(&mut run, &doc, &startup, &plan).unwrap().unwrap();
@@ -243,13 +293,16 @@ fn refused_prepare_withdraws_the_curve_and_reserves_a_fresh_alias_after_undo() {
     assert!(run.confirmed_manual_gains().is_empty());
     run.stop().unwrap();
     assert_reaped(&trace);
-    assert_eq!(mutations(&trace), [0x27, 0x48, 0x22, 0x27, 0x48, 0x49]);
+    assert_eq!(
+        mutations(&trace),
+        [0x27, 0x48, 0x22, 0x22, 0x27, 0x48, 0x49]
+    );
 }
 
 #[test]
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
 fn ambiguous_create_or_failed_withdrawal_retires_the_pass_without_retry() {
-    for mode in [BAD_ID, BAD_DELETE] {
+    for mode in [BAD_ID, BAD_DELETE, PARTIAL_DELETE, MISSING_MODE] {
         let private = Private::new().unwrap();
         let (config, trace) = scripted(&private, mode);
         let (mut doc, startup, plan, mut run) = cold_score(config);
@@ -262,13 +315,39 @@ fn ambiguous_create_or_failed_withdrawal_retires_the_pass_without_retry() {
             );
         }
         assert_reaped(&trace);
-        let expected: &[u8] = if mode == BAD_ID {
-            &[0x27]
-        } else {
-            &[0x27, 0x48, 0x22]
+        let expected: &[u8] = match mode {
+            BAD_ID => &[0x27],
+            BAD_DELETE => &[0x27, 0x48, 0x22],
+            _ => &[0x27, 0x48, 0x22, 0x22],
         };
         assert_eq!(mutations(&trace), expected, "{mode}");
     }
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn failed_mode_withdrawal_after_confirmed_undo_prevents_reinstallation() {
+    let private = Private::new().unwrap();
+    let (config, trace) = scripted(&private, PARTIAL_UNDO);
+    let (mut doc, startup, plan, mut run) = cold_score(config);
+    let edit = insert(&mut doc);
+    publish(&mut run, &doc, &startup, &plan).unwrap().unwrap();
+    let redo = doc.replay(&edit.inverse).unwrap();
+    assert!(matches!(
+        capacity::publish(&mut run, &doc, &startup),
+        Err(DeliveryError::Unresolved(_))
+    ));
+    assert!(run.confirmed_inserted_gain().is_none());
+    doc.replay(&redo.inverse).unwrap();
+    assert!(matches!(
+        publish(&mut run, &doc, &startup, &plan),
+        Err(DeliveryError::Unresolved(_))
+    ));
+    assert_reaped(&trace);
+    assert_eq!(
+        mutations(&trace),
+        [0x27, 0x48, 0x49, 0x48, 0x49, 0x22, 0x22]
+    );
 }
 
 #[test]
@@ -304,7 +383,7 @@ fn only_proven_cancellation_can_withdraw_a_published_curve() {
                     .is_none()
             );
             run.stop().unwrap();
-            assert_eq!(mutations(&trace), [0x27, 0x48, 0x49, 0x22]);
+            assert_eq!(mutations(&trace), [0x27, 0x48, 0x49, 0x22, 0x22]);
         } else {
             assert!(
                 matches!(result, Err(DeliveryError::Unresolved(_))),
@@ -441,15 +520,16 @@ fn replacement_and_undo_use_one_private_writer_and_retire_the_old_receipt() {
     let changed = run.confirmed_inserted_gain().unwrap().clone();
     assert_eq!(Some(changed.lane()), update.inserted_gain_automation());
     assert!(run.confirmed_manual_gains().is_empty());
-    assert!(run.write_controls(vec![(alias(0), 0.5)]).is_err());
-    assert!(run.delete_automation(alias(0)).is_err());
-    assert!(
-        run.update_automations(vec![AutomationUpdate {
-            channel: alias(0),
+    for channel in [alias(0), mode_alias(0)] {
+        assert!(run.write_controls(vec![(channel.clone(), 0.5)]).is_err());
+        assert!(run.delete_automation(channel.clone()).is_err());
+        let raw = || AutomationUpdate {
+            channel: channel.clone(),
             curve: Curve::projected(&original.lane().automation, "-1"),
-        }])
-        .is_err()
-    );
+        };
+        assert!(run.create_automations(vec![raw()]).is_err());
+        assert!(run.update_automations(vec![raw()]).is_err());
+    }
 
     let redo = doc.replay(&edit.inverse).unwrap();
     run.replace_inserted_gain_curve(&changed, project(&doc))
@@ -529,7 +609,9 @@ fn reinstall_and_a_new_launch_of_the_same_plan_cannot_reuse_a_curve_receipt() {
     assert_eq!(mutations(&other_trace), [0x27, 0x48, 0x49]);
     assert_eq!(
         mutations(&trace),
-        [0x27, 0x48, 0x49, 0x48, 0x49, 0x22, 0x27, 0x48, 0x49, 0x21]
+        [
+            0x27, 0x48, 0x49, 0x48, 0x49, 0x22, 0x22, 0x27, 0x48, 0x49, 0x21
+        ]
     );
 }
 
@@ -695,7 +777,7 @@ fn gate_receipts_preserve_the_replacement_until_another_edit_and_retirement() {
     assert_eq!(
         mutations(&trace),
         [
-            0x27, 0x48, 0x49, 0x21, 0x48, 0x49, 0x48, 0x49, 0x21, 0x48, 0x49, 0x22
+            0x27, 0x48, 0x49, 0x21, 0x48, 0x49, 0x48, 0x49, 0x21, 0x48, 0x49, 0x22, 0x22
         ]
     );
 }

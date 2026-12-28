@@ -1212,7 +1212,7 @@ impl<'a> Peer<'a> {
             && program
                 .channels
                 .iter()
-                .any(|c| c.name.starts_with("blue_route_"))
+                .any(|c| mixer::reserved_control(&c.name))
         {
             return Err(EngineError::InvalidInput(
                 "Compiled controls cannot claim private Mixer routing names.".into(),

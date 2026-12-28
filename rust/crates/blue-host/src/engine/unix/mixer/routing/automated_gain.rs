@@ -1,17 +1,21 @@
-//! An ordinary Score gain inserted with a curve uses one fresh logical
-//! channel. The physical rack can change hands without reusing that name.
+//! An ordinary Score gain inserted with a curve uses two fresh logical
+//! channels. The physical rack can change hands without reusing either name.
 use super::*;
-use crate::engine::unix::mixer::{ColdDefinition, Owner};
-use crate::engine::{AutomationUpdate, Curve};
+use crate::engine::unix::mixer::Owner;
+use crate::engine::{AutomationUpdate, Curve, CurveKind};
 use blue_data::project::{
     EngineCurve, LiveMixerGainAutomation, LiveMixerInput, LiveMixerProcessor,
     LiveMixerRoutingCandidate,
 };
 
 pub(super) enum Change {
-    Install(AutomationUpdate),
-    Remove(String),
+    Install([AutomationUpdate; 2]),
+    Remove([String; 2]),
     Keep,
+}
+
+fn ports(slot: u16) -> [String; 2] {
+    [wire::numeric_port(slot, 0), wire::numeric_port(slot, 1)]
 }
 
 fn validate(
@@ -58,16 +62,16 @@ fn installed<'a>(
     current: &LiveMixerRoutingOwners,
     graph: &LiveMixerRoutingGraph,
     peer: &Peer<'_>,
-) -> Result<(&'a Owner, String), DeliveryError> {
+) -> Result<(&'a Owner, [String; 2]), DeliveryError> {
     let [owner] = chain.owners.as_slice() else {
         return Err(DeliveryError::Unsupported);
     };
     validate(lane, &owner.processor, current, graph)?;
-    let channel = wire::numeric_port(owner.slot, 0);
-    if owner.numeric_ports != 1 || !peer.automations.contains(&channel) {
+    let channels = ports(owner.slot);
+    if owner.numeric_ports != 2 || !channels.iter().all(|name| peer.automations.contains(name)) {
         return Err(DeliveryError::Unresolved(malformed()));
     }
-    Ok((owner, channel))
+    Ok((owner, channels))
 }
 
 impl Peer<'_> {
@@ -121,7 +125,7 @@ impl Session {
         if proposed.inserted_gain_automation() != Some(next.lane()) {
             return Err(DeliveryError::Unsupported);
         }
-        let (owner, channel) =
+        let (owner, [channel, _]) =
             installed(current.lane(), &self.effect, owners, &self.audible, peer)?;
         validate(next.lane(), &owner.processor, &proposed, &self.audible)?;
         // Undo can return directly to the sounding curve after a refusal
@@ -168,7 +172,7 @@ pub(super) fn propose(
     let old = current.inserted_gain_automation();
     let new = next.inserted_gain_automation();
     if let Some(lane) = old {
-        let (owner, channel) = installed(lane, chain, current, graphs.0, peer)?;
+        let (owner, channels) = installed(lane, chain, current, graphs.0, peer)?;
         if new.is_none() {
             if !rack.is_some_and(|r| r.processors.is_empty())
                 || !next.cold_placements().is_empty()
@@ -176,7 +180,7 @@ pub(super) fn propose(
             {
                 return Err(Unsupported);
             }
-            return Ok((EffectProposal::default(), Change::Remove(channel)));
+            return Ok((EffectProposal::default(), Change::Remove(channels)));
         }
         if old != new
             || current.cold_placements() != next.cold_placements()
@@ -197,21 +201,12 @@ pub(super) fn propose(
         return Err(Unsupported);
     }
     let slot = chain.fresh_slot(0)?;
-    let channel = wire::numeric_port(slot, 0);
-    // Manual gains ramp scalar changes. Here the manager itself advances
-    // the value each control block, including the very first adopted block.
-    let definition = ColdDefinition {
-        slot,
-        opcode: private_gain::OPCODE.into(),
-        source: format!(
-            ";@blue-live-mixer-instr-v1\n;@blue-live-mixer-body\ngaBlueMixerColdOut1 = gaBlueMixerColdIn1 * {channel}\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2 * {channel}\n"
-        ),
-        initial_gains: vec![lane.automation.points[0].1],
-    };
+    let [channel, mode] = ports(slot);
+    let definition = private_gain::automated_definition(slot, lane.automation.points[0].1);
     let owner = Owner {
         processor: processor.clone(),
         slot,
-        numeric_ports: 1,
+        numeric_ports: 2,
     };
     let proposal = EffectProposal {
         tokens: vec![owner.token()],
@@ -221,10 +216,20 @@ pub(super) fn propose(
     };
     Ok((
         proposal,
-        Change::Install(AutomationUpdate {
-            channel,
-            curve: Curve::projected(&lane.automation, "-1"),
-        }),
+        Change::Install([
+            AutomationUpdate {
+                channel,
+                curve: Curve::projected(&lane.automation, "-1"),
+            },
+            AutomationUpdate {
+                channel: mode,
+                curve: Curve {
+                    kind: CurveKind::Linear,
+                    resolution: "-1".into(),
+                    points: vec![(0.0, 1.0), (1.0, 1.0)],
+                },
+            },
+        ]),
     ))
 }
 
@@ -234,8 +239,8 @@ impl Change {
         peer: &mut Peer<'_>,
         deadline: Instant,
     ) -> Result<(), DeliveryError> {
-        if let Self::Install(entry) = self {
-            peer.create_automations(std::slice::from_ref(entry), deadline)?;
+        if let Self::Install(entries) = self {
+            peer.create_automations(entries, deadline)?;
         }
         Ok(())
     }
@@ -248,20 +253,25 @@ impl Change {
         applied: bool,
         deadline: Instant,
     ) -> Result<(), DeliveryError> {
-        let name = match (self, applied) {
-            (Self::Install(entry), false) => &entry.channel,
-            (Self::Remove(channel), true) => channel,
+        let names = match (self, applied) {
+            (Self::Install(entries), false) => entries.each_ref().map(|entry| &entry.channel),
+            (Self::Remove(channels), true) => channels.each_ref(),
             _ => return Ok(()),
         };
-        if !peer.automations.contains(name) {
+        if !names.iter().all(|name| peer.automations.contains(name)) {
             return Err(DeliveryError::Unresolved(malformed()));
         }
-        peer.delete_automation(name, deadline)
-            .map_err(|error| match error {
-                DeliveryError::Unresolved(_) => error,
-                _ => DeliveryError::Unresolved(EngineError::Protocol(
-                    "could not withdraw a private Mixer automation",
-                )),
-            })
+        // Delete is single-channel. Any failure, including a definitive
+        // refusal after the gain was withdrawn, must retire this pass.
+        for name in names {
+            peer.delete_automation(name, deadline)
+                .map_err(|error| match error {
+                    DeliveryError::Unresolved(_) => error,
+                    _ => DeliveryError::Unresolved(EngineError::Protocol(
+                        "could not withdraw a private Mixer automation",
+                    )),
+                })?;
+        }
+        Ok(())
     }
 }

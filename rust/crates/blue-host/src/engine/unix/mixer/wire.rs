@@ -62,7 +62,7 @@ pub(super) fn numeric_port(slot: u16, ordinal: u16) -> String {
     // StockColdMixer::declarePorts requires decimal digits only after
     // the opcode prefix. Give each ordinal a disjoint range of aliases.
     let suffix = u32::from(ordinal) * u32::from(MAX_SLOTS) + u32::from(slot);
-    format!("gk_blueRustMixerGain_{suffix}")
+    format!("{}{suffix}", super::GAIN_PREFIX)
 }
 
 // Numeric port ordinals are local to one logical processor, independent

@@ -174,6 +174,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [307h1 paired control probe](../host-execution/evidence.md#phase-307h1-measure-automatic-and-manual-gain-transitions) — One held stereo processor, disjoint automatic and fixed values, rejected batch and elapsed restoration. Native qualification only. The host admission and actual desktop mode changes require separate evidence.
 
+[307h2 host control pair](../host-execution/evidence.md#phase-307h2-reserve-paired-automatic-gain-controls) — One processor, an automatic curve and a constant mode definition. Measured automatic admission, replacement and retirement at elapsed Score time. Fault tests cover incomplete withdrawals. No live release claim.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

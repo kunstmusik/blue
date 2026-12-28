@@ -5,7 +5,7 @@ use super::*;
 use crate::engine::unix::mixer::{ColdDefinition, Owner};
 use blue_data::project::{LiveMixerGain, LiveMixerInput, LiveMixerProcessor};
 
-pub(super) const OPCODE: &str = "blueRustMixerGain";
+const OPCODE: &str = "blueRustMixerGain";
 // Retime from the current sample, including a second edit during the ramp.
 // Cold preparation initializes the port before the instrument is constructed.
 const HEADER: &str = ";@blue-live-mixer-instr-v1
@@ -14,10 +14,11 @@ iLast = max(1, round(sr * 0.010) - 1)
 aPhase phasor sr / ksmps
 aIndex = int(aPhase * ksmps + 0.5) % ksmps
 ";
-const RAMP: &str = "kFromN init i(gkPrivateTarget)
+const INIT: &str = "kFromN init i(gkPrivateTarget)
 kTargetN init i(gkPrivateTarget)
 kAgeN init iLast
-if kTargetN != gkPrivateTarget then
+";
+const RAMP: &str = "if kTargetN != gkPrivateTarget then
   kFromN = kFromN + (kTargetN - kFromN) * (kAgeN / iLast)
   kTargetN = gkPrivateTarget
   kAgeN = 0
@@ -79,13 +80,32 @@ pub(super) fn propose(
 }
 
 fn gain_definition(slot: u16, values: &[f64]) -> ColdDefinition {
+    gain_processor(slot, values, None)
+}
+
+pub(super) fn automated_definition(slot: u16, initial: f64) -> ColdDefinition {
+    let mut definition = gain_processor(slot, &[initial], Some(wire::numeric_port(slot, 1)));
+    definition.initial_gains.push(1.0);
+    definition
+}
+
+fn gain_processor(slot: u16, values: &[f64], automatic: Option<String>) -> ColdDefinition {
     let mut source = String::from(HEADER);
     for ordinal in 0..values.len() {
-        source.push_str(
-            &RAMP
-                .replace('N', &ordinal.to_string())
-                .replace("gkPrivateTarget", &wire::numeric_port(slot, ordinal as u16)),
-        );
+        let target = wire::numeric_port(slot, ordinal as u16);
+        let bind = |text: &str| {
+            text.replace('N', &ordinal.to_string())
+                .replace("gkPrivateTarget", &target)
+        };
+        source.push_str(&bind(INIT));
+        if let Some(mode) = &automatic {
+            // Make the ramp flat at this exact Score block. Both endpoints
+            // retain the last sounding value for the first manual block.
+            source.push_str(&format!(
+                "if {mode} == 1 then\n  kFrom{ordinal} = {target}\n  kTarget{ordinal} = {target}\n  kAge{ordinal} = iLast\nendif\n"
+            ));
+        }
+        source.push_str(&bind(RAMP));
     }
     let right = if values.len() == 2 { 1 } else { 0 };
     source.push_str(&format!("gaBlueMixerColdOut1 = gaBlueMixerColdIn1 * aGain0\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2 * aGain{right}\n"));
