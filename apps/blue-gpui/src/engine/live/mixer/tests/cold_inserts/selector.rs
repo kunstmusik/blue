@@ -2,9 +2,15 @@ use super::*;
 use blue_data::project::BsbEdit;
 
 fn inserted() -> (ProjectDocument, Live, String) {
+    insert_control(
+        include_str!("../../../../../../../../rust/fixtures/live-selector.blue"),
+        0.25,
+    )
+}
+
+fn insert_control(xml: &str, initial: f64) -> (ProjectDocument, Live, String) {
     let (mut doc, mut live, startup) = start();
     live.queue().activate_mixer(&startup);
-    let xml = include_str!("../../../../../../../../rust/fixtures/live-selector.blue");
     let mut study = ProjectDocument::default();
     assert!(study.load_xml(xml, "selector.blue", "source").ok);
     let original = study.mixer_snapshot().channels.pop().unwrap().pre[0]
@@ -22,7 +28,7 @@ fn inserted() -> (ProjectDocument, Live, String) {
     let key = doc.mixer_snapshot().channels.pop().unwrap().pre[0]
         .id
         .clone();
-    accept(&live.queue(), &key, "old.wav", 0.25);
+    accept(&live.queue(), &key, "old.wav", initial);
     (doc, live, key)
 }
 
@@ -368,4 +374,28 @@ fn declined_second_copy_stays_out_of_the_acknowledged_pair_until_undo() {
             .collect::<Vec<_>>(),
         [0.625, 0.25]
     );
+}
+
+#[test]
+fn stepped_selector_slider_uses_the_last_confirmed_pair_across_history() {
+    let (mut doc, mut live, key) = insert_control(
+        include_str!("../../../../../../../../rust/fixtures/live-selector-slider.blue"),
+        0.2,
+    );
+    let queue = live.queue();
+    let change = update(&mut doc, &key, Some("new.wav"), Some(0.8));
+    assert!(!live.commit(&doc, change.inverse.live_edit().unwrap()));
+    {
+        let state = queue.lock();
+        let owners = state.gate_owners.as_ref().unwrap();
+        assert_eq!(owners.cold_selectors(), [(key.as_str(), "old.wav")]);
+        assert_eq!(owners.cold_manual_gain().unwrap().1, 0.2);
+    }
+    accept(&queue, &key, "new.wav", 0.8);
+    let undo = doc.replay(&change.inverse).unwrap();
+    assert!(!live.commit(&doc, undo.inverse.live_edit().unwrap()));
+    accept(&queue, &key, "old.wav", 0.2);
+    let redo = doc.replay(&undo.inverse).unwrap();
+    assert!(!live.commit(&doc, redo.inverse.live_edit().unwrap()));
+    accept(&queue, &key, "new.wav", 0.8);
 }

@@ -2,6 +2,7 @@ use super::*;
 use blue_data::project::{BsbWidgetType, EnginePlan, LiveMixerRoutingStartup};
 
 const XML: &str = include_str!("../../../../../fixtures/live-selector.blue");
+const SLIDER: &str = include_str!("../../../../../fixtures/live-selector-slider.blue");
 
 // Start with no effects, then restore the original Master Pre key and both
 // widget IDs. A saved selector is not a supported startup processor.
@@ -40,6 +41,163 @@ fn widgets(doc: &mut ProjectDocument, target: &str, edits: Vec<BsbEdit>) -> Proj
                 .collect(),
         },
     )
+}
+
+#[test]
+fn horizontal_slider_uses_the_widget_grid_even_with_a_continuous_parameter() {
+    let (mut doc, plan, cold, key) = study(SLIDER);
+    let installed = doc
+        .live_mixer_routing_update(&cold)
+        .unwrap()
+        .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
+        .unwrap();
+    let (binding, value) = installed.cold_manual_gain().unwrap();
+    assert_eq!(value, 0.2);
+    assert_eq!(binding.resolution(), "-1");
+    let state = cold.installed_controls(&plan, &doc).unwrap();
+    let preview = |next| state.manual_gain_preview(&key, binding.parameter_id(), next);
+    for next in [0.0, 0.1, 0.8, 1.0] {
+        assert!(binding.accepts_manual_value(next));
+        assert_eq!(preview(next), Some((binding, value)));
+    }
+    for next in [-0.1, 0.25, 0.8000000000000002, 1.1, f64::NAN] {
+        assert!(!binding.accepts_manual_value(next));
+        assert!(preview(next).is_none());
+    }
+
+    let change = widgets(
+        &mut doc,
+        &key,
+        vec![
+            BsbEdit::SetValue {
+                widget: "slider".into(),
+                value: 0.81,
+            },
+            file("new.wav"),
+        ],
+    );
+    assert_eq!(change.inverse.live_edit(), Some(LiveEdit::MixerStructure));
+    let mut next = doc.live_mixer_routing_update(&cold).unwrap();
+    assert_eq!(next.cold_manual_gain(), Some((binding, 0.8)));
+    assert_eq!(next.cold_selectors(), [(key.as_str(), "new.wav")]);
+    assert!(!installed.matches_cold_inserts(&next));
+    let heard = next.resolve_dynamic(&installed, 16, 16).unwrap();
+    let changed = cold.installed_controls(&plan, &doc).unwrap();
+    assert_eq!(
+        changed.manual_gain_preview(&key, binding.parameter_id(), 0.4),
+        Some((binding, 0.8))
+    );
+    let saved = doc.project().unwrap().save_xml();
+    let (reopened, _, startup, _) = study(&saved);
+    let fresh = reopened.live_mixer_routing_update(&startup).unwrap();
+    assert_eq!(fresh.cold_manual_gain().unwrap().1, 0.8);
+    assert_ne!(fresh.cold_manual_gain(), heard.cold_manual_gain());
+    assert_eq!(fresh.cold_selectors()[0].1, "new.wav");
+    doc.replay(&change.inverse).unwrap();
+    let mut undo = doc.live_mixer_routing_update(&cold).unwrap();
+    assert!(installed.matches_cold_inserts(&undo));
+    let restored = undo.resolve_dynamic(&heard, 16, 16).unwrap();
+    assert_eq!(restored.cold_manual_gain(), Some((binding, value)));
+}
+
+#[test]
+fn nonpositive_slider_steps_allow_continuous_preview_within_the_authored_range() {
+    for step in ["0", "-1"] {
+        let xml = SLIDER.replace("<bdresolution>0.1", &format!("<bdresolution>{step}"));
+        let (doc, plan, cold, key) = study(&xml);
+        let state = cold.installed_controls(&plan, &doc).unwrap();
+        let preview = |value| state.manual_gain_preview(&key, "master-pre-gain", value);
+        assert!(preview(0.37).is_some());
+        assert!(preview(1.01).is_none());
+    }
+}
+
+#[test]
+fn recreating_a_horizontal_slider_with_identical_serialized_ids_requires_retirement() {
+    const ID: &str = "bsb-design-slider-parameter-0";
+    let xml = SLIDER
+        .replace("master-pre-gain", ID)
+        .replace(r#"bdresolution="-1""#, r#"bdresolution="0.1""#);
+    let (mut doc, _, cold, key) = study(&xml);
+    let installed = doc
+        .live_mixer_routing_update(&cold)
+        .unwrap()
+        .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
+        .unwrap();
+    let before = doc.project().unwrap().save_xml();
+    let effect = doc.effect_snapshot(&key).unwrap();
+    let definition = |code| MixerEdit::EditEffect {
+        target: key.clone(),
+        edits: vec![EffectEdit::Definition {
+            name: effect.name.clone(),
+            inputs: 2,
+            outputs: 2,
+            modern: false,
+            code,
+            comments: effect.comments.clone(),
+        }],
+    };
+    let release = edit(&mut doc, definition(effect.code.replace("<gain>", "0.2")));
+    // Separate edits let the designer reuse the released parameter ID.
+    // In one batch it would still be reserved by the original widget.
+    let removed = widgets(
+        &mut doc,
+        &key,
+        vec![BsbEdit::RemoveWidgets {
+            widgets: vec!["slider".into()],
+        }],
+    );
+    let replaced = widgets(
+        &mut doc,
+        &key,
+        vec![
+            BsbEdit::AddWidget {
+                parent: None,
+                widget: "slider".into(),
+                kind: BsbWidgetType::HSlider,
+                x: 12,
+                y: 36,
+            },
+            BsbEdit::RenameWidget {
+                widget: "slider".into(),
+                name: "gain".into(),
+            },
+            BsbEdit::SetValue {
+                widget: "slider".into(),
+                value: 0.2,
+            },
+        ],
+    );
+    let restore = edit(&mut doc, definition(effect.code));
+    let mut next = doc.live_mixer_routing_update(&cold).unwrap();
+    let (old, value) = installed.cold_manual_gain().unwrap();
+    let (new, retained) = next.cold_manual_gain().unwrap();
+    assert_eq!(old.parameter_id(), ID);
+    assert_eq!(new.parameter_id(), ID);
+    assert_eq!(old.resolution(), new.resolution());
+    assert_eq!(value, retained);
+    assert_ne!(old, new);
+    assert!(next.resolve_dynamic(&installed, 16, 16).is_err());
+    doc.replay(&restore.inverse).unwrap();
+    doc.replay(&replaced.inverse).unwrap();
+    doc.replay(&removed.inverse).unwrap();
+    doc.replay(&release.inverse).unwrap();
+    assert_eq!(doc.project().unwrap().save_xml(), before);
+    assert!(installed.matches_cold_inserts(&doc.live_mixer_routing_update(&cold).unwrap()));
+}
+
+#[test]
+fn the_slider_requires_an_unambiguous_manual_horizontal_binding() {
+    for xml in [
+        SLIDER
+            .replace("BSBHSlider", "BSBVSlider")
+            .replace("sliderWidth", "sliderHeight"),
+        SLIDER.replace("<automationAllowed>true", "<automationAllowed>false"),
+        SLIDER.replace("<value>0.2</value>", "<value>0.3</value>"),
+    ] {
+        let (doc, _, cold, _) = study(&xml);
+        assert!(doc.live_mixer_routing_update(&cold).is_err(), "{xml}");
+    }
 }
 
 #[test]
@@ -317,7 +475,16 @@ fn adding_a_selector_to_an_ordinary_effect_cannot_borrow_the_old_gain_writer() {
 
 #[test]
 fn duplicate_keeps_both_controls_private_across_moves_removal_and_history() {
-    let (mut doc, plan, cold, key) = study(XML);
+    independent_controls(XML, 0.25, 0.75);
+}
+
+#[test]
+fn duplicate_keeps_the_slider_and_its_grid_private_across_moves_removal_and_history() {
+    independent_controls(SLIDER, 0.2, 0.8);
+}
+
+fn independent_controls(xml: &str, initial: f64, updated: f64) {
+    let (mut doc, plan, cold, key) = study(xml);
     let first = doc
         .live_mixer_routing_update(&cold)
         .unwrap()
@@ -343,6 +510,7 @@ fn duplicate_keeps_both_controls_private_across_moves_removal_and_history() {
     assert_eq!(pair.cold_selectors(), [(a, "old.wav"), (b, "old.wav")]);
     let copy = doc.effect_snapshot(b).unwrap();
     let controls = &copy.interface.widgets;
+    assert_ne!(controls[1].id, "slider");
     assert_ne!(controls[2].id, "selector");
     let changed = edit(
         &mut doc,
@@ -358,7 +526,7 @@ fn duplicate_keeps_both_controls_private_across_moves_removal_and_history() {
                 EffectEdit::Widget {
                     edit: BsbEdit::SetValue {
                         widget: controls[1].id.clone(),
-                        value: 0.75,
+                        value: updated,
                     },
                 },
                 EffectEdit::Definition {
@@ -381,7 +549,7 @@ fn duplicate_keeps_both_controls_private_across_moves_removal_and_history() {
     assert_eq!(heard.cold_selectors(), [(a, "old.wav"), (b, "new.wav")]);
     assert_eq!(
         heard.cold_manual_gains(),
-        [(a, left, 0.25), (b, right, 0.75)]
+        [(a, left, initial), (b, right, updated)]
     );
     let redo = doc.replay(&changed.inverse).unwrap();
     let undone = doc
@@ -419,12 +587,12 @@ fn duplicate_keeps_both_controls_private_across_moves_removal_and_history() {
     assert_eq!(upstream.cold_selectors(), [(b, "new.wav"), (a, "old.wav")]);
     assert_eq!(
         upstream.cold_manual_gains(),
-        [(b, right, 0.75), (a, left, 0.25)]
+        [(b, right, updated), (a, left, initial)]
     );
     let controls = cold.installed_controls(&plan, &doc).unwrap();
     assert_eq!(
         controls.manual_gain_preview(b, right.parameter_id(), 0.5),
-        Some((right, 0.75))
+        Some((right, updated))
     );
     assert!(
         controls
@@ -460,7 +628,7 @@ fn duplicate_keeps_both_controls_private_across_moves_removal_and_history() {
         .resolve_dynamic(&downstream, 16, 16)
         .unwrap();
     assert_eq!(remaining.cold_selectors(), [(a, "old.wav")]);
-    assert_eq!(remaining.cold_manual_gain(), Some((left, 0.25)));
+    assert_eq!(remaining.cold_manual_gain(), Some((left, initial)));
     doc.replay(&removal.inverse).unwrap();
     let revived = doc
         .live_mixer_routing_update(&cold)

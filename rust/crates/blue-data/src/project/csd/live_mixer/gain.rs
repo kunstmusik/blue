@@ -6,9 +6,8 @@ use super::{
     MixerChannelSlot, MixerTap,
 };
 use crate::project::{
-    BsbKind, BsbWidget, EngineControl, EngineControlPolicy,
-    bsb::{KnobIdentity, WidgetIdentity},
-    engine_plan::GuardedGain,
+    BsbKind, BsbOrientation, BsbResolution, BsbWidget, EngineControl, EngineControlPolicy,
+    bsb::WidgetIdentity, engine_plan::GuardedGain,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -16,19 +15,20 @@ pub struct LiveMixerGain(Binding);
 
 #[derive(Clone, Debug, PartialEq)]
 enum Binding {
-    Shared(Knob),
-    Selector(Knob, WidgetIdentity),
-    // Each flattened preview handle must prove its port and both knob
+    Shared(GainDial),
+    Selector(GainDial, WidgetIdentity),
+    // Each flattened preview handle must prove its port and both dial
     // incarnations, even when the sibling alone has been replaced.
-    Port(std::sync::Arc<[Knob; 2]>, usize),
+    Port(std::sync::Arc<[GainDial; 2]>, usize),
     Independent(Box<[LiveMixerGain; 2]>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Knob {
+struct GainDial {
     id: String,
     name: String,
-    widget: KnobIdentity,
+    widget: WidgetIdentity,
+    grid: Option<BsbResolution>,
     bounds: (f64, f64),
     resolution: String,
 }
@@ -43,7 +43,7 @@ pub struct LiveMixerGainAutomation {
     pub site: usize,
     /// Number of preceding Sends, including bypassed Sends.
     pub before: usize,
-    /// Includes the knob incarnation, independent of its serialized ID.
+    /// Includes the dial incarnation, independent of its serialized ID.
     pub binding: LiveMixerGain,
     pub automation: crate::project::EngineAutomation,
     /// Some only after release to a checked fixed amount. The original
@@ -138,21 +138,33 @@ impl EnginePlan {
 impl LiveMixerGain {
     /// The first parameter of a processor, or the individual parameter
     /// for an element of manual_bindings(). Compare the entire owner before
-    /// reuse: a replacement knob may have the same serialized parameter ID.
+    /// reuse: a replacement dial may have the same serialized parameter ID.
     pub fn parameter_id(&self) -> &str {
-        &self.primary_knob().id
+        &self.primary_dial().id
     }
 
     /// Exact authored automation grid for the same parameter as parameter_id().
     pub fn resolution(&self) -> &str {
-        &self.primary_knob().resolution
+        &self.primary_dial().resolution
     }
 
-    fn primary_knob(&self) -> &Knob {
+    /// Slider steps belong to the widget, even when its automation parameter
+    /// is continuous. Never round an independent preview or staged write here.
+    pub fn accepts_manual_value(&self, value: f64) -> bool {
+        if !(0.0..=1.0).contains(&value) {
+            return false;
+        }
+        self.primary_dial()
+            .grid
+            .as_ref()
+            .is_none_or(|grid| grid.snap_slider(value, 0.0, 1.0) == Some(value))
+    }
+
+    fn primary_dial(&self) -> &GainDial {
         match &self.0 {
             Binding::Shared(knob) | Binding::Selector(knob, _) => knob,
             Binding::Port(pair, lane) => &pair[*lane],
-            Binding::Independent(pair) => pair[0].primary_knob(),
+            Binding::Independent(pair) => pair[0].primary_dial(),
         }
     }
 
@@ -165,7 +177,7 @@ impl LiveMixerGain {
         }
     }
 
-    /// Only after qualification has proved the exact manual knob and code.
+    /// Only after qualification has proved the exact manual dial and code.
     pub(super) fn cold_value(&self, effect: &Effect) -> Option<f64> {
         let knob = match &self.0 {
             Binding::Shared(knob) | Binding::Selector(knob, _) => knob,
@@ -177,7 +189,7 @@ impl LiveMixerGain {
         (!knob.id.is_empty()
             && !parameter.automation.enabled
             && knob.bounds == (0.0, 1.0)
-            && (0.0..=1.0).contains(&value))
+            && self.accepts_manual_value(value))
         .then_some(value)
     }
 
@@ -265,7 +277,7 @@ impl LiveMixerGain {
         if controls.next().is_some() || first.id == second.id {
             return None;
         }
-        let (knob, file) = match (first.name.as_str(), second.name.as_str()) {
+        let (dial, file) = match (first.name.as_str(), second.name.as_str()) {
             ("gain", "filePath") => (first, second),
             ("filePath", "gain") => (second, first),
             _ => return None,
@@ -284,40 +296,66 @@ impl LiveMixerGain {
             "new.wav" => "new.wav",
             _ => return None,
         };
-        let binding =
-            Binding::Selector(Self::knob(effect, knob)?, root.selector_identity(&file.id)?);
-        let gain = Self(binding);
+        let gain = Self(Binding::Selector(
+            Self::manual_dial(effect, dial)?,
+            root.selector_control_identity(&file.id)?,
+        ));
         gain.cold_value(effect)?;
         Some((gain, value))
     }
 
-    fn knob(effect: &Effect, knob: &BsbWidget) -> Option<Knob> {
-        let parameter = effect.parameters.iter().find(|p| p.name == knob.name)?;
-        let BsbKind::Knob {
-            min,
-            max,
-            value,
-            binding,
-            ..
-        } = &knob.kind
-        else {
-            return None;
+    fn manual_dial(effect: &Effect, dial: &BsbWidget) -> Option<GainDial> {
+        let parameter = effect.parameters.iter().find(|p| p.name == dial.name)?;
+        let root = &effect.interface.root;
+        let (min, max, value, binding, widget, grid) = match &dial.kind {
+            BsbKind::Knob {
+                min,
+                max,
+                value,
+                binding,
+                ..
+            } => (
+                min,
+                max,
+                value,
+                binding,
+                root.bound_knob(parameter, &dial.id)?,
+                None,
+            ),
+            BsbKind::Slider {
+                orientation: BsbOrientation::Horizontal,
+                min,
+                max,
+                value,
+                binding,
+                resolution,
+                ..
+            } => (
+                min,
+                max,
+                value,
+                binding,
+                root.selector_control_identity(&dial.id)?,
+                Some(resolution.clone()),
+            ),
+            _ => return None,
         };
         if binding.manual_id() != Some(parameter.id.as_str())
             || parameter.control().bounds != (*min, *max)
             || *value != parameter.automation.fixed
             || !(*min..=*max).contains(value)
-            || knob.name.is_empty()
-            || !knob
+            || dial.name.is_empty()
+            || !dial
                 .name
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_')
         {
             return None;
         }
-        Some(Knob {
+        Some(GainDial {
             id: parameter.id.clone(),
-            widget: effect.interface.root.bound_knob(parameter, &knob.id)?,
+            widget,
+            grid,
             name: parameter.name.clone(),
             bounds: parameter.control().bounds,
             resolution: parameter.automation.resolution_text().into(),
@@ -356,7 +394,10 @@ impl LiveMixerGain {
             }
             let name = scale.trim().strip_prefix('<')?.strip_suffix('>')?;
             let knob = controls.iter().find(|widget| widget.name == name)?;
-            Self::knob(effect, knob)
+            if !matches!(knob.kind, BsbKind::Knob { .. }) {
+                return None;
+            }
+            Self::manual_dial(effect, knob)
         };
         let left = lane("1")?;
         let right = lane("2")?;

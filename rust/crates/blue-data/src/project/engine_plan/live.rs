@@ -731,7 +731,7 @@ impl EngineLiveState {
             .collect()
     }
 
-    /// Qualify the authored knob and its restoration value. The host must
+    /// Qualify the authored gain and its restoration value. The host must
     /// independently match the confirmed owner, binding and sounding value.
     pub fn manual_gain_preview(
         &self,
@@ -748,7 +748,7 @@ impl EngineLiveState {
                 publishable: true,
                 ..
             }
-        ) || !(0.0..=1.0).contains(&value)
+        ) || !binding.accepts_manual_value(value)
         {
             return None;
         }

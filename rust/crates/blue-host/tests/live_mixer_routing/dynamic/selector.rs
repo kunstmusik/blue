@@ -3,9 +3,11 @@
 use super::*;
 use blue_data::project::BsbEdit;
 
-fn paste_selector(doc: &mut ProjectDocument) -> String {
+const KNOB: &str = include_str!("../../../../../fixtures/live-selector.blue");
+const SLIDER: &str = include_str!("../../../../../fixtures/live-selector-slider.blue");
+
+fn paste_selector(doc: &mut ProjectDocument, xml: &str) -> String {
     let mut study = ProjectDocument::default();
-    let xml = include_str!("../../../../../fixtures/live-selector.blue");
     assert!(study.load_xml(xml, "selector.blue", "donor").ok);
     let source = study.mixer_snapshot().channels.pop().unwrap().pre[0]
         .id
@@ -26,10 +28,20 @@ fn paste_selector(doc: &mut ProjectDocument) -> String {
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
 fn selector_and_gain_reach_the_same_held_score_without_opening_media() {
+    verify_selector(KNOB, 0.25, 0.75);
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn horizontal_slider_and_selector_follow_the_same_score_clock() {
+    verify_selector(SLIDER, 0.2, 0.8);
+}
+
+fn verify_selector(xml: &str, initial: f64, target: f64) {
     let mut doc = held(false);
     let dry = level(-6.);
     let mut audio = Capture::start_with(&doc, dry, false, true);
-    let key = paste_selector(&mut doc);
+    let key = paste_selector(&mut doc, xml);
     let controls = doc.effect_snapshot(&key).unwrap().interface.widgets;
     let effect = |label: &str, gain: Option<f64>| {
         let mut edits = vec![EffectEdit::Widget {
@@ -56,27 +68,33 @@ fn selector_and_gain_reach_the_same_held_score_without_opening_media() {
     // controls adopt together, but only gain has a 10 ms ramp. The selector
     // alone must switch on exactly the confirmed frame.
     let scales = |gain: f64, selector: f64| [dry * 0.5 * gain * selector, dry];
-    audio.adopt_stereo(&doc, "paste", scales(0.25, 1.));
+    audio.adopt_stereo(&doc, "paste", scales(initial, 1.));
     let [manual] = audio.run.confirmed_manual_gains() else {
         panic!("expected one gain port")
     };
     let manual = manual.clone();
+    if xml == SLIDER {
+        assert!(matches!(
+            audio.run.write_manual_gain(&manual, 0.37),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+    }
     edit(&mut doc, effect("new.wav", None));
-    audio.adopt_stereo(&doc, "label only", scales(0.25, 0.5));
+    audio.adopt_stereo(&doc, "label only", scales(initial, 0.5));
     assert!(matches!(
         audio.run.write_manual_gain(&manual, 0.5),
         Err(DeliveryError::Fenced)
     ));
     let first = audio.changes[0].1;
     let switch = adoption(audio.changes[2].1);
-    let changed = edit(&mut doc, effect("old.wav", Some(0.75)));
-    audio.adopt_stereo(&doc, "both", scales(0.75, 1.));
+    let changed = edit(&mut doc, effect("old.wav", Some(target)));
+    audio.adopt_stereo(&doc, "both", scales(target, 1.));
     let undo = doc.replay(&changed.inverse).unwrap();
-    audio.adopt_stereo(&doc, "undo", scales(0.25, 0.5));
+    audio.adopt_stereo(&doc, "undo", scales(initial, 0.5));
     doc.replay(&undo.inverse).unwrap();
-    audio.adopt_stereo(&doc, "redo", scales(0.75, 1.));
+    audio.adopt_stereo(&doc, "redo", scales(target, 1.));
     let paired = [audio.changes[3], audio.changes[4], audio.changes[5]];
-    let invalid = edit(&mut doc, effect("unavailable.wav", Some(0.125)));
+    let invalid = edit(&mut doc, effect("unavailable.wav", Some(0.1)));
     assert!(doc.live_mixer_routing_update(&audio.startup).is_err());
     let frame = audio.run.state().unwrap().sample_frames;
     let refused = master_windows(&mut audio.run, frame);
@@ -84,17 +102,17 @@ fn selector_and_gain_reach_the_same_held_score_without_opening_media() {
     let removed = edit(&mut doc, MixerEdit::RemoveEntry { target: key });
     audio.adopt(&doc, "remove", dry);
     doc.replay(&removed.inverse).unwrap();
-    audio.adopt_stereo(&doc, "restore", scales(0.75, 1.));
+    audio.adopt_stereo(&doc, "restore", scales(target, 1.));
     audio.verify_with(|pcm| {
         for n in switch - QUANTUM as usize..switch + QUANTUM as usize {
-            let factor = if n < switch { 0.25 } else { 0.125 };
+            let factor = if n < switch { initial } else { initial * 0.5 };
             assert!(
                 (sample(pcm, n, 0) - factor * sample(pcm, n, 1)).abs() < 1e-5,
                 "label at {n}"
             );
         }
-        let forward = (0.25, 0.75, 0.5, 1.);
-        let reverse = (0.75, 0.25, 1., 0.5);
+        let forward = (initial, target, 0.5, 1.);
+        let reverse = (target, initial, 1., 0.5);
         for ((name, window, _), (from, to, previous, selector)) in
             paired.into_iter().zip([forward, reverse, forward])
         {
@@ -117,11 +135,15 @@ fn selector_and_gain_reach_the_same_held_score_without_opening_media() {
         }
         for n in refused..refused + RATE / 20 {
             assert!(
-                (sample(pcm, n, 0) - 0.75 * sample(pcm, n, 1)).abs() < 1e-5,
+                (sample(pcm, n, 0) - target * sample(pcm, n, 1)).abs() < 1e-5,
                 "refusal at {n}"
             );
         }
     });
+    verify_saved_mix(
+        &doc.project().unwrap().checked_save_xml().unwrap(),
+        scales(target, 1.),
+    );
 }
 
 // A selector replaces left with a multiple of right. The second processor
@@ -134,7 +156,7 @@ fn two_selector_copies_keep_their_values_when_the_last_writer_changes() {
     let dry = level(-6.);
     let mut audio = Capture::start_with(&doc, dry, false, true);
     let scale = |factor: f64| [dry * 0.5 * factor, dry];
-    let first = paste_selector(&mut doc);
+    let first = paste_selector(&mut doc, KNOB);
     audio.adopt_stereo(&doc, "original", scale(0.25));
     edit(
         &mut doc,

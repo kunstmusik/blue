@@ -237,7 +237,7 @@ fn rekey(
     widget.meta.id = Some(identity());
     match &mut widget.settings {
         Settings::Dial {
-            style: Dial::Knob { incarnation, .. },
+            style: Dial::Knob { incarnation, .. } | Dial::Slider { incarnation, .. },
             ..
         }
         | Settings::File { incarnation, .. } => {

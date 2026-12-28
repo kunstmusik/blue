@@ -291,21 +291,31 @@ impl PartialEq for WidgetIdentity {
 }
 
 impl Widget {
-    /// Bind the already qualified top-level selector to its runtime owner.
-    pub(in crate::project) fn selector_identity(&self, id: &str) -> Option<WidgetIdentity> {
+    /// The selector comparison qualifies both controls via the full binding
+    /// projection. Only these top-level widgets can own its private ports.
+    pub(in crate::project) fn selector_control_identity(&self, id: &str) -> Option<WidgetIdentity> {
         let Settings::Group { children, .. } = &self.settings else {
             return None;
         };
-        let selector = children
+        let control = children
             .iter()
             .find(|child| child.meta.id.as_deref() == Some(id))?;
-        let Settings::File {
-            incarnation,
-            channel: true,
-            ..
-        } = &selector.settings
-        else {
-            return None;
+        let incarnation = match &control.settings {
+            Settings::File {
+                incarnation,
+                channel: true,
+                ..
+            }
+            | Settings::Dial {
+                style:
+                    Dial::Slider {
+                        axis: "sliderWidth",
+                        incarnation,
+                        ..
+                    },
+                ..
+            } => incarnation,
+            _ => return None,
         };
         Some(WidgetIdentity {
             id: id.to_owned(),
@@ -528,6 +538,7 @@ impl Projection<'_> {
                     axis,
                     length,
                     resolution,
+                    ..
                 } => BsbKind::Slider {
                     min: *min,
                     max: *max,

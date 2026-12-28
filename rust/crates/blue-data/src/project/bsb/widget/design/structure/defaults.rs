@@ -34,6 +34,7 @@ pub(super) fn widget(kind: BsbWidgetType, id: &str, x: i64, y: i64) -> Widget {
             (
                 tag,
                 dial(Dial::Slider {
+                    incarnation: Default::default(),
                     axis,
                     length: 150,
                     resolution: slider_resolution(),

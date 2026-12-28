@@ -232,6 +232,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Unknown outcome after a selector change](../host-execution/evidence.md#phase-309d-verify-live-selector-publication-recovery) uses a scripted peer with the ordinary Rust session. A matching status admits a fresh preview once. Conflicting scope retires the session, while an explicit refusal permits correction through history.
 
+[Horizontal slider and selector](../host-execution/evidence.md#phase-309e-bind-a-horizontal-slider-to-a-live-selector) share a publication. Evidence includes label-only and paired changes, history, invalid steps, refusal, removal and restoration. File names are still comparison values.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

@@ -659,13 +659,8 @@ fn selector_uses_one_fixed_program_and_a_private_right_input_tap() {
     assert!(write.batch().is_err());
 }
 
-#[test]
-fn selector_copies_keep_private_slots_and_labels_when_reordered() {
-    let (mut doc, pass) = bank(0);
-    let mut chain = EffectChain::startup(pass.initial());
-    let empty = pass.dynamic_owners().unwrap();
+fn paste_selector(doc: &mut ProjectDocument, xml: &str) {
     let mut study = ProjectDocument::default();
-    let xml = include_str!("../../../../../../../../fixtures/live-selector.blue");
     assert!(study.load_xml(xml, "selector.blue", "donor").ok);
     let source = study.mixer_snapshot().channels.pop().unwrap().pre[0]
         .id
@@ -674,13 +669,54 @@ fn selector_copies_keep_private_slots_and_labels_when_reordered() {
     let master = doc.mixer_snapshot().channels.pop().unwrap().id;
     let effect = doc.detached_effect_transfer(&transfer.xml()).unwrap();
     edit(
-        &mut doc,
+        doc,
         MixerEdit::PasteEffect {
             channel: master,
             tap: MixerTap::Pre,
             after: None,
             effect,
         },
+    );
+}
+
+#[test]
+fn selector_slider_rejects_off_grid_values_at_staging_and_preview() {
+    let (mut doc, pass) = bank(0);
+    let mut chain = EffectChain::startup(pass.initial());
+    let empty = pass.dynamic_owners().unwrap();
+    paste_selector(
+        &mut doc,
+        include_str!("../../../../../../../../fixtures/live-selector-slider.blue"),
+    );
+    let (owners, install) = propose_bank(&doc, &pass, &chain, &empty);
+    assert_eq!(install.definitions[0].initial_gains, [0.2]);
+    chain.reserve(&install);
+    chain.adopt(install);
+    let processor = &chain.owners[0].processor;
+    let validate_at = |value| {
+        validate(
+            std::iter::once(processor),
+            &[(&processor.key, processor.manual_bindings(), &[value])],
+            &owners,
+            &pass.graph,
+        )
+    };
+    assert!(validate_at(0.2).is_ok());
+    assert!(matches!(validate_at(0.37), Err(DeliveryError::Unsupported)));
+    let handles = bind(Some(&owners), &chain);
+    let preview = |value| confirmed_slot(&handles, &handles[0], Some(&owners), &chain, value);
+    assert!(matches!(preview(0.37), Err(DeliveryError::InvalidInput(_))));
+    assert_eq!(preview(0.8).unwrap(), 0);
+}
+
+#[test]
+fn selector_copies_keep_private_slots_and_labels_when_reordered() {
+    let (mut doc, pass) = bank(0);
+    let mut chain = EffectChain::startup(pass.initial());
+    let empty = pass.dynamic_owners().unwrap();
+    paste_selector(
+        &mut doc,
+        include_str!("../../../../../../../../fixtures/live-selector.blue"),
     );
     let (first, install) = propose_bank(&doc, &pass, &chain, &empty);
     assert_eq!(install.definitions[0].initial_selector, Some(Selector::Old));

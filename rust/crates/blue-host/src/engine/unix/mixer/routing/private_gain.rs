@@ -273,7 +273,10 @@ fn validate<'a>(
             || bindings.iter().any(|binding| {
                 binding.parameter_id().is_empty() || !parameters.insert(binding.parameter_id())
             })
-            || values.iter().any(|value| !(0.0..=1.0).contains(value))
+            || bindings
+                .iter()
+                .zip(values)
+                .any(|(binding, value)| !binding.accepts_manual_value(*value))
             || processor.stateful.is_some()
             || left.input != LiveMixerInput::Left
             || right.input != LiveMixerInput::Right
@@ -384,9 +387,9 @@ pub(super) fn confirmed_slot(
     {
         return Err(DeliveryError::Fenced);
     }
-    if !(0.0..=1.0).contains(&value) {
+    if !handle.binding().accepts_manual_value(value) {
         return Err(DeliveryError::InvalidInput(
-            "Manual gain must be between zero and one.".into(),
+            "Manual gain must be between zero and one and match the control step.".into(),
         ));
     }
     Ok(handle.0.slot)

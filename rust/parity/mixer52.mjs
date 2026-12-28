@@ -130,22 +130,24 @@ export function mixerCases({ add }) {
   add('stereo low-pass on Master Pre', filtered.value.saveToString(), {
     csdIncludes: ['    aout1 butterlp ain1, 800', '    aout2 butterlp ain2, 250'],
   });
-  const selectorStudy = readFileSync(
-    new URL('../fixtures/live-selector.blue', import.meta.url),
-    'utf8',
-  );
-  for (const label of ['old.wav', 'new.wav']) {
-    const selected = readProjectXml(selectorStudy.replace('old.wav', label), {
-      kind: 'project',
-      label: 'selector',
-    });
-    assert.ok(selected.ok, JSON.stringify(selected.diagnostics));
-    for (const [index, { channel }] of channelsOf(selected.value.getMixer()).entries())
-      setChannelParameterIds(channel, 'selector-strip-' + index);
-    add('literal effect selector ' + label, selected.value.saveToString(), {
-      selectorLiteral: label,
-      csdIncludes: ['kDiff strcmpk "' + label + '", "new.wav"'],
-    });
+  for (const [control, fixture] of [
+    ['knob', new URL('../fixtures/live-selector.blue', import.meta.url)],
+    ['slider', new URL('../fixtures/live-selector-slider.blue', import.meta.url)],
+  ]) {
+    const selectorStudy = readFileSync(fixture, 'utf8');
+    for (const label of ['old.wav', 'new.wav']) {
+      const selected = readProjectXml(selectorStudy.replace('old.wav', label), {
+        kind: 'project',
+        label: 'selector',
+      });
+      assert.ok(selected.ok, JSON.stringify(selected.diagnostics));
+      for (const [index, { channel }] of channelsOf(selected.value.getMixer()).entries())
+        setChannelParameterIds(channel, 'selector-strip-' + index);
+      add('literal effect selector ' + label + ' ' + control, selected.value.saveToString(), {
+        selectorLiteral: label,
+        csdIncludes: ['kDiff strcmpk "' + label + '", "new.wav"'],
+      });
+    }
   }
   const delayed = readProjectXml(
     readFileSync(new URL('../fixtures/live-delay.blue', import.meta.url), 'utf8'),

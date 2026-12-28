@@ -316,6 +316,7 @@ enum Dial {
         font: Font,
     },
     Slider {
+        incarnation: std::sync::Arc<()>,
         axis: &'static str,
         length: i64,
         resolution: Resolution,
@@ -573,6 +574,7 @@ impl Widget {
                     let resolution = Resolution::for_slider(n)?;
                     value = multi_value::stable_slider_value(n, value, min, max, &resolution)?;
                     Dial::Slider {
+                        incarnation: Default::default(),
                         axis,
                         length: dimension(n, axis, 150)?,
                         resolution,
