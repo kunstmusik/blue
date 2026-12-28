@@ -1,4 +1,5 @@
 //! A moved processor depends on its successor and becomes the pasted group's successor.
+mod independent;
 use super::*;
 use blue_data::project::MixerEntryTransfer;
 

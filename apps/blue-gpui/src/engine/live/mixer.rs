@@ -15,7 +15,7 @@ use std::sync::{
 };
 
 mod dependency;
-pub(super) use dependency::Dependencies;
+pub(super) use dependency::{Dependencies, INSERTION_APPLIED};
 
 pub(super) type RoutedState = (Arc<LiveMixerRoutingStartup>, Arc<EngineLiveState>);
 pub(super) struct Routes {
@@ -1170,7 +1170,12 @@ impl Live {
         }
         let close_only = closure.is_some();
         let rack = (!close_only).then(|| queued_rack(&self.queue, doc, routes.as_ref()));
-        let release = if !close_only
+        // The proof authorizes only complete insert publications.
+        // Safety switches and a manual Send closure project onto the last
+        // confirmed owners. Accepting either discards the proof as usual.
+        let gate = kind == LiveEdit::Gates || close_only;
+        let handoff = !gate && self.dependencies.requires_handoff();
+        let release = if !gate
             && !waits
             && next.is_ok()
             && let Some(layout) = &routing
@@ -1182,6 +1187,9 @@ impl Live {
         } else {
             None
         };
+        if handoff && release.is_none() {
+            return Err("The independent Mixer placement was not fully confirmed. Play again to hear the remaining effects.".into());
+        }
         if correction && release.is_none() {
             return Err("The corrected Mixer placement could not be confirmed.".into());
         }
@@ -1190,7 +1198,6 @@ impl Live {
             return Err("This pass cannot change the live mixer.".into());
         }
         if let Some(layout) = routing {
-            let gate = kind == LiveEdit::Gates || close_only;
             let barrier = gate || kind == LiveEdit::MixerSendEnabled || layout.is_dynamic();
             let decision = if close_only {
                 closure
@@ -1646,6 +1653,11 @@ impl Queue {
         session: &mut EngineSession,
         log: &Log,
     ) -> Result<(), DeliveryError> {
+        let insertion = update
+            .dependency
+            .as_ref()
+            .filter(|stage| stage.is_independent())
+            .cloned();
         let layout = update.layout.clone();
         let mut gates_only = update.decision.as_ref().is_some_and(|c| c.gates_only());
         let revision = update.document.revision();
@@ -1689,6 +1701,9 @@ impl Queue {
                     .any(|p| matches!(p, Pending::Routing(_)));
                 if !state.dynamic_pending {
                     state.parallel_origin = None;
+                    if let Some(insertion) = insertion {
+                        insertion.announce(&mut state);
+                    }
                 }
             }
         }
@@ -1729,7 +1744,7 @@ impl Queue {
                 }
                 return Ok(());
             }
-            if let Some(stage) = dependency
+            if let Some(stage) = &dependency
                 && !stage.ready(&state, &layout)
             {
                 return Ok(());
@@ -1905,6 +1920,13 @@ impl Queue {
                         state.return_transferred,
                     )
                 };
+                if dependency.as_ref().is_some_and(|s| s.shifted.is_some())
+                    && (gates_only || deferred_inserts || deferred_definition || resolved.is_none())
+                {
+                    return Err(DeliveryError::Rejected(
+                        "The dependent Mixer image was incomplete.".into(),
+                    ));
+                }
                 if layout.is_dynamic() && !gates_only {
                     let state = self.desired().map_err(delivery_failure)?;
                     // Even after the last curve is released, a strict
@@ -2163,6 +2185,16 @@ impl Queue {
                     .is_some_and(|route| Arc::ptr_eq(route, &layout))
                 && state.pending_switch.is_none_or(|old| revision >= old)
             {
+                if let Some(stage) = &dependency
+                    && !deferred_definition
+                    && !deferred_switch
+                    && !deferred_inserts
+                    && desired.load(Ordering::Acquire) == revision
+                    && stage.ready(&state, &layout)
+                    && let Some((owners, _)) = &resolved
+                {
+                    stage.record(revision, owners);
+                }
                 // Even a superseded receipt changes the sounding graph,
                 // but it cannot release the pending level barrier.
                 if let Some((owners, graph)) = resolved {
@@ -2234,7 +2266,7 @@ impl Queue {
                 return Ok(());
             }
         }
-        self.report_mixer(revision, outcome, log)
+        self.report_mixer(revision, outcome, log, dependency.as_ref())
     }
 
     fn deliver_mixer<T>(
@@ -2281,9 +2313,10 @@ impl Queue {
         {
             return Ok(());
         }
-        self.report_mixer(revision, outcome, log).map_err(|error| {
-            format!("Unconfirmed live mixer revision {revision}. {error} Play again.")
-        })
+        self.report_mixer(revision, outcome, log, None)
+            .map_err(|error| {
+                format!("Unconfirmed live mixer revision {revision}. {error} Play again.")
+            })
     }
 
     fn report_mixer(
@@ -2291,6 +2324,7 @@ impl Queue {
         revision: u32,
         outcome: Result<Option<MixerApplied>, DeliveryError>,
         log: &Log,
+        stage: Option<&dependency::Stage>,
     ) -> Result<(), DeliveryError> {
         #[cfg(test)]
         if let Ok(Some(receipt)) = &outcome {
@@ -2300,8 +2334,20 @@ impl Queue {
                 receipt.sample_frame,
             );
         }
-        match outcome {
-            Ok(receipt) => {
+        match (outcome, stage.and_then(|s| s.shifted)) {
+            // The outer worker reports independent success after it
+            // installs the confirmed controls, replacing the UI deferral.
+            (Ok(_), _) if stage.is_some_and(|s| s.is_independent()) => {}
+            (Ok(_), Some(operation)) => {
+                // The delivery slot identifies an earlier, still blocked
+                // gesture. Never label that authored revision as sounding.
+                log.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .notice(format!(
+                        "{operation} applied. Other Mixer placements are still waiting."
+                    ));
+            }
+            (Ok(receipt), None) => {
                 let detail = receipt.map_or_else(
                     || "audio unchanged".to_string(),
                     |applied| {
@@ -2319,10 +2365,12 @@ impl Queue {
                     log.notice(format!("Live mixer revision {revision} · {detail}"));
                 }
             }
-            Err(error @ DeliveryError::Unresolved(_)) => return Err(error),
-            Err(error) => {
+            (Err(error @ DeliveryError::Unresolved(_)), _) => return Err(error),
+            (Err(error), shifted) => {
+                let operation = shifted
+                    .map_or_else(|| format!("Live mixer revision {revision}"), str::to_owned);
                 self.desired().map_err(delivery_failure)?.notice = Some(format!(
-                    "Live mixer revision {revision} was not applied. {error} The previous mix continues. Play again to hear committed edits."
+                    "{operation} was not applied. {error} The previous mix continues. Play again to hear committed edits."
                 ))
             }
         }

@@ -7,6 +7,7 @@ pub(in crate::engine::live) struct Dependencies {
     last: Publication,
     topology_revision: u32,
     deliveries: [std::sync::Weak<AtomicU32>; 3],
+    independent: Option<Arc<Insertion>>,
     blocked: Option<(PendingMixerDependency, Arc<LiveMixerRoutingOwners>)>,
 }
 
@@ -22,12 +23,25 @@ impl Dependencies {
             last,
             topology_revision,
             blocked: None,
+            independent: None,
             deliveries: Default::default(),
         }
     }
 
+    pub(in crate::engine::live) fn begin_commit(&mut self, pending: bool) -> bool {
+        // The worker may already have installed the independent owners but
+        // still be settling the topology. Decide eligibility under the same
+        // lock as cancellation. Settling midway through this edit is too late.
+        if pending && let Some(insertion) = &self.independent {
+            // Retain the proof to recognize a correction and prevent it
+            // from taking the ordinary compiled-edit path.
+            insertion.interrupted.store(true, Ordering::Release);
+        }
+        self.cancel_delivery()
+    }
+
     // Only the current final publication can authorize the waiting stages.
-    pub(in crate::engine::live) fn cancel_delivery(&mut self) -> bool {
+    fn cancel_delivery(&mut self) -> bool {
         let mut cancelled = false;
         for fence in std::mem::take(&mut self.deliveries) {
             if let Some(fence) = fence.upgrade() {
@@ -49,6 +63,7 @@ impl Dependencies {
             self.topology_revision = doc.revision();
         }
         self.blocked = None;
+        self.independent = None;
         self.last = doc.publication();
     }
 }
@@ -77,30 +92,41 @@ impl super::super::Desired {
 }
 
 impl Live {
-    pub(in crate::engine::live) fn observe_blocked_placement(&mut self, doc: &ProjectDocument) {
+    pub(in crate::engine::live) fn observe_blocked_placement(
+        &mut self,
+        doc: &ProjectDocument,
+    ) -> Option<Box<ProjectDocument>> {
         let pending = self.dependencies.blocked.take();
+        self.dependencies.independent = None;
         if self.live_input
             || self.catching_up
             || self.held_layout
             || doc.document_id() != self.plan.document
         {
-            return;
+            return None;
         }
         let (layout, owners, confirmed) = {
-            let Ok(state) = self.queue.desired() else {
-                return;
-            };
-            let (Some(layout), Some(owners)) = (&state.routing, state.settled_owners(self.epoch))
-            else {
-                return;
-            };
+            let state = self.queue.desired().ok()?;
+            let layout = state.routing.as_ref()?;
+            let owners = state.settled_owners(self.epoch)?;
             let confirmed = state.blocked_cold_inserts.is_none()
                 && (self.dependencies.topology_revision == self.plan.revision
                     || self.dependencies.topology_revision == state.bypasses_confirmed_at);
             (layout.clone(), owners.clone(), confirmed)
         };
         if let Some((mut proof, base)) = pending {
-            if Arc::ptr_eq(&base, &owners) && proof.advance(doc) {
+            if !Arc::ptr_eq(&base, &owners) {
+                return None;
+            }
+            if proof.awaiting_resolution() {
+                let image = proof.advance_independent(doc)?;
+                if image.revision().checked_add(2) == Some(self.revision)
+                    && self.qualifies_images(&owners, &layout, [image.as_ref()], true)
+                {
+                    self.dependencies.blocked = Some((proof, base));
+                    return Some(image);
+                }
+            } else if proof.advance(doc) {
                 self.dependencies.blocked = Some((proof, base));
             }
         } else if confirmed
@@ -110,6 +136,7 @@ impl Live {
         {
             self.dependencies.blocked = Some((proof, owners));
         }
+        None
     }
 
     pub(super) fn qualifies_release(
@@ -117,6 +144,25 @@ impl Live {
         release: &Release,
         layout: &LiveMixerRoutingStartup,
         group: &ProjectDocument,
+    ) -> bool {
+        self.qualifies_images(
+            &release.owners,
+            layout,
+            release
+                .paste
+                .as_deref()
+                .into_iter()
+                .chain([release.movement.as_ref(), group]),
+            release.independent.is_some(),
+        )
+    }
+
+    fn qualifies_images<'a>(
+        &self,
+        base: &Arc<LiveMixerRoutingOwners>,
+        layout: &LiveMixerRoutingStartup,
+        images: impl IntoIterator<Item = &'a ProjectDocument>,
+        preserve_controls: bool,
     ) -> bool {
         let mut installed = {
             let Ok(state) = self.queue.desired() else {
@@ -127,15 +173,9 @@ impl Live {
             };
             rack
         };
-        let mut owners = release.owners.clone();
-        // Resolve each proposal on the preceding physical image. A new
-        // Subchannel can shift Master's authored ordinal without moving it.
-        for doc in release
-            .paste
-            .as_deref()
-            .into_iter()
-            .chain([release.movement.as_ref(), group])
-        {
+        let mut owners = base.clone();
+        // Resolve on the preceding physical image, including any independent receipt.
+        for doc in images {
             let Ok(mut candidate) = self.queue.compiled(doc.live_mixer_routing_update(layout))
             else {
                 return false;
@@ -146,6 +186,13 @@ impl Live {
             let Ok(next) = candidate.resolve_dynamic(&owners, 256, 1024) else {
                 return false;
             };
+            if preserve_controls
+                && (next.controls() != owners.controls()
+                    || !next.required_automation().is_empty()
+                    || !next.same_switches(&owners))
+            {
+                return false;
+            }
             if !ordered_rows_changed(
                 &installed,
                 candidate.effect(),
@@ -166,17 +213,67 @@ impl Live {
     }
 }
 
+// Only the worker can bind a delivery slot to the actual post-receipt
+// owners. An equal revision watermark or a predicted rack is insufficient.
+struct Insertion {
+    layout: Arc<LiveMixerRoutingStartup>,
+    slot: u32,
+    before: Arc<LiveMixerRoutingOwners>,
+    interrupted: std::sync::atomic::AtomicBool,
+    applied: std::sync::OnceLock<Arc<LiveMixerRoutingOwners>>,
+}
+
 pub(super) struct Release {
+    independent: Option<Arc<Insertion>>,
     owners: Arc<LiveMixerRoutingOwners>,
     paste: Option<Box<ProjectDocument>>,
     movement: Box<ProjectDocument>,
 }
 
 impl Dependencies {
+    // Under the final commit lock, after fencing the full authored
+    // revision and posting its deferral. The worker cannot overtake either.
+    pub(in crate::engine::live) fn queue_independent(
+        &mut self,
+        state: &mut super::super::Desired,
+        epoch: u64,
+        authored: u32,
+        image: Box<ProjectDocument>,
+    ) {
+        let Some((_, base)) = &self.blocked else {
+            return;
+        };
+        if let Some(layout) = state.routing.clone()
+            && state
+                .settled_owners(epoch)
+                .is_some_and(|old| Arc::ptr_eq(old, base))
+            && state.blocked_cold_inserts == Some(authored)
+            && state.bypasses_confirmed_at < image.revision()
+        {
+            let insertion = Arc::new(Insertion {
+                layout: layout.clone(),
+                slot: image.revision(),
+                before: base.clone(),
+                interrupted: Default::default(),
+                applied: Default::default(),
+            });
+            state.push_route(layout, image, false, true, false, None);
+            self.arm(state, None, Some(insertion.clone()));
+            self.independent = Some(insertion);
+        } else {
+            // Losing eligibility cannot resurrect the original release.
+            self.blocked = None;
+        }
+    }
+
     pub(in crate::engine::live) fn is_correction(&self, doc: &ProjectDocument) -> bool {
         self.blocked
             .as_ref()
             .is_some_and(|(proof, _)| proof.is_correction(doc))
+    }
+
+    pub(super) fn requires_handoff(&self) -> bool {
+        self.independent.is_some()
     }
 
     pub(super) fn release(&mut self, doc: &ProjectDocument, correction: bool) -> Option<Release> {
@@ -187,7 +284,14 @@ impl Dependencies {
         } else {
             (None, proof.release(doc)?)
         };
+        let independent = self.independent.take();
+        let owners = match &independent {
+            Some(insertion) if insertion.interrupted.load(Ordering::Acquire) => return None,
+            Some(insertion) => insertion.applied.get()?.clone(),
+            None => owners,
+        };
         Some(Release {
+            independent,
             owners,
             paste,
             movement,
@@ -195,19 +299,68 @@ impl Dependencies {
     }
 }
 
-#[derive(Clone, Copy)]
+pub(in crate::engine::live) const INSERTION_APPLIED: &str =
+    "Independent Mixer effect applied. Other Mixer placements are still waiting.";
+
+#[derive(Clone)]
 pub(super) struct Stage {
+    predecessor: Option<Arc<LiveMixerRoutingOwners>>,
+    insertion: Option<Arc<Insertion>>,
+    pub(super) shifted: Option<&'static str>,
     epoch: u64,
     after: Option<u32>,
 }
 
 impl Stage {
+    pub(super) fn is_independent(&self) -> bool {
+        self.insertion.is_some()
+    }
+
+    // Publish through the UI mailbox only after the topology barrier is
+    // settled. A receipt alone cannot authorize the next user gesture.
+    pub(super) fn announce(&self, state: &mut super::super::Desired) {
+        if let Some(insertion) = &self.insertion
+            && !insertion.interrupted.load(Ordering::Acquire)
+            && let Some(applied) = insertion.applied.get()
+            && state
+                .settled_owners(self.epoch)
+                .is_some_and(|owners| Arc::ptr_eq(owners, applied))
+            && state
+                .routing
+                .as_ref()
+                .is_some_and(|r| Arc::ptr_eq(r, &insertion.layout))
+            && state.bypasses_confirmed_at == insertion.slot
+            && state.blocked_cold_inserts == Some(state.waits)
+            && insertion.slot.checked_add(3) == Some(state.waits)
+            && state
+                .notice
+                .as_ref()
+                .is_none_or(|notice| notice.starts_with(super::super::DEFERRED))
+        {
+            state.notice = Some(INSERTION_APPLIED.into());
+        }
+    }
+
+    pub(super) fn record(&self, revision: u32, owners: &Arc<LiveMixerRoutingOwners>) {
+        if let Some(insertion) = &self.insertion
+            && insertion.slot == revision
+        {
+            let _ = insertion.applied.set(owners.clone());
+        }
+    }
+
     pub(super) fn ready(
-        self,
+        &self,
         state: &super::super::Desired,
         layout: &Arc<LiveMixerRoutingStartup>,
     ) -> bool {
         state.epoch == self.epoch
+            && self.predecessor.as_ref().is_none_or(|expected| {
+                state
+                    .gate_owners
+                    .as_ref()
+                    .is_some_and(|owners| Arc::ptr_eq(owners, expected))
+            })
             && matches!(state.mixer, Mailbox::Active(_))
             && state
                 .routing
@@ -239,6 +392,11 @@ impl Dependencies {
                 .routing
                 .as_ref()
                 .is_some_and(|r| Arc::ptr_eq(r, &layout))
+            || release.independent.as_ref().is_some_and(|prior| {
+                !Arc::ptr_eq(&prior.layout, &layout)
+                    || state.bypasses_confirmed_at != prior.slot
+                    || prior.slot.checked_add(4) != Some(group.revision())
+            })
             || state.blocked_cold_inserts.and_then(|at| at.checked_add(1)) != Some(group.revision())
         {
             return Err("The Mixer changed while waiting to apply the dependent effects.".into());
@@ -247,18 +405,51 @@ impl Dependencies {
             state.push_route(layout.clone(), image, false, true, false, None);
         }
         state.push_route(layout, group, false, true, false, decision);
-        let mut after = None;
-        for (entry, fence) in state.pending.iter_mut().zip(&mut self.deliveries) {
+        self.arm(state, release.independent, None);
+        Ok(())
+    }
+
+    // The queue was settled under this lock. Only the newly pushed
+    // images may cross the global refusal fence.
+    fn arm(
+        &mut self,
+        state: &mut super::super::Desired,
+        prior: Option<Arc<Insertion>>,
+        insertion: Option<Arc<Insertion>>,
+    ) {
+        let mut after = prior.as_ref().map(|i| i.slot);
+        let mut predecessor = prior
+            .as_ref()
+            .and_then(|i| i.applied.get())
+            .cloned()
+            .or_else(|| insertion.as_ref().map(|i| i.before.clone()));
+        let last = state.pending.len() - 1;
+        for (index, (entry, fence)) in state
+            .pending
+            .iter_mut()
+            .zip(&mut self.deliveries)
+            .enumerate()
+        {
             if let Pending::Routing(update) = entry {
                 update.cold_refusal = None;
                 update.dependency = Some(Stage {
                     epoch: state.epoch,
+                    predecessor: predecessor.take(),
+                    insertion: insertion.clone(),
+                    shifted: if insertion.is_some() {
+                        Some("Independent Mixer effect")
+                    } else if prior.is_none() || index == last {
+                        None
+                    } else if index + 1 == last {
+                        Some("Mixer move")
+                    } else {
+                        Some("Mixer correction")
+                    },
                     after,
                 });
                 *fence = Arc::downgrade(&update.desired);
                 after = Some(update.document.revision());
             }
         }
-        Ok(())
     }
 }

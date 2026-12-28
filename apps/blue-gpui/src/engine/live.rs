@@ -470,21 +470,25 @@ impl Live {
     /// Whatever the pass cannot take stays in the project with a notice.
     /// Returns whether this edit raised one.
     fn commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> bool {
-        let mut earlier = {
+        let (mut earlier, cancelled) = {
             let Ok(mut desired) = self.queue.desired() else {
                 return false;
             };
             desired.readback = None;
-            desired.notice.take()
+            // Serialize cancellation with the worker's exact owner handoff.
+            (
+                desired.notice.take(),
+                self.dependencies.begin_commit(desired.dynamic_pending),
+            )
         };
         let checking_layout = self.catching_up || self.held_layout;
         self.layout_ready = false;
-        let cancelled = self.dependencies.cancel_delivery();
         let previous = self.revision;
         let result = self.try_commit(doc, kind);
         if result.is_ok() {
             self.dependencies.accepted(doc, kind, previous);
         }
+        let mut independent = None;
         if let Err(reason) = &result
             && self.queue.check().is_ok()
         {
@@ -494,7 +498,7 @@ impl Live {
             {
                 self.remember_declined_bypass(doc);
             }
-            self.observe_blocked_placement(doc);
+            independent = self.observe_blocked_placement(doc);
             // A copy made while bypassed has a confirmed placement but no
             // audible processor against which to check a declined enable.
             if matches!(
@@ -521,6 +525,10 @@ impl Live {
         let Ok(mut desired) = self.queue.desired() else {
             return false;
         };
+        if let Some(image) = independent {
+            self.dependencies
+                .queue_independent(&mut desired, self.epoch, doc.revision(), image);
+        }
         if !self.held_layout {
             desired.held_layout_notice = false;
         }
@@ -578,7 +586,7 @@ impl Live {
                 .routing
                 .as_ref()
                 .is_some_and(|layout| layout.is_dynamic());
-        if !waits {
+        if !waits && earlier.as_deref() != Some(mixer::INSERTION_APPLIED) {
             desired.notice = earlier;
         }
         if desired.notice.is_some() {

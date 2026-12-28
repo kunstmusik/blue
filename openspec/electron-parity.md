@@ -302,6 +302,8 @@ Phase 305f adds a [portable placement proof](specs/project-editing/evidence.md#p
 
 [305f5](specs/project-editing/evidence.md#phase-305f5-independent-mixer-placement-proof) verifies the independent insert's project identity and projections while earlier placements wait. Host approval of each stage is separate.
 
+In managed Score, [one independent Mixer paste](specs/host-execution/evidence.md#phase-305f6-independent-insertion-during-blocked-score-edits) on a separate chain can sound while an excluded effect, move and group wait. The independent processor survives correction or removal. This covers the local exclusion path. Recovery from a submitted installation failure, shared playback and other interleavings remain partial.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
