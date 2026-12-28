@@ -2,6 +2,7 @@ use super::*;
 
 mod automated;
 mod delay;
+mod nested;
 mod outputs;
 mod repeated;
 

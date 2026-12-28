@@ -975,9 +975,15 @@ impl LiveMixerRoutingStartup {
         // Compare every tap even when its gate is closed.
         let mut compiled = self.graph.sends.iter();
         for (tap, chain) in mixer
-            .sources
-            .iter()
-            .flat_map(|source| &source.chains)
+            .channels()
+            .filter(|(slot, _)| match slot {
+                MixerChannelSlot::Source(_) => true,
+                // The saved delay profile already validated its only
+                // Subchannel processor above. Its Sends are source-only.
+                MixerChannelSlot::Submix(_) => !profile.saved_delay(),
+                MixerChannelSlot::Master => false,
+            })
+            .flat_map(|(_, channel)| &channel.chains)
             .enumerate()
         {
             let tokens = &self.graph.chains[tap];

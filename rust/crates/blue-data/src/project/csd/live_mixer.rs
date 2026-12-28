@@ -798,10 +798,8 @@ pub(super) fn shared_delay_layout(mixer: &Mixer) -> bool {
         && post.next().is_none()
 }
 
-// Every source Send occupies its own token in authored Pre/Post order,
-// even if disabled, silent or targeting the same bus as another Send.
-// Subchannels can be idle or feed other Subchannels through their output.
-// Their own Pre/Post chains remain empty.
+// Every manual Send has its own token in stored strip and Pre/Post
+// order, independent of the order in which its owning strip runs.
 pub(super) fn shared_manual_layout(mixer: &Mixer) -> bool {
     shared_layout(mixer, None)
 }
@@ -816,50 +814,54 @@ fn shared_layout(mixer: &Mixer, attached: Option<&str>) -> bool {
         || !mixer.enabled
         || mixer.panning
         || mixer.master.output != "Master"
-        || mixer.channels().any(|(slot, channel)| {
-            channel.automation.iter().any(|lane| lane.enabled)
-                || (!matches!(slot, MixerChannelSlot::Source(_))
-                    && channel.chains.iter().any(|chain| !chain.is_empty()))
-        })
+        || mixer.master.chains.iter().any(|chain| !chain.is_empty())
+        || mixer
+            .channels()
+            .any(|(_, channel)| channel.automation.iter().any(|lane| lane.enabled))
     {
         return false;
     }
-    // Stock generation accepts alias-only outputs. Shared gates require
-    // exact names. Walking the stock order backwards also proves that every
-    // bus reaches Master, including muted or otherwise unused buses.
-    let mut downstream = std::collections::HashSet::from(["Master"]);
+    // Walk the stock DSP schedule backwards. Even a disabled Send must
+    // target an already proven downstream bus. Stock may recover from a
+    // bypassed cycle, but a live switch must never close a feedback loop.
+    let mut downstream = std::collections::HashSet::new();
+    let mut remaining = usize::from(routing::SEND_OFFSET);
     for index in mixer.render_sub_slots().into_iter().rev() {
         let sub = &mixer.subs[index];
-        if !downstream.contains(sub.output.as_str()) || !downstream.insert(&sub.name) {
+        if sub.name == "Master"
+            || attached.is_some() && sub.chains.iter().any(|chain| !chain.is_empty())
+            || !shared_routes(sub, &downstream, &mut remaining, None)
+            || !downstream.insert(sub.name.as_str())
+        {
             return false;
         }
     }
-    if mixer
+    mixer
         .sources
         .iter()
-        .any(|channel| !downstream.contains(channel.output.as_str()))
-    {
+        .all(|source| shared_routes(source, &downstream, &mut remaining, attached))
+}
+
+fn shared_routes(
+    channel: &Channel,
+    downstream: &std::collections::HashSet<&str>,
+    remaining: &mut usize,
+    attached: Option<&str>,
+) -> bool {
+    if channel.output != "Master" && !downstream.contains(channel.output.as_str()) {
         return false;
     }
-    downstream.remove("Master");
-    for (index, entry) in mixer
-        .sources
-        .iter()
-        .flat_map(|source| &source.chains)
-        .flatten()
-        .enumerate()
-    {
-        if index >= usize::from(routing::SEND_OFFSET) {
-            return false;
-        }
+    for entry in channel.chains.iter().flatten() {
         let Entry::Send(send) = entry else {
             return false;
         };
-        if !downstream.contains(send.target.as_str())
+        if *remaining == 0
+            || !downstream.contains(send.target.as_str())
             || send.automation.enabled && attached != Some(send.id.as_str())
         {
             return false;
         }
+        *remaining -= 1;
     }
     true
 }

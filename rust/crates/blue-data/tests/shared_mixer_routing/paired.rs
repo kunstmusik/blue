@@ -205,7 +205,7 @@ fn solo_selects_only_its_saved_destination_and_both_taps_when_shared() {
 }
 
 #[test]
-fn idle_subchannels_are_allowed_but_subchannel_sends_still_wait() {
+fn idle_subchannels_are_allowed_but_sends_to_master_still_wait() {
     let mut doc = reopened(true);
     let [source, first, _, master] = doc.mixer_snapshot().channels.try_into().unwrap();
     for edit in [

@@ -1384,9 +1384,10 @@ to another Subchannel. Every path must end at Master. Use the exact
 Subchannel names and avoid feedback, even on muted strips.
 
 Starting with Clips, you can reopen several manual Sends on either tap
-of a source, even if they feed the same Subchannel. Each keeps its own
-amount and enabled state. For more than two Pre Sends on a source,
-start with Clips before joining the Score.
+of a source or Subchannel. They can feed the same downstream Subchannel.
+Each keeps its own amount and enabled state. Avoid feedback even when a
+Send is disabled or turned down to zero. For more than two Pre Sends on
+a source, start with Clips before joining the Score.
 You can leave Subchannels idle. Preview an amount, cancel the preview or
 edit a Send while a Clip plays. Wait for playback to start before
 changing the Send’s routing or enabled state.

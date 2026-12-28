@@ -207,3 +207,38 @@ fn saved_curve_needs_an_assignment_and_a_point_at_project_zero() {
         );
     }
 }
+
+#[test]
+fn nested_automation_cannot_borrow_the_source_launch_profile() {
+    let mut doc = study();
+    mix(&mut doc, MixerEdit::AddSubchannel {});
+    mix(&mut doc, MixerEdit::AddSubchannel {});
+    let [_, first, second, _] = doc.mixer_snapshot().channels.try_into().unwrap();
+    mix(
+        &mut doc,
+        MixerEdit::AddSend {
+            channel: first.id,
+            tap: MixerTap::Pre,
+            destination: second.id,
+        },
+    );
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let routing = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+    let owners = routing.dynamic_owners().unwrap();
+    assign(&mut doc, &owners.controls()[0]);
+    assert!(!routing.matches_shared_startup_layout(&doc));
+    let saved = load(&doc.project().unwrap().save_xml());
+    assert!(
+        saved
+            .prepare_automated_launcher(false, Default::default())
+            .is_err()
+    );
+    if let Ok((score, plan)) = saved.prepare_clips(false, Default::default()) {
+        assert!(saved.prepare_shared_mixer_routing(&score, &plan).is_err());
+        assert!(
+            saved
+                .prepare_shared_cold_mixer_routing(&score, &plan)
+                .is_err()
+        );
+    }
+}

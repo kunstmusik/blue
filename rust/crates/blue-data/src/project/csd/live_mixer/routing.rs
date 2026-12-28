@@ -1470,7 +1470,7 @@ impl ProjectDocument {
                 ));
             }
             return Err(error(
-                "Shared routing requires the original stereo launcher with manual controls, source Sends only to Subchannels and acyclic outputs to Master.",
+                "Shared routing requires the original stereo launcher with manual controls, Sends to downstream Subchannels and acyclic outputs to Master.",
             ));
         }
         let sources = shared_source_owners(data)

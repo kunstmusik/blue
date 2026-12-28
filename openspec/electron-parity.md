@@ -460,6 +460,8 @@ Phase 314a [shared manual Send order](specs/csd-generation/evidence.md#phase-314
 
 Phase 314b [shared output routing](specs/csd-generation/evidence.md#phase-314b-reopen-shared-subchannel-output-paths) covers saved nested main outputs and empty Subchannels. A metered Clips-first capture verifies a parallel Send converging with the main path, a live output change and Undo.
 
+Phase 314c [shared nested Sends](specs/csd-generation/evidence.md#phase-314c-reopen-nested-subchannel-sends-in-shared-playback) extends manual startup to parallel contributions from source and Subchannel taps. One metered Clips-first capture verified separate previews plus Post bypass and Undo. The automated startup profile still requires the original single source path.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

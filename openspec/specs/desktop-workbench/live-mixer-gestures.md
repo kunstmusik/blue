@@ -278,6 +278,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 314b [Nested main outputs](../csd-generation/evidence.md#phase-314b-reopen-shared-subchannel-output-paths) — A held Clip fed three successive Subchannels and a parallel Pre Send. Redirecting the middle output to Master and undoing it each gave one measured correction. Device deadlines and maximum-size playback remain unmeasured.
 
+314c [Subchannel Send taps](../csd-generation/evidence.md#phase-314c-reopen-nested-subchannel-sends-in-shared-playback) — Active and dormant edges must all run forward. Verified a held Clip with independently adjusted Pre and Post Sends on a Subchannel, the 10 ms Master correction after bypass and the 5 ms reopening gate on Undo.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.
