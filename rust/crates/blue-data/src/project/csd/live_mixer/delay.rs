@@ -185,6 +185,7 @@ enum Program {
     LowPass {
         owner: private_gain::Owner,
         cutoff: f64,
+        macro_gain: Option<f64>,
     },
     StockPi,
     // Equal numeric coefficients do not imply interchangeable processors.
@@ -217,16 +218,29 @@ pub(super) fn startup_layout(project: &BlueData, plan: &EnginePlan) -> Option<(u
 /// delay or private-port capability. Keep spelling as well as the clock:
 /// a replacement definition in the editor cannot update a running macro.
 #[derive(Debug)]
-pub(super) struct PiSource {
+pub(super) struct NumericSource {
     source: String,
+    name: String,
+    value: f64,
     pub(super) clock: (u32, u32),
 }
 
-impl PiSource {
+impl NumericSource {
     pub(super) fn capture(project: &BlueData, plan: &EnginePlan, startup: &str) -> Option<Self> {
         let source = &project.global_orc;
         let line = source.trim_matches([' ', '\t', '\r', '\n']);
-        let body = line.strip_prefix("#define M_PI #")?.strip_suffix('#')?;
+        let (name, body) = line
+            .strip_prefix("#define ")?
+            .strip_suffix('#')?
+            .split_once(" #")?;
+        // Only M_PI has a qualified stock consumer. A private Classic
+        // opcode may share its own name, never the stock M_ namespace.
+        if !private_gain::valid_name(name)
+            || (name.starts_with("M_") && name != "M_PI")
+            || super::uses_reserved_names(name)
+        {
+            return None;
+        }
         let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
         // StockColdMixer::verifiedNumber accepts at most 128 bytes. Keep
         // our language narrower: positive integers and plain decimals.
@@ -234,7 +248,12 @@ impl PiSource {
             || !body
                 .split_once('.')
                 .map_or_else(|| digits(body), |(a, b)| digits(a) && digits(b))
-            || !body.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.)
+        {
+            return None;
+        }
+        let value = body.parse::<f64>().ok()?;
+        if !value.is_finite()
+            || value <= 0.
             || plan.playback.csd_text.contains("gaBlueMixerCold")
             || plan
                 .controls
@@ -249,7 +268,7 @@ impl PiSource {
         for csd in [plan.playback.csd_text.as_str(), startup] {
             let (_, rest) = csd.split_once("<CsInstruments>")?;
             let (orc, _) = rest.split_once("</CsInstruments>")?;
-            if orc.matches("M_PI").count() != 1
+            if orc.matches(name).count() != 1
                 || !orc.lines().any(|s| s.trim_matches([' ', '\t']) == line)
             {
                 return None;
@@ -257,14 +276,21 @@ impl PiSource {
         }
         Some(Self {
             source: source.clone(),
+            name: name.to_owned(),
+            value,
             clock: LiveMixerStateful::clock(project)?,
         })
     }
 
     pub(super) fn matches(&self, project: &BlueData, owner: Option<&Effect>) -> bool {
+        let symbol = if self.name == "M_PI" {
+            "$M_PI"
+        } else {
+            self.name.as_str()
+        };
         self.source == project.global_orc
             && LiveMixerStateful::clock(project) == Some(self.clock)
-            && independent_body(project, owner.map(|fx| (fx, "$M_PI")))
+            && independent_body(project, owner.map(|fx| (fx, symbol)))
     }
 }
 
@@ -276,7 +302,7 @@ impl LiveMixerStateful {
     pub(super) fn stock_pi(
         project: &BlueData,
         fx: &Effect,
-        source: Option<&PiSource>,
+        source: Option<&NumericSource>,
     ) -> Option<Self> {
         let (sample_rate, block_size) = Self::stereo(project, fx)?;
         // Only this owner's exact two lines may use the token. Check every
@@ -291,7 +317,7 @@ impl LiveMixerStateful {
                 .is_empty()
             || !source.map_or_else(
                 || independent_with(project, Some((fx, "$M_PI"))),
-                |pi| pi.matches(project, Some(fx)),
+                |source| source.name == "M_PI" && source.matches(project, Some(fx)),
             )
         {
             return None;
@@ -305,11 +331,13 @@ impl LiveMixerStateful {
 
     // Only the literal differs. Keep equality strict so adoption must allocate
     // fresh state, even when restoring a prior cutoff through Undo.
+    // Overlapping two scaled filters would briefly alter even the unchanged
+    // right lane. Keep the serial retirement law for dry-right filters only.
     pub(super) fn changes_filter_cutoff(&self, next: &Self) -> bool {
         self.sample_rate == next.sample_rate
             && self.block_size == next.block_size
             && matches!((&self.program, &next.program),
-                (Program::LowPass { owner, cutoff }, Program::LowPass { owner: other, cutoff: value })
+                (Program::LowPass { owner, cutoff, macro_gain: None }, Program::LowPass { owner: other, cutoff: value, macro_gain: None })
                 if owner == other && cutoff != value)
     }
 
@@ -317,33 +345,54 @@ impl LiveMixerStateful {
         project: &BlueData,
         fx: &Effect,
         owner: private_gain::Owner,
+        source: Option<&NumericSource>,
     ) -> Option<Self> {
         let (sample_rate, block_size) = Self::clock(project)?;
-        let op = private_gain::definition(project, fx, "ak")?;
-        // startup_layout excluded original UDOs and macros. Never emit
-        // the authored name, even after an unrelated voice has changed.
-        if super::uses_reserved_names(&op.name)
-            || !private_gain::lines(&op.code).eq([
-                "aInput, kCutoff xin",
-                "aWet butterlp aInput, kCutoff",
-                "xout aWet",
-            ])
-        {
+        let op = private_gain::definition(fx, "ak")?;
+        let name = op.name.as_str();
+        if super::uses_reserved_names(name) {
             return None;
         }
+        let mut body = private_gain::lines(&op.code);
         let mut lines = private_gain::lines(&fx.code);
         let (call, literal) = lines.next()?.split_once(',')?;
-        if !call
-            .split_ascii_whitespace()
-            .eq(["aout1", op.name.as_str(), "ain1"])
-            || !lines
-                .next()?
-                .split_ascii_whitespace()
-                .eq(["aout2", "=", "ain2"])
-            || lines.next().is_some()
+        if !call.split_ascii_whitespace().eq(["aout1", name, "ain1"])
+            || body.next()? != "aInput, kCutoff xin"
+            || body.next()? != "aWet butterlp aInput, kCutoff"
         {
             return None;
         }
+        let output = body.next()?;
+        let right = lines.next()?;
+        if lines.next().is_some() || body.next().is_some() {
+            return None;
+        }
+        let macro_gain = if let Some(source) = source {
+            // The bare call binds the private opcode. Only the two explicit
+            // dollar references may consume the original numeric definition.
+            if name == "M_PI" || source.name != name || !source.matches(project, Some(fx)) {
+                return None;
+            }
+            let token = format!("${name}");
+            if !output
+                .split_ascii_whitespace()
+                .eq(["xout", "aWet", "*", &token])
+                || !right
+                    .split_ascii_whitespace()
+                    .eq(["aout2", "=", "ain2", "*", &token])
+            {
+                return None;
+            }
+            Some(source.value)
+        } else {
+            if !independent_with(project, Some((fx, name)))
+                || output != "xout aWet"
+                || !right.split_ascii_whitespace().eq(["aout2", "=", "ain2"])
+            {
+                return None;
+            }
+            None
+        };
         // No signs, macros, expressions, exponents or ambiguous leading zeros.
         let literal = literal.trim_ascii();
         let (whole, fraction) = literal
@@ -360,7 +409,11 @@ impl LiveMixerStateful {
         }
         let cutoff = literal.parse::<f64>().ok()?;
         (cutoff > 0.0 && cutoff < f64::from(sample_rate) / 2.0).then_some(Self {
-            program: Program::LowPass { owner, cutoff },
+            program: Program::LowPass {
+                owner,
+                cutoff,
+                macro_gain,
+            },
             sample_rate,
             block_size,
         })
@@ -374,6 +427,14 @@ impl LiveMixerStateful {
     /// Cross-feedback reads use the previous block before either lane is overwritten.
     pub(super) fn emit_cold(&self, out: &mut String) -> &'static str {
         let [left, right] = match &self.program {
+            Program::LowPass {
+                cutoff,
+                macro_gain: Some(gain),
+                ..
+            } => {
+                writeln!(out, "aWet butterlp gaBlueMixerColdIn1, {cutoff}\ngaBlueMixerColdOut1 = aWet * {gain}\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2 * {gain}").unwrap();
+                return "blueRustMixerFilter";
+            }
             Program::LowPass { cutoff, .. } => {
                 writeln!(out, "gaBlueMixerColdOut1 butterlp gaBlueMixerColdIn1, {cutoff}\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2").unwrap();
                 return "blueRustMixerFilter";

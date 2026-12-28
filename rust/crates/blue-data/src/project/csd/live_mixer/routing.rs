@@ -77,7 +77,7 @@ pub(in crate::project) struct Strips {
     private_gain: Option<super::private_gain::Owner>,
     private_gain_ports_clear: bool,
     delay_layout: Option<(u32, u32)>,
-    pi_source: Option<super::delay::PiSource>,
+    numeric_source: Option<super::delay::NumericSource>,
     // An assignment can be replaced under its old number. Keep the key
     // alongside the number without copying any instrument source.
     assignments: Vec<(NodeId, String, bool)>,
@@ -465,9 +465,12 @@ impl LiveMixerRoutingStartup {
     pub fn cold_delay_layout(&self) -> Option<(u32, u32)> {
         // The host checks the clock of every closed processor. Only
         // delay_layout itself grants the general delay profile.
-        self.strips
-            .delay_layout
-            .or_else(|| self.strips.pi_source.as_ref().map(|pi| pi.clock))
+        self.strips.delay_layout.or_else(|| {
+            self.strips
+                .numeric_source
+                .as_ref()
+                .map(|source| source.clock)
+        })
     }
 
     /// The authored mute is independent of a closed gate caused by Solo.
@@ -1556,9 +1559,12 @@ impl ProjectDocument {
             private_gain: super::private_gain::owner(self, project)?,
             private_gain_ports_clear: cold && super::delay::private_gain_ports_clear(project),
             delay_layout,
-            pi_source: if cold && !shared && initial.processors.is_empty() && delay_layout.is_none()
+            numeric_source: if cold
+                && !shared
+                && initial.processors.is_empty()
+                && delay_layout.is_none()
             {
-                super::delay::PiSource::capture(project, plan, &csd_text)
+                super::delay::NumericSource::capture(project, plan, &csd_text)
             } else {
                 None
             },

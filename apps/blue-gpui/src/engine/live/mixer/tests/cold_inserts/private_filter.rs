@@ -357,3 +357,75 @@ fn check_refusal(mute: bool) {
     installed(&queue, &site);
     audible_cutoff(&queue, 240);
 }
+
+#[test]
+fn a_restored_private_filter_keeps_the_confirmed_macro_until_the_next_pass() {
+    use blue_data::project::ProjectCodeField;
+    let xml = STUDY
+        .replace("<arrangement>", "<globalOrcSco><globalOrc>#define BlueLibraryFixtureFilter #0.5#</globalOrc></globalOrcSco><arrangement>")
+        .replace("ain1, 800", "ain1, 1500")
+        .replace("xout aWet", "xout aWet * $BlueLibraryFixtureFilter")
+        .replace("aout2 = ain2", "aout2 = ain2 * $BlueLibraryFixtureFilter");
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "scaled.blue", "scaled").ok);
+    let key = doc.mixer_snapshot().channels.pop().unwrap().post[0]
+        .id
+        .clone();
+    let patch = doc.mixer_patch(MixerEdit::RemoveEntry {
+        target: key.clone(),
+    });
+    let removed = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+    let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+    let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+    let MixerStartup::Routing(_, _, state) = &startup else {
+        panic!("expected ordered routing");
+    };
+    let mut live = Live::new(plan, state.as_ref().clone());
+    let queue = live.queue();
+    queue.activate_mixer(&startup);
+    let restored = doc.replay(&removed.inverse).unwrap();
+    assert!(!live.commit(&doc, restored.inverse.live_edit().unwrap()));
+    let site = [(key, 5, 0)];
+    installed(&queue, &site);
+    let confirmed = queue.lock().audible_rack.clone().unwrap();
+    let (_, body) = confirmed.processors[0].cold_definition().unwrap();
+    assert!(!body.contains("BlueLibraryFixtureFilter"));
+    assert_eq!(body.matches(" * 0.5\n").count(), 2);
+
+    let patch = doc.project_code_patch(
+        ProjectCodeField::GlobalOrchestra,
+        "#define BlueLibraryFixtureFilter #0.75#".into(),
+    );
+    let changed = doc
+        .submit(ProjectOperation::ProjectCode(patch))
+        .unwrap()
+        .unwrap();
+    assert!(live.commit(&doc, LiveEdit::Compiled));
+    assert!(queue.take_notice().is_some());
+    assert!(queue.lock().pending.is_empty());
+    assert_eq!(queue.lock().audible_rack.as_ref(), Some(&confirmed));
+    doc.replay(&changed.inverse).unwrap();
+    // Undo of Global Orchestra uses the general compiled-edit path. Its
+    // replay warning is separate from the Mixer's proof that the current
+    // processor matches. Do not fabricate an installation for a no-op.
+    assert!(live.commit(&doc, LiveEdit::Compiled));
+    assert_eq!(
+        queue.take_notice().as_deref(),
+        Some(crate::engine::live::DEFERRED)
+    );
+    let owners = queue.lock().gate_owners.clone().unwrap();
+    let mut compared = false;
+    queue
+        .deliver_routing_with(pop(&queue), &Log::default(), |mut candidate, _| {
+            candidate.resolve_dynamic(&owners, 256, 1024).unwrap();
+            assert_eq!(candidate.effect(), &confirmed);
+            assert!(!candidate.gates_only());
+            compared = true;
+            Ok(None)
+        })
+        .unwrap();
+    assert!(compared);
+    assert!(queue.lock().blocked_cold_inserts.is_none());
+    assert_eq!(queue.lock().audible_rack.as_ref(), Some(&confirmed));
+    assert_eq!(queue.take_notice(), None);
+}

@@ -220,6 +220,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Numeric M_PI override](../csd-generation/evidence.md#phase-308e-bind-the-stock-constant-to-the-running-orchestra) captures 2 and 2.5 on reopened projects. A queued insert precedes later source edits. A mismatched definition cannot open a gate. Independent manual routing retains the Master gain.
 
+[Phase 308f](../csd-generation/evidence.md#phase-308f-separate-a-filter-opcode-from-a-same-named-macro) resolves the bare name as the private filter and the dollar-prefixed spelling as the running numeric definition. One insert, both lanes, retirement and fresh restoration are covered. Changed startup source and scaled cutoff replacement wait for the next Play.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

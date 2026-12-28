@@ -53,11 +53,14 @@ pub(super) fn entry_owner(
     })
 }
 
-pub(super) fn definition(
-    project: &BlueData,
-    fx: &Effect,
-    inputs: &str,
-) -> Option<crate::project::OpcodeDefinition> {
+pub(super) fn valid_name(name: &str) -> bool {
+    name.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+// Check the declaration here. Each program separately checks its callers,
+// body and the isolation of its symbol in the running and current sources.
+pub(super) fn definition(fx: &Effect, inputs: &str) -> Option<crate::project::OpcodeDefinition> {
     if fx.modern
         || fx.inputs != 2
         || fx.outputs != 2
@@ -74,13 +77,10 @@ pub(super) fn definition(
         return None;
     }
     let op = fx.opcodes.definitions().next()?;
-    let name = op.name.as_str();
     if op.style != ProjectOpcodeStyle::Classic
         || op.inputs != inputs
         || op.out_types != "a"
-        || !name.as_bytes().first()?.is_ascii_uppercase()
-        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        || !delay::independent_with(project, Some((fx, name)))
+        || !valid_name(&op.name)
     {
         return None;
     }
@@ -88,8 +88,11 @@ pub(super) fn definition(
 }
 
 pub(super) fn lanes(project: &BlueData, fx: &Effect) -> Option<[LiveMixerLane; 2]> {
-    let op = definition(project, fx, "a")?;
+    let op = definition(fx, "a")?;
     let name = op.name.as_str();
+    if !delay::independent_with(project, Some((fx, name))) {
+        return None;
+    }
     let mut calls = lines(&fx.code);
     for (out, input) in [("aout1", "ain1"), ("aout2", "ain2")] {
         if !calls

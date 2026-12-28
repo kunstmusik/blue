@@ -78,7 +78,7 @@ impl Startup {
         let mixer = &project.mixer;
         // The compiled ingress outlives subsequent code edits. A dormant
         // unresolved destination cannot become a new Subchannel by coincidence.
-        if (strips.delay_layout.is_none() && strips.pi_source.is_none())
+        if (strips.delay_layout.is_none() && strips.numeric_source.is_none())
             || project
                 .audio_post_code()
                 .iter()

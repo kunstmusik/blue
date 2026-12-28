@@ -347,7 +347,7 @@ pub(super) fn project<'a>(
     startup: &LiveMixerRoutingStartup,
 ) -> Result<(Image, Vec<&'a Entry>), CompileError> {
     let strips = &startup.strips;
-    if let Some(pi) = &strips.pi_source {
+    if let Some(source) = &strips.numeric_source {
         // Gate-only projections also come through here. A missing proof
         // may tighten confirmed gates but must never authorize reopening.
         qualify(&project.mixer, &[], &[])?;
@@ -356,19 +356,19 @@ pub(super) fn project<'a>(
             || doc.automation_parameters().iter().any(|p| p.enabled)
         {
             return Err(error(
-                "Replay to change the live Mixer M_PI source or its owners.",
+                "Replay to change the live Mixer numeric macro source or its owners.",
             ));
         }
         let (image, entries) = walk(
             doc,
             project,
-            Some(pi.clock),
+            Some(source.clock),
             false,
             true,
-            DirectTaps::StockPi(pi),
+            DirectTaps::Numeric(source),
         )?;
-        if entries.is_empty() && !pi.matches(project, None) {
-            return Err(error("The live Mixer M_PI source changed."));
+        if entries.is_empty() && !source.matches(project, None) {
+            return Err(error("The live Mixer numeric macro source changed."));
         }
         return Ok((image, entries));
     }
@@ -410,7 +410,7 @@ pub(in super::super) fn startup<'a>(
 
 #[derive(Clone, Copy)]
 enum DirectTaps<'a> {
-    StockPi(&'a delay::PiSource),
+    Numeric(&'a delay::NumericSource),
     Unavailable,
     SharedStartup,
     Score,
@@ -458,12 +458,15 @@ fn walk<'a>(
                     && tap == MixerTap::Pre
                     && chain.len() == 1;
                 let mut stateful = match direct_taps {
-                    DirectTaps::StockPi(pi) => {
+                    // A private definition must pass the separate Master Post
+                    // filter checks below. Never fall through to other inserts.
+                    DirectTaps::Numeric(_) if fx.opcodes.len() != 0 => None,
+                    DirectTaps::Numeric(source) => {
                         if !pi_site {
                             return Err(refusal());
                         }
                         Some(
-                            LiveMixerStateful::stock_pi(project, fx, Some(pi))
+                            LiveMixerStateful::stock_pi(project, fx, Some(source))
                                 .ok_or_else(refusal)?,
                         )
                     }
@@ -491,7 +494,9 @@ fn walk<'a>(
                         return Err(refusal());
                     }
                     let owner = private_gain::entry_owner(doc, entry_id, fx)?;
-                    if let Some(lanes) = private_gain::lanes(project, fx) {
+                    if !matches!(direct_taps, DirectTaps::Numeric(_))
+                        && let Some(lanes) = private_gain::lanes(project, fx)
+                    {
                         private = Some(owner);
                         lanes
                     } else if empty_score_start
@@ -499,8 +504,13 @@ fn walk<'a>(
                         && tap == MixerTap::Post
                         && chain.len() == 1
                     {
+                        let source = match direct_taps {
+                            DirectTaps::Numeric(source) => Some(source),
+                            _ => None,
+                        };
                         stateful = Some(
-                            LiveMixerStateful::filter(project, fx, owner).ok_or_else(refusal)?,
+                            LiveMixerStateful::filter(project, fx, owner, source)
+                                .ok_or_else(refusal)?,
                         );
                         LiveMixerGain::lanes()
                     } else {

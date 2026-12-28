@@ -141,7 +141,10 @@ fn stock_pi_uses_the_startup_source_even_after_a_refused_change() {
     }
 }
 
-fn set_orchestra(doc: &mut ProjectDocument, text: &str) -> blue_data::project::ProjectChange {
+pub(super) fn set_orchestra(
+    doc: &mut ProjectDocument,
+    text: &str,
+) -> blue_data::project::ProjectChange {
     use blue_data::project::{ProjectCodeField, ProjectOperation};
     let patch = doc.project_code_patch(ProjectCodeField::GlobalOrchestra, text.into());
     doc.submit(ProjectOperation::ProjectCode(patch))

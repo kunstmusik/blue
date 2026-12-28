@@ -103,6 +103,23 @@ export function mixerCases({ add }) {
       'aout2 = ain2',
     ],
   });
+  const filter = filtered.value.getMixer().getMaster().getPostEffects()[0];
+  const scale = '$BlueLibraryFixtureFilter';
+  filtered.value.getGlobalOrcSco().setGlobalOrc('#define BlueLibraryFixtureFilter #0.5#');
+  filter
+    .getOpcodeList()
+    .getOpcode(0)
+    .setCode('aInput, kCutoff xin\naWet butterlp aInput, kCutoff\nxout aWet * ' + scale);
+  filter.setCode('aout1 BlueLibraryFixtureFilter ain1, 1500\naout2 = ain2 * ' + scale);
+  add('private filter and same-named project macro', filtered.value.saveToString(), {
+    csdIncludes: [
+      '#define BlueLibraryFixtureFilter #0.5#',
+      'opcode BlueLibraryFixtureFilter,a,ak',
+      'xout aWet * $BlueLibraryFixtureFilter',
+      'aout1 BlueLibraryFixtureFilter ain1, 1500',
+      'aout2 = ain2 * $BlueLibraryFixtureFilter',
+    ],
+  });
   const delayed = readProjectXml(
     readFileSync(new URL('../fixtures/live-delay.blue', import.meta.url), 'utf8'),
     { kind: 'project', label: 'live delay' },

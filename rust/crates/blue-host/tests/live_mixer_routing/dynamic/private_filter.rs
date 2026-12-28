@@ -3,8 +3,14 @@ use super::*;
 use blue_data::project::ProjectOpcodeEdit;
 
 fn paste_filter(doc: &ProjectDocument) -> MixerEdit {
+    paste_from_xml(
+        doc,
+        include_str!("../../../../../fixtures/live-private-filter.blue"),
+    )
+}
+
+fn paste_from_xml(doc: &ProjectDocument, xml: &str) -> MixerEdit {
     let mut study = ProjectDocument::default();
-    let xml = include_str!("../../../../../fixtures/live-private-filter.blue");
     assert!(study.load_xml(xml, "study.blue", "filter-source").ok);
     let key = study.mixer_snapshot().channels.last().unwrap().post[0]
         .id
@@ -81,6 +87,34 @@ fn private_filter_cutoff_history_blends_fresh_state_before_the_retiring_tail() {
     );
 }
 
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn same_name_macro_scales_both_lanes_without_rebinding_the_private_filter() {
+    use super::cold::set_orchestra;
+    let mut doc = held(false);
+    set_orchestra(&mut doc, "#define BlueLibraryFixtureFilter #0.5#");
+    let xml = include_str!("../../../../../fixtures/live-private-filter.blue")
+        .replace("ain1, 800", "ain1, 1500")
+        .replace("xout aWet", "xout aWet * $BlueLibraryFixtureFilter")
+        .replace("aout2 = ain2", "aout2 = ain2 * $BlueLibraryFixtureFilter");
+    let dry = level(-6.);
+    let mut audio = Capture::start_with(&doc, dry, false, true);
+    let paste = paste_from_xml(&doc, &xml);
+    let added = edit(&mut doc, paste);
+    audio.adopt(&doc, "install scaled filter", dry);
+    let changed = set_orchestra(&mut doc, "#define BlueLibraryFixtureFilter #0.75#");
+    assert!(doc.live_mixer_routing_update(&audio.startup).is_err());
+    let frame = audio.run.state().unwrap().sample_frames;
+    let refused = master_windows(&mut audio.run, frame);
+    doc.replay(&changed.inverse).unwrap();
+    let redo = doc.replay(&added.inverse).unwrap();
+    audio.adopt(&doc, "undo scaled filter", dry);
+    doc.replay(&redo.inverse).unwrap();
+    audio.adopt(&doc, "restore scaled filter", dry);
+    assert!(audio.changes[1].1 < refused && refused + RATE / 20 <= adoption(audio.changes[2].1));
+    verify_scaled(audio, &[Some(1500.), None, Some(1500.)], 0.5);
+}
+
 fn check_filter(mut doc: ProjectDocument) {
     let strips = |doc: &ProjectDocument| {
         doc.mixer_snapshot()
@@ -151,12 +185,16 @@ fn check_filter(mut doc: ProjectDocument) {
 }
 
 fn verify_cutoffs(audio: Capture, cutoffs: &[Option<f64>]) {
+    verify_scaled(audio, cutoffs, 1.);
+}
+
+fn verify_scaled(audio: Capture, cutoffs: &[Option<f64>], gain: f64) {
     audio.run.stop().unwrap();
     let pcm = fs::read(&audio.path).unwrap();
     let (start, changes) = audio.changes.split_first().unwrap();
     assert_eq!(changes.len(), cutoffs.len());
     let end = changes.last().unwrap().1 + RATE / 20;
-    let reference = dry_reference(&pcm, start.1, end, start.2[0]);
+    let reference = dry_reference(&pcm, start.1, adoption(changes[0].1), start.2[0]);
     for n in start.1..adoption(changes[0].1) {
         assert!(
             (sample(&pcm, n, 0) - 2. * reference(n)).abs() < 1e-5,
@@ -174,13 +212,20 @@ fn verify_cutoffs(audio: Capture, cutoffs: &[Option<f64>]) {
         active = cutoff.map(low_pass);
         for n in begin..until {
             let wet = ramp(n - begin);
-            let mut x = 2. * reference(n);
+            let mut right = reference(n);
+            let mut x = 2. * right;
             if let Some(filter) = &mut active {
-                x += wet * (filter(x) - x);
+                x += wet * (gain * filter(x) - x);
+                right += wet * (gain * right - right);
             }
             if let Some(filter) = &mut retiring {
-                x += (1. - wet) * (filter(x) - x);
+                x += (1. - wet) * (gain * filter(x) - x);
+                right += (1. - wet) * (gain * right - right);
             }
+            assert!(
+                (sample(&pcm, n, 1) - right).abs() < 1e-5,
+                "{name} right at {n}"
+            );
             let actual = sample(&pcm, n, 0);
             assert!(
                 (actual - x).abs() < 1e-5,

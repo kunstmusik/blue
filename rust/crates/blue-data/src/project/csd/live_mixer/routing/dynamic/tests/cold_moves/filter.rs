@@ -350,3 +350,197 @@ fn filter_requires_an_empty_startup_and_the_original_layout() {
     );
     assert!(doc.live_mixer_routing_update(&pass).is_err());
 }
+
+fn scaled_filter(name: &str, value: &str) -> String {
+    FILTER
+        .replace("BlueLibraryFixtureFilter", name)
+        .replace("800", "1500")
+        .replace("xout aWet", &format!("xout aWet * ${name}"))
+        .replace("aout2 = ain2", &format!("aout2 = ain2 * ${name}"))
+        .replace("<arrangement>", &format!("<globalOrcSco><globalOrc>#define {name} #{value}#</globalOrc></globalOrcSco><arrangement>"))
+}
+
+#[test]
+fn the_private_opcode_and_numeric_macro_share_spelling_but_not_execution() {
+    for (name, gain) in [("BlueLibraryFixtureFilter", "0.5"), ("LocalCut", "0.25")] {
+        let mut doc = load(&scaled_filter(name, gain));
+        let target = master_effect(&doc);
+        let copy = doc.copy_effect(&target).unwrap();
+        let opcode = doc.effect_opcode_state(&target).unwrap().opcodes[0]
+            .id
+            .clone();
+        let removed = edit(
+            &mut doc,
+            MixerEdit::RemoveEntry {
+                target: target.clone(),
+            },
+        );
+        let pass = prepare(&doc);
+        assert!(pass.csd_text.contains(&format!("#define {name} #{gain}#")));
+        let initial = pass.dynamic_owners().unwrap();
+        doc.replay(&removed.inverse).unwrap();
+        let mut candidate = doc.live_mixer_routing_update(&pass).unwrap();
+        let processor = &candidate.effect().processors[0];
+        let (symbol, body) = processor.cold_definition().unwrap();
+        assert_eq!(symbol, "blueRustMixerFilter");
+        assert_eq!(
+            body,
+            format!(
+                ";@blue-live-mixer-instr-v1\n;@blue-live-mixer-body\naWet butterlp gaBlueMixerColdIn1, 1500\ngaBlueMixerColdOut1 = aWet * {gain}\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2 * {gain}\n"
+            )
+        );
+        let mut stale = candidate.clone();
+        let installed = candidate.resolve_dynamic(&initial, 256, 1024).unwrap();
+        let bypass = edit(
+            &mut doc,
+            MixerEdit::SetEntryEnabled {
+                target: target.clone(),
+                enabled: false,
+            },
+        );
+        let (_, disabled) = resolve(&doc, &pass, &installed);
+        doc.replay(&bypass.inverse).unwrap();
+        let (_, enabled) = resolve(&doc, &pass, &disabled);
+        let retired = edit(
+            &mut doc,
+            MixerEdit::RemoveEntry {
+                target: target.clone(),
+            },
+        );
+        let (_, empty) = resolve(&doc, &pass, &enabled);
+        assert!(stale.resolve_dynamic(&empty, 256, 1024).is_err());
+        doc.replay(&retired.inverse).unwrap();
+        let (_, restored) = resolve(&doc, &pass, &empty);
+        assert_eq!(installed.cold_placements(), restored.cold_placements());
+        assert_eq!(
+            doc.effect_opcode_state(&target).unwrap().opcodes[0].id,
+            opcode
+        );
+        let changed = edit(
+            &mut doc,
+            MixerEdit::EditEffect {
+                target: target.clone(),
+                edits: vec![EffectEdit::Definition {
+                    name: "Scaled filter".into(),
+                    inputs: 2,
+                    outputs: 2,
+                    modern: false,
+                    code: format!("aout1 {name} ain1, 250\naout2 = ain2 * ${name}"),
+                    comments: String::new(),
+                }],
+            },
+        );
+        let mut scaled = doc.live_mixer_routing_update(&pass).unwrap();
+        assert!(scaled.resolve_dynamic(&restored, 256, 1024).is_err());
+        doc.replay(&changed.inverse).unwrap();
+        let duplicate = edit(
+            &mut doc,
+            MixerEdit::DuplicateEffect {
+                target: target.clone(),
+            },
+        );
+        assert!(doc.live_mixer_routing_update(&pass).is_err());
+        doc.replay(&duplicate.inverse).unwrap();
+        edit(
+            &mut doc,
+            MixerEdit::RemoveEntry {
+                target: target.clone(),
+            },
+        );
+        paste(&mut doc, copy);
+        assert_ne!(master_effect(&doc), target);
+        let mut replacement = doc.live_mixer_routing_update(&pass).unwrap();
+        assert!(replacement.resolve_dynamic(&restored, 256, 1024).is_err());
+    }
+}
+
+#[test]
+fn both_macro_uses_and_the_private_call_must_match_the_running_source() {
+    // Substrings of generated names and the stock namespace are rejected
+    // before a pass can claim an independent numeric source.
+    for name in ["Mixer", "M_Custom"] {
+        let mut doc = load(&scaled_filter(name, "0.5"));
+        let target = master_effect(&doc);
+        edit(&mut doc, MixerEdit::RemoveEntry { target });
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        assert!(doc.prepare_cold_mixer_routing(&plan).is_err(), "{name}");
+    }
+    let xml = scaled_filter("LocalCut", "0.5");
+    for (original, changed) in [
+        ("#define LocalCut", "#define AnotherCut"),
+        ("#define LocalCut #0.5#", ""),
+        ("#define LocalCut #0.5#", "#define M_PI #0.5#"),
+        ("xout aWet * $LocalCut", "xout aWet"),
+        ("xout aWet * $LocalCut", "xout aWet * $LocalCut * 2"),
+        ("aout2 = ain2 * $LocalCut", "aout2 = ain2"),
+        ("ain2 * $LocalCut", "ain2 * $LocalCutExtra"),
+        ("ain2 * $LocalCut", "ain2 * $M_PI"),
+        ("aout1 LocalCut", "aout1 $LocalCut"),
+        ("aout1 LocalCut", "aout1 AnotherCut"),
+    ] {
+        let mut doc = load(&xml.replace(original, changed));
+        let target = master_effect(&doc);
+        let removal = edit(&mut doc, MixerEdit::RemoveEntry { target });
+        let pass = prepare(&doc);
+        doc.replay(&removal.inverse).unwrap();
+        assert!(doc.live_mixer_routing_update(&pass).is_err(), "{changed}");
+    }
+}
+
+#[test]
+fn a_stale_filter_source_allows_safety_mute_but_cannot_reopen_or_move() {
+    let mut doc = load(&scaled_filter("LocalCut", "0.5"));
+    let target = master_effect(&doc);
+    let removal = edit(
+        &mut doc,
+        MixerEdit::RemoveEntry {
+            target: target.clone(),
+        },
+    );
+    let pass = prepare(&doc);
+    doc.replay(&removal.inverse).unwrap();
+    let (_, installed) = resolve(&doc, &pass, &pass.dynamic_owners().unwrap());
+    let moved = edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target,
+            tap: MixerTap::Pre,
+            index: 0,
+        },
+    );
+    assert!(doc.live_mixer_routing_update(&pass).is_err());
+    doc.replay(&moved.inverse).unwrap();
+
+    let patch = doc.project_code_patch(
+        crate::project::ProjectCodeField::GlobalOrchestra,
+        "#define LocalCut #0.50#".into(),
+    );
+    let changed = doc
+        .submit(ProjectOperation::ProjectCode(patch))
+        .unwrap()
+        .unwrap();
+    assert!(doc.live_mixer_routing_update(&pass).is_err());
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    let mute = edit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: source,
+            muted: Some(true),
+            solo: None,
+        },
+    );
+    let mut gates = doc.live_mixer_routing_gates(&pass).unwrap();
+    let closed = gates.resolve_dynamic(&installed, 256, 1024).unwrap();
+    assert_eq!(gates.graph().strips[0].gate, 0.);
+    doc.replay(&mute.inverse).unwrap();
+    assert!(
+        doc.live_mixer_routing_gates(&pass)
+            .unwrap()
+            .resolve_dynamic(&closed, 256, 1024)
+            .is_err()
+    );
+    doc.replay(&changed.inverse).unwrap();
+    let mut open = doc.live_mixer_routing_gates(&pass).unwrap();
+    open.resolve_dynamic(&closed, 256, 1024).unwrap();
+    assert_eq!(open.graph().strips[0].gate, 1.);
+}
