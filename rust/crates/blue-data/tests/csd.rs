@@ -122,3 +122,45 @@ fn unsupported_orchestra_constructs_do_not_emit_partial_csd() {
         assert!(doc.to_csd().is_err() && doc.to_disk_csd().is_err());
     }
 }
+
+#[test]
+fn a_saved_selector_compares_a_literal_without_creating_a_live_binding() {
+    let xml = include_str!("../../../fixtures/live-selector.blue");
+    for label in ["old.wav", "new.wav"] {
+        let doc = load(&xml.replace("old.wav", label));
+        let saved = doc.project().unwrap().save_xml();
+        let reopened = load(&saved);
+        let comparison = format!(r#"kDiff strcmpk "{label}", "new.wav""#);
+        for current in [&doc, &reopened] {
+            let plan = current.to_realtime_engine_plan().unwrap();
+            assert!(plan.playback.string_channels.is_empty());
+            assert!(current.prepare_cold_mixer_routing(&plan).is_err());
+            for csd in [
+                current.to_csd().unwrap(),
+                current.to_disk_csd().unwrap(),
+                plan.playback.csd_text,
+            ] {
+                assert_eq!(csd.matches(&comparison).count(), 1);
+                assert!(csd.contains("aout1 = ain2 * gk_blue_auto2 * kFile"));
+            }
+            assert_eq!(current.project().unwrap().save_xml(), saved);
+        }
+    }
+    for rejected in [
+        xml.replace("old.wav", "../old.wav"),
+        xml.replace("old.wav", "old.wav&quot;"),
+        xml.replace("kDiff strcmpk", "kDiff strcmp"),
+    ] {
+        let doc = load(&rejected);
+        for failure in [
+            doc.to_csd().unwrap_err(),
+            doc.to_disk_csd().unwrap_err(),
+            doc.to_realtime_engine_plan().unwrap_err(),
+        ] {
+            assert_eq!(
+                failure.message,
+                "Effect file selector requires a string channel."
+            );
+        }
+    }
+}

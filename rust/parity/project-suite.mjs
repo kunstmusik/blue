@@ -586,6 +586,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       selectionCase,
       objectPropertySteps,
       csdIncludes = [],
+      selectorLiteral,
       controlledHeap = false,
       patternOracle,
       historicalFullScale,
@@ -695,6 +696,24 @@ export function projectSuite(matches, prefixes = new Map()) {
           return patternMachineReference(patternOracle, project, load, (source) =>
             compilePair(source, () => source.saveToString(), invalid, referenceProfiles),
           );
+        }
+        if (selectorLiteral !== undefined) {
+          // Electron emits an unquoted bare filename here. Csound treats it
+          // as a variable. Assert the precise reference bug and allow only
+          // the two quotes required by the valid Rust comparison.
+          assert.ok(['old.wav', 'new.wav'].includes(selectorLiteral));
+          const bare = 'kDiff strcmpk ' + selectorLiteral + ', "new.wav"';
+          const quoted = 'kDiff strcmpk "' + selectorLiteral + '", "new.wav"';
+          const quoteSelector = (csd) => {
+            assert.equal(csd.split('\n').filter((line) => line === bare).length, 1);
+            return csd.replace('\n' + bare + '\n', '\n' + quoted + '\n');
+          };
+          const outputs = compilePair(project, save, invalid, referenceProfiles);
+          for (const method of ['toCSD', 'toDiskCSD'])
+            outputs[method] = quoteSelector(outputs[method]);
+          for (const profile of [outputs.realtimePlayback, outputs.blueLive])
+            profile.csdText = quoteSelector(profile.csdText);
+          return outputs;
         }
         if (!controlledHeap) return compilePair(project, save, invalid, referenceProfiles);
         const controlled = new Proxy(project, {

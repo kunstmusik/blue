@@ -637,3 +637,24 @@ fn installed_gain_reorders_a_send_without_rebinding_or_reinstalling() {
         prior = next;
     }
 }
+
+#[test]
+fn selector_uses_one_fixed_program_and_a_private_right_input_tap() {
+    let old = gain_processor(21, &[0.25], None, Some(Selector::Old));
+    let new = gain_processor(21, &[0.75], None, Some(Selector::New));
+    assert_eq!(old.source, new.source);
+    assert_eq!(old.initial_selector, Some(Selector::Old));
+    assert_eq!(new.initial_selector, Some(Selector::New));
+    assert!(
+        old.source
+            .contains("kTarget0 init i(gk_blueRustMixerGain_21)")
+    );
+    assert!(old.source.ends_with("kDiff strcmpk gS_blueRustMixerGain_21, \"new.wav\"\nkFile = (kDiff == 0 ? 0.5 : 1)\ngaBlueMixerColdOut1 = gaBlueMixerColdIn2 * aGain0 * kFile\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2\n"));
+    let chain = EffectChain::default();
+    let write = EffectProposal {
+        selector: Some((21, Selector::New)),
+        ..EffectProposal::default()
+    };
+    assert!(!chain.unchanged(&write));
+    assert!(write.batch().is_err());
+}

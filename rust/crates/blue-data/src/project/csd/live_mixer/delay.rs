@@ -14,14 +14,17 @@ pub(super) fn independent_sources(project: &BlueData) -> bool {
 }
 
 // StockColdMixer::declarePorts remaps the logical gain port to a physical
-// numeric rack channel before compiling its initializer. An existing channel
+// numeric or string rack channel before compiling its initializer. An existing channel
 // would share that initializer, even when it was only read by the project.
 pub(super) fn uses_private_gain_port(code: &str) -> bool {
-    code.contains("gk_BlueMixerRack") || code.contains("gk_blueRustMixerGain_")
+    code.contains("gk_BlueMixerRack")
+        || code.contains("gk_blueRustMixerGain_")
+        || code.contains("gS_BlueMixerRack")
+        || code.contains("gS_blueRustMixerGain_")
 }
 
 // A channel name can be assembled at performance time. Restrict only
-// the numeric cold profile, checking authored sources rather than Blue's
+// cold processors with private controls, checking authored sources rather than Blue's
 // own generated channel exports. Each qualified effect is separately parsed.
 pub(super) fn private_gain_ports_clear(project: &BlueData) -> bool {
     source_ports_clear(project, |code| {

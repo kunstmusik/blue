@@ -4,7 +4,7 @@ use super::{
     routing::{control, error},
 };
 use crate::project::{
-    csd::{EFFECT_FAILED, playback::gates},
+    csd::{EFFECT_FAILED, LiveMixerGain, playback::gates},
     format::blue_number as number,
     mixer::{
         Automation, Channel, Effect, Entry, Mixer,
@@ -13,6 +13,7 @@ use crate::project::{
     opcode::OpcodeCompilation,
 };
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
     fmt::Write,
 };
@@ -425,7 +426,7 @@ impl Effect {
     /// A closed gate still needs the effect definition when it can safely
     /// initialize. Mixer moves must preserve that pass's UDO order too.
     pub(in crate::project) fn can_switch_on(&self, width: usize, definitions: &str) -> bool {
-        unfit(self, width).is_none() && !repeats_harm(self, definitions)
+        effect_source(self, width).is_ok() && !repeats_harm(self, definitions)
     }
 }
 
@@ -514,15 +515,21 @@ fn write_call(dst: &mut String, modern: bool, id: usize, outputs: &str, inputs: 
         writeln!(dst, "{outputs}\tblueEffect{id}\t{inputs}").unwrap();
     }
 }
-/// Why an effect has no code for a mixer of this width.
-fn unfit(fx: &Effect, width: usize) -> Option<&'static str> {
+fn effect_source(fx: &Effect, width: usize) -> Result<Cow<'_, str>, CompileError> {
     if fx.inputs != width as i64 || fx.outputs != width as i64 {
-        Some("Effect widths must match the mixer.")
-    } else if fx.interface.requires_string_channels() {
-        Some("Effect file selector requires a string channel.")
-    } else {
-        None
+        return Err(error("Effect widths must match the mixer."));
     }
+    if !fx.interface.requires_string_channels() {
+        return Ok(Cow::Borrowed(&fx.code));
+    }
+    // Ordinary renders have no live Mixer selector port. Electron expands
+    // the token as a bare filename, which strcmpk cannot compile. Quote only
+    // the closed comparison's verified literal before generic BSB expansion.
+    let (_, label) = LiveMixerGain::cold_selector(fx)
+        .ok_or_else(|| error("Effect file selector requires a string channel."))?;
+    Ok(Cow::Owned(
+        fx.code.replace("<filePath>", &format!(r#""{label}""#)),
+    ))
 }
 
 fn effect_udo(
@@ -532,18 +539,16 @@ fn effect_udo(
     names: &BTreeMap<String, String>,
     opcodes: &mut OpcodeCompilation,
 ) -> Result<String, CompileError> {
-    if let Some(reason) = unfit(fx, width) {
-        return Err(error(reason));
-    }
+    let source = effect_source(fx, width)?;
     let mut bindings = HashMap::with_capacity(fx.parameters.len());
     for p in &fx.parameters {
         if !p.name.is_empty() {
             bindings.entry(p.name.as_str()).or_insert(&names[&p.id]);
         }
     }
-    let mut code = fx.interface.expand_bound(&fx.code, |key| {
-        bindings.get(key).map(|name| (*name).clone())
-    });
+    let mut code = fx
+        .interface
+        .expand_bound(&source, |key| bindings.get(key).map(|name| (*name).clone()));
     if code.contains('<') {
         // The effect's stored parameters also supply tokens that no widget
         // replaced, including tokens introduced by text widgets.

@@ -5,7 +5,9 @@ use super::{
     Effect, EnginePlan, LiveMixerCandidate, LiveMixerInput, LiveMixerLane, LiveMixerProcessor,
 };
 use crate::project::{
-    BsbKind, EngineControl, EngineControlPolicy, bsb::KnobIdentity, engine_plan::GuardedGain,
+    BsbKind, BsbWidget, EngineControl, EngineControlPolicy,
+    bsb::{KnobIdentity, WidgetIdentity},
+    engine_plan::GuardedGain,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -14,6 +16,7 @@ pub struct LiveMixerGain(Binding);
 #[derive(Clone, Debug, PartialEq)]
 enum Binding {
     Shared(Knob),
+    Selector(Knob, WidgetIdentity),
     // Each flattened preview handle must prove its port and both knob
     // incarnations, even when the sibling alone has been replaced.
     Port(std::sync::Arc<[Knob; 2]>, usize),
@@ -146,7 +149,7 @@ impl LiveMixerGain {
 
     fn primary_knob(&self) -> &Knob {
         match &self.0 {
-            Binding::Shared(knob) => knob,
+            Binding::Shared(knob) | Binding::Selector(knob, _) => knob,
             Binding::Port(pair, lane) => &pair[*lane],
             Binding::Independent(pair) => pair[0].primary_knob(),
         }
@@ -154,7 +157,9 @@ impl LiveMixerGain {
 
     pub(super) fn controls(&self) -> &[Self] {
         match &self.0 {
-            Binding::Shared(_) | Binding::Port(..) => std::slice::from_ref(self),
+            Binding::Shared(_) | Binding::Selector(..) | Binding::Port(..) => {
+                std::slice::from_ref(self)
+            }
             Binding::Independent(pair) => pair.as_slice(),
         }
     }
@@ -162,7 +167,7 @@ impl LiveMixerGain {
     /// Only after qualification has proved the exact manual knob and code.
     pub(super) fn cold_value(&self, effect: &Effect) -> Option<f64> {
         let knob = match &self.0 {
-            Binding::Shared(knob) => knob,
+            Binding::Shared(knob) | Binding::Selector(knob, _) => knob,
             Binding::Port(pair, lane) => &pair[*lane],
             Binding::Independent(_) => return None,
         };
@@ -211,6 +216,105 @@ impl LiveMixerGain {
         Self::manual(effect, true)
     }
 
+    /// The numeric preview handle also authenticates the selector incarnation.
+    /// Its current string is carried by the complete routing image, never by this owner.
+    pub fn has_selector(&self) -> bool {
+        matches!(self.0, Binding::Selector(..))
+    }
+
+    /// A closed string comparison. Neither Csound source nor file access is
+    /// derived from the selector text. Restrict the values to the verified pair.
+    pub(in crate::project) fn cold_selector(effect: &Effect) -> Option<(Self, &'static str)> {
+        if !effect.enabled
+            || effect.inputs != 2
+            || effect.outputs != 2
+            || effect.opcodes.len() != 0
+            || effect.parameters.len() != 1
+            || !effect
+                .code
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .eq([
+                    r#"kDiff strcmpk <filePath>, "new.wav""#,
+                    "kFile = (kDiff == 0 ? 0.5 : 1)",
+                    "aout1 = ain2 * <gain> * kFile",
+                    "aout2 = ain2",
+                ])
+        {
+            return None;
+        }
+        let root = &effect.interface.root;
+        let interface = root
+            .projection(&effect.parameters, None, vec![], effect.interface.grid())
+            .ok()?;
+        let mut controls = interface
+            .widgets
+            .iter()
+            .filter(|w| !matches!(w.kind, BsbKind::Label { .. }));
+        let (first, second) = (controls.next()?, controls.next()?);
+        if controls.next().is_some() || first.id == second.id {
+            return None;
+        }
+        let (knob, file) = match (first.name.as_str(), second.name.as_str()) {
+            ("gain", "filePath") => (first, second),
+            ("filePath", "gain") => (second, first),
+            _ => return None,
+        };
+        let BsbKind::FileSelector {
+            path,
+            string_channel_enabled: true,
+            lock: None,
+            ..
+        } = &file.kind
+        else {
+            return None;
+        };
+        let value = match path.as_str() {
+            "old.wav" => "old.wav",
+            "new.wav" => "new.wav",
+            _ => return None,
+        };
+        let binding =
+            Binding::Selector(Self::knob(effect, knob)?, root.selector_identity(&file.id)?);
+        let gain = Self(binding);
+        gain.cold_value(effect)?;
+        Some((gain, value))
+    }
+
+    fn knob(effect: &Effect, knob: &BsbWidget) -> Option<Knob> {
+        let parameter = effect.parameters.iter().find(|p| p.name == knob.name)?;
+        let BsbKind::Knob {
+            min,
+            max,
+            value,
+            binding,
+            ..
+        } = &knob.kind
+        else {
+            return None;
+        };
+        if binding.manual_id() != Some(parameter.id.as_str())
+            || parameter.control().bounds != (*min, *max)
+            || *value != parameter.automation.fixed
+            || !(*min..=*max).contains(value)
+            || knob.name.is_empty()
+            || !knob
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return None;
+        }
+        Some(Knob {
+            id: parameter.id.clone(),
+            widget: effect.interface.root.bound_knob(parameter, &knob.id)?,
+            name: parameter.name.clone(),
+            bounds: parameter.control().bounds,
+            resolution: parameter.automation.resolution_text().into(),
+        })
+    }
+
     fn manual(effect: &Effect, independent: bool) -> Option<Self> {
         let count = if independent { 2 } else { 1 };
         if effect.parameters.len() != count {
@@ -243,37 +347,7 @@ impl LiveMixerGain {
             }
             let name = scale.trim().strip_prefix('<')?.strip_suffix('>')?;
             let knob = controls.iter().find(|widget| widget.name == name)?;
-            let parameter = effect.parameters.iter().find(|p| p.name == name)?;
-            let BsbKind::Knob {
-                min,
-                max,
-                value,
-                binding,
-                ..
-            } = &knob.kind
-            else {
-                return None;
-            };
-            if binding.manual_id() != Some(parameter.id.as_str())
-                || parameter.control().bounds != (*min, *max)
-                || *value != parameter.automation.fixed
-                || !(*min..=*max).contains(value)
-                || knob.name != parameter.name
-                || knob.name.is_empty()
-                || !knob
-                    .name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            {
-                return None;
-            }
-            Some(Knob {
-                id: parameter.id.clone(),
-                widget: effect.interface.root.bound_knob(parameter, &knob.id)?,
-                name: parameter.name.clone(),
-                bounds: parameter.control().bounds,
-                resolution: parameter.automation.resolution_text().into(),
-            })
+            Self::knob(effect, knob)
         };
         let left = lane("1")?;
         let right = lane("2")?;

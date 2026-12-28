@@ -370,6 +370,7 @@ impl EnginePlan {
         let mut writable = HashMap::new();
         let mut automation = AutomationProjection::new(self);
         let blocked_gain = self.blocked_gain(document, project);
+        let selectors: HashSet<_> = super::selector_parameters(project).collect();
         let mut has_private_controls = false;
         for (binding, compiled) in self.controls.iter().zip(&self.playback.parameters) {
             if compiled.private.is_some() {
@@ -389,7 +390,10 @@ impl EnginePlan {
                 }
                 return Err(LiveControlError::BindingChanged);
             };
-            if blocked_gain == Some(binding.parameter_id.as_str()) {
+            if blocked_gain == Some(binding.parameter_id.as_str())
+                || self.compiled_selector_gains.contains(&binding.parameter_id)
+                || selectors.contains(binding.parameter_id.as_str())
+            {
                 continue;
             }
             // A running pass leaves out a control that no longer fits what it

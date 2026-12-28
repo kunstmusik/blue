@@ -36,7 +36,7 @@ fn numeric_aliases_keep_the_native_decimal_grammar_and_do_not_overlap() {
 
 #[test]
 fn validate_the_entire_batch_before_prepare() {
-    let valid = |writes: &[NumericWrite]| NumericBatch::new(writes, &[13, 14], |_, _| true).is_ok();
+    let valid = |writes: &[NumericWrite]| ScopedBatch::new(writes, &[13, 14], |_, _| true).is_ok();
     let mut writes = (0..32)
         .map(|ordinal| NumericWrite { ordinal, ..PAIR[0] })
         .collect::<Vec<_>>();
@@ -76,9 +76,9 @@ fn validate_the_entire_batch_before_prepare() {
         ..PAIR[0]
     }]));
     for slot in [SEND_OFFSET, BYPASS | 13] {
-        assert!(NumericBatch::new(&[NumericWrite::gain(slot, 1.)], &[slot], |_, _| true).is_err());
+        assert!(ScopedBatch::new(&[NumericWrite::gain(slot, 1.)], &[slot], |_, _| true).is_err());
     }
-    assert!(NumericBatch::new(&PAIR, &[BYPASS | 13, 14], |_, _| true).is_err());
+    assert!(ScopedBatch::new(&PAIR, &[BYPASS | 13, 14], |_, _| true).is_err());
 }
 
 #[test]
@@ -94,6 +94,7 @@ fn initial_gain_is_unchanged_and_checked_before_installation() {
                 opcode: "blueRustMixerGain",
                 source: "fixture",
                 initial_gains: values,
+                initial_selector: None,
             }),
         )
     };
@@ -115,6 +116,7 @@ fn initial_gain_is_unchanged_and_checked_before_installation() {
 
 #[derive(Default)]
 struct Script {
+    mixed: bool,
     writes: usize,
     published: usize,
     cancelled: usize,
@@ -152,10 +154,18 @@ impl Script {
             packet
         };
         let candidate = candidate(&bytes, 1, 0, &[13], std::iter::empty())?;
+        let batch = if self.mixed {
+            ScopedBatch::new(&PAIR[1..], &[13], |slot, ordinal| {
+                slot == 13 && ordinal == 0
+            })?
+            .with_selector(13, Selector::New, &[13])?
+        } else {
+            ScopedBatch::new(&PAIR, &[13], |slot, ordinal| slot == 13 && ordinal < 2)?
+        };
         requests
             .dispatch(
                 &candidate,
-                NumericBatch::new(&PAIR, &[13], |slot, ordinal| slot == 13 && ordinal < 2)?,
+                batch,
                 &desired,
                 &fence,
                 &bytes,
@@ -168,19 +178,29 @@ impl Script {
                             prepared = true;
                             reply(1, 3, 64)
                         }
-                        Request::MixerNumeric => {
-                            let (port, value) = match count {
-                                0 => ("gk_blueRustMixerGain_1037", 0.75_f64),
-                                1 => ("gk_blueRustMixerGain_13", 0.25_f64),
-                                _ => panic!("unexpected extra write"),
-                            };
+                        Request::MixerNumeric | Request::MixerString => {
                             let mut expected = bytes.clone();
                             expected.extend_from_slice(&13_u16.to_le_bytes());
-                            expected.extend_from_slice(
-                                &u16::try_from(port.len()).unwrap().to_le_bytes(),
-                            );
-                            expected.extend_from_slice(port.as_bytes());
-                            expected.extend_from_slice(&value.to_le_bytes());
+                            match (self.mixed, count, kind) {
+                                (false, 0, Request::MixerNumeric) => {
+                                    name(&mut expected, "gk_blueRustMixerGain_1037");
+                                    expected.extend_from_slice(&0.75_f64.to_le_bytes());
+                                }
+                                (false, 1, Request::MixerNumeric)
+                                | (true, 0, Request::MixerNumeric) => {
+                                    name(&mut expected, "gk_blueRustMixerGain_13");
+                                    expected.extend_from_slice(&0.25_f64.to_le_bytes());
+                                }
+                                (true, 1, Request::MixerString) => {
+                                    assert_eq!(
+                                        crate::engine::protocol::request(kind, payload)?[0],
+                                        0x45
+                                    );
+                                    name(&mut expected, "gS_blueRustMixerGain_13");
+                                    name(&mut expected, "new.wav");
+                                }
+                                _ => panic!("unexpected scoped write"),
+                            }
                             assert_eq!(payload, expected.as_slice());
                             count += 1;
                             self.writes += 1;
@@ -305,4 +325,82 @@ fn routed_dispatch_stages_both_controls_before_one_publication() {
         (script.writes, script.cancelled, script.published),
         (2, 0, 1)
     );
+}
+
+#[test]
+fn selector_descriptor_and_staging_use_only_known_labels_on_an_active_logical_token() {
+    assert!(crate::engine::unix::mixer::reserved_control(
+        "gS_blueRustMixerGain_13"
+    ));
+    assert!(crate::engine::unix::mixer::reserved_control(
+        "gS_BlueMixerRack0_0"
+    ));
+    for invalid in ["", "../old.wav", "new.wav\0", "NEW.WAV", "other.wav"] {
+        assert!(Selector::parse(invalid).is_none());
+    }
+    for (value, label) in [("old.wav", Selector::Old), ("new.wav", Selector::New)] {
+        assert_eq!(Selector::parse(value), Some(label));
+        let candidate = candidate(
+            &[],
+            1,
+            0,
+            &[13],
+            std::iter::once(Cold {
+                slot: 13,
+                opcode: "blueRustMixerGain",
+                source: "fixture",
+                initial_gains: &[0.25],
+                initial_selector: Some(label),
+            }),
+        )
+        .unwrap();
+        let mut tail = 1_u16.to_le_bytes().to_vec();
+        name(&mut tail, "gk_blueRustMixerGain_13");
+        tail.extend_from_slice(&0.25_f64.to_le_bytes());
+        tail.extend_from_slice(&1_u16.to_le_bytes());
+        name(&mut tail, "gS_blueRustMixerGain_13");
+        name(&mut tail, value);
+        assert!(candidate.ends_with(&tail));
+        let empty = || ScopedBatch::new(&[], &[13], |_, _| false).unwrap();
+        assert!(empty().with_selector(13, label, &[BYPASS | 13]).is_err());
+        assert!(empty().with_selector(14, label, &[13]).is_err());
+        assert!(
+            empty()
+                .with_selector(SEND_OFFSET, label, &[SEND_OFFSET])
+                .is_err()
+        );
+        let batch = empty().with_selector(13, label, &[13]).unwrap();
+        assert!(!batch.is_empty());
+        assert_eq!(batch.messages(&[]).next().unwrap().0, Request::MixerString);
+    }
+    let writes = (0..32)
+        .map(|ordinal| NumericWrite { ordinal, ..PAIR[0] })
+        .collect::<Vec<_>>();
+    for count in [31, 32] {
+        let batch = ScopedBatch::new(&writes[..count], &[13], |_, _| true).unwrap();
+        assert_eq!(
+            batch.with_selector(13, Selector::Old, &[13]).is_ok(),
+            count == 31
+        );
+    }
+}
+
+#[test]
+fn selector_and_numeric_write_publish_together_or_cancel_both_without_retry() {
+    for (code, supersede_after, expected, counts) in [
+        (1, None, Some(Outcome::Applied), (2, 0, 1)),
+        (6, None, Some(Outcome::Unsupported), (2, 1, 0)),
+        (1, Some(1), Some(Outcome::Cancelled), (1, 1, 0)),
+        (1, Some(2), Some(Outcome::Cancelled), (2, 1, 0)),
+        (5, None, None, (2, 0, 0)),
+    ] {
+        let mut script = Script {
+            mixed: true,
+            supersede_after,
+            ..Script::default()
+        };
+        let result = script.run_with(ROUTING, 9, Ok(receipt_bytes(code, 7, 3, 0, 0)));
+        assert_eq!(result.ok(), expected);
+        assert_eq!((script.writes, script.cancelled, script.published), counts);
+    }
 }

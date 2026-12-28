@@ -97,9 +97,44 @@ impl NumericWrite {
 const MAX_STAGED_WRITES: usize = 32;
 const MAX_NUMERIC_PORTS: u16 = 128;
 
-pub(super) struct NumericBatch<'a>(&'a [NumericWrite]);
+// These are inert labels, never filenames to resolve or interpolate into code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Selector {
+    Old,
+    New,
+}
 
-impl<'a> NumericBatch<'a> {
+impl Selector {
+    pub fn parse(label: &str) -> Option<Self> {
+        match label {
+            "old.wav" => Some(Self::Old),
+            "new.wav" => Some(Self::New),
+            _ => None,
+        }
+    }
+
+    pub fn port(slot: u16) -> String {
+        format!("{}{slot}", super::SELECTOR_PREFIX)
+    }
+
+    fn append(self, bytes: &mut Vec<u8>, slot: u16) {
+        name(bytes, &Self::port(slot));
+        name(
+            bytes,
+            match self {
+                Self::Old => "old.wav",
+                Self::New => "new.wav",
+            },
+        );
+    }
+}
+
+pub(super) struct ScopedBatch<'a> {
+    numeric: &'a [NumericWrite],
+    selector: Option<(u16, Selector)>,
+}
+
+impl<'a> ScopedBatch<'a> {
     pub fn new(
         writes: &'a [NumericWrite],
         active: &[u16],
@@ -121,16 +156,55 @@ impl<'a> NumericBatch<'a> {
                 "Invalid live Mixer numeric control batch".into(),
             ));
         }
-        Ok(Self(writes))
+        Ok(Self {
+            numeric: writes,
+            selector: None,
+        })
     }
 
+    pub fn with_selector(
+        mut self,
+        slot: u16,
+        label: Selector,
+        active: &[u16],
+    ) -> Result<Self, EngineError> {
+        if self.numeric.len() >= MAX_STAGED_WRITES || slot >= MAX_SLOTS || !active.contains(&slot) {
+            return Err(EngineError::InvalidInput(
+                "Invalid live Mixer selector batch".into(),
+            ));
+        }
+        self.selector = Some((slot, label));
+        Ok(self)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.numeric.is_empty() && self.selector.is_none()
+    }
+
+    pub fn messages<'b>(
+        &'b self,
+        fence: &'b [u8],
+    ) -> impl Iterator<Item = (super::Request, Vec<u8>)> + 'b {
+        self.numeric
+            .iter()
+            .map(move |write| (super::Request::MixerNumeric, write.encode(fence)))
+            .chain(self.selector.map(|(slot, label)| {
+                let mut bytes = fence.to_vec();
+                bytes.extend_from_slice(&slot.to_le_bytes());
+                label.append(&mut bytes, slot);
+                (super::Request::MixerString, bytes)
+            }))
+    }
+
+    #[cfg(test)]
     pub fn writes(&self) -> &[NumericWrite] {
-        self.0
+        self.numeric
     }
 }
 
 pub(super) struct Cold<'a> {
     pub initial_gains: &'a [f64],
+    pub initial_selector: Option<Selector>,
     pub opcode: &'a str,
     pub source: &'a str,
     pub slot: u16,
@@ -208,7 +282,10 @@ pub(super) fn candidate_chains<'a, 'b>(
             name(&mut bytes, &numeric_port(cold.slot, ordinal as u16));
             bytes.extend_from_slice(&value.to_le_bytes());
         }
-        bytes.extend_from_slice(&0u16.to_le_bytes()); // No string ports.
+        bytes.extend_from_slice(&u16::from(cold.initial_selector.is_some()).to_le_bytes());
+        if let Some(label) = cold.initial_selector {
+            label.append(&mut bytes, cold.slot);
+        }
     }
     Ok(bytes)
 }
@@ -399,7 +476,7 @@ pub(super) struct Status<'a> {
     pub max_entries: usize,
     pub ready: bool,
     pub cold: bool,
-    pub scoped_numeric: bool,
+    pub scoped_controls: bool,
     pub generation: u64,
     pub audible: u64,
     pub snapshot: Option<Snapshot<'a>>,
@@ -570,7 +647,7 @@ pub(super) fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
         max_entries,
         ready,
         cold,
-        scoped_numeric: flags & (16 | 128) == (16 | 128),
+        scoped_controls: flags & (16 | 128) == (16 | 128),
         generation,
         audible,
         snapshot,
@@ -682,6 +759,7 @@ mod tests {
             let definitions = tokens.iter().map(|&slot| Cold {
                 slot,
                 initial_gains: &[],
+                initial_selector: None,
                 opcode: "test",
                 source: "fixture",
             });

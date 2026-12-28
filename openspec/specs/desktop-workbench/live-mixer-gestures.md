@@ -226,6 +226,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Phase 309a](../host-execution/evidence.md#phase-309a-verify-scoped-selector-and-gain-publication-in-the-native-mixer) compares equal-length labels plus gain in the native bank, including cancellation, stale writes and an independent second owner. This is a native boundary check. Rust delivery and media permissions require separate evidence.
 
+[Phase 309b](../host-execution/evidence.md#phase-309b-change-a-live-selector-and-gain-in-one-ordinary-score) checks the first selector block, combined gain ramps, Undo and Redo, an invalid label, stale handles and refused publication. One newly inserted Master Pre comparison only. Reopening produces a literal comparison with Next Play for changes.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

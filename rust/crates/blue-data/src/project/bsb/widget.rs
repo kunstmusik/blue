@@ -274,6 +274,8 @@ enum Settings {
     XyController(XyController),
     Channel(String),
     File {
+        // A selector retaining its authored ID after recreation is a new live owner.
+        incarnation: std::sync::Arc<()>,
         path: String,
         width: i64,
         channel: bool,
@@ -512,6 +514,7 @@ impl Widget {
                 })
             }
             "FileSelector" => Settings::File {
+                incarnation: Default::default(),
                 path: n.string_or("fileName", "")?,
                 width: dimension(n, "textFieldWidth", 100)?,
                 channel: n.bool_or("stringChannelEnabled", false)?,
@@ -991,6 +994,7 @@ impl Widget {
                 path,
                 width,
                 channel,
+                ..
             } => {
                 self.meta.write_parameter_name(w);
                 w.leaf("fileName", path);

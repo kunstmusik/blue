@@ -277,18 +277,42 @@ pub struct BsbLine {
 
 /// The serialized widget ID alone can be reused by a replacement in the same document.
 #[derive(Clone, Debug)]
-pub(in crate::project) struct KnobIdentity {
+pub(in crate::project) struct WidgetIdentity {
     id: String,
     incarnation: Arc<()>,
 }
 
-impl PartialEq for KnobIdentity {
+pub(in crate::project) type KnobIdentity = WidgetIdentity;
+
+impl PartialEq for WidgetIdentity {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id && Arc::ptr_eq(&self.incarnation, &other.incarnation)
     }
 }
 
 impl Widget {
+    /// Bind the already qualified top-level selector to its runtime owner.
+    pub(in crate::project) fn selector_identity(&self, id: &str) -> Option<WidgetIdentity> {
+        let Settings::Group { children, .. } = &self.settings else {
+            return None;
+        };
+        let selector = children
+            .iter()
+            .find(|child| child.meta.id.as_deref() == Some(id))?;
+        let Settings::File {
+            incarnation,
+            channel: true,
+            ..
+        } = &selector.settings
+        else {
+            return None;
+        };
+        Some(WidgetIdentity {
+            id: id.to_owned(),
+            incarnation: Arc::clone(incarnation),
+        })
+    }
+
     /// For a qualified single-parameter voice or gain.
     pub(in crate::project) fn bound_knob(
         &self,
@@ -607,6 +631,7 @@ impl Projection<'_> {
                 path,
                 width,
                 channel,
+                ..
             } => BsbKind::FileSelector {
                 path: path.clone(),
                 width: *width,

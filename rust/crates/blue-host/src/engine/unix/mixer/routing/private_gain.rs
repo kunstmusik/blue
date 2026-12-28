@@ -1,6 +1,6 @@
 //! One logical gain owns one shared port or two independent lane ports.
 //! Keep its token through edits so two processors never fade in series.
-use super::wire::NumericWrite;
+use super::wire::{NumericWrite, Selector};
 use super::*;
 use crate::engine::unix::mixer::{ColdDefinition, Owner};
 use blue_data::project::{LiveMixerGain, LiveMixerInput, LiveMixerProcessor};
@@ -67,6 +67,7 @@ pub(super) fn propose(
             next: vec![owner],
             definitions: vec![],
             numeric: vec![NumericWrite::gain(old.slot, left.gain)],
+            selector: None,
         });
     }
     let mut result = chain.propose(rack.clone())?;
@@ -80,16 +81,21 @@ pub(super) fn propose(
 }
 
 fn gain_definition(slot: u16, values: &[f64]) -> ColdDefinition {
-    gain_processor(slot, values, None)
+    gain_processor(slot, values, None, None)
 }
 
 pub(super) fn automated_definition(slot: u16, initial: f64) -> ColdDefinition {
-    let mut definition = gain_processor(slot, &[initial], Some(wire::numeric_port(slot, 1)));
+    let mut definition = gain_processor(slot, &[initial], Some(wire::numeric_port(slot, 1)), None);
     definition.initial_gains.push(1.0);
     definition
 }
 
-fn gain_processor(slot: u16, values: &[f64], automatic: Option<String>) -> ColdDefinition {
+fn gain_processor(
+    slot: u16,
+    values: &[f64],
+    automatic: Option<String>,
+    selector: Option<Selector>,
+) -> ColdDefinition {
     let mut source = String::from(HEADER);
     for ordinal in 0..values.len() {
         let target = wire::numeric_port(slot, ordinal as u16);
@@ -107,10 +113,19 @@ fn gain_processor(slot: u16, values: &[f64], automatic: Option<String>) -> ColdD
         }
         source.push_str(&bind(RAMP));
     }
-    let right = if values.len() == 2 { 1 } else { 0 };
-    source.push_str(&format!("gaBlueMixerColdOut1 = gaBlueMixerColdIn1 * aGain0\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2 * aGain{right}\n"));
+    if selector.is_some() {
+        // Only the validated logical alias enters this fixed program.
+        source.push_str(&format!(
+            "kDiff strcmpk {}, \"new.wav\"\nkFile = (kDiff == 0 ? 0.5 : 1)\ngaBlueMixerColdOut1 = gaBlueMixerColdIn2 * aGain0 * kFile\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2\n",
+            Selector::port(slot)
+        ));
+    } else {
+        let right = if values.len() == 2 { 1 } else { 0 };
+        source.push_str(&format!("gaBlueMixerColdOut1 = gaBlueMixerColdIn1 * aGain0\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2 * aGain{right}\n"));
+    }
     ColdDefinition {
         slot,
+        initial_selector: selector,
         opcode: OPCODE.into(),
         source,
         initial_gains: values.to_vec(),
@@ -131,13 +146,13 @@ pub(super) fn manual(
     use DeliveryError::Unsupported;
     let old = current.cold_manual_processors();
     let gains = next.cold_manual_processors();
-    validate(
+    let old_selector = validate(
         chain.owners.iter().map(|o| &o.processor),
         &old,
         current,
         graphs.0,
     )?;
-    validate(rack.processors.iter(), &gains, next, graphs.1)?;
+    let selector = validate(rack.processors.iter(), &gains, next, graphs.1)?;
     let removing = old
         .iter()
         .any(|(key, ..)| !gains.iter().any(|g| g.0 == *key));
@@ -166,13 +181,20 @@ pub(super) fn manual(
                     });
                 }
             }
+            if let Some(label) = selector
+                && selector != old_selector
+            {
+                proposal.selector = Some((owner.slot, label));
+            }
             owner.slot
         } else {
             if removing || !processor.enabled {
                 return Err(Unsupported);
             }
             let slot = chain.fresh_slot(proposal.definitions.len())?;
-            proposal.definitions.push(gain_definition(slot, values));
+            proposal
+                .definitions
+                .push(gain_processor(slot, values, None, selector));
             slot
         };
         let owner = Owner {
@@ -211,18 +233,40 @@ fn validate<'a>(
     gains: &[Gain<'_>],
     owners: &LiveMixerRoutingOwners,
     graph: &LiveMixerRoutingGraph,
-) -> Result<(), DeliveryError> {
+) -> Result<Option<Selector>, DeliveryError> {
     let sites = cold::placements(Some(owners)).ok_or(DeliveryError::Unsupported)?;
     if gains.len() != sites.len() || processors.len() != gains.len() {
         return Err(DeliveryError::Unsupported);
     }
+    let selector = if let Some((key, label)) = owners.cold_selector() {
+        let [(owner, [binding], _)] = gains else {
+            return Err(DeliveryError::Unsupported);
+        };
+        if *owner != key || !binding.has_selector() {
+            return Err(DeliveryError::Unsupported);
+        }
+        Some(Selector::parse(label).ok_or(DeliveryError::Unsupported)?)
+    } else {
+        None
+    };
     let mut parameters = std::collections::BTreeSet::new();
     for (index, (processor, &(key, bindings, values))) in processors.zip(gains).enumerate() {
         let [left, right] = processor.lanes;
         let (placed, site, before) = &sites[index];
+        let eligible = if selector.is_some() {
+            processor.enabled
+                && *before == 0
+                && graph.chains.get(*site).is_some_and(Vec::is_empty)
+                && graph
+                    .strips
+                    .last()
+                    .is_some_and(|master| master.role == 2 && *site == usize::from(master.slot) * 2)
+        } else {
+            !bindings.iter().any(LiveMixerGain::has_selector) && manual_site(graph, *site, *before)
+        };
         if key.is_empty()
             || placed != key
-            || !manual_site(graph, *site, *before)
+            || !eligible
             || key != processor.key
             || gains[..index].iter().any(|g| g.0 == key)
             || !matches!(bindings.len(), 1 | 2)
@@ -241,7 +285,7 @@ fn validate<'a>(
             return Err(DeliveryError::Unsupported);
         }
     }
-    Ok(())
+    Ok(selector)
 }
 
 fn matches(handle: &ManualGainControl, owner: &Owner) -> bool {

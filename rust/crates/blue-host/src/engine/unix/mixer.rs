@@ -13,11 +13,15 @@ use std::{
 };
 use wire::{Fence, Outcome, Receipt};
 
+const SELECTOR_PREFIX: &str = "gS_blueRustMixerGain_";
 const GAIN_PREFIX: &str = "gk_blueRustMixerGain_";
 
 // A generic control must never become a second owner of a private writer.
 pub(super) fn reserved_control(name: &str) -> bool {
-    name.starts_with("blue_route_") || name.starts_with(GAIN_PREFIX)
+    name.starts_with("blue_route_")
+        || name.starts_with(GAIN_PREFIX)
+        || name.starts_with(SELECTOR_PREFIX)
+        || name.starts_with("gS_BlueMixerRack")
 }
 
 pub(in crate::engine) struct Startup {
@@ -144,29 +148,44 @@ struct ColdDefinition {
     opcode: String,
     source: String,
     initial_gains: Vec<f64>,
+    initial_selector: Option<wire::Selector>,
 }
 
 #[derive(Default)]
 struct EffectProposal {
     numeric: Vec<wire::NumericWrite>,
+    selector: Option<(u16, wire::Selector)>,
     next: Vec<Owner>,
     tokens: Vec<u16>,
     definitions: Vec<ColdDefinition>,
 }
 
 impl EffectProposal {
-    fn batch(&self) -> Result<wire::NumericBatch<'_>, DeliveryError> {
-        wire::NumericBatch::new(&self.numeric, &self.tokens, |slot, ordinal| {
+    fn batch(&self) -> Result<wire::ScopedBatch<'_>, DeliveryError> {
+        let batch = wire::ScopedBatch::new(&self.numeric, &self.tokens, |slot, ordinal| {
             self.next
                 .iter()
                 .any(|owner| owner.token() == slot && ordinal < owner.numeric_ports)
         })
-        .map_err(|error| DeliveryError::InvalidInput(error.to_string()))
+        .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+        let Some((slot, label)) = self.selector else {
+            return Ok(batch);
+        };
+        if !self.next.iter().any(|owner| {
+            owner.token() == slot
+                && matches!(owner.processor.manual_bindings(), [binding] if binding.has_selector())
+        }) {
+            return Err(DeliveryError::Unsupported);
+        }
+        batch
+            .with_selector(slot, label, &self.tokens)
+            .map_err(|error| DeliveryError::InvalidInput(error.to_string()))
     }
 
     fn cold(&self) -> impl ExactSizeIterator<Item = wire::Cold<'_>> {
         self.definitions.iter().map(|definition| wire::Cold {
             initial_gains: &definition.initial_gains,
+            initial_selector: definition.initial_selector,
             opcode: &definition.opcode,
             source: &definition.source,
             slot: definition.slot,
@@ -198,6 +217,7 @@ impl EffectChain {
 
     fn unchanged(&self, proposal: &EffectProposal) -> bool {
         proposal.numeric.is_empty()
+            && proposal.selector.is_none()
             && self
                 .owners
                 .iter()
@@ -215,6 +235,7 @@ impl EffectChain {
             // or refused. Only an acknowledged proposal changes these owners.
             None => Ok(EffectProposal {
                 numeric: Vec::new(),
+                selector: None,
                 next: self.owners.clone(),
                 tokens: self.owners.iter().map(Owner::token).collect(),
                 definitions: Vec::new(),
@@ -314,6 +335,7 @@ impl EffectChain {
                         opcode,
                         source,
                         initial_gains: Vec::new(),
+                        initial_selector: None,
                     });
                     (slot, 0)
                 };
@@ -326,6 +348,7 @@ impl EffectChain {
         let tokens = next.iter().map(Owner::token).collect();
         Ok(EffectProposal {
             numeric: Vec::new(),
+            selector: None,
             next,
             tokens,
             definitions,
@@ -379,7 +402,7 @@ impl RevisionRequests {
     fn dispatch(
         self,
         candidate: &[u8],
-        numeric: wire::NumericBatch<'_>,
+        batch: wire::ScopedBatch<'_>,
         desired: &AtomicU32,
         fence: &Fence<'_>,
         bytes: &[u8],
@@ -395,7 +418,7 @@ impl RevisionRequests {
         if prepared.audible != fence.base {
             return Err(inconsistent());
         }
-        // A numeric message is a live write outside the prepared fence.
+        // A scoped message is a live write outside the prepared fence.
         // Never race an unanswered write with a standby cancellation.
         let cancel_batch = |reply: Result<Receipt, EngineError>| {
             // No publish was sent. Prove the entire batch was discarded
@@ -409,12 +432,11 @@ impl RevisionRequests {
                 _ => Err(inconsistent()),
             }
         };
-        for write in numeric.writes() {
+        for (kind, payload) in batch.messages(bytes) {
             if desired.load(Ordering::Acquire) != fence.desired {
                 return cancel_batch(request(self.cancel, bytes));
             }
-            let staged =
-                request(Request::MixerNumeric, &write.encode(bytes)).map_err(|_| inconsistent())?;
+            let staged = request(kind, &payload).map_err(|_| inconsistent())?;
             // Route preparation can report its preparation frame. A staged
             // value must carry neither a preparation frame nor an audio order.
             if staged.audible != fence.base
@@ -434,7 +456,7 @@ impl RevisionRequests {
         }
         if desired.load(Ordering::Acquire) == fence.desired {
             request(self.publish, bytes)
-        } else if numeric.writes().is_empty() {
+        } else if batch.is_empty() {
             request(self.cancel, bytes)
         } else {
             cancel_batch(request(self.cancel, bytes))
@@ -521,7 +543,7 @@ impl Peer<'_> {
         &mut self,
         commands: RevisionRequests,
         candidate: &[u8],
-        numeric: wire::NumericBatch<'_>,
+        batch: wire::ScopedBatch<'_>,
         desired: &AtomicU32,
         fence: &Fence<'_>,
         deadline: Instant,
@@ -532,14 +554,9 @@ impl Peer<'_> {
         let now = Instant::now();
         let confirm_by = now + deadline.saturating_duration_since(now) / 2;
         let early = commands
-            .dispatch(
-                candidate,
-                numeric,
-                desired,
-                fence,
-                &bytes,
-                |kind, payload| self.mixer_request(kind, payload, fence, confirm_by),
-            )
+            .dispatch(candidate, batch, desired, fence, &bytes, |kind, payload| {
+                self.mixer_request(kind, payload, fence, confirm_by)
+            })
             .and_then(|reply| {
                 self.settle_mixer(commands.inspect, reply, &bytes, fence, confirm_by)
             });

@@ -92,6 +92,7 @@ pub(super) fn widget(kind: BsbWidgetType, id: &str, x: i64, y: i64) -> Widget {
         FileSelector => (
             "FileSelector",
             Settings::File {
+                incarnation: Default::default(),
                 path: String::new(),
                 width: 100,
                 channel: true,

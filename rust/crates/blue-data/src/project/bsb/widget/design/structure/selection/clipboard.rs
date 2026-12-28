@@ -239,7 +239,8 @@ fn rekey(
         Settings::Dial {
             style: Dial::Knob { incarnation, .. },
             ..
-        } => {
+        }
+        | Settings::File { incarnation, .. } => {
             *incarnation = Default::default();
         }
         Settings::Group { children, .. } => {

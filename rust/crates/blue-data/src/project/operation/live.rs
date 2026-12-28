@@ -1,8 +1,8 @@
 //! Only typed mutations known to preserve the sounding graph can reconcile.
 use super::{UndoOperation, UndoRecord};
 use crate::project::{
-    ArrangementEdit, BlueX7Edit, BsbEdit, BsbInterface, EffectEdit, LayerEdit, MixerEdit, MixerTap,
-    ProjectDocument, ProjectOpcodeEdit,
+    ArrangementEdit, BlueX7Edit, BsbEdit, BsbInterface, EffectEdit, LayerEdit, LiveMixerGain,
+    MixerEdit, MixerTap, ProjectDocument, ProjectOpcodeEdit,
     editing::target_key,
     instrument::{BSB, GENERIC, editing::ArrangementAction},
     mixer::{Entry, MixerAction, MixerChannelSlot},
@@ -32,7 +32,7 @@ pub enum LiveEdit {
     Stored,
     MixerEffects,
     MixerRouting,
-    /// Dynamic routing intent, including insert placement and private gain code changes.
+    /// Whole-route intent, including insert placement, private code and paired selectors.
     MixerStructure,
     MixerSendAmount,
     MixerSendEnabled,
@@ -63,6 +63,7 @@ pub(super) enum Candidate {
     Incompatible,
     Classified(LiveEdit),
     Preset(String, Box<BsbInterface>),
+    Selector(String, Box<LiveMixerGain>),
     /// A preset recalled on the Machine of a placement.
     MachinePreset(String, Box<BsbInterface>),
 }
@@ -72,6 +73,13 @@ impl Candidate {
         match self {
             Self::Incompatible => None,
             Self::Classified(kind) => Some(kind),
+            Self::Selector(target, before) => Some(
+                if selector_binding(document, &target).as_ref() == Some(before.as_ref()) {
+                    LiveEdit::MixerStructure
+                } else {
+                    LiveEdit::Compiled
+                },
+            ),
             Self::Preset(owner, before) => {
                 let after = document.bsb_interface(&owner).ok()?;
                 Some(recalled(*before, after))
@@ -183,6 +191,16 @@ impl UndoOperation {
                     if private_body_edit(document, target, edits) =>
                 {
                     Some(LiveEdit::MixerStructure)
+                }
+                // A selector and its knob require a single private routing
+                // publication. A compiled startup pass has no such writer.
+                MixerEdit::EditEffect { target, edits }
+                    if selector_controls_edit(document, target, edits) =>
+                {
+                    if let Some(binding) = selector_binding(document, target) {
+                        return Candidate::Selector(target.clone(), Box::new(binding));
+                    }
+                    Some(LiveEdit::Compiled)
                 }
                 // Only widget changes can use the separate continuous control path.
                 MixerEdit::EditEffect { target, edits } => Some(
@@ -530,26 +548,79 @@ fn private_body_edit(document: &ProjectDocument, target: &str, edits: &[EffectEd
     let Ok((_, OpcodeOwner::Effect { effect, .. })) = document.effect_opcode_owner(target) else {
         return false;
     };
-    effect.opcodes.len() == 1
-        && match definition {
-            None => true,
-            Some(EffectEdit::Definition {
-                name,
-                inputs,
-                outputs,
-                modern,
-                code,
-                comments,
-            }) => {
-                *name == effect.name
-                    && *inputs == effect.inputs
-                    && *outputs == effect.outputs
-                    && *modern == effect.modern
-                    && *code == effect.code
-                    && comments == effect.comments()
-            }
-            _ => false,
+    effect.opcodes.len() == 1 && unchanged_definition(effect, definition)
+}
+
+fn selector_controls_edit(document: &ProjectDocument, target: &str, edits: &[EffectEdit]) -> bool {
+    let (widgets, definition) = match edits {
+        [widgets @ .., definition @ EffectEdit::Definition { .. }] => (widgets, Some(definition)),
+        _ => (edits, None),
+    };
+    let mut text = false;
+    for edit in widgets {
+        match edit {
+            EffectEdit::Widget {
+                edit: BsbEdit::SetText { .. },
+            } => text = true,
+            EffectEdit::Widget {
+                edit: BsbEdit::SetValue { .. },
+            } => {}
+            _ => return false,
         }
+    }
+    (text || (!widgets.is_empty() && definition.is_some())) && document.effect_opcode_owner(target).is_ok_and(|(_, owner)| {
+        matches!(owner, OpcodeOwner::Effect { effect, .. } if effect.interface.requires_string_channels() && unchanged_definition(effect, definition))
+    })
+}
+
+fn unchanged_definition(
+    effect: &crate::project::mixer::Effect,
+    definition: Option<&EffectEdit>,
+) -> bool {
+    match definition {
+        None => true,
+        Some(EffectEdit::Definition {
+            name,
+            inputs,
+            outputs,
+            modern,
+            code,
+            comments,
+        }) => {
+            *name == effect.name
+                && *inputs == effect.inputs
+                && *outputs == effect.outputs
+                && *modern == effect.modern
+                && *code == effect.code
+                && comments == effect.comments()
+        }
+        _ => false,
+    }
+}
+
+// This identifies an authored intent. Only an empty-start Score pass
+// can prove the private ports and issue the complete routing proposal.
+fn selector_binding(document: &ProjectDocument, target: &str) -> Option<LiveMixerGain> {
+    let (_, location) = document.resolve_mixer_entry(target).ok()?;
+    if location.channel != MixerChannelSlot::Master || location.tap != MixerTap::Pre {
+        return None;
+    }
+    let mixer = &document.project()?.mixer;
+    let [Entry::Effect(effect)] = mixer.master.chains[MixerTap::Pre.slot()].as_slice() else {
+        return None;
+    };
+    if !effect.interface.requires_string_channels()
+        || mixer
+            .channels()
+            .flat_map(|(_, channel)| channel.chains.iter().flatten())
+            .filter(|e| matches!(e, Entry::Effect(_)))
+            .count()
+            != 1
+    {
+        return None;
+    }
+    let (binding, _) = LiveMixerGain::cold_selector(effect)?;
+    Some(binding)
 }
 
 fn master_post_effect(document: &ProjectDocument, target: &str) -> bool {

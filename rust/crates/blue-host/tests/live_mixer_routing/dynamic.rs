@@ -431,6 +431,7 @@ mod controls;
 mod edges;
 mod private_filter;
 mod private_gain;
+mod selector;
 mod stereo_filter;
 
 mod meters;

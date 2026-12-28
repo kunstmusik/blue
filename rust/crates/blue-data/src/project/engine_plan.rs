@@ -31,6 +31,26 @@ pub use stock::StockScore;
 const CLOCK_PATH: &str = "/blueData/score";
 const CONTROL_PATH: &str = "/blueData";
 
+// A saved selector is a literal in the generated orchestra. Its paired
+// gain must never be exposed as an independent live writer, even if a
+// later edit removes the selector from the authored interface.
+// Check the current interface too. A newly enabled selector can
+// coexist with an older ordinary writer until the pass is replaced.
+// Even an invalid selector must keep its paired controls together.
+fn selector_parameters(project: &super::BlueData) -> impl Iterator<Item = &str> {
+    project
+        .mixer
+        .channels()
+        .flat_map(|(_, channel)| channel.chains.iter().flatten())
+        .filter_map(|entry| match entry {
+            super::mixer::Entry::Effect(effect) if effect.interface.requires_string_channels() => {
+                Some(effect)
+            }
+            _ => None,
+        })
+        .flat_map(|effect| effect.parameters.iter().map(|p| p.id.as_str()))
+}
+
 fn knob_bindings(project: &super::BlueData) -> HashMap<String, KnobIdentity> {
     let mut knobs = HashMap::new();
     let mut record = |parameter: &str, widget| {
@@ -128,6 +148,8 @@ pub struct EnginePlan {
     /// Both parameter and widget IDs may be reused after removing a knob.
     #[serde(skip)]
     knob_bindings: Arc<HashMap<String, KnobIdentity>>,
+    #[serde(skip)]
+    compiled_selector_gains: Arc<HashSet<String>>,
     #[serde(skip)]
     pub(super) guarded_gain: Option<Arc<GuardedGain>>,
     #[serde(skip)]
@@ -671,6 +693,9 @@ impl ProjectDocument {
             publication: self.publication(),
             instrument_marks: Arc::new(self.instrument_marks()),
             knob_bindings: Arc::new(knob_bindings(data)),
+            compiled_selector_gains: Arc::new(
+                selector_parameters(data).map(str::to_owned).collect(),
+            ),
             track_recordings: Default::default(),
             live_only: false,
             machines: Arc::new(machines),
@@ -804,6 +829,9 @@ impl ProjectDocument {
             publication: self.publication(),
             instrument_marks: Arc::new(self.instrument_marks()),
             knob_bindings: Arc::new(knob_bindings(data)),
+            compiled_selector_gains: Arc::new(
+                selector_parameters(data).map(str::to_owned).collect(),
+            ),
             track_recordings: Default::default(),
             guarded_gain: None,
             live_only: true,

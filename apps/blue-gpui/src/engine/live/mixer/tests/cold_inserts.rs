@@ -922,6 +922,7 @@ mod automated_gain;
 mod manual_gain;
 mod private_filter;
 mod private_gain;
+mod selector;
 
 #[test]
 fn stereo_low_pass_moves_as_one_processor_and_refuses_an_invalid_second_lane() {

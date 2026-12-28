@@ -324,7 +324,7 @@ pub(in crate::engine::unix) struct Session {
     refusal: Refusal,
     return_transferred: bool,
     effect: EffectChain,
-    scoped_numeric: bool,
+    scoped_controls: bool,
     manual_gains: Vec<ManualGainControl>,
     inserted_gain: Option<InsertedGainControl>,
     // Only the serial worker knows the last acknowledged provisional amount.
@@ -393,7 +393,7 @@ impl Peer<'_> {
                 // The engine reports the start of its last completed block.
                 // Even the first adoption must be later than this observation.
                 let completed_frame = snapshot.frame;
-                let scoped_numeric = observed.mixer.scoped_numeric;
+                let scoped_controls = observed.mixer.scoped_controls;
                 let (limits, generation, rate) =
                     (observed.limits, observed.mixer.generation, snapshot.rate);
                 if startup
@@ -435,7 +435,7 @@ impl Peer<'_> {
                     inserted_gain: None,
                     inserted_preview: None,
                     preview_ports: Vec::new(),
-                    scoped_numeric,
+                    scoped_controls,
                     audible: startup.graph.clone(),
                     retired_strip: None,
                     refusal: Refusal::None,
@@ -718,7 +718,7 @@ impl Session {
                             usize::from(self.limits.sends),
                         )
                         .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
-                    // Only a full rack attests numeric values. Gate projections
+                    // Only a full rack attests scoped values. Gate projections
                     // must retain exactly all acknowledged bindings and scalars.
                     if proposed.cold_manual_processors()
                         != if gates_only {
@@ -726,6 +726,15 @@ impl Session {
                         } else {
                             candidate.cold_manual_processors()
                         }
+                        || proposed.cold_selector()
+                            != if gates_only {
+                                owners.cold_selector()
+                            } else {
+                                candidate.cold_selector()
+                            }
+                        || (peer.clips.is_some()
+                            && (proposed.cold_selector().is_some()
+                                || owners.cold_selector().is_some()))
                     {
                         return Err(DeliveryError::Unsupported);
                     }
@@ -987,7 +996,7 @@ impl Session {
         let (mut effect, retained_rack) = if automated {
             if manual
                 || private
-                || !self.scoped_numeric
+                || !self.scoped_controls
                 || !peer.inserted_gain_automation
                 || !self.startup.initial.processors.is_empty()
                 || peer.clips.as_ref().is_some_and(|clips| {
@@ -1010,7 +1019,7 @@ impl Session {
             change = action;
             (proposal, false)
         } else if manual {
-            if private || !self.scoped_numeric || !self.startup.initial.processors.is_empty() {
+            if private || !self.scoped_controls || !self.startup.initial.processors.is_empty() {
                 return Err(DeliveryError::Unsupported);
             }
             (
@@ -1027,7 +1036,7 @@ impl Session {
                 false,
             )
         } else if private {
-            if !self.scoped_numeric {
+            if !self.scoped_controls {
                 return Err(DeliveryError::Unsupported);
             }
             (
@@ -1258,7 +1267,11 @@ impl Session {
                     self.rate,
                     self.quantum,
                     &rows,
-                    if automated {
+                    if automated
+                        || next_owners
+                            .as_deref()
+                            .is_some_and(|owners| owners.cold_selector().is_some())
+                    {
                         ColdEvidence::ScopedGain(cold)
                     } else if ordered_change.is_some() {
                         ColdEvidence::Settled(cold)
@@ -1833,7 +1846,7 @@ enum ColdEvidence {
     Settled(u16),
     MayDrain(u16),
     // The pair can outlive adoption while the old token drains. Its
-    // numeric-port and scoping capabilities must both still be present.
+    // control-port and scoping capabilities must both still be present.
     ScopedGain(u16),
 }
 
@@ -1861,7 +1874,7 @@ fn exact_snapshot(
         && match cold {
             ColdEvidence::Settled(count) => snapshot.cold.settled() == Some(count),
             ColdEvidence::MayDrain(count) => snapshot.cold.confirms(count),
-            ColdEvidence::ScopedGain(count) => status.mixer.scoped_numeric && snapshot.cold.confirms(count),
+            ColdEvidence::ScopedGain(count) => status.mixer.scoped_controls && snapshot.cold.confirms(count),
         }
         && snapshot.chains == rows
         && snapshot.applied.request == fence.request
@@ -2578,7 +2591,7 @@ mod tests {
                 max_entries: 2048,
                 ready: true,
                 cold: true,
-                scoped_numeric: false,
+                scoped_controls: false,
                 generation: 7,
                 audible: 1,
                 snapshot: Some(wire::Snapshot {

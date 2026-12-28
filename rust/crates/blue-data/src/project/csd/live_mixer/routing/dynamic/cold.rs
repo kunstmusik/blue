@@ -15,6 +15,8 @@ struct Insert {
     // The proposal carries the committed value separately from the
     // processor's definition so a knob write does not allocate a new token.
     manual_values: Vec<f64>,
+    // Committed with the knob, but never part of the processor incarnation.
+    selector: Option<&'static str>,
     strip: NodeId,
     tap: MixerTap,
     before: usize,
@@ -148,6 +150,13 @@ impl Image {
                     .map(|(binding, &value)| (entry.processor.key.as_str(), binding, value))
             })
             .collect()
+    }
+
+    fn selector(&self) -> Option<(&str, &str)> {
+        let [only] = self.0.as_slice() else {
+            return None;
+        };
+        Some((&only.processor.key, only.selector?))
     }
 
     fn manual_gain(&self) -> Option<(&LiveMixerGain, f64)> {
@@ -454,7 +463,7 @@ fn walk<'a>(
                 if image.0.iter().any(|insert| insert.processor.key == key) {
                     return Err(refusal());
                 }
-                let pi_site = empty_score_start
+                let sole_master_pre = empty_score_start
                     && slot == MixerChannelSlot::Master
                     && tap == MixerTap::Pre
                     && chain.len() == 1;
@@ -463,7 +472,7 @@ fn walk<'a>(
                     // filter checks below. Never fall through to other inserts.
                     DirectTaps::Numeric(_) if fx.opcodes.len() != 0 => None,
                     DirectTaps::Numeric(source) => {
-                        if !pi_site {
+                        if !sole_master_pre {
                             return Err(refusal());
                         }
                         Some(
@@ -484,7 +493,7 @@ fn walk<'a>(
                             _ => None,
                         })
                         .or_else(|| {
-                            if pi_site {
+                            if sole_master_pre {
                                 LiveMixerStateful::stock_pi(project, fx, None)
                             } else {
                                 None
@@ -494,6 +503,7 @@ fn walk<'a>(
                 let mut private = None;
                 let mut manual_values = Vec::new();
                 let mut binding = None;
+                let mut selector = None;
                 let lanes = if fx.opcodes.len() != 0 {
                     if fx.opcodes.len() != 1 {
                         return Err(refusal());
@@ -524,7 +534,14 @@ fn walk<'a>(
                 } else if stateful.is_some() {
                     LiveMixerGain::lanes()
                 } else {
-                    let (lanes, gain) = if empty_score_start && fx.parameters.len() == 2 {
+                    let (lanes, gain) = if sole_master_pre
+                        && matches!(direct_taps, DirectTaps::Score)
+                        && fx.interface.requires_string_channels()
+                    {
+                        let (gain, value) = LiveMixerGain::cold_selector(fx).ok_or_else(refusal)?;
+                        selector = Some(value);
+                        (LiveMixerGain::lanes(), Some(gain))
+                    } else if empty_score_start && fx.parameters.len() == 2 {
                         (
                             LiveMixerGain::lanes(),
                             Some(LiveMixerGain::cold_pair(fx).ok_or_else(refusal)?),
@@ -534,11 +551,12 @@ fn walk<'a>(
                     };
                     if let Some(gain) = gain {
                         if !empty_score_start
-                            || !matches!(
-                                (slot, tap),
-                                (MixerChannelSlot::Source(_), MixerTap::Pre)
-                                    | (MixerChannelSlot::Master, MixerTap::Post)
-                            )
+                            || (!gain.has_selector()
+                                && !matches!(
+                                    (slot, tap),
+                                    (MixerChannelSlot::Source(_), MixerTap::Pre)
+                                        | (MixerChannelSlot::Master, MixerTap::Post)
+                                ))
                         {
                             return Err(refusal());
                         }
@@ -569,6 +587,7 @@ fn walk<'a>(
                     automation: None,
                     private,
                     manual_values,
+                    selector,
                     processor: LiveMixerProcessor {
                         key,
                         enabled: fx.enabled,
@@ -586,6 +605,10 @@ fn walk<'a>(
                 });
             }
         }
+    }
+    // The selector never shares a bank, including with disabled owners.
+    if image.0.len() > 1 && image.0.iter().any(|i| i.selector.is_some()) {
+        return Err(refusal());
     }
     // Gate-only projections skip Send qualification. The walk has already
     // qualified every effect, but a Master Post Send is never a valid site.
@@ -884,6 +907,7 @@ impl LiveMixerRoutingStartup {
             automation: Some(Arc::new(automation)),
             private: None,
             manual_values: Vec::new(),
+            selector: None,
             strip,
             tap,
             before,
@@ -1092,6 +1116,11 @@ impl LiveMixerRoutingOwners {
         self.confirmed.cold.as_ref()?.inserted_gain_automation()
     }
 
+    /// The confirmed selector value, preserved across gate-only updates.
+    pub fn cold_selector(&self) -> Option<(&str, &str)> {
+        self.confirmed.cold.as_ref()?.selector()
+    }
+
     /// Confirmed manual processors in authored order, including bypassed owners.
     pub fn cold_manual_processors(&self) -> Vec<(&str, &[LiveMixerGain], &[f64])> {
         self.confirmed
@@ -1287,6 +1316,12 @@ impl LiveMixerRoutingCandidate {
         *next = effective;
         self.effect = next.rack();
         true
+    }
+
+    /// Selector value in the complete proposal. A gate can only witness it.
+    pub fn cold_selector(&self) -> Option<(&str, &str)> {
+        let projection = self.dynamic.as_ref().filter(|_| !self.gates_only())?;
+        projection.cold.as_ref()?.selector()
     }
 
     /// Proposed manual processors in authored order. A gate-only proposal

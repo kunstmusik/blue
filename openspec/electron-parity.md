@@ -408,6 +408,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Phase 309a](specs/host-execution/evidence.md#phase-309a-verify-scoped-selector-and-gain-publication-in-the-native-mixer) tests the existing native selector and gain protocol under stock Csound. The labels are inert. No Rust desktop or sample-reading claim.
 
+[Phase 309b](specs/host-execution/evidence.md#phase-309b-change-a-live-selector-and-gain-in-one-ordinary-score) confirms paired live updates for one controlled ordinary Score insert and safe saved fallback. Rust quotes the two inert selector labels in generated CSD. This does not read media or establish picker parity.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
