@@ -6,7 +6,7 @@ This matrix starts from the Phase 256e baseline. The Electron column records sou
 
 ## Shared execution model
 
-Phases 303a–303f precede the remaining gestures. The host must resolve physical token order and cumulative Send offsets consistently before shared and Score playback can use the same operations. Admission rules remain specific to each writer. [Electron’s storage and site loop](../../../packages/blue-data/src/blue-data/csd-mixer-codegen.ts#L1198) and [the engine lifecycle](../../../docs/blue-engine.md#how-an-effect-moves-starts-and-retires) provide distinct comparisons for four aspects of each edit.
+Phases 303a–303f establish indexed startup processing and a common physical row check for the qualified Score and shared profiles. The host resolves physical token order and cumulative Send offsets from acknowledged owners. Admission rules remain specific to each writer. [Electron’s storage and site loop](../../../packages/blue-data/src/blue-data/csd-mixer-codegen.ts#L1198) and [the engine lifecycle](../../../docs/blue-engine.md#how-an-effect-moves-starts-and-retires) provide distinct comparisons for four aspects of each edit.
 
 | Aspect               | What to prove                                                                                                                                                                                             |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -89,6 +89,8 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 [Runtime storage comparison](../host-execution/evidence.md#phase-303d-runtime-storage-experiment) — The test-only 16 and 32 position banks preserve fresh delay state through reuse, stale rejection and cancellation. The shipping capacity remains sixteen. Simulated block durations do not establish device safety.
 
 [Physical row checks](../host-execution/evidence.md#phase-303e-shared-mixer-row-materialization) — One builder interleaves installed tokens with Sends on admission, delivery and recovery. It distinguishes uninstalled effects, bypassed processors, a dedicated rack, the original movable owner and a reinstated processor at a different physical slot.
+
+[Shared delay startup](../csd-generation/evidence.md#phase-303f-shared-startup-placement) — The ordered renderer consumes the saved Subchannel site, preserving Pre and Post order and Master last. Held Clips, transfer after restoration and hearing a fresh delay after Undo are checked separately from unsupported writer changes.
 
 ## Evidence to collect for each increment
 

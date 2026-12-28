@@ -264,13 +264,15 @@ The [shared Mixer architecture](roadmap.md#shared-mixer-architecture-before-addi
 
 [Processing limits](specs/host-execution/evidence.md#phase-303b-independent-processor-capacity) follow the verified protocol. Existing startup processors leave the installation bank available. A full bank refuses additional work without changing the sound. The largest active startup measured here has 48 processors.
 
-Before whole Subchannel removal, verify shared startup placement and recovered physical rows against the Score path (303e–303f). Successful Score placement alone cannot establish shared playback behavior.
+The shared delay and Score use the same placement rules where qualified. Deleting a whole Subchannel also needs routing, lifetime and meter checks in Phases 304 and 304a.
 
 [Occupied Score chains](specs/csd-generation/evidence.md#phase-303c-ordered-processor-placement) — Compatible unbound stereo processors at startup and live additions share one placement model. Captured audio covers movement across a Send, copying, bypass, removal and Undo. The first saved Send preview and cancellation have separate evidence. Additional control types and shared playback remain partial.
 
 [Live installation capacity](specs/host-execution/evidence.md#phase-303d-runtime-storage-experiment) remains sixteen. A test-only build with 32 positions completed eight replacement cycles and verified stereo output. Mixed timing evidence and untested concurrency leave expansion unqualified.
 
 [Processor order](specs/host-execution/evidence.md#phase-303e-shared-mixer-row-materialization) — Score and shared playback use the same host check for the rows sent to Blue Engine and for recovered status. Verified layouts do not imply arbitrary new writer transfers.
+
+[Shared delay placement](specs/csd-generation/evidence.md#phase-303f-shared-startup-placement) uses the ordered startup walk. The eligible independent stereo delay runs once at Subchannel Pre. Startup placement alone cannot authorize an arbitrary live installation.
 
 ## Playback and export
 

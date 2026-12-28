@@ -80,6 +80,8 @@ fn reopened_delay_is_bound_once_at_subchannel_pre_and_never_at_master_post() {
             assert_eq!(&delay.key, owner);
             let owners = layout.dynamic_owners().unwrap();
             assert_eq!(owners.warm_placement(), Some((site, 0)));
+            assert!(!owners.supports_cold_placements());
+            assert!(owners.cold_placements().is_empty());
             let [send] = owners.controls() else {
                 panic!("single Post Send")
             };
@@ -120,6 +122,24 @@ fn reopened_delay_is_bound_once_at_subchannel_pre_and_never_at_master_post() {
         }
         assert_eq!(doc.project().unwrap().save_xml(), xml);
     }
+}
+
+#[test]
+fn ordered_dispatch_does_not_claim_private_gain_ports_for_a_saved_delay() {
+    let xml = saved(false).project().unwrap().save_xml().replace(
+        "blueMixerOut aTone, aTone",
+        "gk_BlueMixerRackProbe init 1\nblueMixerOut aTone, aTone",
+    );
+    let doc = load(&xml);
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    assert!(plan.playback.csd_text.contains("gk_BlueMixerRackProbe"));
+    let startup = doc
+        .prepare_shared_delay_mixer_routing(&score, &plan)
+        .unwrap();
+    assert_eq!(
+        startup.dynamic_owners().unwrap().saved_delay_present(),
+        Some(true)
+    );
 }
 
 #[test]
@@ -227,6 +247,19 @@ fn changed_delay_owner_code_site_and_other_topology_require_replay() {
     doc.replay(&remove.inverse).unwrap();
     doc.live_mixer_routing_update(&layout).unwrap();
     for code in [
+        // These lanes can enter an ordinary ordered rack but do not
+        // qualify as the retained independent delay.
+        "aout1 = ain1 * 0.5\naout2 = ain2 * 0.25".into(),
+        // This is a valid stateful Score processor. Its crossing feedback
+        // paths cannot stand in for two independent shared delay taps.
+        include_str!("../../../../fixtures/live-delay.blue")
+            .split_once("<code>")
+            .unwrap()
+            .1
+            .split_once("</code>")
+            .unwrap()
+            .0
+            .into(),
         CODE.replace("0.013", "0.0001"),
         CODE.replace("0.019", "1.001"),
         CODE.replace("-0.25", "-1.01"),
@@ -601,11 +634,18 @@ fn saved_delay_retirement_changes_presence_only_on_a_full_receipt() {
     assert!(!original.saved_delay_restored());
     let source = &layout.csd_text;
     assert_eq!(source.matches("opcode blueMixerColdApply,").count(), 1);
-    let cold = source.find("kBlueColdOk blueMixerColdApply").unwrap();
-    let tap = source[..cold].rsplit_once("kBlueSite = ").unwrap().1;
-    assert!(tap.starts_with("kBlueRouteSlot * 2 + 0"));
-    assert!(tap.contains("perf blueWarm[kBlueToken],"));
-    assert_eq!(source.matches("kBlueColdOk blueMixerColdApply").count(), 1);
+    // Every compiled tap except Master Post, plus the two fresh
+    // Subchannel taps, uses the same ordered processor dispatch.
+    let taps: Vec<_> = source
+        .split("kBlueSite = kBlueRouteSlot * 2 + ")
+        .skip(1)
+        .collect();
+    assert_eq!(taps.len(), layout.post_site + 2);
+    for tap in taps {
+        let body = tap.split_once("kBlueIndex += 1").unwrap().0;
+        assert_eq!(body.matches("perf blueWarm[kBlueToken],").count(), 1);
+        assert_eq!(body.matches("kBlueColdOk blueMixerColdApply").count(), 1);
+    }
 
     let (_, post) = source
         .split_once(&format!("kMixCount blueMixerCount {}\n", layout.post_site))

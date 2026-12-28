@@ -1372,36 +1372,6 @@ impl ProjectDocument {
         )
     }
 
-    fn saved_delay_rack(
-        &self,
-        project: &crate::project::BlueData,
-        entry: &Entry,
-    ) -> Result<LiveMixerCandidate, CompileError> {
-        let refusal = || {
-            error("Shared routing requires one enabled independent stereo delay on Subchannel Pre.")
-        };
-        let Entry::Effect(fx) = entry else {
-            return Err(refusal());
-        };
-        let [key] = self
-            .identities
-            .mixer_entry_keys(MixerChannelSlot::Submix(0), MixerTap::Pre)
-        else {
-            return Err(refusal());
-        };
-        if !fx.enabled || !super::delay::independent_sources(project) {
-            return Err(refusal());
-        }
-        let delay = super::LiveMixerDelay::qualify_shared(project, fx).ok_or_else(refusal)?;
-        Ok(LiveMixerCandidate::from(vec![super::LiveMixerProcessor {
-            key: self.mixer_entry_id(*key),
-            stateful: Some(delay),
-            enabled: true,
-            lanes: super::LiveMixerGain::lanes(),
-            binding: None,
-        }]))
-    }
-
     fn prepare_routing(
         &self,
         plan: &EnginePlan,
@@ -1430,17 +1400,27 @@ impl ProjectDocument {
         }
         validate_send_profile(self, mixer)?;
         let delay_layout = super::delay::startup_layout(project, plan);
-        let (initial, image, qualified) = if cold {
+        // The startup image describes compiled positions. Authority to install
+        // arbitrary new processors is separate from emitting those positions.
+        let ordered = cold || shared && super::shared_delay_layout(mixer);
+        let (initial, image, qualified) = if ordered {
             let (image, entries) = dynamic::cold::startup(self, project, delay_layout)?;
-            if shared && !entries.is_empty() {
+            if shared && cold && !entries.is_empty() {
                 return Err(error(
                     "The shared insertion profile requires an empty startup rack.",
                 ));
             }
-            (image.rack(), Some(image), entries)
-        } else if shared && super::shared_delay_layout(mixer) {
-            let entry = &mixer.subs[0].chains[MixerTap::Pre.slot()][0];
-            (self.saved_delay_rack(project, entry)?, None, vec![entry])
+            let rack = image.rack();
+            if shared
+                && !cold
+                && !matches!(rack.processors.as_slice(), [p]
+                if p.enabled && p.stateful.as_ref().is_some_and(|delay| delay.independent_taps()))
+            {
+                return Err(error(
+                    "Shared routing requires one enabled independent stereo delay on Subchannel Pre.",
+                ));
+            }
+            (rack, Some(image), entries)
         } else {
             if super::startup_site_count(mixer, 2).is_none() {
                 return Err(error(
@@ -1526,6 +1506,9 @@ impl ProjectDocument {
             strip_keys,
             send_keys,
         });
+        // A retained owner has one authority even though it shares the
+        // ordered startup bank with the general insertion profile.
+        let image = image.filter(|_| cold);
         let profile = dynamic
             .then(|| dynamic::Startup::new(self, project, &strips, &graph, image, plan))
             .transpose()?;
@@ -2100,9 +2083,7 @@ fn startup_csd(
 ) -> Option<String> {
     let stock = &plan.playback.csd_text;
     let positions = layout.routing.as_ref()?;
-    let cold = placements.is_some();
-    let saved_delay = !cold && dynamic && super::shared_delay_layout(mixer);
-    let processors = if cold {
+    let processors = if placements.is_some() {
         if !dynamic {
             return None;
         }
@@ -2111,7 +2092,7 @@ fn startup_csd(
         } else {
             TapProcessors::Cold
         }
-    } else if saved_delay || dynamic && dynamic::warm::eligible(mixer, initial) {
+    } else if dynamic && dynamic::warm::eligible(mixer, initial) {
         TapProcessors::Warm
     } else {
         TapProcessors::SendsOnly
@@ -2142,12 +2123,7 @@ fn startup_csd(
             }
         }
     } else {
-        let site = if saved_delay {
-            mixer.sources.len() * 2
-        } else {
-            post_site
-        };
-        rows.get_mut(site)?
+        rows.get_mut(post_site)?
             .extend(super::initial_owners(initial).map(|(slot, _)| slot as u16));
     }
     emit_bank(&mut output, &rows);
@@ -2180,7 +2156,7 @@ fn startup_csd(
         .unwrap();
     }
 
-    if cold || saved_delay {
+    if placements.is_some() {
         super::emit_cold_opcode(&mut output);
     }
     super::startup::definitions(&mut output, initial, plan)?;
@@ -2196,13 +2172,6 @@ fn startup_csd(
         .collect();
     if let Some(sites) = placements {
         super::startup::ordered_bind(&mut output, initial, plan, sites, &buses)?;
-    } else if saved_delay {
-        initial.emit_subchannel_bind(
-            &mut output,
-            plan,
-            mixer.sources.len(),
-            buses.get(mixer.sources.len())?,
-        )?;
     } else {
         initial.emit_bind(&mut output, plan, false)?;
     }
@@ -2257,7 +2226,7 @@ fn startup_csd(
             }
             // In the ordered profile the native Pre row already performed
             // these inserts. Retain just the stock fader between the taps.
-            let fader = if cold { pre_end } else { start };
+            let fader = if placements.is_some() { pre_end } else { start };
             output.push_str(stock.get(fader..post)?);
             emit_post(&mut output, post_site, initial);
             output.push_str(stock.get(master_end..end)?);
@@ -2265,12 +2234,7 @@ fn startup_csd(
             // Replace both static Send spans. Preserve the stock fader
             // between them and the output gate and meters after Post.
             if dynamic {
-                let pre = if saved_delay && slot == mixer.sources.len() {
-                    TapProcessors::IndexedAndCold
-                } else {
-                    processors
-                };
-                emit_route_tap(&mut output, graph, MixerTap::Pre, bus, pre);
+                emit_route_tap(&mut output, graph, MixerTap::Pre, bus, processors);
             } else {
                 emit_sends(&mut output, graph, slot, MixerTap::Pre, bus)?;
             }

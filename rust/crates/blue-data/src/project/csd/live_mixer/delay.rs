@@ -200,6 +200,10 @@ pub(super) fn startup_layout(project: &BlueData, plan: &EnginePlan) -> Option<(u
 }
 
 impl LiveMixerDelay {
+    pub(super) fn independent_taps(&self) -> bool {
+        matches!(self.taps, DelayTaps::Independent(_))
+    }
+
     /// Rebuild this closed form from numeric fields. Both feedback reads
     /// consume the previous block before either return lane is overwritten.
     pub(super) fn emit_cold(&self, out: &mut String) {
@@ -419,29 +423,6 @@ impl LiveMixerCandidate {
             "ga_bluesub_Master",
             usize::from(has_pre),
         )
-    }
-
-    pub(super) fn emit_subchannel_bind(
-        &self,
-        out: &mut String,
-        plan: &EnginePlan,
-        slot: usize,
-        bus: &str,
-    ) -> Option<()> {
-        let [processor] = self.processors.as_slice() else {
-            return None;
-        };
-        if !processor.enabled
-            || !matches!(processor.stateful.as_ref()?.taps, DelayTaps::Independent(_))
-            || plan.stock_mixer_source != plan.playback.mixer_source_version()
-        {
-            return None;
-        }
-        let strips = &plan.playback.live_mixer.as_ref()?.routing.as_ref()?.strips;
-        let position = strips.iter().find(|strip| strip.slot == slot)?;
-        let [start, end, ..] = position.dsp;
-        out.push_str(BIND);
-        self.emit_verified_bind(out, plan, [start, end], bus, 0)
     }
 
     fn emit_verified_bind(
