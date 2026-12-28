@@ -1533,9 +1533,11 @@ serve new processors across the Mixer. A bypassed or fading processor can
 still hold a position, and the engine also limits cumulative compilation. Try `(ain1 + ain2) * 0.5` and `(ain1 - ain2) * 0.5`
 as the two output expressions. Replay for unsupported processor or automation changes.
 
-On an ordinary Score pass that starts with empty stereo chains, you can
-also paste one compatible gain with linear or STEP automation into
-**Master → Post** or **Source → Pre** while the original routing is unchanged.
+On a compatible ordinary Score pass that starts with ordered routing and no
+effects, paste one gain with linear or STEP automation into **Pre** or
+**Post** on a Source, Subchannel or Master. Keep the original routing.
+A gain placed before a Send changes what the Send hears. Moving an
+already sounding automated gain to another position requires replay.
 STEP holds each level until the next point. Both shapes follow the current
 playback time. The automated line can use decimal steps such as 0.10. The
 knob moves continuously after you remove automation. If a step could take

@@ -1,4 +1,5 @@
 //! An inserted Master Post writer joins the running Score clock on adoption.
+mod sites;
 use super::*;
 use blue_data::project::ProjectChange;
 
@@ -52,7 +53,8 @@ fn adopt(doc: &ProjectDocument, audio: &mut Capture, revision: u64, inserted: bo
     assert!(audio.run.confirmed_manual_gains().is_empty());
     let window = master_windows(&mut audio.run, receipt.sample_frame);
     if !inserted {
-        audio.changes.push(("undo", window, [level(-6.); 2]));
+        let startup = audio.changes[0].2;
+        audio.changes.push(("undo", window, startup));
     }
     assert_eq!(audio.run.state().unwrap().pass_id, Some(audio.pass));
     receipt.sample_frame as usize

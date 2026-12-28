@@ -2,6 +2,7 @@
 //! use the same Score clock as one compiled with the effect already present.
 mod mode;
 mod quantized;
+mod sites;
 use super::*;
 use blue_data::project::{EngineCurve, ScoreTimingEdit};
 
@@ -259,7 +260,7 @@ fn launcher_beats_cannot_claim_a_score_projection() {
 }
 
 #[test]
-fn a_pre_gain_follows_a_disabled_send_and_cannot_move_to_source_post() {
+fn a_gain_after_a_disabled_send_cannot_retarget_its_receipt_to_source_post() {
     let (mut doc, _) = empty(&study());
     let source = doc.mixer_snapshot().channels[0].id.clone();
     let bus = doc.mixer_snapshot().channels[1].id.clone();
@@ -305,12 +306,25 @@ fn a_pre_gain_follows_a_disabled_send_and_cannot_move_to_source_post() {
     edit(
         &mut doc,
         MixerEdit::MoveEntry {
-            target: lane.owner,
+            target: lane.owner.clone(),
             tap: MixerTap::Post,
             index: 0,
         },
     );
-    assert!(cold.project_inserted_gain_automation(&plan, &doc).is_none());
+    // Post is a legal initial site. Neither a graph proposal nor a control
+    // edit may redirect the confirmed Pre writer to it.
+    let mut post = doc
+        .live_mixer_routing_with_inserted_gain(&cold, &plan)
+        .unwrap();
+    let fresh = post
+        .clone()
+        .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
+        .unwrap();
+    assert_eq!(fresh.cold_placements(), [(lane.owner.clone(), 1, 0)]);
+    assert!(post.resolve_dynamic(&receipt, 16, 16).is_err());
+    let curve = doc.live_mixer_inserted_gain_curve(&cold, &plan).unwrap();
+    assert!(receipt.with_inserted_gain_curve(curve, 16, 16).is_err());
+    assert_eq!(receipt.inserted_gain_automation(), Some(&lane));
 }
 
 #[test]

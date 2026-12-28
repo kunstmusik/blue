@@ -1326,7 +1326,7 @@ impl Live {
                     | LiveEdit::Bypass
                     | LiveEdit::Gates,
                     Some(startup),
-                ) => startup.installed_controls(&self.plan, doc),
+                ) => self.installed_controls(doc, startup),
                 (LiveEdit::MixerEffects, None) => self.plan.running_state(doc),
                 _ => return Err("This change requires a different mixer layout.".into()),
             };

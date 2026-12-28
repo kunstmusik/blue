@@ -423,10 +423,10 @@ impl Strips {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ControlPolicy {
+#[derive(Clone, Copy)]
+enum ControlPolicy<'a> {
     Strict,
-    Installed,
+    Installed(Option<&'a LiveMixerRoutingOwners>),
     InsertedGain,
     RetainAutomation,
     RetainSharedAutomation,
@@ -527,7 +527,20 @@ impl LiveMixerRoutingStartup {
         plan: &EnginePlan,
         doc: &ProjectDocument,
     ) -> Result<EngineLiveState, LiveControlError> {
-        self.controls(plan, doc, ControlPolicy::Installed)
+        self.controls(plan, doc, ControlPolicy::Installed(None))
+            .map(|(state, _)| state)
+    }
+
+    /// Retain the authored amount of a released private writer even at a
+    /// site that cannot accept a manual-only insert. The host must still
+    /// confirm the exact receipt and value before preview or delivery.
+    pub fn installed_gain_controls(
+        &self,
+        plan: &EnginePlan,
+        doc: &ProjectDocument,
+        owners: &LiveMixerRoutingOwners,
+    ) -> Result<EngineLiveState, LiveControlError> {
+        self.controls(plan, doc, ControlPolicy::Installed(Some(owners)))
             .map(|(state, _)| state)
     }
 
@@ -568,11 +581,11 @@ impl LiveMixerRoutingStartup {
         &self,
         plan: &EnginePlan,
         doc: &ProjectDocument,
-        policy: ControlPolicy,
+        policy: ControlPolicy<'_>,
     ) -> Result<(EngineLiveState, Option<LiveMixerRoutingCandidate>), LiveControlError> {
         let strict = matches!(policy, ControlPolicy::Strict | ControlPolicy::InsertedGain);
         let retain = match policy {
-            ControlPolicy::Strict | ControlPolicy::Installed => false,
+            ControlPolicy::Strict | ControlPolicy::Installed(_) => false,
             ControlPolicy::InsertedGain => {
                 if self.dynamic.is_none() || self.shared || !plan.is_score_writer() {
                     return Err(LiveControlError::Unsupported);
@@ -580,7 +593,7 @@ impl LiveMixerRoutingStartup {
                 false
             }
             ControlPolicy::RetainAutomation | ControlPolicy::RetainSharedAutomation => {
-                let shared = policy == ControlPolicy::RetainSharedAutomation;
+                let shared = matches!(policy, ControlPolicy::RetainSharedAutomation);
                 if self.dynamic.is_none()
                     || self.shared != shared
                     || plan.is_score_writer() == shared
@@ -610,10 +623,23 @@ impl LiveMixerRoutingStartup {
             // This pass owns a separate receipt-driven allocation. Staging
             // the fixed projection here could park freshly created edges or
             // reject every control on a project without initial Subchannels.
-            let candidate = if policy == ControlPolicy::InsertedGain {
-                doc.live_mixer_routing_with_inserted_gain(self, plan)
-            } else {
-                profile.candidate(self, doc, project)
+            let candidate = match policy {
+                ControlPolicy::InsertedGain => {
+                    doc.live_mixer_routing_with_inserted_gain(self, plan)
+                }
+                ControlPolicy::Installed(Some(owners)) => {
+                    profile.candidate(self, doc, project).or_else(|original| {
+                        // Resolve only an authored manual amount. This is never
+                        // a topology proposal or an independent manual insert.
+                        let candidate = doc.live_mixer_inserted_gain_amount(self, plan)?;
+                        if owners.matches_released_gain(&candidate) {
+                            Ok(candidate)
+                        } else {
+                            Err(original)
+                        }
+                    })
+                }
+                _ => profile.candidate(self, doc, project),
             };
             if strict && candidate.is_err() {
                 return Err(LiveControlError::BindingChanged);
@@ -1642,13 +1668,13 @@ impl ProjectDocument {
         &self,
         startup: &LiveMixerRoutingStartup,
         plan: &EnginePlan,
-        policy: ControlPolicy,
+        policy: ControlPolicy<'_>,
     ) -> Result<LiveMixerRoutingCandidate, CompileError> {
         startup
             .controls(plan, self, policy)
             .map_err(|reason| match reason {
                 LiveControlError::StateUnavailable => CompileError::unavailable(),
-                _ if policy == ControlPolicy::RetainSharedAutomation => {
+                _ if matches!(policy, ControlPolicy::RetainSharedAutomation) => {
                     error("The Mixer automation no longer matches the running launcher.")
                 }
                 _ => error("The Mixer automation no longer matches the running Score."),

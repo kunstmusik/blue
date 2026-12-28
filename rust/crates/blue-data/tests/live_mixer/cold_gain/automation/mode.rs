@@ -387,3 +387,59 @@ fn undo_redo_can_fence_an_undelivered_transition_in_either_direction() {
             .is_err()
     );
 }
+
+#[test]
+fn a_released_subchannel_knob_needs_its_original_placement_and_pass() {
+    let (mut doc, _) = empty(&study());
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    let other = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    let channel = doc.mixer_snapshot().channels[1].id.clone();
+    let effect = automated(&doc, &manual_gain_study());
+    edit(
+        &mut doc,
+        MixerEdit::PasteEffect {
+            channel,
+            tap: MixerTap::Post,
+            after: None,
+            effect,
+        },
+    );
+    let active = doc
+        .live_mixer_routing_with_inserted_gain(&cold, &plan)
+        .unwrap()
+        .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
+        .unwrap();
+    let lane = active.inserted_gain_automation().unwrap();
+    assign(&mut doc, lane);
+    remove(&mut doc, lane);
+    let preview = |state: blue_data::project::EngineLiveState| {
+        state
+            .manual_gain_preview(&lane.owner, lane.binding.parameter_id(), 0.3)
+            .map(|(_, amount)| amount)
+    };
+    // A released value is available to the private writer alone. The
+    // identical startup on another companion cannot borrow that receipt.
+    assert!(doc.live_mixer_routing_update(&cold).is_err());
+    assert_eq!(preview(cold.installed_controls(&plan, &doc).unwrap()), None);
+    assert_eq!(
+        preview(other.installed_gain_controls(&plan, &doc, &active).unwrap()),
+        None
+    );
+    assert_eq!(
+        preview(cold.installed_gain_controls(&plan, &doc, &active).unwrap()),
+        Some(0.75)
+    );
+    edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: lane.owner.clone(),
+            tap: MixerTap::Pre,
+            index: 0,
+        },
+    );
+    assert_eq!(
+        preview(cold.installed_gain_controls(&plan, &doc, &active).unwrap()),
+        None
+    );
+}

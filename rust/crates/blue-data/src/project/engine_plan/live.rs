@@ -1167,6 +1167,15 @@ impl EngineLiveState {
                 )
             })
             .collect();
+        if candidate.inserted_gain_amount_only()
+            && let Some(lane) = candidate.inserted_gain_automation()
+            && let Some(value) = lane.manual_value
+        {
+            self.routed_gains.insert(
+                (lane.owner.clone(), lane.binding.parameter_id().to_owned()),
+                (lane.binding.clone(), value),
+            );
+        }
         let inserts = !candidate.retain_effect() && !candidate.effect().processors.is_empty();
         // The route projection validates every non-Master effect before
         // taking responsibility for its switch. Keep all other diagnostics.

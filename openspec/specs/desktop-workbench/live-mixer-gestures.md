@@ -196,6 +196,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [307k ordinary playback offset](../host-execution/evidence.md#phase-307k-follow-inserted-gains-after-a-score-cut) — Begin at beat 0.25, paste during playback, release and Undo. A held stereo voice follows an independently calculated decimal curve through its turn and after restoration. No UI seek or loop claim.
 
+[307l Pre and Post placement](../csd-generation/evidence.md#phase-307l-insert-an-automated-gain-on-eligible-pre-and-post-chains) — The initial paste can join the eligible ordinary processor graph on either tap of a Source, Subchannel or Master. Stereo capture separates the two sides of a Source Post Send and both Subchannel paths. Simulated desktop receipts check the new sites through knob and assignment history. A moved writer cannot acquire the destination without fresh admission.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

@@ -188,7 +188,7 @@ pub(super) fn manual(
 
 // Use the physical slot, not the authored index. Dynamic Subchannels can
 // precede Master in execution order while owning a higher slot number.
-pub(super) fn manual_site(graph: &LiveMixerRoutingGraph, site: usize, before: usize) -> bool {
+fn manual_site(graph: &LiveMixerRoutingGraph, site: usize, before: usize) -> bool {
     let Some(row) = graph.chains.get(site) else {
         return false;
     };

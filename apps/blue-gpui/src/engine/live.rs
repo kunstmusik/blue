@@ -781,13 +781,34 @@ impl Live {
         waits
     }
 
+    fn installed_controls(
+        &self,
+        doc: &ProjectDocument,
+        layout: &blue_data::project::LiveMixerRoutingStartup,
+    ) -> Result<EngineLiveState, blue_data::project::LiveControlError> {
+        // Drop the queue lock before projecting the document.
+        let owners = self.queue.desired().ok().and_then(|desired| {
+            desired
+                .gate_owners
+                .as_ref()
+                .filter(|owners| {
+                    desired.epoch == self.epoch && owners.inserted_gain_automation().is_some()
+                })
+                .cloned()
+        });
+        match owners {
+            Some(owners) => layout.installed_gain_controls(&self.plan, doc, &owners),
+            None => layout.installed_controls(&self.plan, doc),
+        }
+    }
+
     fn project(
         &self,
         doc: &ProjectDocument,
         routing: Option<&blue_data::project::LiveMixerRoutingStartup>,
     ) -> Result<EngineLiveState, blue_data::project::LiveControlError> {
         self.queue.projection(match routing {
-            Some(layout) => layout.installed_controls(&self.plan, doc),
+            Some(layout) => self.installed_controls(doc, layout),
             None if self.ordinary_panners => self.plan.ordinary_running_state(doc),
             None => self.plan.running_state(doc),
         })

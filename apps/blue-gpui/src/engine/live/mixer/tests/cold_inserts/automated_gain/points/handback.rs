@@ -310,3 +310,30 @@ fn a_point_before_release_and_a_restoration_before_a_point_require_the_first_rec
 
 mod amount;
 mod drag;
+
+#[test]
+fn queued_point_then_release_keeps_undo_on_a_subchannel() {
+    let (mut doc, mut live, lane) = paste_confirmed(1, MixerTap::Post);
+    assign(&mut doc, &mut live, &lane);
+    let mut delivery = Delivery::default();
+    let queue = live.queue();
+    point(&mut doc, &mut live, &lane);
+    let release = remove(&mut doc, &mut live, &lane);
+    assert_eq!(queue.lock().pending.len(), 2);
+    let mut count = 0;
+    delivery
+        .drain(&live.plan, &queue, |write| {
+            assert!(matches!(write, Write::InsertedCurve(_)));
+            count += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(count, 2);
+    let manual = sounding(&queue);
+    assert_eq!(manual.manual_value, Some(0.75));
+    assert_ne!(manual.automation, lane.automation);
+    replay(&mut doc, &mut live, &release);
+    let restored = acknowledge(&live, &mut delivery, &manual);
+    assert_eq!(restored.manual_value, None);
+    assert_eq!(restored.automation, manual.automation);
+}

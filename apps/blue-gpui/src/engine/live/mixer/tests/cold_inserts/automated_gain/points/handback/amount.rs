@@ -38,6 +38,34 @@ fn at(lane: &LiveMixerGainAutomation, value: f64) -> LiveMixerGainAutomation {
 }
 
 #[test]
+fn release_knob_and_reassignment_preserve_the_confirmed_tap_and_send_order() {
+    for (strip, tap, site, before) in NEW_SITES {
+        let (mut doc, mut live, lane) = paste_confirmed(strip, tap);
+        let mut delivery = Delivery::default();
+        assign(&mut doc, &mut live, &lane);
+        assert!(live.queue().lock().pending.is_empty());
+        let release = remove(&mut doc, &mut live, &lane);
+        let manual = acknowledge(&live, &mut delivery, &lane);
+        assert_eq!(manual, fixed(&lane));
+        assert_eq!(
+            live.state
+                .manual_gain_preview(&lane.owner, lane.binding.parameter_id(), 0.375),
+            Some((&lane.binding, 0.75)),
+            "site {site}, preceding Sends {before}"
+        );
+        let undo = replay(&mut doc, &mut live, &release);
+        assert_eq!(acknowledge(&live, &mut delivery, &manual), lane);
+        replay(&mut doc, &mut live, &undo);
+        assert_eq!(acknowledge(&live, &mut delivery, &lane), manual);
+        change(&mut doc, &mut live, &lane, 0.375);
+        let changed = acknowledge(&live, &mut delivery, &manual);
+        assert_eq!(changed, at(&lane, 0.375));
+        assign(&mut doc, &mut live, &lane);
+        assert_eq!(acknowledge(&live, &mut delivery, &changed), lane);
+    }
+}
+
+#[test]
 fn amount_history_and_reassignment_keep_the_edited_line_and_its_owner() {
     for tap in [MixerTap::Pre, MixerTap::Post] {
         let (mut doc, mut live, original) = setup(tap);

@@ -623,13 +623,7 @@ impl LiveMixerRoutingStartup {
                     let Entry::Effect(effect) = entry else {
                         continue;
                     };
-                    if found.is_some()
-                        || !matches!(
-                            (slot, tap),
-                            (MixerChannelSlot::Source(_), MixerTap::Pre)
-                                | (MixerChannelSlot::Master, MixerTap::Post)
-                        )
-                    {
+                    if found.is_some() {
                         return None;
                     }
                     let strip = doc.identities.mixer_channel_key(slot);
@@ -821,6 +815,31 @@ impl LiveMixerRoutingOwners {
         }
         next.revision = proposal.revision;
         Ok(next)
+    }
+
+    pub(in super::super) fn matches_released_gain(
+        &self,
+        candidate: &LiveMixerRoutingCandidate,
+    ) -> bool {
+        let (Some(previous), Some(released)) = (
+            self.inserted_gain_automation(),
+            candidate.inserted_gain_automation(),
+        ) else {
+            return false;
+        };
+        if !candidate.matches_binding(&self.binding)
+            || !candidate.inserted_gain_amount_only()
+            || released.manual_value.is_none()
+        {
+            return false;
+        }
+        let mut expected = previous.clone();
+        // An earlier point update may be awaiting acknowledgement. Compare
+        // the authored control here, not its audible value. The serial
+        // worker still requires the exact points before releasing the gain.
+        expected.replace_points(released);
+        expected.manual_value = released.manual_value;
+        &expected == released
     }
 
     /// Only for classifying an independent compiled edit. A pending or

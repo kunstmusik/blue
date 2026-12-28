@@ -5,6 +5,11 @@ use super::*;
 use blue_data::project::{LiveMixerGainAutomation, ProjectChange};
 
 fn paste(doc: &mut ProjectDocument, tap: MixerTap) -> ProjectChange {
+    let strip = usize::from(tap == MixerTap::Post);
+    paste_at(doc, strip, tap)
+}
+
+fn paste_at(doc: &mut ProjectDocument, strip: usize, tap: MixerTap) -> ProjectChange {
     let study = include_str!("../../../../../../../../rust/fixtures/mixer-insert-study.blue");
     let post = &study
         [study.rfind("<effect>").unwrap()..study.rfind("</effect>").unwrap() + "</effect>".len()];
@@ -17,13 +22,8 @@ fn paste(doc: &mut ProjectDocument, tap: MixerTap) -> ProjectChange {
            <linePoint x="0" y="0.75"/><linePoint x="4" y="0.25"/>
            </line></parameter>"#,
     );
-    let [source, master] = doc.mixer_snapshot().channels.try_into().unwrap();
     let op = MixerEdit::PasteEffect {
-        channel: if tap == MixerTap::Post {
-            master.id
-        } else {
-            source.id
-        },
+        channel: doc.mixer_snapshot().channels[strip].id.clone(),
         tap,
         after: None,
         effect: doc.detached_effect_transfer(&xml).unwrap(),
@@ -85,6 +85,79 @@ fn observed_paste_undo_and_redo_bind_the_same_lane_without_a_manual_control() {
         commit(&doc, &mut live, &redo);
         assert_eq!(receive(&queue, true), Some(lane));
         assert!(queue.lock().pending.is_empty());
+    }
+}
+
+const NEW_SITES: [(usize, MixerTap, usize, usize); 4] = [
+    (0, MixerTap::Post, 1, 1),
+    (1, MixerTap::Pre, 2, 1),
+    (1, MixerTap::Post, 3, 0),
+    (2, MixerTap::Pre, 4, 0),
+];
+
+fn paste_confirmed(
+    strip: usize,
+    tap: MixerTap,
+) -> (ProjectDocument, Live, LiveMixerGainAutomation) {
+    let fixture = include_str!("../../../../../../../../rust/fixtures/live-terminal-return.blue")
+        .replace(
+            "<outChannel>Room</outChannel>",
+            "<outChannel>Master</outChannel>",
+        )
+        // A single parallel Subchannel with a Source Post Send alone
+        // retains fixed previews. This Pre Send selects ordered routing.
+        .replace(
+            "<name>Room</name>",
+            r#"<name>Room</name><effectsChain bin="pre">
+              <send><sendChannel>Master</sendChannel><level>0.5</level><enabled>true</enabled></send>
+            </effectsChain>"#,
+        );
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&fixture, "room.blue", "room").ok);
+    let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+    let startup = MixerStartup::prepare(&doc, &plan).unwrap();
+    let MixerStartup::Routing(_, _, state) = &startup else {
+        panic!("expected routed Score")
+    };
+    let mut live = Live::new(plan, state.as_ref().clone());
+    let queue = live.queue();
+    queue.activate_mixer(&startup);
+    let change = paste_at(&mut doc, strip, tap);
+    commit(&doc, &mut live, &change);
+    let lane = receive(&queue, true).unwrap();
+    // receive() simulates only the inner routing acknowledgement.
+    queue.lock().dynamic_pending = false;
+    (doc, live, lane)
+}
+
+#[test]
+fn a_confirmed_writer_cannot_follow_a_move_to_another_eligible_tap() {
+    for (strip, tap, site, sends) in NEW_SITES {
+        let (mut doc, mut live, lane) = paste_confirmed(strip, tap);
+        let queue = live.queue();
+        assert_eq!((lane.site, lane.before), (site, sends));
+        let moved = edit(
+            &mut doc,
+            MixerEdit::MoveEntry {
+                target: lane.owner.clone(),
+                tap: if tap == MixerTap::Post {
+                    MixerTap::Pre
+                } else {
+                    MixerTap::Post
+                },
+                index: 0,
+            },
+        );
+        assert!(live.commit(&doc, moved), "site {site}");
+        assert!(queue.take_notice().is_some());
+        let state = queue.lock();
+        assert!(state.pending.is_empty());
+        let owners = state.gate_owners.as_ref().unwrap();
+        assert_eq!(owners.inserted_gain_automation(), Some(&lane));
+        assert_eq!(
+            owners.cold_placements(),
+            [(lane.owner.clone(), site, sends)]
+        );
     }
 }
 

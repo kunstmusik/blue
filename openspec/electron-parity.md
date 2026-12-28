@@ -378,6 +378,8 @@ Phase 307e — [Host automation for a pasted gain](specs/host-execution/evidence
 
 [Phase 307k nonzero Score start](specs/host-execution/evidence.md#phase-307k-follow-inserted-gains-after-a-score-cut) checks insertion at beat 0.25 plus elapsed pass time, including restoration after manual control. This host capture uses a fixed tempo. A running seek and shared playback remain separate.
 
+[307l automated gain placement](specs/csd-generation/evidence.md#phase-307l-insert-an-automated-gain-on-eligible-pre-and-post-chains) covers all six ordinary strip and tap combinations with conditional startup admission. Real stereo checks include a parallel Send. Desktop simulations cover release, Undo and restoring a line. Movement of the sounding writer stays deferred.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

@@ -18,6 +18,30 @@ fn ports(slot: u16) -> [String; 2] {
     [wire::numeric_port(slot, 0), wire::numeric_port(slot, 1)]
 }
 
+// The lane names an authored strip. The resolved placement names the
+// physical slot in this pass. Compare both identities and the tap before
+// staging the private ports, including on later control updates.
+fn automated_site(
+    graph: &LiveMixerRoutingGraph,
+    authored: usize,
+    physical: usize,
+    before: usize,
+) -> bool {
+    let Some(strip) = graph.strips.get(authored / 2) else {
+        return false;
+    };
+    let Some(row) = graph.chains.get(physical) else {
+        return false;
+    };
+    physical == usize::from(strip.slot) * 2 + authored % 2
+        && before <= row.len()
+        && match strip.role {
+            0 | 1 => true,
+            2 => authored / 2 == graph.strips.len() - 1 && row.is_empty(),
+            _ => false,
+        }
+}
+
 fn validate(
     lane: &LiveMixerGainAutomation,
     processor: &LiveMixerProcessor,
@@ -32,7 +56,7 @@ fn validate(
         || *key != lane.owner
         || *key != processor.key
         || *before != lane.before
-        || !private_gain::manual_site(graph, *site, *before)
+        || !automated_site(graph, lane.site, *site, *before)
         || processor.binding.as_ref() != Some(&lane.binding)
         || !processor.enabled
         || processor.stateful.is_some()
@@ -429,5 +453,38 @@ impl Change {
                 })?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gain_site_matches_the_resolved_strip_tap_and_send_prefix() {
+        let strip = |slot, role| LiveMixerRouteStrip {
+            slot,
+            role,
+            output: 0,
+            incarnation: 1,
+            level_db: 0.,
+            pan: 0.,
+            gate: 1.,
+        };
+        let mut graph = LiveMixerRoutingGraph {
+            ingress_epoch: 1,
+            strips: vec![strip(0, 0), strip(3, 1), strip(1, 2)],
+            sends: vec![],
+            chains: vec![vec![]; 8],
+        };
+        graph.chains[7].push(42);
+        assert!(automated_site(&graph, 3, 7, 1));
+        assert!(automated_site(&graph, 4, 2, 0));
+        assert!(!automated_site(&graph, 3, 7, 2));
+        assert!(!automated_site(&graph, 3, 6, 0));
+        assert!(!automated_site(&graph, 3, 3, 0));
+        assert!(!automated_site(&graph, 6, 4, 0));
+        graph.chains[2].push(43);
+        assert!(!automated_site(&graph, 4, 2, 0));
     }
 }
