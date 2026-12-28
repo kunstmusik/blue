@@ -299,7 +299,10 @@ fn project_file_on_a_layer_opens_beside_the_current_one_without_grants(cx: &mut 
             panic!()
         };
         assert!(project.read(cx).track_audio_root().is_none());
-        assert_eq!(project.read(cx).path(), Some(other.as_path()));
+        assert_eq!(
+            project.read(cx).path(),
+            Some(blue_host::conventional_path(&other).as_path())
+        );
     })
     .unwrap();
 }

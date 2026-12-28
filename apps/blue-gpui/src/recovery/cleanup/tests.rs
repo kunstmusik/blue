@@ -98,7 +98,7 @@ fn legacy_removal_reports_partial_failure_and_rechecks_bytes() {
 #[gpui::test]
 fn legacy_review_is_once_per_folder_and_keeps_files_by_default(cx: &mut TestAppContext) {
     init(cx);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     let path = dir.path().join("project.blue");
     fs::write(&path, UNTITLED).unwrap();
     let temp = dir.path().join(NAME);

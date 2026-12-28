@@ -192,7 +192,7 @@ fn assert_blank_project(project: &ProjectEditor) {
 #[gpui::test]
 fn welcome_new_project_saves_and_reopens_blank(cx: &mut TestAppContext) {
     init(cx);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     install_recents(cx, &dir.path().join("recents"));
     let mut view = open_welcome(cx);
     let new_button = view.debug_bounds("welcome-new").unwrap();
@@ -248,7 +248,7 @@ fn welcome_authored_project(
 ) -> (tempfile::TempDir, Entity<Workbench>, VisualTestContext) {
     use gpui_kit::{MouseButton, point, px};
     init(cx);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     install_recents(cx, &dir.path().join("recents"));
     let mut view = open_welcome(cx);
     let bounds = view.debug_bounds("welcome-new").unwrap();
@@ -649,7 +649,10 @@ fn save_as_retargets_only_on_success_and_revokes_previous_runtime(cx: &mut TestA
     edit(&mut view, &p, "i1 0 2 600");
     key(&mut view, "shift-s");
     cx.simulate_new_path_selection(|dir| {
-        assert_eq!(dir, file.parent().unwrap().canonicalize().unwrap());
+        assert_eq!(
+            dir,
+            blue_host::conventional_path(&file.parent().unwrap().canonicalize().unwrap())
+        );
         Some(file.clone())
     });
     view.run_until_parked();
@@ -686,7 +689,7 @@ fn save_as_retargets_only_on_success_and_revokes_previous_runtime(cx: &mut TestA
 
 #[gpui::test]
 fn new_and_open_keep_independent_projects_and_quit_guards_drafts(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     let file = dir.path().join("opened.blue");
     fs::write(&file, START).unwrap();
     let (p, mut view) = launch(cx);
@@ -886,7 +889,7 @@ fn startup_modes_track_only_editable_projects_and_recent_open_disables_java(
     cx: &mut TestAppContext,
 ) {
     init(cx);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     let storage = dir.path().join("recents");
     install_recents(cx, &storage);
     let file = dir.path().join("trusted.blue");
@@ -1133,7 +1136,7 @@ fn cancelling_paired_import_keeps_the_original_window_and_draft(cx: &mut TestApp
 
 #[gpui::test]
 fn open_example_copies_to_user_library_edits_saves_reopens_and_reverts(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     let recents_path = dir.path().join("recents");
     let library = dir.path().join("user/examples");
     let record = dir.path().join("user/examples-record.json");
@@ -1167,7 +1170,7 @@ fn open_example_copies_to_user_library_edits_saves_reopens_and_reverts(cx: &mut 
     );
     assert!(record.is_file());
 
-    let canonical_library = library.canonicalize().unwrap();
+    let canonical_library = blue_host::conventional_path(&library.canonicalize().unwrap());
     cx.update(|cx| {
         let recorded = crate::file_dialog::recorded_dialogs(cx);
         let dialog = recorded.last().expect("expected EXAMPLE_OPEN dialog");
@@ -1677,7 +1680,8 @@ fn recovery_retains_unsaved_score_on_failed_save_and_close_veto(cx: &mut TestApp
     edit(&mut view, &editor, "i1 0 1 734");
     view.dispatch_action(crate::ApplyProject);
     wait_for_recovery(cx, &mut view);
-    assert!(fs::read_to_string(&backup).unwrap().contains("i1 0 1 734"));
+    let xml = cx.read(|cx| editor.read(cx).recovery.verified_sibling_xml(&backup));
+    assert!(xml.contains("i1 0 1 734"));
     assert_eq!(fs::read_to_string(&path).unwrap(), START);
     let count = || {
         fs::read_dir(&root)
@@ -1768,6 +1772,8 @@ fn recovery_undo_to_clean_and_save_do_not_leave_a_restart_offer(cx: &mut TestApp
     assert!(backup.exists());
     view.dispatch_action(crate::SaveProject);
     wait_for_recovery(cx, &mut view);
+    assert!(!cx.has_pending_prompt(), "{:?}", cx.pending_prompt());
+    assert!(!cx.read(|cx| p.read(cx).history().unwrap().dirty()));
     assert!(fs::read_to_string(&path).unwrap().contains("i1 0 1 550"));
     assert!(!backup.exists());
     assert_eq!(fs::read_dir(root).unwrap().count(), 0);
@@ -1952,7 +1958,7 @@ fn close_and_quit_leave_an_existing_in_window_prompt_alone(cx: &mut TestAppConte
 #[gpui::test]
 fn multiple_projects_share_alias_ownership_and_continue_after_errors(cx: &mut TestAppContext) {
     init(cx);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     let first = dir.path().join("one.blue");
     let second = dir.path().join("two.blue");
     let alias = dir.path().join("alias.blue");
@@ -2133,7 +2139,7 @@ fn multiple_projects_bind_a_symlink_to_its_checked_target(cx: &mut TestAppContex
 #[gpui::test]
 fn multiple_projects_release_a_closed_window_without_waiting_for_a_reply(cx: &mut TestAppContext) {
     let (_, mut source) = launch(cx);
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_support::project_dir();
     let one = root.path().join("one.blue");
     let two = root.path().join("two.blue");
     fs::write(&one, START).unwrap();

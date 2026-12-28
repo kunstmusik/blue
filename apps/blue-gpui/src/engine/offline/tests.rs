@@ -201,11 +201,14 @@ fn offline_batch_keeps_replacements_in_rejected_and_cancelled_stages() {
             let wave = staged_wave(&root.path().join("target.wav"));
             let path = wave.stage.path();
             let parent = path.parent().unwrap();
+            // Windows cannot move a directory containing an open child.
+            // Keep the captured file alive outside it during the swap.
+            let original = root.path().join("original.wav");
+            fs::rename(&path, &original).unwrap();
             if replace_directory {
                 fs::rename(parent, root.path().join("moved")).unwrap();
                 fs::create_dir(parent).unwrap();
-            } else {
-                fs::remove_file(&path).unwrap();
+                assert!(!wave.stage.current());
             }
             fs::write(&path, b"replacement").unwrap();
             fs::write(parent.join("unrelated"), b"other").unwrap();

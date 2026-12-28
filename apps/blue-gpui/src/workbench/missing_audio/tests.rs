@@ -682,7 +682,7 @@ fn media_folder_change_invalidates_waveform_and_replays_without_relink(cx: &mut 
     use blue_data::project::ProjectPropertiesEdit;
 
     test_support::init(cx);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     let folder = dir.path().join("custom");
     fs::create_dir(&folder).unwrap();
     test_support::write_track_wave(&folder.join("source.wav"), 100, 200);
@@ -768,7 +768,7 @@ fn file_open_batch_waits_for_an_invalid_folder_warning(cx: &mut TestAppContext) 
 
 fn file_open_batch(cx: &mut TestAppContext, valid_folder: bool) {
     test_support::init(cx);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     let media = dir.path().join("media.blue");
     let next = dir.path().join("next.blue");
     fs::write(&media, TRACK_MEDIA).unwrap();

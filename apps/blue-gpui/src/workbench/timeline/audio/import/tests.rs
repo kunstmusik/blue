@@ -252,10 +252,14 @@ fn folder_permissions_and_validation_leave_existing_media_intact() {
 fn cleanup_keeps_a_folder_that_replaced_the_one_it_made() {
     let f = Fixture::new();
     let pending = f.stage("media").unwrap();
+    // Move the open child first so Windows permits the directory swap.
+    let staged = f.project.with_file_name("staged.wav");
+    fs::rename(pending.staged.path(), &staged).unwrap();
     fs::rename(f.media(), f.media().with_file_name("moved")).unwrap();
     fs::create_dir(f.media()).unwrap();
     drop(pending);
     assert!(f.media().is_dir());
+    assert!(staged.is_file());
 }
 
 // Only disposable workers use a private lock. Observe their first actual

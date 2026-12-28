@@ -946,7 +946,11 @@ fn stale_scan_falls_back_to_bundled_catalog(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     cx.update(|cx| {
         crate::settings::install_at(dir.path().join("settings.json"), cx);
-        crate::settings::save_control(|d| d.runtime.engine = "/engine/a".into(), cx).unwrap();
+        crate::settings::save_control(
+            |d| d.runtime.engine = dir.path().join("a").display().to_string(),
+            cx,
+        )
+        .unwrap();
         scan::install_with(|_, _| Ok(vec![opcode("only_in_engine_a", "a", "k")]), cx);
     });
     assert!(!cx.read(scan::catalog).scanned);
@@ -957,7 +961,11 @@ fn stale_scan_falls_back_to_bundled_catalog(cx: &mut TestAppContext) {
 
     // Changing runtime engine path immediately hides stale scan results.
     cx.update(|cx| {
-        crate::settings::save_control(|d| d.runtime.engine = "/engine/b".into(), cx).unwrap();
+        crate::settings::save_control(
+            |d| d.runtime.engine = dir.path().join("b").display().to_string(),
+            cx,
+        )
+        .unwrap();
     });
     assert!(!cx.read(scan::catalog).scanned);
     assert!(!cx.read(scan::catalog).contains("only_in_engine_a"));

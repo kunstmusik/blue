@@ -1227,7 +1227,7 @@ fn authorized_java_compiles_an_editable_playback_snapshot(cx: &mut TestAppContex
 
 #[gpui::test]
 fn readonly_java_retry_publishes_only_the_current_success(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     let path = dir.path().join("readonly.blue");
     std::fs::write(&path, SINE).unwrap();
     let input = crate::parse_input(

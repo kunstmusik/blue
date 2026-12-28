@@ -6,7 +6,7 @@ mod examples;
 pub(crate) use examples::{bundled_root, catalog_entries};
 mod navigation;
 pub(super) use navigation::Startup;
-pub(crate) use navigation::{open_prepared, open_projects, project_target};
+pub(crate) use navigation::{explicit_sibling, open_prepared, open_projects, project_target};
 mod sources;
 use gpui_kit::{component::WindowExt, *};
 #[cfg(test)]

@@ -125,7 +125,7 @@ fn empty_welcome_has_inactive_transport_and_new_opens_in_place(cx: &mut TestAppC
 
 #[gpui::test]
 fn welcome_picker_cancels_and_retries_after_rejected_choices(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     init(cx, &dir.path().join("recents"));
     let (handle, mut view, welcome) = open(cx);
 
@@ -224,7 +224,7 @@ fn late_picker_cannot_replace_a_new_welcome_view(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn recent_open_and_forget_keep_project_files_intact(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     let storage = dir.path().join("recents");
     let kept = dir.path().join("keep.blue");
     let forgotten = dir.path().join("forget.blue");
@@ -378,7 +378,7 @@ fn zoomed_narrow_welcome_keeps_long_lists_keyboard_accessible(cx: &mut TestAppCo
 
 #[gpui::test]
 fn keyboard_can_forget_one_of_two_distinct_native_path_spellings(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     init(cx, &dir.path().join("recents"));
     let original = dir.path().join("same.blue");
     let dotted = dir.path().join(".").join("same.blue");
@@ -445,7 +445,7 @@ fn failed_removal_keeps_the_action_available_for_retry(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn file_menu_recent_projects_syncs_opens_clears_and_handles_failures(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     let storage = dir.path().join("recents");
     let first = dir.path().join("first.blue");
     let second = dir.path().join("second.blue");
@@ -678,7 +678,7 @@ fn clear_on_welcome_and_global_fallback_modal_guards(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn welcome_open_example_uses_managed_library_and_ignores_stale_reply(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     let library = dir.path().join("user/examples");
     let record = dir.path().join("user/examples-record.json");
     let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");

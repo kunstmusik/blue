@@ -732,7 +732,8 @@ fn detached_open_uses_the_original_picker_after_child_refresh(cx: &mut TestAppCo
     let score = cx.read(|cx| panel(&shell, PanelKey::Score, cx));
     float(&shell, &mut main, score, false);
     let mut child = detached(&shell, score, cx);
-    let path = dir.path().join("opened.blue");
+    let path =
+        blue_host::conventional_path(&dir.path().canonicalize().unwrap()).join("opened.blue");
     std::fs::write(&path, TARGETS).unwrap();
     child.dispatch_action(crate::OpenProject);
     child.run_until_parked();

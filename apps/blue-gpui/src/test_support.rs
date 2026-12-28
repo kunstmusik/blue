@@ -119,6 +119,16 @@ outs aTone, aTone</instrumentText>
     xml
 }
 
+/// Use a stable native parent for fixtures that compare paths across Save,
+/// Open and Recents. Windows TEMP may use an 8.3 alias, while Open pins the
+/// long parent. Alias tests deliberately use the unmodified temporary path.
+pub(crate) fn project_dir() -> tempfile::TempDir {
+    let parent = std::env::temp_dir();
+    #[cfg(windows)]
+    let parent = blue_host::conventional_path(&parent.canonicalize().unwrap());
+    tempfile::tempdir_in(parent).unwrap()
+}
+
 pub(crate) fn open_score(
     cx: &mut TestAppContext,
     xml: &str,

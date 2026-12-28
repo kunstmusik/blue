@@ -19,7 +19,12 @@ fn fake(
         return Err("no engine".into());
     }
     Ok(vec![Opcode {
-        name: engine.rsplit('/').next().unwrap().into(),
+        name: std::path::Path::new(&engine)
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .into(),
         outputs: "a".into(),
         inputs: "k".into(),
         deprecated: false,

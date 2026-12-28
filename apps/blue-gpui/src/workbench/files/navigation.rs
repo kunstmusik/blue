@@ -291,7 +291,7 @@ fn matching_owner<'a>(path: &Path, projects: &'a [Owner], source: EntityId) -> O
 
 // Match the launch policy. Explicit recovery is a separate request even
 // when the original is newer. Reserve it in either order, including Welcome.
-fn explicit_sibling(original: &Path, backups: &[PathBuf]) -> bool {
+pub(crate) fn explicit_sibling(original: &Path, backups: &[PathBuf]) -> bool {
     let mut sibling = original.as_os_str().to_owned();
     sibling.push("~");
     let sibling = Path::new(&sibling);

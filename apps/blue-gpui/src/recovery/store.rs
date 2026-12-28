@@ -13,7 +13,6 @@ use std::{
     sync::Arc,
     time::SystemTime,
 };
-use tempfile::NamedTempFile;
 
 #[cfg(test)]
 mod tests;
@@ -62,7 +61,7 @@ impl Snapshot {
 pub(super) struct Prepared {
     digest: String,
     generation: Arc<()>,
-    staged: NamedTempFile,
+    staged: atomic_file::OwnedStage,
 }
 
 #[derive(Default)]
@@ -160,7 +159,7 @@ impl Lease {
         bytes.push(b'\n');
         bytes.extend_from_slice(xml.as_bytes());
         let digest = sha256_hex(&bytes);
-        let staged = atomic_file::stage(&self.path(), |file| {
+        let staged = atomic_file::OwnedStage::new(&self.path(), |file| {
             file.write_all(digest.as_bytes())?;
             file.write_all(&bytes)
         })?;
@@ -182,11 +181,10 @@ impl Lease {
         };
         next.verify(prepared.staged.path())?;
         if self.snapshot.is_some() {
-            prepared.staged.persist(self.path())
+            prepared.staged.replace(&self.path())?;
         } else {
-            prepared.staged.persist_noclobber(self.path())
+            prepared.staged.persist_noclobber(&self.path())?;
         }
-        .map_err(|e| e.error)?;
         self.snapshot = Some(next);
         self.generation = Arc::new(());
         Ok(())

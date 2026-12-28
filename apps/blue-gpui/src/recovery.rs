@@ -181,6 +181,14 @@ impl Snapshot {
 }
 
 impl Recovery {
+    #[cfg(test)]
+    pub(crate) fn verified_sibling_xml(&self, path: &Path) -> String {
+        // Windows excludes other readers while the writer owns the backup.
+        // Verify the bytes and file identity through that writer's handle.
+        let current = self.current.lock().unwrap();
+        current.sibling.verified_xml(path).unwrap().to_owned()
+    }
+
     pub(crate) fn retire(&mut self, cx: &mut App) {
         self.pending = None;
         self.first = None;

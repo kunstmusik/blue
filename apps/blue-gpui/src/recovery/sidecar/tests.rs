@@ -273,3 +273,26 @@ fn recovery_rechecks_original_bytes_with_restored_timestamp_and_bounds_reads() {
         io::ErrorKind::InvalidData
     );
 }
+
+#[test]
+fn swapped_stage_survives_rejected_first_and_repeated_publication() {
+    for existing in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = project(dir.path());
+        let mut owner = Sidecar::default();
+        if existing {
+            publish(&mut owner, &path, "first").unwrap();
+        }
+        let next = Sidecar::prepare(&path, "second", "original").unwrap();
+        let source = next.staged.path().to_owned();
+        fs::rename(&source, dir.path().join("moved")).unwrap();
+        fs::write(&source, "foreign").unwrap();
+        assert!(owner.publish(next).is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"foreign");
+        drop(owner);
+        assert_eq!(
+            newer(&path).unwrap().as_deref(),
+            existing.then_some("first")
+        );
+    }
+}

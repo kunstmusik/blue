@@ -309,12 +309,21 @@ pub(super) fn present(inputs: Vec<WindowInput>, cx: &mut gpui_kit::App) {
     cx.spawn(async move |cx| {
         let mut startup = crate::lifecycle::Startup::default();
         for input in documents {
-            let explicit = matches!(&input, Input::Project(project)
-            if project.path().is_some_and(|path| {
-                let mut sibling = path.as_os_str().to_owned();
-                sibling.push("~");
-                backups.iter().any(|backup| backup == Path::new(&sibling))
-            }));
+            // Directory identity may require filesystem I/O. Pass the batch
+            // through the worker and keep the original order for Welcome.
+            let mut explicit = false;
+            if !backups.is_empty()
+                && let Input::Project(project) = &input
+                && let Some(path) = project.path().map(Path::to_owned)
+            {
+                (explicit, backups) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let reserved = crate::workbench::files::explicit_sibling(&path, &backups);
+                        (reserved, backups)
+                    })
+                    .await;
+            }
             let opening =
                 cx.update(|cx| crate::workbench::files::open_prepared(input, explicit, cx));
             let result = opening.await;

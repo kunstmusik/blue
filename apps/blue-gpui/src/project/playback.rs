@@ -117,7 +117,7 @@ impl PlaybackSnapshot {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn with_host(mut self, host: blue_host::Options) -> Self {
         self.host = Some(host);
         self

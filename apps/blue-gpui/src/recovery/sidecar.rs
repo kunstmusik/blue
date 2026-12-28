@@ -8,7 +8,6 @@ use std::{
     io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
 };
-use tempfile::NamedTempFile;
 
 #[cfg(test)]
 mod tests;
@@ -30,7 +29,7 @@ pub(super) struct Prepared<'a> {
     expected: &'a str,
     original_path: PathBuf,
     previous: Option<Handle>,
-    staged: NamedTempFile,
+    staged: atomic_file::OwnedStage,
     next: Owned,
 }
 
@@ -108,6 +107,14 @@ impl Sidecar {
     pub(super) fn is_owned(&self) -> bool {
         self.0.is_some()
     }
+
+    #[cfg(test)]
+    pub(super) fn verified_xml(&self, path: &Path) -> io::Result<&str> {
+        let current = self.0.as_ref().ok_or_else(conflict)?;
+        current.verify(path)?;
+        Ok(&current.xml)
+    }
+
     pub(super) fn prepare<'a>(
         path: &Path,
         xml: &str,
@@ -126,7 +133,8 @@ impl Sidecar {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
-        let staged = atomic_file::stage(&destination, |file| file.write_all(xml.as_bytes()))?;
+        let staged =
+            atomic_file::OwnedStage::new(&destination, |file| file.write_all(xml.as_bytes()))?;
         let sibling = FileVersion::new(staged.as_file().try_clone()?)?;
         sibling.identity.as_file().try_lock()?;
         Ok(Prepared {
@@ -159,7 +167,9 @@ impl Sidecar {
             return Err(conflict());
         }
         match (&self.0, previous) {
-            (None, None) => staged.persist_noclobber(&next.path),
+            (None, None) => {
+                staged.persist_noclobber(&next.path)?;
+            }
             (Some(current), Some(expected))
                 if current.path.as_os_str() == next.path.as_os_str()
                     && current.original.matches(&next.original)
@@ -168,11 +178,10 @@ impl Sidecar {
                 // As for explicit Save, a non-cooperating writer after the
                 // final comparison and before rename cannot be excluded.
                 current.verify(&current.path)?;
-                staged.persist(&next.path)
+                staged.replace(&next.path)?;
             }
             _ => return Err(conflict()),
         }
-        .map_err(|e| e.error)?;
         self.0 = Some(next);
         Ok(())
     }

@@ -153,19 +153,16 @@ fn project_folder(project: &Path) -> Option<PathBuf> {
 }
 
 fn temporary_root(folder: &Path) -> bool {
-    if std::env::temp_dir()
-        .canonicalize()
-        .map_or(true, |tmp| tmp == folder)
-    {
+    let Ok(temp) = std::env::temp_dir().canonicalize() else {
         return true;
-    }
+    };
     #[cfg(unix)]
     for path in ["/tmp", "/var/tmp"] {
         if fs::canonicalize(path).is_ok_and(|tmp| tmp == folder) {
             return true;
         }
     }
-    false
+    temp == folder
 }
 
 fn legacy(dir: &Path) -> io::Result<Vec<Candidate>> {

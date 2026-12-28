@@ -141,7 +141,7 @@ fn begin(
     Entity<Workbench>,
     Entity<ProjectEditor>,
 ) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     test_support::init(cx);
     cx.update(|cx| crate::recents::install_at(dir.path().join("recents.json"), cx));
     let mut view = welcome(cx);

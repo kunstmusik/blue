@@ -66,7 +66,7 @@ fn switch_cannot_retarget_a_replaced_read_only_owner(cx: &mut TestAppContext) {
 #[gpui::test]
 fn batch_switch_is_optional_and_replacement_stays_with_the_origin(cx: &mut TestAppContext) {
     init(cx);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     let first = dir.path().join("origin.blue");
     let peer = dir.path().join("peer.blue");
     let nested = dir.path().join("nested");
@@ -114,7 +114,7 @@ fn replacement_waits_for_successful_save_as_and_stops_the_batch_on_failure(
 ) {
     let (editor, mut view) = launch(cx);
     let shell = workbench(&mut view);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     let next = dir.path().join("next.blue");
     let saved = dir.path().join("saved.blue");
     let extra = dir.path().join("extra.blue");
@@ -182,7 +182,7 @@ fn replacement_rechecks_the_file_and_other_owners_after_discard(cx: &mut TestApp
 #[gpui::test]
 fn standalone_csd_opens_a_project_separately(cx: &mut TestAppContext) {
     init(cx);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     let project = dir.path().join("song.blue");
     let csd = dir.path().join("standalone.csd");
     fs::write(&project, START).unwrap();
@@ -207,7 +207,7 @@ fn standalone_csd_opens_a_project_separately(cx: &mut TestAppContext) {
 #[gpui::test]
 fn detached_open_cancels_then_saves_the_owner_before_retiring_its_frame(cx: &mut TestAppContext) {
     init(cx);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_support::project_dir();
     let file = dir.path().join("owner.blue");
     let next = dir.path().join("next.blue");
     fs::write(&file, START).unwrap();
@@ -340,7 +340,7 @@ fn refused_backup_alias_does_not_suppress_the_valid_copy(cx: &mut TestAppContext
 #[gpui::test]
 fn explicit_sibling_recovery_is_offered_once_in_either_order(cx: &mut TestAppContext) {
     init(cx);
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_support::project_dir();
     cx.update(|cx| crate::recovery::install_test(root.path().join("private"), cx));
     for backup_first in [true, false] {
         let name = if backup_first {

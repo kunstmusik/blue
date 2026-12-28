@@ -43,13 +43,11 @@ fn decode_path(bytes: &[u8]) -> Option<PathBuf> {
 
 #[cfg(windows)]
 fn decode_path(bytes: &[u8]) -> Option<PathBuf> {
-    let chunks = bytes.chunks_exact(2);
-    if !chunks.remainder().is_empty() {
+    let (chunks, tail) = bytes.as_chunks::<2>();
+    if !tail.is_empty() {
         return None;
     }
-    let units: Vec<_> = chunks
-        .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
-        .collect();
+    let units: Vec<_> = chunks.iter().copied().map(u16::from_le_bytes).collect();
     Some(OsString::from_wide(&units).into())
 }
 

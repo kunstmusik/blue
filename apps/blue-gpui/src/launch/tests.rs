@@ -63,6 +63,10 @@ fn batch_keeps_each_valid_input_in_order_and_reports_bad_paths() {
     else {
         panic!()
     };
+    // A native file URI may use a short Windows TEMP alias. Opening it
+    // pins the conventional spelling of the canonical parent.
+    #[cfg(windows)]
+    let project = blue_host::conventional_path(&project.canonicalize().unwrap());
     assert_eq!(editor.path(), Some(project.as_path()));
     assert!(editor.history().is_none() && !editor.javascript_enabled() && !editor.java_enabled());
     assert_eq!(text, "csd text");
@@ -323,6 +327,14 @@ fn mixed_launch_waits_for_private_recovery_and_asks_once_for_the_explicit_copy(
         .unwrap();
     fs::write(&backup, SINE).unwrap();
     fs::write(&csd, "standalone").unwrap();
+    // The project path is pinned at open. An explicitly requested sibling
+    // through a directory alias still reserves its own recovery question.
+    #[cfg(unix)]
+    let backup = {
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
+        alias.join("mixed.blue~")
+    };
     let args = [project, csd, backup.clone(), backup].map(PathBuf::into_os_string);
     let inputs = prepare(args.into_iter()).unwrap().unwrap();
     cx.update(|cx| {

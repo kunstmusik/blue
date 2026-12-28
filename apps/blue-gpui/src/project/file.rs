@@ -40,8 +40,8 @@ impl ProjectFile {
     }
 
     pub(super) fn save_new(&mut self, path: &Path, xml: String) -> io::Result<()> {
-        let stage = atomic_file::stage(path, |file| file.write_all(xml.as_bytes()))?;
-        stage.persist_noclobber(path).map_err(|e| e.error)?;
+        let stage = atomic_file::OwnedStage::new(path, |file| file.write_all(xml.as_bytes()))?;
+        stage.persist_noclobber(path)?;
         self.path = Some(path.to_owned());
         self.published_xml = Some(xml.into());
         Ok(())
@@ -53,7 +53,7 @@ impl ProjectFile {
         let path = self
             .path()
             .ok_or_else(|| io::Error::other("Choose a filename first."))?;
-        let stage = atomic_file::stage(path, |file| {
+        let stage = atomic_file::OwnedStage::new(path, |file| {
             file.write_all(xml.as_bytes())?;
             let metadata = fs::symlink_metadata(path)?;
             if !metadata.is_file() || metadata.permissions().readonly() {
@@ -73,16 +73,41 @@ impl ProjectFile {
                 "Project changed on disk. Save cancelled.",
             ));
         }
-        stage.persist(path).map_err(|e| e.error)?;
+        stage.replace(path)?;
         self.published_xml = Some(xml.into());
         Ok(())
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn competing_save_leaves_a_foreign_stage_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.blue");
+        fs::write(&path, "original").unwrap();
+        let (mut project, _) = ProjectFile::open(path.clone());
+        project.after_stage = Some(|target, stage| {
+            fs::rename(stage, stage.with_file_name("moved")).unwrap();
+            fs::write(stage, "foreign").unwrap();
+            fs::write(target, "competing").unwrap();
+        });
+        assert_eq!(
+            project.save("new".into()).unwrap_err().kind(),
+            io::ErrorKind::ResourceBusy
+        );
+        assert_eq!(project.published_xml.as_deref(), Some("original"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "competing");
+        assert!(
+            fs::read_dir(dir.path())
+                .unwrap()
+                .any(|item| { fs::read(item.unwrap().path()).unwrap() == b"foreign" })
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn replacement_preserves_permissions_and_rejects_competing_content() {
         use std::os::unix::fs::PermissionsExt;
@@ -107,6 +132,7 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn first_save_refuses_a_dangling_symlink() {
         let dir = tempfile::tempdir().unwrap();

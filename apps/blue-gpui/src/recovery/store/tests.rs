@@ -242,3 +242,18 @@ fn edited_stage_cannot_replace_an_earlier_snapshot() {
     drop(lease);
     assert_eq!(scan(dir.path()).unwrap().records[0].xml, "first");
 }
+
+#[test]
+fn swapped_stage_cannot_replace_a_snapshot_or_be_cleaned_by_its_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lease = Lease::create(dir.path()).unwrap();
+    publish(&mut lease, None, "first");
+    let next = lease.prepare(None, "second").unwrap();
+    let source = next.staged.path().to_owned();
+    fs::rename(&source, dir.path().join("moved")).unwrap();
+    fs::write(&source, "foreign").unwrap();
+    assert!(lease.publish(next).is_err());
+    assert_eq!(fs::read(&source).unwrap(), b"foreign");
+    drop(lease);
+    assert_eq!(scan(dir.path()).unwrap().records[0].xml, "first");
+}
