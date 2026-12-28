@@ -310,7 +310,7 @@ fn walk<'a>(
 ) -> Result<(Image, Vec<&'a Entry>), CompileError> {
     let refusal = || {
         error(
-            "Cold Mixer inserts require independent stereo lanes, manual Master Post gains, an isolated UDO or a private delay.",
+            "Cold Mixer inserts require independent stereo lanes, manual Source Pre or Master Post gains, an isolated UDO or a private delay.",
         )
     };
     let mut image = Image::default();
@@ -362,8 +362,11 @@ fn walk<'a>(
                     };
                     if let Some(gain) = gain {
                         if !allow_manual
-                            || slot != MixerChannelSlot::Master
-                            || tap != MixerTap::Post
+                            || !matches!(
+                                (slot, tap),
+                                (MixerChannelSlot::Source(_), MixerTap::Pre)
+                                    | (MixerChannelSlot::Master, MixerTap::Post)
+                            )
                         {
                             return Err(refusal());
                         }
@@ -411,10 +414,12 @@ fn walk<'a>(
             }
         }
     }
-    // Gate-only projections also walk this bank without qualifying the
-    // Send graph. Master Post must contain only the gains just collected.
+    // Gate-only projections skip Send qualification. The walk has already
+    // qualified every effect, but a Master Post Send is never a valid site.
     if image.manual_bank()
-        && image.0.len() != project.mixer.master.chains[MixerTap::Post.slot()].len()
+        && project.mixer.master.chains[MixerTap::Post.slot()]
+            .iter()
+            .any(|entry| matches!(entry, Entry::Send(_)))
     {
         return Err(refusal());
     }
@@ -541,7 +546,7 @@ impl LiveMixerRoutingCandidate {
             .map_or_else(Vec::new, Image::manual_gains)
     }
 
-    /// Owner-local numeric port for the sole Master Post processor. A gate
+    /// Owner-local numeric port for the sole manual processor. A gate
     /// proposal cannot install a processor or change a committed value.
     pub fn cold_manual_gain(&self) -> Option<(&LiveMixerGain, f64)> {
         let projection = self.dynamic.as_ref().filter(|_| !self.gates_only())?;

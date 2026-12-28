@@ -929,3 +929,132 @@ fn a_held_pair_keeps_both_values_while_a_shared_sibling_changes() {
         }
     }
 }
+
+#[test]
+fn source_pre_gains_cross_enabled_and_disabled_sends_without_rebinding_on_replay() {
+    let mono = manual_gain_study();
+    for xml in [mono.as_str(), STEREO] {
+        let (mut doc, copy) = empty(xml);
+        let source = doc
+            .mixer_channel_id_at(MixerChannelKind::Source, Some(0))
+            .unwrap();
+        let bus = doc
+            .mixer_channel_id_at(MixerChannelKind::Submix, Some(0))
+            .unwrap();
+        edit(
+            &mut doc,
+            MixerEdit::AddSend {
+                channel: source.clone(),
+                tap: MixerTap::Pre,
+                destination: bus.clone(),
+            },
+        );
+        if xml == STEREO {
+            let send = doc.mixer_snapshot().channels[0].pre[0].id.clone();
+            edit(
+                &mut doc,
+                MixerEdit::SetEntryEnabled {
+                    target: send,
+                    enabled: false,
+                },
+            );
+        }
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
+        paste(&mut doc, copy);
+        let installed = doc
+            .live_mixer_routing_update(&cold)
+            .unwrap()
+            .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
+            .unwrap();
+        let bindings = installed.cold_manual_gains();
+        let key = bindings[0].0;
+        for (channel, tap) in [
+            (source.clone(), MixerTap::Post),
+            (bus.clone(), MixerTap::Pre),
+            (bus, MixerTap::Post),
+        ] {
+            let refused = edit(
+                &mut doc,
+                MixerEdit::MoveEntryTo {
+                    target: key.into(),
+                    channel,
+                    tap,
+                    index: 0,
+                },
+            );
+            assert!(doc.live_mixer_routing_update(&cold).is_err());
+            doc.replay(&refused.inverse).unwrap();
+        }
+        edit(
+            &mut doc,
+            MixerEdit::MoveEntryTo {
+                target: key.into(),
+                channel: source,
+                tap: MixerTap::Pre,
+                index: 0,
+            },
+        );
+        let mut before = doc.live_mixer_routing_update(&cold).unwrap();
+        assert!(!installed.matches_cold_inserts(&before));
+        let upstream = before.resolve_dynamic(&installed, 16, 16).unwrap();
+        assert_eq!(upstream.cold_placements(), [(key.to_owned(), 0, 0)]);
+        assert_eq!(upstream.cold_manual_gains(), bindings);
+
+        let movement = edit(
+            &mut doc,
+            MixerEdit::MoveEntry {
+                target: key.into(),
+                tap: MixerTap::Pre,
+                index: 2,
+            },
+        );
+        let mut gates = doc.live_mixer_routing_gates(&cold).unwrap();
+        assert!(gates.resolve_dynamic(&upstream, 16, 16).is_err());
+        let mut after = doc.live_mixer_routing_update(&cold).unwrap();
+        assert_eq!(before.effect(), after.effect());
+        assert!(!upstream.matches_cold_inserts(&after));
+        let downstream = after.resolve_dynamic(&upstream, 16, 16).unwrap();
+        assert_eq!(downstream.cold_placements(), [(key.to_owned(), 0, 1)]);
+        assert_eq!(downstream.cold_manual_gains(), bindings);
+        let controls = cold.installed_controls(&plan, &doc).unwrap();
+        for &(owner, binding, value) in &bindings {
+            assert_eq!(
+                controls.manual_gain_preview(owner, binding.parameter_id(), 0.5),
+                Some((binding, value))
+            );
+        }
+
+        let redo = doc.replay(&movement.inverse).unwrap();
+        let undone = doc
+            .live_mixer_routing_update(&cold)
+            .unwrap()
+            .resolve_dynamic(&downstream, 16, 16)
+            .unwrap();
+        assert_eq!(undone.cold_placements(), upstream.cold_placements());
+        assert_eq!(undone.cold_manual_gains(), bindings);
+        doc.replay(&redo.inverse).unwrap();
+        let restored = doc
+            .live_mixer_routing_update(&cold)
+            .unwrap()
+            .resolve_dynamic(&undone, 16, 16)
+            .unwrap();
+        assert_eq!(restored.cold_placements(), downstream.cold_placements());
+        assert_eq!(restored.cold_manual_gains(), bindings);
+
+        let replacement = doc.copy_effect(key).unwrap();
+        edit(&mut doc, MixerEdit::RemoveEntry { target: key.into() });
+        paste(&mut doc, replacement);
+        let mut stale = doc.live_mixer_routing_update(&cold).unwrap();
+        assert!(stale.resolve_dynamic(&restored, 16, 16).is_err());
+        let current = cold.installed_controls(&plan, &doc).unwrap();
+        assert!(current.update_to(&controls).is_err());
+        for (owner, binding, _) in bindings {
+            assert!(
+                current
+                    .manual_gain_preview(owner, binding.parameter_id(), 0.5)
+                    .is_none()
+            );
+        }
+    }
+}

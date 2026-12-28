@@ -39,10 +39,20 @@ fn ordinary_score_without_taps_or_returns_requests_dynamic_routing() {
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
 fn first_ordinary_score_drag_previews_and_cancels_the_saved_send_with_master_trim() {
+    first_saved_send_drag(MixerTap::Post);
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null audio only"]
+fn first_ordinary_score_drag_previews_and_cancels_a_single_parallel_pre_send() {
+    first_saved_send_drag(MixerTap::Pre);
+}
+
+fn first_saved_send_drag(tap: MixerTap) {
     use blue_data::project::EffectEdit;
 
-    // Same graph as ordered::saved(false), with distinct tones for the two
-    // trim lanes. Reopen so even the trim addition predates this document.
+    // Use different frequencies on each lane. Reopen so the Send and
+    // optional Master trim both predate this playback session.
     let xml = include_str!("../../../../../../rust/fixtures/live-terminal-return.blue")
         .replace("44100", "48000")
         .replace("0.16, 440", "0.16, 448\naSide poscil 0.08, 712")
@@ -52,26 +62,40 @@ fn first_ordinary_score_drag_previews_and_cancels_the_saved_send_with_master_tri
             "<outChannel>Master</outChannel>",
         );
     let mut source = load(&xml, "trim-setup");
-    let master = source.mixer_snapshot().channels.last().unwrap().id.clone();
-    let patch = source.mixer_patch(MixerEdit::AddEffect {
-        channel: master,
-        tap: MixerTap::Post,
-        edits: vec![EffectEdit::Definition {
-            name: "Trim".into(),
-            inputs: 2,
-            outputs: 2,
-            modern: true,
-            code: "aout1 = ain1 * 0.5\naout2 = ain2 * 0.25".into(),
-            comments: String::new(),
-        }],
-    });
+    let edit = if tap == MixerTap::Pre {
+        MixerEdit::MoveEntry {
+            target: source.mixer_snapshot().channels[0].post[0].id.clone(),
+            tap,
+            index: 0,
+        }
+    } else {
+        let master = source.mixer_snapshot().channels.last().unwrap().id.clone();
+        MixerEdit::AddEffect {
+            channel: master,
+            tap: MixerTap::Post,
+            edits: vec![EffectEdit::Definition {
+                name: "Trim".into(),
+                inputs: 2,
+                outputs: 2,
+                modern: true,
+                code: "aout1 = ain1 * 0.5\naout2 = ain2 * 0.25".into(),
+                comments: String::new(),
+            }],
+        }
+    };
+    let patch = source.mixer_patch(edit);
     source
         .submit(ProjectOperation::Mixer(patch))
         .unwrap()
         .unwrap();
     let saved = source.project().unwrap().checked_save_xml().unwrap();
     let doc = load(&saved, "first-drag");
-    let send = doc.mixer_snapshot().channels[0].post[0].clone();
+    let source = &doc.mixer_snapshot().channels[0];
+    let send = match tap {
+        MixerTap::Pre => &source.pre[0],
+        MixerTap::Post => &source.post[0],
+    }
+    .clone();
     let amount = send.send.unwrap();
     assert_eq!(amount.amount, 0.25);
     let targets = |value| vec![(send.id.clone(), amount.parameter_id.clone(), value)];
@@ -90,7 +114,14 @@ fn first_ordinary_score_drag_previews_and_cancels_the_saved_send_with_master_tri
     };
     assert!(layout.dynamic_owners().unwrap().supports_cold_placements());
     assert_eq!(layout.graph.sends.len(), 1);
-    assert_eq!(layout.initial().processors.len(), 1);
+    // The source fader is at unity. Audio alone cannot identify the tap.
+    let row = usize::from(layout.graph.strips[0].slot) * 2 + usize::from(tap == MixerTap::Post);
+    assert_eq!(layout.graph.chains[row].len(), 1);
+    assert!(layout.graph.chains[row ^ 1].is_empty());
+    assert_eq!(
+        layout.initial().processors.len(),
+        usize::from(tap == MixerTap::Post)
+    );
     // An older engine's fixed fallback can preview via a different writer.
     // Require the routed session to supply the first gesture's actual handle.
     assert!(fixed.take().is_some());
@@ -127,9 +158,14 @@ fn first_ordinary_score_drag_previews_and_cancels_the_saved_send_with_master_tri
     );
     assert_eq!(doc.revision(), 0);
     let fader = gain(-6.);
+    let trim = if tap == MixerTap::Pre {
+        [1., 1.]
+    } else {
+        [0.5, 0.25]
+    };
     for (signal, hz, input, trim) in [
-        (&stereo[0], 448., 0.16, 0.5),
-        (&stereo[1], 712., 0.08, 0.25),
+        (&stereo[0], 448., 0.16, trim[0]),
+        (&stereo[1], 712., 0.08, trim[1]),
     ] {
         let initial = window(signal, 0.5, 0.125);
         for (time, value) in [(0.5, 0.25), (1.5, 0.75), (2.5, 0.25)] {

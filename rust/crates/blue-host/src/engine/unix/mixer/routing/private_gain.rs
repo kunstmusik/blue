@@ -104,7 +104,7 @@ type Gain<'a> = (&'a str, &'a [LiveMixerGain], &'a [f64]);
 pub(super) fn manual(
     chain: &EffectChain,
     rack: &LiveMixerCandidate,
-    post_site: usize,
+    graphs: (&LiveMixerRoutingGraph, &LiveMixerRoutingGraph),
     current: &LiveMixerRoutingOwners,
     next: &LiveMixerRoutingOwners,
 ) -> Result<EffectProposal, DeliveryError> {
@@ -115,9 +115,9 @@ pub(super) fn manual(
         chain.owners.iter().map(|o| &o.processor),
         &old,
         current,
-        post_site,
+        graphs.0,
     )?;
-    validate(rack.processors.iter(), &gains, next, post_site)?;
+    validate(rack.processors.iter(), &gains, next, graphs.1)?;
     let removing = old
         .iter()
         .any(|(key, ..)| !gains.iter().any(|g| g.0 == *key));
@@ -166,11 +166,31 @@ pub(super) fn manual(
     Ok(proposal)
 }
 
+// Use the physical slot, not the authored index. Dynamic Subchannels can
+// precede Master in execution order while owning a higher slot number.
+fn manual_site(graph: &LiveMixerRoutingGraph, site: usize, before: usize) -> bool {
+    let Some(row) = graph.chains.get(site) else {
+        return false;
+    };
+    let Some(master) = graph.strips.last().filter(|strip| strip.role == 2) else {
+        return false;
+    };
+    if site == usize::from(master.slot) * 2 + 1 {
+        return before == 0 && row.is_empty();
+    }
+    site.is_multiple_of(2)
+        && before <= row.len()
+        && graph
+            .strips
+            .iter()
+            .any(|strip| strip.role == 0 && usize::from(strip.slot) == site / 2)
+}
+
 fn validate<'a>(
     processors: impl ExactSizeIterator<Item = &'a LiveMixerProcessor>,
     gains: &[Gain<'_>],
     owners: &LiveMixerRoutingOwners,
-    post_site: usize,
+    graph: &LiveMixerRoutingGraph,
 ) -> Result<(), DeliveryError> {
     let sites = cold::placements(Some(owners)).ok_or(DeliveryError::Unsupported)?;
     if gains.len() != sites.len() || processors.len() != gains.len() {
@@ -182,8 +202,7 @@ fn validate<'a>(
         let (placed, site, before) = &sites[index];
         if key.is_empty()
             || placed != key
-            || *site != post_site
-            || *before != 0
+            || !manual_site(graph, *site, *before)
             || key != processor.key
             || gains[..index].iter().any(|g| g.0 == key)
             || !matches!(bindings.len(), 1 | 2)

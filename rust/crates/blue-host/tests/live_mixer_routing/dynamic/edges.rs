@@ -100,6 +100,17 @@ fn connect(doc: &mut ProjectDocument, case: Case) -> Mix {
 // blocks with the held oscillator exactly 22 periods earlier. Only restored
 // outgoing Sends start a new 5 ms gate. Retargeted Sends already have one.
 fn verify_edges(pcm: &[u8], frame: usize, prior: f64, next: f64, added: f64, smooth: bool) {
+    verify_stereo_edges(pcm, frame, [prior; 2], [next; 2], added, smooth);
+}
+
+pub(super) fn verify_stereo_edges(
+    pcm: &[u8],
+    frame: usize,
+    previous: [f64; 2],
+    current: [f64; 2],
+    added: f64,
+    smooth: bool,
+) {
     let sample = |n: usize, lane: usize| {
         let index = 16 + n * 16 + lane * 8;
         f64::from_le_bytes(pcm[index..index + 8].try_into().unwrap())
@@ -107,6 +118,8 @@ fn verify_edges(pcm: &[u8], frame: usize, prior: f64, next: f64, added: f64, smo
     let last = RATE / 100 - 1;
     let block = QUANTUM as usize;
     for lane in 0..2 {
+        let prior = previous[lane];
+        let next = current[lane];
         let raw = |n: usize| sample(n - RATE / 20, lane) / prior;
         let mix = |age: usize| {
             let gate = ((age / block + 1) as f64 * block as f64 / (0.005 * RATE as f64)).min(1.);

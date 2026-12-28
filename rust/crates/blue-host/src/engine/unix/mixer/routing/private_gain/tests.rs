@@ -20,7 +20,7 @@ fn manual_gain_requires_a_confirmed_matching_owner_and_a_fresh_token_after_retir
     let plan = doc.to_realtime_engine_plan().unwrap();
     let pass = doc.prepare_cold_mixer_routing(&plan).unwrap();
     let empty = pass.dynamic_owners().unwrap();
-    let post = pass.post_site;
+    let graphs = (&pass.graph, &pass.graph);
     let mut chain = EffectChain::startup(pass.initial());
 
     doc.replay(&removed.inverse).unwrap();
@@ -37,19 +37,21 @@ fn manual_gain_requires_a_confirmed_matching_owner_and_a_fresh_token_after_retir
                 rack.processors.iter(),
                 &[(&processor.key, std::slice::from_ref(binding), &[bad])],
                 &confirmed,
-                post
+                &pass.graph
             )
             .is_err()
         );
     }
-    assert!(manual(&chain, rack, post - 1, &empty, &confirmed).is_err());
+    let mut wrong = pass.graph.clone();
+    wrong.strips.last_mut().unwrap().role = 1;
+    assert!(manual(&chain, rack, (&pass.graph, &wrong), &empty, &confirmed).is_err());
     assert!(chain.propose(rack.clone()).is_err());
-    let refused = manual(&chain, rack, post, &empty, &confirmed).unwrap();
+    let refused = manual(&chain, rack, graphs, &empty, &confirmed).unwrap();
     assert_eq!(refused.definitions[0].initial_gains, [value]);
     assert_eq!(refused.tokens, [0]);
     chain.reserve(&refused);
-    assert!(manual(&chain, rack, post, &confirmed, &confirmed).is_err());
-    let fresh = manual(&chain, rack, post, &empty, &confirmed).unwrap();
+    assert!(manual(&chain, rack, graphs, &confirmed, &confirmed).is_err());
+    let fresh = manual(&chain, rack, graphs, &empty, &confirmed).unwrap();
     assert_eq!(fresh.tokens, [1]);
     let source = &fresh.definitions[0].source;
     assert!(source.contains("kTarget0 init i(gk_blueRustMixerGain_1)"));
@@ -106,7 +108,7 @@ fn manual_gain_requires_a_confirmed_matching_owner_and_a_fresh_token_after_retir
         }
         assert!(slot(&handles, Some(&confirmed), &bad, 0.5).is_err());
     }
-    assert!(chain.unchanged(&manual(&chain, rack, post, &confirmed, &confirmed).unwrap()));
+    assert!(chain.unchanged(&manual(&chain, rack, graphs, &confirmed, &confirmed).unwrap()));
     for change in 0..4 {
         let mut bad = rack.clone();
         match change {
@@ -115,7 +117,7 @@ fn manual_gain_requires_a_confirmed_matching_owner_and_a_fresh_token_after_retir
             2 => bad.processors[0].lanes[0].gain = 0.5,
             _ => bad.processors.push(processor.clone()),
         }
-        assert!(manual(&chain, &bad, post, &confirmed, &confirmed).is_err());
+        assert!(manual(&chain, &bad, graphs, &confirmed, &confirmed).is_err());
     }
     assert_eq!(chain.owners[0].token(), 1);
     let mut bypassed = EffectChain {
@@ -123,7 +125,7 @@ fn manual_gain_requires_a_confirmed_matching_owner_and_a_fresh_token_after_retir
         ..EffectChain::default()
     };
     bypassed.owners[0].processor.enabled = false;
-    let resumed = manual(&bypassed, rack, post, &confirmed, &confirmed).unwrap();
+    let resumed = manual(&bypassed, rack, graphs, &confirmed, &confirmed).unwrap();
     assert_eq!(resumed.numeric, [NumericWrite::gain(1, value)]);
     let change = MixerEdit::EditEffect {
         target: processor.key.clone(),
@@ -140,7 +142,7 @@ fn manual_gain_requires_a_confirmed_matching_owner_and_a_fresh_token_after_retir
         .unwrap();
     let mut update = doc.live_mixer_routing_update(&pass).unwrap();
     let pending = update.resolve_dynamic(&confirmed, 256, 1024).unwrap();
-    let mut write = manual(&chain, update.effect(), post, &confirmed, &pending).unwrap();
+    let mut write = manual(&chain, update.effect(), graphs, &confirmed, &pending).unwrap();
     assert!(slot(&handles, Some(&pending), &chain, 0.5).is_err());
     assert_eq!(write.numeric, [NumericWrite::gain(1, 0.25)]);
     restore_preview(&mut write, &handles, &[(1, 0)]);
@@ -160,17 +162,17 @@ fn manual_gain_requires_a_confirmed_matching_owner_and_a_fresh_token_after_retir
         .unwrap();
     let mut removal = doc.live_mixer_routing_update(&pass).unwrap();
     let retired = removal.resolve_dynamic(&confirmed, 256, 1024).unwrap();
-    let remove = manual(&chain, removal.effect(), post, &confirmed, &retired).unwrap();
+    let remove = manual(&chain, removal.effect(), graphs, &confirmed, &retired).unwrap();
     assert!(remove.tokens.is_empty());
     chain.adopt(remove);
     doc.replay(&undone.inverse).unwrap();
     let mut restore = doc.live_mixer_routing_update(&pass).unwrap();
     let returned = restore.resolve_dynamic(&retired, 256, 1024).unwrap();
-    let fresh = manual(&chain, restore.effect(), post, &retired, &returned).unwrap();
+    let fresh = manual(&chain, restore.effect(), graphs, &retired, &returned).unwrap();
     assert_eq!(fresh.tokens, [2]);
     chain.next_slot = wire::MAX_SLOTS;
     assert!(matches!(
-        manual(&chain, restore.effect(), post, &retired, &returned),
+        manual(&chain, restore.effect(), graphs, &retired, &returned),
         Err(DeliveryError::Rejected(_))
     ));
 }
@@ -227,7 +229,14 @@ fn propose_bank(
 ) -> (LiveMixerRoutingOwners, EffectProposal) {
     let mut update = doc.live_mixer_routing_update(pass).unwrap();
     let owners = update.resolve_dynamic(old, 256, 1024).unwrap();
-    let proposal = manual(chain, update.effect(), pass.post_site, old, &owners).unwrap();
+    let proposal = manual(
+        chain,
+        update.effect(),
+        (&pass.graph, &pass.graph),
+        old,
+        &owners,
+    )
+    .unwrap();
     (owners, proposal)
 }
 
@@ -290,7 +299,7 @@ fn each_definition_initializes_its_own_slot_and_reordering_never_rebinds_a_port(
         .effect()
         .clone();
     wrong.processors[0].binding = wrong.processors[1].binding.clone();
-    assert!(manual(&chain, &wrong, pass.post_site, &moved, &moved).is_err());
+    assert!(manual(&chain, &wrong, (&pass.graph, &pass.graph), &moved, &moved).is_err());
 }
 
 #[test]
@@ -351,7 +360,14 @@ fn committing_a_sibling_restores_only_queued_ports_and_bypass_holds_only_its_own
     let mut update = doc.live_mixer_routing_update(&pass).unwrap();
     assert!(update.hold_bypassed_gain(&muted));
     let held = update.resolve_dynamic(&muted, 256, 1024).unwrap();
-    let partial = manual(&chain, update.effect(), pass.post_site, &muted, &held).unwrap();
+    let partial = manual(
+        &chain,
+        update.effect(),
+        (&pass.graph, &pass.graph),
+        &muted,
+        &held,
+    )
+    .unwrap();
     assert_eq!(partial.numeric, [NumericWrite::gain(1, 0.125)]);
     chain.adopt(partial);
     edit(&mut doc, toggle(true));
@@ -368,7 +384,13 @@ fn installing_too_many_gains_does_not_consume_slots_or_displace_an_existing_owne
     let mut image = doc.live_mixer_routing_update(&pass).unwrap();
     let all = image.resolve_dynamic(&empty, 256, 1024).unwrap();
     assert!(matches!(
-        manual(&chain, image.effect(), pass.post_site, &empty, &all),
+        manual(
+            &chain,
+            image.effect(),
+            (&pass.graph, &pass.graph),
+            &empty,
+            &all
+        ),
         Err(DeliveryError::Rejected(_))
     ));
     assert_eq!(chain.next_slot, 0);
@@ -393,7 +415,7 @@ fn installing_too_many_gains_does_not_consume_slots_or_displace_an_existing_owne
         manual(
             &chain,
             update.effect(),
-            pass.post_site,
+            (&pass.graph, &pass.graph),
             &original,
             &replaced
         ),
@@ -467,7 +489,7 @@ fn stereo_installation_preserves_both_bindings_and_stages_only_affected_ports() 
                 image.effect().processors.iter(),
                 &[(&target, bindings, values)],
                 &installed,
-                pass.post_site
+                &pass.graph
             )
             .is_err()
         );
@@ -509,4 +531,109 @@ fn stereo_installation_preserves_both_bindings_and_stages_only_affected_ports() 
         resume.batch().unwrap().writes(),
         [NumericWrite::gain(0, 0.5), right]
     );
+}
+
+#[test]
+fn installed_gain_reorders_a_send_without_rebinding_or_reinstalling() {
+    let mut doc = super::super::super::tests::bound_gain_doc();
+    let [source, room, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+    let key = master.post[0].id.clone();
+    let effect = doc.copy_effect(&key).unwrap();
+    edit(&mut doc, MixerEdit::RemoveEntry { target: key });
+    edit(
+        &mut doc,
+        MixerEdit::AddSend {
+            channel: source.id.clone(),
+            tap: MixerTap::Pre,
+            destination: room.id,
+        },
+    );
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let pass = doc.prepare_cold_mixer_routing(&plan).unwrap();
+    let empty = pass.dynamic_owners().unwrap();
+    let mut chain = EffectChain::startup(pass.initial());
+    edit(
+        &mut doc,
+        MixerEdit::PasteEffect {
+            channel: master.id,
+            tap: MixerTap::Post,
+            after: None,
+            effect,
+        },
+    );
+    let (installed, install) = propose_bank(&doc, &pass, &chain, &empty);
+    chain.reserve(&install);
+    chain.adopt(install);
+    let key = chain.owners[0].processor.key.clone();
+    let token = chain.owners[0].token();
+    let [send] = pass.graph.chains[0].as_slice() else {
+        panic!("expected one source Send")
+    };
+    let mut prior = installed;
+    for (change, row) in [
+        (
+            MixerEdit::MoveEntryTo {
+                target: key.clone(),
+                channel: source.id,
+                tap: MixerTap::Pre,
+                index: 0,
+            },
+            [token, *send],
+        ),
+        (
+            MixerEdit::MoveEntry {
+                target: key.clone(),
+                tap: MixerTap::Pre,
+                index: 2,
+            },
+            [*send, token],
+        ),
+    ] {
+        edit(&mut doc, change);
+        let mut image = doc.live_mixer_routing_update(&pass).unwrap();
+        let next = image.resolve_dynamic(&prior, 256, 1024).unwrap();
+        let graphs = (&pass.graph, image.graph());
+        let proposal = manual(&chain, image.effect(), graphs, &prior, &next).unwrap();
+        assert!(chain.unchanged(&proposal));
+        assert!(proposal.definitions.is_empty());
+        assert_eq!(
+            prior.cold_manual_processors(),
+            next.cold_manual_processors()
+        );
+        assert!(cold::sounding_order_changed(
+            prior.cold_placements(),
+            next.cold_placements(),
+            &proposal
+        ));
+        assert!(!cold::sounding_order_changed(
+            next.cold_placements(),
+            next.cold_placements(),
+            &proposal
+        ));
+        let rows = Layout::Ordered(next.cold_placements())
+            .materialize(image.graph(), &proposal.next)
+            .unwrap();
+        assert_eq!(rows[0], row);
+        assert!(rows[pass.post_site].is_empty());
+        let mut bad = image.graph().clone();
+        bad.strips[0].role = 1;
+        assert!(manual(&chain, image.effect(), (&pass.graph, &bad), &prior, &next).is_err());
+        if row[0] == *send {
+            let mut short = image.graph().clone();
+            short.chains[0].clear();
+            assert!(manual(&chain, image.effect(), (&pass.graph, &short), &prior, &next).is_err());
+            assert!(
+                manual(
+                    &chain,
+                    image.effect(),
+                    (&short, image.graph()),
+                    &next,
+                    &next
+                )
+                .is_err()
+            );
+        }
+        chain.adopt(proposal);
+        prior = next;
+    }
 }

@@ -296,6 +296,40 @@ fn dynamic_layout(mixer: &MixerSnapshot, fixed: Option<&LiveMixerStartup>) -> bo
     })
 }
 
+// Preserve fixed previews on cascaded main outputs. The ordered graph
+// still has to qualify the actual Sends and their control dependencies.
+fn ordered_send_layout(mixer: &MixerSnapshot) -> bool {
+    let Some(master) = mixer.channels.last() else {
+        return false;
+    };
+    let mut subs = mixer
+        .channels
+        .iter()
+        .filter(|strip| strip.kind == MixerChannelKind::Submix);
+    if !subs
+        .clone()
+        .all(|strip| strip.output_target.as_ref() == Some(&master.id))
+    {
+        return false;
+    }
+    let Some(first) = subs.next() else {
+        return false;
+    };
+    if subs.next().is_some() || !first.pre.is_empty() {
+        return true;
+    }
+    // With a single parallel Subchannel, a source Pre Send shares its
+    // ordered row with gains installed after Play.
+    let mut sources = mixer
+        .channels
+        .iter()
+        .filter(|strip| strip.kind == MixerChannelKind::Source);
+    sources
+        .clone()
+        .all(|strip| strip.output_target.as_ref() == Some(&master.id))
+        && sources.any(|strip| !strip.pre.is_empty())
+}
+
 impl MixerStartup {
     #[cfg(test)]
     pub(crate) fn prepare(
@@ -346,19 +380,7 @@ impl MixerStartup {
                 .chain(&strip.post)
                 .any(|entry| entry.kind == MixerEntryKind::Effect)
         });
-        // Preserve fixed Send previews on cascaded main outputs.
-        // Qualify independent Subchannels here and let the ordered
-        // graph check their Send dependencies, including outgoing Pre.
-        let ordered_sends = mixer.channels.last().is_some_and(|master| {
-            let mut subs = mixer
-                .channels
-                .iter()
-                .filter(|strip| strip.kind == MixerChannelKind::Submix);
-            subs.clone()
-                .all(|strip| strip.output_target.as_ref() == Some(&master.id))
-                && (subs.clone().nth(1).is_some() || subs.any(|strip| !strip.pre.is_empty()))
-        });
-        if dynamic || occupied || ordered_sends {
+        if dynamic || occupied || ordered_send_layout(&mixer) {
             match doc.prepare_cold_mixer_routing(plan) {
                 Ok(routing) => return Self::routed(doc, plan, routing, fixed),
                 Err(error) if error.is_live_state_unavailable() => return Err(error.to_string()),

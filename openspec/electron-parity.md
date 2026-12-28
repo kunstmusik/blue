@@ -332,6 +332,8 @@ Phase 306e verifies [independent same-name installed gains](specs/host-execution
 
 Phase 306f verifies [one installed effect with two controls](specs/host-execution/evidence.md#phase-306f-install-independent-stereo-gain-ports) in an ordinary Score pass. This proves the specified stereo multiply, including right-only preview and both waveform lanes. It does not cover arbitrary BSB definitions or automation.
 
+[Phase 306g](specs/host-execution/evidence.md#phase-306g-move-installed-gains-across-sends) verifies manual gains moving between Master Post and source Pre during ordinary Score playback. Held stereo tests cover a saved Pre Send, direct installation after a Send, changing order, Undo and Redo. This excludes installing an automated gain.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

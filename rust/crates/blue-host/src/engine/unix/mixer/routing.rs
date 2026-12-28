@@ -923,7 +923,7 @@ impl Session {
                 private_gain::manual(
                     &self.effect,
                     rack.as_ref().ok_or(DeliveryError::Unsupported)?,
-                    self.startup.post_site,
+                    (&self.audible, &graph),
                     self.startup
                         .owners
                         .as_deref()
@@ -965,10 +965,13 @@ impl Session {
                     "Restore the confirmed Mixer inserts before applying further changes.".into(),
                 ));
             }
-            // The manual path independently requires the same fixed
-            // Master Post site. The generic bank must still reject bindings.
-            if !manual {
-                moved = cold::validate_movement(
+            // Manual bindings are validated by private_gain::manual. A move
+            // across a Send can change only the placement, leaving both
+            // the processor list and the Send-only graph unchanged.
+            moved = if manual {
+                cold::sounding_order_changed(old, new, &effect)
+            } else {
+                cold::validate_movement(
                     &graph,
                     old,
                     new,
@@ -976,8 +979,8 @@ impl Session {
                     rack.as_ref(),
                     &self.effect,
                     &effect,
-                )?;
-            }
+                )?
+            };
         }
         if let Some((_, next)) = retirement
             && (retained_rack || !next.matches(&effect.next, &self.startup.initial))

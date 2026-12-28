@@ -1588,6 +1588,12 @@ as a copy source. Paste its Master Post gain into a compatible Score pass
 that started with an empty rack. The two manual knobs adjust the two
 channels independently. Bypass switches the whole effect.
 
+On a compatible Score, paste either manual gain on a source's Pre chain
+or move it there from Master Post. Move the gain above a Send to change
+both the main signal and the signal going to the Subchannel. Move it below
+the Send to adjust only the main signal. Undo and Redo change the running
+order too.
+
 A stereo Master Post gain can also use a single manual knob already in
 the effect when Play starts. For a knob named `gain`, the two lines are
 `aout1 = ain1 * <gain>` and `aout2 = ain2 * <gain>`. Start with the

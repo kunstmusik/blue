@@ -63,10 +63,19 @@ pub(super) fn validate_movement(
         return Err(DeliveryError::Unsupported);
     }
 
+    Ok(sounding_order_changed(current, next, effect))
+}
+
+// Both the generic and numeric banks place installed tokens among Sends.
+// Skipping a disabled insertion without a token must not mask a real move.
+pub(super) fn sounding_order_changed(
+    current: &[Placement],
+    next: &[Placement],
+    effect: &EffectProposal,
+) -> bool {
     let sounding = |p: &&Placement| effect.next.iter().any(|o| o.processor.key == p.0);
-    let moved = !current
+    !current
         .iter()
         .filter(sounding)
-        .eq(next.iter().filter(sounding));
-    Ok(moved)
+        .eq(next.iter().filter(sounding))
 }

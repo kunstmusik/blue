@@ -153,7 +153,7 @@ impl LiveMixerGain {
         Self::manual(effect, false)
     }
 
-    // A pair is admitted only on a cold Master Post pass. Never infer
+    // A pair is admitted only on an empty-start Score pass. Never infer
     // a second compiled startup writer from the first knob.
     pub(super) fn cold_pair(effect: &Effect) -> Option<Self> {
         if effect.inputs != 2

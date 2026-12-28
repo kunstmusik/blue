@@ -70,7 +70,7 @@ fn accept(queue: &Queue, key: &str, value: f64, enabled: bool) {
     queue
         .deliver_routing_with(pop(queue), &Log::default(), |candidate, _| {
             let [processor] = candidate.effect().processors.as_slice() else {
-                panic!("expected the sole Master Post owner")
+                panic!("expected the sole installed gain")
             };
             assert_eq!(processor.key, key);
             assert_eq!(processor.enabled, enabled);
@@ -269,6 +269,10 @@ fn an_incomplete_or_mismatched_knob_receipt_cannot_advance_its_owner() {
 }
 
 fn with_send() -> (ProjectDocument, Live, MixerStartup) {
+    startup_with_send(MixerTap::Post)
+}
+
+fn startup_with_send(tap: MixerTap) -> (ProjectDocument, Live, MixerStartup) {
     let mut doc = ProjectDocument::default();
     let xml = include_str!("../../../../../../../../rust/fixtures/live-terminal-return.blue")
         .replace(
@@ -276,7 +280,19 @@ fn with_send() -> (ProjectDocument, Live, MixerStartup) {
             "<outChannel>Master</outChannel>",
         );
     assert!(doc.load_xml(&xml, "send.blue", "send").ok);
-    edit(&mut doc, MixerEdit::AddSubchannel {});
+    if tap == MixerTap::Post {
+        edit(&mut doc, MixerEdit::AddSubchannel {});
+    } else {
+        let target = doc.mixer_snapshot().channels[0].post[0].id.clone();
+        edit(
+            &mut doc,
+            MixerEdit::MoveEntry {
+                target,
+                tap,
+                index: 0,
+            },
+        );
+    }
     let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
     let startup = MixerStartup::prepare(&doc, &plan).unwrap();
     let MixerStartup::Routing(layout, _, state) = &startup else {
@@ -603,4 +619,74 @@ fn duplicate_gains_require_separate_committed_images_for_each_knob() {
             .cold_manual_gains(),
         [(a, left, 0.5), (b, right, y)]
     );
+}
+
+#[test]
+fn an_installed_gain_crossing_a_send_keeps_each_placement_barrier_and_binding() {
+    let (mut doc, mut live, startup) = startup_with_send(MixerTap::Pre);
+    let queue = live.queue();
+    queue.activate_mixer(&startup);
+    let key = add(&mut doc, &mut live, true);
+    accept(&queue, &key, 0.75, true);
+    let binding = queue
+        .lock()
+        .gate_owners
+        .as_ref()
+        .unwrap()
+        .cold_manual_gain()
+        .unwrap()
+        .0
+        .clone();
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    let kind = edit(
+        &mut doc,
+        MixerEdit::MoveEntryTo {
+            target: key.clone(),
+            channel: source,
+            tap: MixerTap::Pre,
+            index: 0,
+        },
+    );
+    assert!(!live.commit(&doc, kind));
+    accept(&queue, &key, 0.75, true);
+
+    let across = MixerEdit::MoveEntry {
+        target: key.clone(),
+        tap: MixerTap::Pre,
+        index: 2,
+    };
+    let change = doc
+        .submit(ProjectOperation::Mixer(doc.mixer_patch(across)))
+        .unwrap()
+        .unwrap();
+    let MixerStartup::Routing(layout, ..) = &startup else {
+        unreachable!()
+    };
+    let after = routes(&queue, layout, &doc).unwrap();
+    {
+        let state = queue.lock();
+        let before = state.routed_queued.as_ref().unwrap();
+        assert_eq!(before.graph, after.graph);
+        assert_eq!(before.rack, after.rack);
+        assert_eq!(before.manual_gain_values, after.manual_gain_values);
+        assert!(!same_routes(before, &after));
+    }
+    // Queue both history actions before the worker sees the move.
+    assert!(!live.commit(&doc, change.inverse.live_edit().unwrap()));
+    let undo = doc.replay(&change.inverse).unwrap();
+    assert!(!live.commit(&doc, undo.inverse.live_edit().unwrap()));
+    let redo = doc.replay(&undo.inverse).unwrap();
+    assert!(!live.commit(&doc, redo.inverse.live_edit().unwrap()));
+    for offset in [1, 0, 1] {
+        accept(&queue, &key, 0.75, true);
+        let state = queue.lock();
+        let owners = state.gate_owners.as_ref().unwrap();
+        assert_eq!(owners.cold_manual_gain(), Some((&binding, 0.75)));
+        assert_eq!(owners.cold_placements(), [(key.clone(), 0, offset)]);
+    }
+    let tweak = knob(&doc, &key, 0.25);
+    let kind = edit(&mut doc, tweak);
+    assert!(!live.commit(&doc, kind));
+    accept(&queue, &key, 0.25, true);
+    assert!(queue.lock().pending.is_empty());
 }

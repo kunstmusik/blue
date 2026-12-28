@@ -1,5 +1,7 @@
 //! Insert a gain during ordinary Score playback, then control its private
 //! writer through the actual detached BSB interface and project history.
+mod placement;
+
 use super::super::{Modifiers, MouseButton, STUDY as INSERTS, windows};
 use super::*;
 use crate::project::MixerClipboard;
@@ -66,6 +68,18 @@ fn donor_gain(stereo: bool) -> String {
     format!("{before}{after}")
 }
 
+fn seed_gain(main: &mut VisualTestContext, project: &Entity<ProjectEditor>, gain: &str) -> u32 {
+    main.update(|_, cx| {
+        project.update(cx, |editor, _| {
+            let doc = editor.history().unwrap().document();
+            let transfer = doc.detached_effect_transfer(gain).unwrap();
+            let revision = doc.revision();
+            editor.set_mixer_clipboard(MixerClipboard::Effect(transfer));
+            revision
+        })
+    })
+}
+
 fn exercise(cx: &mut TestAppContext, play: bool, target: Target) {
     // Restore the fixture's full pulse alongside its independently held ramp.
     let xml = insertion::empty_study().replace("i1 0 4 0.5 0", "i1 0 4 1 0");
@@ -77,15 +91,7 @@ fn exercise(cx: &mut TestAppContext, play: bool, target: Target) {
     let stereo = matches!(target, Target::Right);
     let gain = donor_gain(stereo);
     let original = if stereo { 0.25 } else { 0.75 };
-    let base = main.update(|_, cx| {
-        project.update(cx, |editor, _| {
-            let doc = editor.history().unwrap().document();
-            let transfer = doc.detached_effect_transfer(&gain).unwrap();
-            let revision = doc.revision();
-            editor.set_mixer_clipboard(MixerClipboard::Effect(transfer));
-            revision
-        })
-    });
+    let base = seed_gain(&mut main, &project, &gain);
     let path = dir.path().join("manual-gain.pcm");
     let playing = play.then(|| Performance::start(&shell, &mut main, &path));
     insertion::command(&mut main, "mixer-chain-1-post", "mixer-paste");
