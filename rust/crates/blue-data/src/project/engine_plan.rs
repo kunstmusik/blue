@@ -170,17 +170,15 @@ impl EnginePlan {
             && project.score.timing.active_tempos() == self.clock_source.project_tempos
     }
 
-    /// A newly authored control has no compiled channel. Use the same
-    /// initial value and clock as a Score writer, without manufacturing one.
+    /// A newly authored control has no compiled channel. Follow the original
+    /// Score writer or the sealed launcher's beat clock without creating one.
     pub(super) fn inserted_gain_curve(
         &self,
         project: &super::BlueData,
         parameter: &AutomationParameter,
     ) -> Option<EngineAutomation> {
         let curve = EngineCurve::from_name(&parameter.curve)?;
-        if self.live_only
-            || self.shared_mixer.is_some()
-            || !self.same_score_clock(project)
+        if !self.same_score_clock(project)
             || parameter.id.is_empty()
             || self
                 .playback
@@ -204,6 +202,19 @@ impl EnginePlan {
         }
         let resolution = exact_resolution(&parameter.resolution)?;
         let quantized = resolution.value > 0.0;
+        if self.shared_mixer.is_some() {
+            if !self.live_only
+                || !self.matches_launcher_catalog()
+                || curve != EngineCurve::Linear
+                || quantized
+            {
+                return None;
+            }
+            return EngineAutomation::project_beats(parameter).ok();
+        }
+        if self.live_only {
+            return None;
+        }
         if quantized {
             // Descending segments add 0.99 of a step before flooring. Require
             // unity on the exact grid (a partial last step can exceed it) and

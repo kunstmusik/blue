@@ -469,35 +469,7 @@ impl EngineLiveState {
         current: &AutomationParameter,
     ) -> Result<EngineAutomation, LiveControlError> {
         if self.automation.shared_routes.is_some() {
-            // The native shared writer evaluates the project beat, even while
-            // parked. Never trim at render start or apply the Score tempo twice.
-            let points = &current.points;
-            if points.first().is_none_or(|p| p.0 != 0.)
-                || points.iter().any(|&(beat, value)| {
-                    !beat.is_finite() || !(current.min..=current.max).contains(&value)
-                })
-                || points.windows(2).any(|pair| pair[0].0 > pair[1].0)
-            {
-                return Err(LiveControlError::InvalidValue);
-            }
-            if let [(_, value)] = points.as_slice() {
-                return Ok(EngineAutomation {
-                    curve: EngineCurve::Linear,
-                    points: vec![(0., *value), (1., *value)],
-                });
-            }
-            let curve =
-                EngineCurve::from_name(&current.curve).ok_or(LiveControlError::BindingChanged)?;
-            for pair in points.windows(2) {
-                if pair[0].0 < pair[1].0 {
-                    super::super::interpolate(curve, pair[0], pair[1], pair[0].0)
-                        .map_err(LiveControlError::AutomationProjection)?;
-                }
-            }
-            return Ok(EngineAutomation {
-                curve,
-                points: points.clone(),
-            });
+            return EngineAutomation::project_beats(current);
         }
         let next = self.automation.project(current)?;
         // A single point or a curve ending before the pass is still owned.
@@ -606,6 +578,42 @@ impl EngineLiveState {
             });
         }
         Ok(proposals)
+    }
+}
+
+impl EngineAutomation {
+    pub(in crate::project::engine_plan) fn project_beats(
+        current: &AutomationParameter,
+    ) -> Result<Self, LiveControlError> {
+        // The native shared writer evaluates the project beat, even while
+        // parked. Never trim at render start or apply the Score tempo twice.
+        let points = &current.points;
+        if points.first().is_none_or(|p| p.0 != 0.)
+            || points.iter().any(|&(beat, value)| {
+                !beat.is_finite() || !(current.min..=current.max).contains(&value)
+            })
+            || points.windows(2).any(|pair| pair[0].0 > pair[1].0)
+        {
+            return Err(LiveControlError::InvalidValue);
+        }
+        if let [(_, value)] = points.as_slice() {
+            return Ok(EngineAutomation {
+                curve: EngineCurve::Linear,
+                points: vec![(0., *value), (1., *value)],
+            });
+        }
+        let curve =
+            EngineCurve::from_name(&current.curve).ok_or(LiveControlError::BindingChanged)?;
+        for pair in points.windows(2) {
+            if pair[0].0 < pair[1].0 {
+                super::super::interpolate(curve, pair[0], pair[1], pair[0].0)
+                    .map_err(LiveControlError::AutomationProjection)?;
+            }
+        }
+        Ok(EngineAutomation {
+            curve,
+            points: points.clone(),
+        })
     }
 }
 

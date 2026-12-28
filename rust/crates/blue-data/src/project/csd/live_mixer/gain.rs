@@ -29,7 +29,7 @@ struct Knob {
     resolution: String,
 }
 
-/// Proposal on the original Score clock. No native token, channel or
+/// Proposal on its original playback clock. No native token, channel or
 /// permission to publish the effect or write its control.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveMixerGainAutomation {
@@ -47,6 +47,16 @@ pub struct LiveMixerGainAutomation {
     pub manual_value: Option<f64>,
     // A playback cut can hide changes before or after the projected curve.
     pub(super) authored_points: Vec<(f64, f64)>,
+    // Identical points from another launcher cannot establish clock ownership.
+    pub(super) shared_clock: Option<super::LiveMixerRoutingBinding>,
+}
+
+impl LiveMixerGainAutomation {
+    /// Shared launcher points use authored beats. Ordinary Score points use
+    /// elapsed seconds relative to the original render cut.
+    pub fn uses_project_beats(&self) -> bool {
+        self.shared_clock.is_some()
+    }
 }
 
 impl super::ProjectDocument {

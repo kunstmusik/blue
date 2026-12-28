@@ -198,6 +198,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [307l Pre and Post placement](../csd-generation/evidence.md#phase-307l-insert-an-automated-gain-on-eligible-pre-and-post-chains) — The initial paste can join the eligible ordinary processor graph on either tap of a Source, Subchannel or Master. Stereo capture separates the two sides of a Source Post Send and both Subchannel paths. Simulated desktop receipts check the new sites through knob and assignment history. A moved writer cannot acquire the destination without fresh admission.
 
+[307m model check](../csd-generation/evidence.md#phase-307m-bind-shared-inserted-gain-automation-to-project-beats) preserves authored project beats across a nonzero Score cut. Reject a changed companion, site or graph. No host receipt or sound claim.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

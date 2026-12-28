@@ -472,6 +472,11 @@ impl ProjectDocument {
         startup: &LiveMixerRoutingStartup,
         plan: &EnginePlan,
     ) -> Result<LiveMixerRoutingCandidate, CompileError> {
+        if startup.shared {
+            return Err(error(
+                "An ordinary Score gain cannot use a shared launcher.",
+            ));
+        }
         self.inserted_gain_proposal(startup, plan, GatePolicy::Routes)
     }
 
@@ -582,6 +587,22 @@ impl LiveMixerRoutingStartup {
             .cloned()
     }
 
+    /// Describe an initial Master Post gain on this launcher's project beats.
+    /// Do not expose the provisional route or grant a control writer.
+    pub fn project_shared_inserted_gain_automation(
+        &self,
+        plan: &EnginePlan,
+        doc: &ProjectDocument,
+    ) -> Option<LiveMixerGainAutomation> {
+        if !self.shared {
+            return None;
+        }
+        doc.inserted_gain_proposal(self, plan, GatePolicy::Routes)
+            .ok()?
+            .inserted_gain_automation()
+            .cloned()
+    }
+
     // Only the exact entry returned here can be omitted by project_graph.
     // The caller checks the resulting graph and compiled input identities.
     pub(super) fn inserted_gain<'a>(
@@ -593,8 +614,9 @@ impl LiveMixerRoutingStartup {
     ) -> Option<(Image, &'a Entry)> {
         let profile = self.dynamic.as_ref()?;
         let mixer = &project.mixer;
-        if self.shared
-            || !self.matches_pass(plan, true)
+        if self.shared != plan.shared_mixer.is_some()
+            || self.shared && (policy != GatePolicy::Routes || self.requires_send_automation())
+            || !self.matches_pass(plan, !self.shared)
             || self.strips.document != plan.document
             || plan.revision != profile.revision
             || doc.revision <= profile.revision
@@ -632,7 +654,7 @@ impl LiveMixerRoutingStartup {
             }
         }
         let (ordinal, strip, tap, before, key, entry, effect) = found?;
-        if !effect.enabled {
+        if !effect.enabled || self.shared && ordinal * 2 + tap.slot() != self.post_site {
             return None;
         }
         let owner = doc.mixer_entry_id(key);
@@ -675,6 +697,7 @@ impl LiveMixerRoutingStartup {
             automation: plan.inserted_gain_curve(project, &parameter)?,
             manual_value,
             authored_points: parameter.points,
+            shared_clock: self.shared.then(|| self.binding()),
         };
         let insert = Insert {
             processor,

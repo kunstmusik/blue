@@ -2,6 +2,7 @@
 //! use the same Score clock as one compiled with the effect already present.
 mod mode;
 mod quantized;
+mod shared;
 mod sites;
 use super::*;
 use blue_data::project::{EngineCurve, ScoreTimingEdit};
@@ -68,6 +69,7 @@ fn pasted_curve_matches_a_fresh_score_writer_through_the_cut_tempo_step_and_repl
     );
     assert_ne!(id, "master-post-gain");
     assert_eq!((lane.site, lane.before), (cold.post_site, 0));
+    assert!(!lane.uses_project_beats());
     assert_eq!(lane.automation.curve, EngineCurve::Linear);
     assert_eq!(lane.automation.points, [(0., 0.625), (1., 0.5), (2., 0.25)]);
 

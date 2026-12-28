@@ -454,6 +454,13 @@ impl Startup {
         }
         let keys = Keys::new(doc, mixer);
         let bindings = bindings(doc, mixer, strips, &graph)?;
+        // Even an inaudible switch or disabled Send must retain its owner.
+        if startup.shared
+            && inserted_gain.is_some()
+            && (switches(mixer) != self.switches || bindings != self.bindings)
+        {
+            return Err(error("The shared Mixer controls changed since startup."));
+        }
         if self.saved_delay()
             && (!automated_strips.is_empty() || !self.delay_paths(mixer, &keys, &bindings))
         {
@@ -651,7 +658,7 @@ impl DynamicMixerKind {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct Binding {
     site: Site,
     automated: bool,

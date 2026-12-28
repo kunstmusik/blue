@@ -839,6 +839,12 @@ impl LiveMixerRoutingStartup {
 #[derive(Clone, Debug)]
 pub struct LiveMixerRoutingBinding(Arc<()>);
 
+impl PartialEq for LiveMixerRoutingBinding {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// One joint authored routing and Master Post revision derived from a
 /// specific qualified engine compilation.
 #[derive(Clone, Debug)]
@@ -1088,7 +1094,7 @@ impl LiveMixerRoutingCandidate {
     }
 
     pub fn matches_binding(&self, binding: &LiveMixerRoutingBinding) -> bool {
-        Arc::ptr_eq(&self.binding.0, &binding.0)
+        self.binding == *binding
     }
 }
 

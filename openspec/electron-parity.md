@@ -380,6 +380,8 @@ Phase 307e — [Host automation for a pasted gain](specs/host-execution/evidence
 
 [307l automated gain placement](specs/csd-generation/evidence.md#phase-307l-insert-an-automated-gain-on-eligible-pre-and-post-chains) covers all six ordinary strip and tap combinations with conditional startup admission. Real stereo checks include a parallel Send. Desktop simulations cover release, Undo and restoring a line. Movement of the sounding writer stays deferred.
 
+[307m shared clock](specs/csd-generation/evidence.md#phase-307m-bind-shared-inserted-gain-automation-to-project-beats) verifies an untrimmed beat curve and history on the matching shared launcher. This is preparation only.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
