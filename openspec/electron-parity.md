@@ -486,6 +486,8 @@ During shared playback, [disabling and restoring a voice](specs/desktop-workbenc
 
 [Moving an admitted instrument](specs/host-execution/evidence.md#phase-316j-move-a-shared-assignment-into-a-reserved-number) is opt-in compiler and host evidence for a single reserved destination. Desktop renumbering and arbitrary reuse remain open.
 
+[Score and Clip handoff](specs/desktop-workbench/evidence.md#phase-317-keep-embedded-track-audio-aligned-through-clip-handoff) has paced host and desktop audio evidence for embedded Track writers on the shared Mixer. Silent capture and typed fixture setup are distinct from physical performance.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

@@ -304,6 +304,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [One reserved move](../host-execution/evidence.md#phase-316j-move-a-shared-assignment-into-a-reserved-number) on the silent engine checks 1 → 8 → 1, a held peer on 7, withdrawn attack refusal and Master-last mixing. This does not establish general number reuse.
 
+[Routing during a reserved launch](../desktop-workbench/evidence.md#phase-317-keep-embedded-track-audio-aligned-through-clip-handoff) checks main output and Send changes before takeover, Undo and Redo on Return, a held sibling and unchanged run identity.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

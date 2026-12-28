@@ -1,5 +1,6 @@
 //! Two simultaneous Score writers on a shared launcher. The Mixer lists
 //! the second writer first, so matching by position swaps both level and gate.
+mod handoff;
 use super::*;
 use crate::engine::MeterObservation;
 

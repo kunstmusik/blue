@@ -1,6 +1,8 @@
 //! Simultaneous Clips must enter distinct strips even when the orders differ.
 use super::*;
 
+mod handoff;
+
 fn two_sources_xml() -> String {
     let xml = study_xml();
     let start = xml.find("<instrumentAssignment").unwrap();
@@ -194,11 +196,7 @@ fn three_sparse_orchestra_sources_keep_independent_reversed_strips_after_reload(
     );
 }
 
-#[test]
-#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
-fn two_held_track_voices_keep_independent_reversed_strips_after_reload() {
-    // Both notes request 7. With no Orchestra the Track writers are 1 and 2.
-    // Blank strip names leave only the saved associations to identify them.
+fn two_tracks_xml() -> String {
     let mut xml = study_xml();
     let start = xml.find("<instrument type=").unwrap();
     let end = xml.find("</instrument>").unwrap() + "</instrument>".len();
@@ -215,18 +213,25 @@ fn two_held_track_voices_keep_independent_reversed_strips_after_reload() {
             <channel association="second"><name/><outChannel>Master</outChannel><level>-9</level></channel>
             <channel association="first"><name/><outChannel>Master</outChannel><level>-3</level></channel>
             </channelList></channelListGroups><channelList list="channels"/>"#);
-    let xml = xml
-        .replace(
-            r#"<track name="First" uniqueId="first"/>"#,
-            &format!(r#"<track name="First" uniqueId="first">{voice}</track>"#),
-        )
-        .replace(
-            r#"<track name="Second" uniqueId="second"/>"#,
-            &format!(r#"<track name="Second" uniqueId="second">{voice}</track>"#),
-        )
-        .replace("i1 0 ", "i7 0 ")
-        .replace("3.9 440", "15.9 440")
-        .replace("<subjectiveDuration>4", "<subjectiveDuration>16");
+    xml.replace(
+        r#"<track name="First" uniqueId="first"/>"#,
+        &format!(r#"<track name="First" uniqueId="first">{voice}</track>"#),
+    )
+    .replace(
+        r#"<track name="Second" uniqueId="second"/>"#,
+        &format!(r#"<track name="Second" uniqueId="second">{voice}</track>"#),
+    )
+    .replace("i1 0 ", "i7 0 ")
+    .replace("3.9 440", "15.9 440")
+    .replace("<subjectiveDuration>4", "<subjectiveDuration>16")
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn two_held_track_voices_keep_independent_reversed_strips_after_reload() {
+    // Both notes request 7. With no Orchestra the Track writers are 1 and 2.
+    // Blank strip names leave only the saved associations to identify them.
+    let xml = two_tracks_xml();
     let mut doc = reopen_sources(load_sources(&xml));
     let [high, low, _] = doc.mixer_snapshot().channels.try_into().unwrap();
     assert_eq!(
