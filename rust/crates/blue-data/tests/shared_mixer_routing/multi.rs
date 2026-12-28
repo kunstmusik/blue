@@ -245,3 +245,207 @@ fn legacy_names_require_an_independent_stock_destination_for_each_writer() {
         assert_eq!(doc.project().unwrap().save_xml(), before);
     }
 }
+
+fn with_source(xml: &str, number: u32) -> String {
+    xml.replace(
+        "</arrangement>",
+        &format!(
+            r#"<instrumentAssignment arrangementId="{number}" isEnabled="true">
+              <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+                <name>Voice {number}</name>
+                <instrumentText>aVoice{number} poscil p5, p4
+blueMixerOut aVoice{number}, aVoice{number}</instrumentText>
+              </instrument>
+            </instrumentAssignment>
+            </arrangement>"#
+        ),
+    )
+    .replacen(
+        r#"<channel association="1">"#,
+        &format!(
+            r#"<channel association="{number}"><name>Voice {number}</name><outChannel>Master</outChannel>
+            <level>-6</level><muted>false</muted><solo>false</solo>
+            <effectsChain bin="pre"/><effectsChain bin="post"/></channel>
+            <channel association="1">"#
+        ),
+        1,
+    )
+}
+
+#[test]
+fn reopened_three_writer_graph_binds_sparse_assignments_by_strip_not_ordinal() {
+    let xml = with_source(&reversed(), 41);
+    for input in [
+        xml.clone(),
+        xml.replace(r#" association="41"><name>Voice 41"#, "><name>41"),
+    ] {
+        let saved = load(&input).project().unwrap().save_xml();
+        let doc = load(&saved);
+        assert_eq!(doc.project().unwrap().save_xml(), saved);
+        let channels = doc.mixer_snapshot().channels;
+        let ordinary = doc.to_realtime_engine_plan().unwrap();
+        let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+        assert!(ordinary.can_share_mixer_with_launcher(&doc, &plan));
+        let gates = &score.startup.mixer_gate_bindings.as_ref().unwrap().gates;
+        for startup in [
+            doc.prepare_shared_mixer_routing(&score, &plan).unwrap(),
+            doc.prepare_shared_cold_mixer_routing(&score, &plan)
+                .unwrap(),
+        ] {
+            assert!(startup.matches_shared_startup_layout(&doc));
+            assert!(startup.matches_shared_plan(&score, &plan));
+            let prefix = startup
+                .csd_text
+                .split_once("\tinstr 42\t;Blue Mixer Instrument")
+                .unwrap()
+                .0;
+            assert_eq!(startup.graph.strips.len(), 4);
+            assert_eq!(startup.graph.strips[3].role, 2);
+            for (slot, voice, level, gate) in [
+                (0, "aHigh", -9., 0),
+                (1, "aVoice41", -6., 1),
+                (2, "aTone", 0., 1),
+            ] {
+                for lane in [0, 1] {
+                    let bus = format!("ga_bluemix_{slot}_{lane}");
+                    assert!(prefix.lines().any(|line| line.split_whitespace().eq([
+                        bus.as_str(),
+                        "+=",
+                        voice
+                    ])));
+                }
+                let channel = &channels[slot];
+                let parameter = doc.mixer_control_parameter_id(&channel.id, None).unwrap();
+                assert!(
+                    plan.controls
+                        .iter()
+                        .any(|control| control.parameter_id == parameter
+                            && control.owner == channel.id
+                            && control.value == level)
+                );
+                let output = gates
+                    .iter()
+                    .find(|g| g.locator.route == "output" && g.locator.channel_ordinal == slot)
+                    .unwrap();
+                assert_eq!(output.initial, gate);
+                let strip = &startup.graph.strips[slot];
+                assert_eq!((strip.level_db, strip.gate), (level, f64::from(gate)));
+            }
+        }
+    }
+}
+
+#[test]
+fn three_writers_refuse_ambiguous_unclaimed_and_missing_ingress_before_play() {
+    let xml = with_source(&reversed(), 41);
+    let legacy = xml.replace(r#" association="41"><name>Voice 41"#, "><name>41");
+    for input in [
+        legacy.replace("<name>Low</name>", "<name>41</name>"),
+        legacy.replace("<name>High</name>", "<name>41</name>"),
+        xml.replace(r#"association="41""#, r#"association="7""#),
+        xml.replace("blueMixerOut aVoice41", "outs aVoice41"),
+        xml.replace(
+            "<channel association=\"1\">",
+            "<channel><name>Unused</name></channel><channel association=\"1\">",
+        ),
+    ] {
+        let doc = load(&input);
+        let ordinary = doc.to_realtime_engine_plan().unwrap();
+        let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+        assert!(!ordinary.can_share_mixer_with_launcher(&doc, &plan));
+        assert!(doc.prepare_shared_mixer_routing(&score, &plan).is_err());
+        assert!(
+            doc.prepare_shared_cold_mixer_routing(&score, &plan)
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn reserve_both_master_sites_before_admitting_a_full_source_bank() {
+    let mut xml = reversed();
+    for number in 2..=255 {
+        if number != 7 {
+            xml = with_source(&xml, number);
+        }
+    }
+    let doc = load(&xml);
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let startup = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+    assert_eq!(startup.graph.strips.len(), 256);
+    assert_eq!(startup.graph.strips[255].role, 2);
+
+    let doc = load(&with_source(&xml, 256));
+    assert_eq!(doc.mixer_snapshot().channels.len(), 257);
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    assert!(doc.prepare_shared_mixer_routing(&score, &plan).is_err());
+    assert!(
+        doc.prepare_shared_cold_mixer_routing(&score, &plan)
+            .is_err()
+    );
+}
+
+#[test]
+fn expanded_subchannel_writer_cannot_advertise_a_shared_source_after_reload() {
+    let mut doc = load(&with_source(&reversed(), 41));
+    mix(&mut doc, MixerEdit::AddSubchannel {});
+    let channels = doc.mixer_snapshot().channels;
+    mix(
+        &mut doc,
+        MixerEdit::RenameSubchannel {
+            target: channels[3].id.clone(),
+            name: "Room".into(),
+        },
+    );
+    mix(
+        &mut doc,
+        MixerEdit::AddSend {
+            channel: channels[0].id.clone(),
+            tap: MixerTap::Post,
+            destination: channels[3].id.clone(),
+        },
+    );
+    let xml = doc.project().unwrap().save_xml();
+    let (before, after) = xml.split_once(r#"arrangementId="41""#).unwrap();
+    let expanded = after.replacen("GenericInstrument", "BlueSynthBuilder", 1)
+        .replace("blueMixerOut aVoice41, aVoice41", "blueMixerOut &lt;dest&gt;, aVoice41")
+        .replacen("</instrument>", r#"
+          <graphicInterface><bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBTextField" uniqueId="destination">
+              <objectName>dest</objectName><textFieldWidth>96</textFieldWidth><value>"Room", aVoice41</value>
+            </bsbObject>
+          </bsbObject></graphicInterface></instrument>"#, 1);
+    let saved = load(&format!(r#"{before}arrangementId="41"{expanded}"#))
+        .project()
+        .unwrap()
+        .save_xml();
+    let reopened = load(&saved);
+    assert_eq!(reopened.project().unwrap().save_xml(), saved);
+    let ordinary = reopened.to_realtime_engine_plan().unwrap();
+    let (score, plan) = reopened.prepare_clips(false, Default::default()).unwrap();
+    let voice = score
+        .startup
+        .csd_text
+        .lines()
+        .filter(|line| line.contains("aVoice41"))
+        .collect::<Vec<_>>();
+    for lane in ["ga_bluesub_Room_0", "ga_bluesub_Room_1"] {
+        assert!(
+            voice
+                .iter()
+                .any(|line| line.split_whitespace().eq([lane, "+=", "aVoice41"])),
+            "expanded voice missing {lane}: {voice:?}"
+        );
+    }
+    assert!(!ordinary.can_share_mixer_with_launcher(&reopened, &plan));
+    assert!(
+        reopened
+            .prepare_shared_mixer_routing(&score, &plan)
+            .is_err()
+    );
+    assert!(
+        reopened
+            .prepare_shared_cold_mixer_routing(&score, &plan)
+            .is_err()
+    );
+}

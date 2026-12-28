@@ -5,7 +5,7 @@ use crate::project::{BlueData, PreparedClipScore, instrument::GENERIC};
 
 #[derive(Debug, PartialEq)]
 pub(super) struct SharedSources {
-    numbers: [u32; 2],
+    numbers: Vec<u32>,
     track: Option<TrackOwner>,
 }
 
@@ -41,7 +41,7 @@ impl SharedSources {
 }
 
 pub(super) struct Layout<'a> {
-    numbers: [u32; 2],
+    numbers: Vec<u32>,
     track: Option<Track<'a>>,
 }
 
@@ -87,7 +87,13 @@ pub(super) fn shared_source_owners(project: &BlueData) -> Option<Layout<'_>> {
         .track_instruments()
         .filter(|(_, voice)| voice.enabled());
     let track = tracks.next();
-    if !(1..=2).contains(&mixer.sources.len())
+    // Track binding still proves just one generated writer with at most
+    // one Orchestra peer. Numbered Orchestra writers use the strip budget.
+    // Only source owners matter here. Pending Subchannels may overflow
+    // the next graph without displacing an installed voice.
+    if mixer.sources.is_empty()
+        || mixer.sources.len() >= super::MAX_SITES / 2
+        || (track.is_some() && mixer.sources.len() > 2)
         || tracks.next().is_some()
         || project.assignment.iter().len() + usize::from(track.is_some()) != mixer.sources.len()
     {
@@ -96,7 +102,7 @@ pub(super) fn shared_source_owners(project: &BlueData) -> Option<Layout<'_>> {
 
     // Match the stock writer's exact lookup, without admitting a name
     // fallback on another owner's linked strip.
-    let mut numbers = [0; 2];
+    let mut numbers = vec![0; mixer.sources.len()];
     for assignment in project.assignment.iter() {
         let number = assignment.number()?;
         let id = assignment.id.as_str();
@@ -174,7 +180,7 @@ pub(super) fn shared_source_owners(project: &BlueData) -> Option<Layout<'_>> {
         }
         // prepare_track_instruments appends this sole voice after all
         // reserved numbers. Cross-check the sealed graph before attachment.
-        numbers[slot] = numbers.into_iter().max()?.checked_add(1)?;
+        numbers[slot] = numbers.iter().copied().max()?.checked_add(1)?;
         Some(Track {
             id,
             group,

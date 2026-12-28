@@ -1326,7 +1326,14 @@ pub(in crate::project::csd) fn shared_delay_writers(project: &crate::project::Bl
 }
 
 fn shared_inputs(project: &crate::project::BlueData) -> bool {
-    shared_source_owners(project).is_some()
+    // Match the routing companion before advertising a shared launcher.
+    // A builder or local opcode can change the destination at compilation.
+    super::delay::independent_sources(project)
+        && project
+            .audio_post_code()
+            .iter()
+            .all(|code| code.trim().is_empty())
+        && shared_source_owners(project).is_some()
         && project.assignment.iter().all(|assignment| {
             assignment.enabled
                 && shared_source(&assignment.instrument.text)

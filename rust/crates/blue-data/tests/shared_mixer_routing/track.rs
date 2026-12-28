@@ -376,3 +376,44 @@ fn disabled_sibling_preserves_installed_track_and_master_but_renumbering_does_no
     layout.live_state(&plan, &doc).unwrap();
     doc.live_mixer_routing_gates(&layout).unwrap();
 }
+
+#[test]
+fn pending_strip_overflow_preserves_installed_track_controls_and_layer_gates() {
+    let mut doc = load(&track_xml(true, true));
+    let (score, plan) = doc.prepare_clips(false, Default::default()).unwrap();
+    let layout = doc.prepare_shared_mixer_routing(&score, &plan).unwrap();
+    let channel = doc.mixer_snapshot().channels[0].id.clone();
+    // Two sources, 254 pending Subchannels and Master exceed 256 strips.
+    for _ in 0..254 {
+        mix(&mut doc, MixerEdit::AddSubchannel {});
+    }
+    assert!(!layout.matches_shared_startup_layout(&doc));
+    assert!(doc.live_mixer_routing_update(&layout).is_err());
+    let before = layout.installed_controls(&plan, &doc).unwrap();
+    mix(
+        &mut doc,
+        MixerEdit::SetChannelLevel {
+            target: channel.clone(),
+            level: -18.,
+        },
+    );
+    let after = layout.installed_controls(&plan, &doc).unwrap();
+    let (delta, _) = before.advance_to(&after).unwrap();
+    assert_eq!(delta.values.len(), 1);
+    assert_eq!(delta.values[0].owner, channel);
+    assert_eq!(delta.values[0].value, -18.);
+
+    let layer = doc.score_layer_targets()[1].id.clone();
+    doc.submit(ProjectOperation::Layer(
+        doc.layer_patch(layer, LayerEdit::SetMuted { muted: true }),
+    ))
+    .unwrap()
+    .unwrap();
+    let mut gates = doc.live_mixer_routing_gates(&layout).unwrap();
+    assert!(gates.gates_only());
+    gates
+        .resolve_dynamic(&layout.dynamic_owners().unwrap(), 256, 1024)
+        .unwrap();
+    assert_eq!(gates.graph().strips[0].gate, 0.);
+    assert_eq!(gates.graph().strips[1].gate, 1.);
+}

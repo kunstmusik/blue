@@ -270,6 +270,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [312c Send tap audio](../desktop-workbench/evidence.md#phase-312c-measure-live-send-tap-moves) — Held Score through Room, with actual revision and sample-frame receipts for Move, Undo and Redo. Separate amount preview and cancellation capture.
 
+[313a independent Orchestra owners](../csd-generation/evidence.md#phase-313a-reopen-three-sparse-orchestra-sources) — Three reversed strips, stable level and gate bindings, separate mutes on one held pass, Master last. A pending over-capacity layout cannot take away installed Track control.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

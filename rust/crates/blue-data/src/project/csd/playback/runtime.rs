@@ -412,11 +412,11 @@ impl BlueData {
             && arrangement.iter().len() == self.mixer.sources.len()
             && match arrangement.iter().as_slice() {
                 [writer] if writer.track.is_none() => true,
-                [_] | [_, _] => {
+                [] => false,
+                _ => {
                     super::super::live_mixer::shared_writers(self)
                         || super::super::live_mixer::shared_delay_writers(self)
                 }
-                _ => false,
             }
         {
             let body = startup.csd_text.len() + body_offset;

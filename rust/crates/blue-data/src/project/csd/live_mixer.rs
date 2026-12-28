@@ -804,8 +804,13 @@ pub(super) fn shared_manual_layout(mixer: &Mixer) -> bool {
     shared_layout(mixer, None)
 }
 
+fn shared_strip_capacity(mixer: &Mixer) -> bool {
+    // Pre and Post each reserve a site, including on Master.
+    !mixer.sources.is_empty() && mixer.sources.len() + mixer.subs.len() < MAX_SITES / 2
+}
+
 fn shared_layout(mixer: &Mixer, attached: Option<&str>) -> bool {
-    if !(1..=2).contains(&mixer.sources.len())
+    if !shared_strip_capacity(mixer)
         || !mixer.enabled
         || mixer.panning
         || mixer.channels().any(|(slot, channel)| {
