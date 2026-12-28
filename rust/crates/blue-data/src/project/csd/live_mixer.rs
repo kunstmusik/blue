@@ -419,6 +419,15 @@ impl LiveMixerProcessor {
             && self.stateful == other.stateful
     }
 
+    /// Authored sample reference and project sample rate, never a file grant.
+    /// The host must authorize and stage the sample before installing a reader.
+    pub fn sample_request(&self) -> Option<(&str, u32)> {
+        if !self.enabled || self.binding.is_some() || self.lanes != LiveMixerGain::lanes() {
+            return None;
+        }
+        self.stateful.as_ref()?.sample_request()
+    }
+
     /// Opcode field and body for the native cold descriptor. The engine owns
     /// the private rack slot and rewrites the two input/output bus aliases.
     pub fn cold_definition(&self) -> Option<(String, String)> {
@@ -430,7 +439,7 @@ impl LiveMixerProcessor {
             if self.lanes != LiveMixerGain::lanes() {
                 return None;
             }
-            let name = program.emit_cold(&mut source);
+            let name = program.emit_cold(&mut source)?;
             return Some((name.into(), source));
         }
         self.emit(

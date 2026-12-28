@@ -1,3 +1,4 @@
+mod sample;
 use super::*;
 use blue_data::project::{BsbWidgetType, EnginePlan, LiveMixerRoutingStartup};
 

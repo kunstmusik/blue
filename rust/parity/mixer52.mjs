@@ -149,6 +149,30 @@ export function mixerCases({ add }) {
       });
     }
   }
+  const sampleStudy = readFileSync(
+    new URL('../fixtures/live-mixer-sample.blue', import.meta.url),
+    'utf8',
+  );
+  for (const filename of ['present.wav', 'missing sample.wav']) {
+    const sample = readProjectXml(sampleStudy.replace('present.wav', filename), {
+      kind: 'project',
+      label: 'mixer sample request',
+    });
+    assert.ok(sample.ok, JSON.stringify(sample.diagnostics));
+    for (const [index, { channel }] of channelsOf(sample.value.getMixer()).entries())
+      setChannelParameterIds(channel, 'sample-strip-' + index);
+    // The current TS exporter writes an unquoted operand. Pin that fact,
+    // but never execute it. The Rust model retains the XML and refuses to
+    // generate a file reader until a host has supplied private media.
+    const xml = sample.value.saveToString();
+    for (const output of [sample.value.toCSD(), sample.value.toDiskCSD()])
+      assert.deepEqual(
+        output.split('\n').filter((line) => line.startsWith('aSample diskin2 ')),
+        ['aSample diskin2 ' + filename + ', 1, 0, 1'],
+      );
+    assert.equal(sample.value.saveToString(), xml);
+    add('mixer sample request ' + filename, xml, { requiresHost: true });
+  }
   const delayed = readProjectXml(
     readFileSync(new URL('../fixtures/live-delay.blue', import.meta.url), 'utf8'),
     { kind: 'project', label: 'live delay' },

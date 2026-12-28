@@ -317,27 +317,33 @@ impl EffectChain {
         let mut next = Vec::new();
         let mut definitions = Vec::new();
         for processor in candidate.processors {
-            let (slot, numeric_ports) =
-                if let Some(current) = self.owners.iter().find(|owner| owner.matches(&processor)) {
-                    (current.slot, current.numeric_ports)
-                } else if !processor.enabled && processor.binding.is_none() {
-                    continue;
-                } else {
-                    let slot = self.fresh_slot(definitions.len())?;
-                    let (opcode, source) = processor.cold_definition().ok_or_else(|| {
-                        DeliveryError::InvalidInput(
-                            "A bound live gain must be present when playback starts.".into(),
-                        )
-                    })?;
-                    definitions.push(ColdDefinition {
-                        slot,
-                        opcode,
-                        source,
-                        initial_gains: Vec::new(),
-                        initial_selector: None,
-                    });
-                    (slot, 0)
-                };
+            let (slot, numeric_ports) = if let Some(current) =
+                self.owners.iter().find(|owner| owner.matches(&processor))
+            {
+                (current.slot, current.numeric_ports)
+            } else if !processor.enabled && processor.binding.is_none() {
+                continue;
+            } else {
+                let slot = self.fresh_slot(definitions.len())?;
+                if processor.sample_request().is_some() {
+                    return Err(DeliveryError::InvalidInput(
+                        "A live Mixer sample requires an authorized, prepared recording.".into(),
+                    ));
+                }
+                let (opcode, source) = processor.cold_definition().ok_or_else(|| {
+                    DeliveryError::InvalidInput(
+                        "A bound live gain must be present when playback starts.".into(),
+                    )
+                })?;
+                definitions.push(ColdDefinition {
+                    slot,
+                    opcode,
+                    source,
+                    initial_gains: Vec::new(),
+                    initial_selector: None,
+                });
+                (slot, 0)
+            };
             next.push(Owner {
                 processor,
                 slot,
@@ -1008,6 +1014,33 @@ mod tests {
         let undo = chain.propose(initial.clone()).unwrap();
         assert_eq!(undo.tokens, [0]);
         assert_eq!(undo.cold().len(), 0);
+    }
+
+    #[test]
+    fn a_sample_request_alone_cannot_reserve_a_slot_or_compile_a_reader() {
+        use blue_data::project::{MixerEdit, ProjectDocument, ProjectOperation};
+
+        let mut doc = ProjectDocument::default();
+        let xml = include_str!("../../../../../fixtures/live-mixer-sample.blue");
+        assert!(doc.load_xml(xml, "sample.blue", "request").ok);
+        let target = doc.mixer_snapshot().channels.pop().unwrap().pre[0]
+            .id
+            .clone();
+        let patch = doc.mixer_patch(MixerEdit::RemoveEntry { target });
+        let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let pass = doc.prepare_cold_mixer_routing(&plan).unwrap();
+        let mut chain = EffectChain::startup(pass.initial());
+        chain.delay_layout = pass.cold_delay_layout();
+        doc.replay(&change.inverse).unwrap();
+        let update = doc.live_mixer_routing_update(&pass).unwrap();
+        let slot = chain.fresh_slot(0).unwrap();
+        assert!(matches!(
+            chain.propose(update.effect().clone()),
+            Err(DeliveryError::InvalidInput(message)) if message.contains("prepared recording")
+        ));
+        assert_eq!(chain.fresh_slot(0).unwrap(), slot);
+        assert!(chain.owners.is_empty());
     }
 
     #[test]

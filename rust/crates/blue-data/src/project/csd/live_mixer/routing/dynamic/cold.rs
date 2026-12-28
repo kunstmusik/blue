@@ -493,11 +493,19 @@ fn walk<'a>(
                             _ => None,
                         })
                         .or_else(|| {
-                            if sole_master_pre {
-                                LiveMixerStateful::stock_pi(project, fx, None)
-                            } else {
-                                None
+                            if !sole_master_pre {
+                                return None;
                             }
+                            LiveMixerStateful::stock_pi(project, fx, None).or_else(|| {
+                                if !matches!(mode, DirectTaps::Score) {
+                                    return None;
+                                }
+                                // Gate-only projections also use this walk. A new lane can
+                                // close a gate but must not authorize a reader to resume.
+                                let sample = LiveMixerStateful::sample(project, fx)?;
+                                (!doc.automation_parameters().iter().any(|p| p.enabled))
+                                    .then_some(sample)
+                            })
                         }),
                 };
                 let mut private = None;

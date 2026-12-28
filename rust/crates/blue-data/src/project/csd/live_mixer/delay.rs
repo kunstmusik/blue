@@ -192,6 +192,10 @@ enum Program {
     },
     StereoLowPass([f64; 2]),
     StockPi,
+    Sample {
+        selector: crate::project::bsb::WidgetIdentity,
+        path: String,
+    },
     // Equal numeric coefficients do not imply interchangeable processors.
     CrossFeedback([Tap; 2]),
     Independent([Tap; 2]),
@@ -300,7 +304,68 @@ impl NumericSource {
 
 impl LiveMixerStateful {
     pub(super) fn requires_isolation(&self) -> bool {
-        matches!(self.program, Program::LowPass { .. } | Program::StockPi)
+        matches!(
+            self.program,
+            Program::LowPass { .. } | Program::StockPi | Program::Sample { .. }
+        )
+    }
+
+    pub(super) fn sample(project: &BlueData, fx: &Effect) -> Option<Self> {
+        use crate::project::BsbKind;
+
+        let (sample_rate, block_size) = Self::clock(project)?;
+        if !fx.enabled
+            || fx.inputs != 2
+            || fx.outputs != 2
+            || !fx.parameters.is_empty()
+            || fx.opcodes.len() != 0
+            || fx.code.trim_ascii()
+                != "aSample diskin2 <samplePath>, 1, 0, 1\naout1 = ain1 * 0.8 + aSample * 0.1\naout2 = ain2"
+            || !project
+                .mixer
+                .master
+                .chains
+                .iter()
+                .flatten()
+                .all(|entry| matches!(entry, Entry::Effect(_)))
+            || !independent_with(project, Some((fx, "samplePath")))
+        {
+            return None;
+        }
+        let root = &fx.interface.root;
+        let interface = root
+            .projection(&fx.parameters, None, vec![], fx.interface.grid())
+            .ok()?;
+        let [file] = interface.widgets.as_slice() else {
+            return None;
+        };
+        let BsbKind::FileSelector {
+            path,
+            string_channel_enabled: true,
+            lock: None,
+            ..
+        } = &file.kind
+        else {
+            return None;
+        };
+        if file.name != "samplePath" || path.trim().is_empty() {
+            return None;
+        }
+        Some(Self {
+            program: Program::Sample {
+                selector: root.selector_control_identity(&file.id)?,
+                path: path.clone(),
+            },
+            sample_rate,
+            block_size,
+        })
+    }
+
+    pub(super) fn sample_request(&self) -> Option<(&str, u32)> {
+        match &self.program {
+            Program::Sample { path, .. } => Some((path, self.sample_rate)),
+            _ => None,
+        }
     }
 
     pub(super) fn stock_pi(
@@ -455,7 +520,7 @@ impl LiveMixerStateful {
 
     /// Generate only the recognized operation from validated numeric fields.
     /// Cross-feedback reads use the previous block before either lane is overwritten.
-    pub(super) fn emit_cold(&self, out: &mut String) -> &'static str {
+    pub(super) fn emit_cold(&self, out: &mut String) -> Option<&'static str> {
         let [left, right] = match &self.program {
             Program::LowPass {
                 cutoff,
@@ -463,11 +528,11 @@ impl LiveMixerStateful {
                 ..
             } => {
                 writeln!(out, "aWet butterlp gaBlueMixerColdIn1, {cutoff}\ngaBlueMixerColdOut1 = aWet * {gain}\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2 * {gain}").unwrap();
-                return "blueRustMixerFilter";
+                return Some("blueRustMixerFilter");
             }
             Program::LowPass { cutoff, .. } => {
                 writeln!(out, "gaBlueMixerColdOut1 butterlp gaBlueMixerColdIn1, {cutoff}\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2").unwrap();
-                return "blueRustMixerFilter";
+                return Some("blueRustMixerFilter");
             }
             Program::StereoLowPass(cutoffs) => {
                 for (lane, cutoff) in (1..=2).zip(cutoffs) {
@@ -477,12 +542,14 @@ impl LiveMixerStateful {
                     )
                     .unwrap();
                 }
-                return "blueRustMixerFilter";
+                return Some("blueRustMixerFilter");
             }
+            // Only a host with a separate media grant may stage this reader.
+            Program::Sample { .. } => return None,
             Program::StockPi => {
                 // StockColdMixer resolves this fixed token against the running engine.
                 out.push_str("gaBlueMixerColdOut1 = gaBlueMixerColdIn1 * $M_PI\ngaBlueMixerColdOut2 = gaBlueMixerColdIn2\n");
-                return "blueRustMixerPi";
+                return Some("blueRustMixerPi");
             }
             Program::CrossFeedback(pair) => pair,
             Program::Independent(pair) => {
@@ -494,7 +561,7 @@ impl LiveMixerStateful {
                     )
                     .unwrap();
                 }
-                return "blueRustMixerDelay";
+                return Some("blueRustMixerDelay");
             }
         };
         writeln!(
@@ -510,7 +577,7 @@ impl LiveMixerStateful {
             left.gain, left.seconds, right.gain, right.seconds
         )
         .unwrap();
-        "blueRustMixerDelay"
+        Some("blueRustMixerDelay")
     }
 
     fn stereo(project: &BlueData, fx: &Effect) -> Option<(u32, u32)> {
