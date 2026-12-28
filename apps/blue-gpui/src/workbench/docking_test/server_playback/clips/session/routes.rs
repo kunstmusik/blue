@@ -2,6 +2,7 @@
 //! a restart on a block boundary, so every attack also marks the right channel.
 mod delay;
 mod duplicate;
+mod gestures;
 mod saved;
 use super::*;
 use blue_data::project::MixerTap;

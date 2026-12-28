@@ -308,6 +308,8 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Reauthoring a dormant one-shot](../csd-generation/evidence.md#phase-316k-refresh-authored-clips-on-a-moved-assignment) on a moved assignment keeps the original bank immutable and rejects stale reuse. A changed one-shot gets a fresh instance ID.
 
+[Held live and preview sources](../desktop-workbench/evidence.md#phase-318-keep-shared-performance-gestures-on-the-confirmed-mixer) use a transient Send preview, Undo and Redo, Notes Off, device termination and event, audio, solo and Master gates. A committed project edit cancels the Piano Roll gesture.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

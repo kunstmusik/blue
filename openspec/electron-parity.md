@@ -490,6 +490,8 @@ During shared playback, [disabling and restoring a voice](specs/desktop-workbenc
 
 The [typed Clip refresh](specs/csd-generation/evidence.md#phase-316k-refresh-authored-clips-on-a-moved-assignment) covers one text edit following an admitted number move. It does not redirect existing authored notes or establish automatic desktop dispatch.
 
+[Blue Live, keyboard and preview gestures](specs/desktop-workbench/evidence.md#phase-318-keep-shared-performance-gestures-on-the-confirmed-mixer) have controlled audio evidence through the shared launcher. The MIDI endpoint is simulated. Hardware and mixed-media scenes are unverified.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.
