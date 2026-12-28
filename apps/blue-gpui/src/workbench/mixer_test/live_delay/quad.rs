@@ -4,11 +4,11 @@ use crate::{engine::MeterObservation, workbench::docking_test::server_playback::
 
 const GAIN: &str = include_str!("../../../../../../rust/fixtures/automation-gain.blue");
 const RATE: usize = 48_000;
+const POST: &str = "mixer-chain-2-post";
+const OWNER: &str = "mixer-entry-2-post-0";
 
-#[gpui::test]
-#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7; paced null audio only"]
-fn four_channel_score_routing_history_keeps_one_pass(cx: &mut TestAppContext) {
-    let xml = GAIN.replace("<mixer>", "<mixer><enableMeters>true</enableMeters>")
+fn quad_score() -> String {
+    GAIN.replace("<mixer>", "<mixer><enableMeters>true</enableMeters>")
         .replace("<sampleRate>44100</sampleRate>", "<sampleRate>48000</sampleRate>")
         .replace("<channels>2</channels>", "<channels>4</channels>")
         .replace(
@@ -23,9 +23,14 @@ fn four_channel_score_routing_history_keeps_one_pass(cx: &mut TestAppContext) {
         )
         .replace("<diskSampleRate>44100</diskSampleRate>", "<diskSampleRate>48000</diskSampleRate>")
         .replace("<diskChannels>2</diskChannels>", "<diskChannels>4</diskChannels>")
-        .replace("<diskKsmps>1</diskKsmps>", "<diskKsmps>64</diskKsmps>");
-    let post = "mixer-chain-2-post";
-    let (dir, shell, project, mut view) = setup_with_xml_focus(cx, &xml, post);
+        .replace("<diskKsmps>1</diskKsmps>", "<diskKsmps>64</diskKsmps>")
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7; paced null audio only"]
+fn four_channel_score_routing_history_keeps_one_pass(cx: &mut TestAppContext) {
+    let xml = quad_score();
+    let (dir, shell, project, mut view) = setup_with_xml_focus(cx, &xml, POST);
     let initial = mixer(cx, &project);
     assert_eq!(initial.channels[2].name, "Master");
     assert_eq!(initial.channels[0].output, "Master");
@@ -45,15 +50,7 @@ fn four_channel_score_routing_history_keeps_one_pass(cx: &mut TestAppContext) {
     let redo = occupied::settled_frame(&pass, &mut view, base + 3, 3);
 
     // A stereo processor is a durable edit but cannot replace this fixed graph.
-    insertion::command(&mut view, post, "mixer-add-effect");
-    insertion::replace(&mut view, "effect-definition-name", "Stereo gain");
-    click(&mut view, "effect-definition-tab-code");
-    insertion::replace(
-        &mut view,
-        "effect-definition-code",
-        "aout1 = ain1 * 0.25\naout2 = ain2 * 0.5",
-    );
-    click(&mut view, "effect-definition-ok");
+    add_stereo(&mut view);
     assert_history(cx, &project, true, Some("Add Project Effect"));
     let rejected = mixer(cx, &project);
     let [stereo] = rejected.channels[2].post.as_slice() else {
@@ -72,39 +69,7 @@ fn four_channel_score_routing_history_keeps_one_pass(cx: &mut TestAppContext) {
     };
     let incompatible = snapshot(&stereo.id);
     assert_eq!((incompatible.inputs, incompatible.outputs), (2, 2));
-    let refusal = format!("Live mixer revision {} was not applied.", base + 4);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let held = loop {
-        drive(&mut view);
-        if let Some(time) = cx.read(|cx| {
-            let player = pass.player.read(cx);
-            assert!(
-                player.runs_score(&pass.token) && Instant::now() < deadline,
-                "waiting for processor deferral: {}",
-                player.messages()
-            );
-            player
-                .mixer_warning()
-                .is_some_and(|line| {
-                    line.contains(&refusal)
-                        && line.contains("4 inputs and 4 outputs")
-                        && line.contains("The previous mix continues.")
-                })
-                .then(|| player.elapsed().unwrap())
-        }) {
-            break (time * RATE as f64) as usize;
-        }
-    };
-    // Let the refused projection settle before changing the document again.
-    while cx.read(|cx| {
-        let player = pass.player.read(cx);
-        assert!(player.runs_score(&pass.token) && Instant::now() < deadline);
-        player.elapsed().unwrap() < held as f64 / RATE as f64 + 0.20
-    }) {
-        drive(&mut view);
-    }
-    assert!(view.debug_bounds("mixer-status").is_some());
-    assert!(view.debug_bounds(post).is_some());
+    let held = wait_for_refusal(cx, &pass, &mut view, base + 4);
     project_key(&mut view, "z");
     assert_eq!(mixer(cx, &project), routed);
     project_key(&mut view, "z");
@@ -112,14 +77,8 @@ fn four_channel_score_routing_history_keeps_one_pass(cx: &mut TestAppContext) {
     let recovered = occupied::settled_frame(&pass, &mut view, base + 6, 4);
 
     // Replace the rejected insertion through the same editor on this pass.
-    insertion::command(&mut view, post, "mixer-add-effect");
-    insertion::replace(&mut view, "effect-definition-name", "Quad gain");
-    insertion::replace(&mut view, "effect-definition-inputs", "4");
-    insertion::replace(&mut view, "effect-definition-outputs", "4");
-    click(&mut view, "effect-definition-tab-code");
     let code = "aout1 = ain1 * 0.25\naout2 = ain2 * 0.5\naout3 = ain3 * 0.75\naout4 = ain4 * -0.25";
-    insertion::replace(&mut view, "effect-definition-code", code);
-    click(&mut view, "effect-definition-ok");
+    add_quad(&mut view, "Quad gain", code);
     let add = "Add Project Effect";
     assert_history(cx, &project, true, Some(add));
     let processed = mixer(cx, &project);
@@ -144,24 +103,8 @@ fn four_channel_score_routing_history_keeps_one_pass(cx: &mut TestAppContext) {
 
     assert!(cx.read(|cx| pass.player.read(cx).mixer_warning().is_none()));
     assert!(view.debug_bounds("mixer-status").is_none());
-    assert!(view.debug_bounds(post).is_some());
-    let mut measured = false;
-    let (status, log, _) = finish_observing(&pass.player, &mut view, 6.1, |meters| {
-        if let MeterObservation::Data(frame) = meters {
-            assert_eq!(frame.layout.nchnls(), 4);
-            assert_eq!(frame.layout.strips().len(), initial.channels.len());
-            for (strip, expected) in frame.layout.strips().iter().zip(&initial.channels) {
-                assert_eq!(strip.strip_id, expected.id);
-            }
-            assert_eq!(frame.lanes.len(), initial.channels.len() * 4);
-            let master = &frame.lanes[frame.lanes.len() - 4..];
-            measured |= master
-                .iter()
-                .all(|lane| lane.rms > 0. && lane.rms.is_finite());
-        }
-    });
-    assert_eq!(status, "Finished", "{log}");
-    assert!(measured, "no complete four-lane Master observation: {log}");
+    assert!(view.debug_bounds(POST).is_some());
+    finish_quad(pass, &mut view, &initial);
     let direct = 10_f64.powf(-6.0 / 20.);
     let room = direct * 10_f64.powf(-12.0 / 20.);
     let quad = [0.25, 0.5, 0.75, -0.25].map(|scale| direct * scale);
@@ -195,6 +138,220 @@ fn four_channel_score_routing_history_keeps_one_pass(cx: &mut TestAppContext) {
             );
         }
     }
+}
+
+fn add_stereo(view: &mut VisualTestContext) {
+    insertion::command(view, POST, "mixer-add-effect");
+    insertion::replace(view, "effect-definition-name", "Stereo gain");
+    click(view, "effect-definition-tab-code");
+    insertion::replace(
+        view,
+        "effect-definition-code",
+        "aout1 = ain1 * 0.25\naout2 = ain2 * 0.5",
+    );
+    click(view, "effect-definition-ok");
+}
+
+fn add_quad(view: &mut VisualTestContext, name: &str, code: &str) {
+    insertion::command(view, POST, "mixer-add-effect");
+    insertion::replace(view, "effect-definition-name", name);
+    insertion::replace(view, "effect-definition-inputs", "4");
+    insertion::replace(view, "effect-definition-outputs", "4");
+    click(view, "effect-definition-tab-code");
+    insertion::replace(view, "effect-definition-code", code);
+    click(view, "effect-definition-ok");
+}
+
+fn wait_for_refusal(
+    cx: &TestAppContext,
+    pass: &Performance,
+    view: &mut VisualTestContext,
+    revision: u32,
+) -> usize {
+    let refusal = format!("Live mixer revision {revision} was not applied.");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let held = loop {
+        drive(view);
+        if let Some(time) = cx.read(|cx| {
+            let player = pass.player.read(cx);
+            assert!(
+                player.runs_score(&pass.token) && Instant::now() < deadline,
+                "waiting for processor deferral: {}",
+                player.messages()
+            );
+            player
+                .mixer_warning()
+                .is_some_and(|line| {
+                    line.contains(&refusal)
+                        && line.contains("4 inputs and 4 outputs")
+                        && line.contains("The previous mix continues.")
+                })
+                .then(|| player.elapsed().unwrap())
+        }) {
+            break (time * RATE as f64) as usize;
+        }
+    };
+    // Let the refused projection settle before changing the document again.
+    while cx.read(|cx| {
+        let player = pass.player.read(cx);
+        assert!(player.runs_score(&pass.token) && Instant::now() < deadline);
+        player.elapsed().unwrap() < held as f64 / RATE as f64 + 0.20
+    }) {
+        drive(view);
+    }
+    assert!(view.debug_bounds("mixer-status").is_some());
+    assert!(view.debug_bounds(POST).is_some());
+    held
+}
+
+fn lane_code(gains: [f64; 4]) -> String {
+    gains
+        .into_iter()
+        .enumerate()
+        .map(|(i, gain)| format!("aout{0} = ain{0} * {gain}", i + 1))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn saved_rack(first: [f64; 4], second: [f64; 4]) -> String {
+    use blue_data::project::{EffectEdit, MixerEdit, MixerTap, ProjectDocument, ProjectOperation};
+
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&quad_score(), "quad.blue", "saved-rack").ok);
+    let master = doc.mixer_snapshot().channels[2].id.clone();
+    for (name, gains) in [("First", first), ("Second", second)] {
+        let edit = MixerEdit::AddEffect {
+            channel: master.clone(),
+            tap: MixerTap::Post,
+            edits: vec![EffectEdit::Definition {
+                name: name.into(),
+                inputs: 4,
+                outputs: 4,
+                modern: true,
+                code: lane_code(gains),
+                comments: String::new(),
+            }],
+        };
+        doc.submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
+            .unwrap()
+            .unwrap();
+    }
+    doc.project().unwrap().checked_save_xml().unwrap()
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7; paced null audio only"]
+fn four_channel_reopened_master_post_gains_keep_one_pass(cx: &mut TestAppContext) {
+    let first = [0.25, 0.5, 0.75, -0.25];
+    let second = [0.75, -0.5, 0.25, 0.625];
+    let third = [-0.5, 0.75, 0.375, 0.5];
+    let xml = saved_rack(first, second);
+    let (dir, shell, project, mut view) = setup_with_xml_focus(cx, &xml, OWNER);
+    let initial = mixer(cx, &project);
+    let master = &initial.channels[2];
+    assert_eq!(master.name, "Master");
+    assert_eq!(initial.channels[0].output, "Master");
+    let [owner, other] = master.post.as_slice() else {
+        panic!("expected two saved Master Post effects");
+    };
+    assert_ne!(owner.id, other.id);
+    assert!(owner.enabled && other.enabled);
+    let check_saved = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            let doc = project.read(cx).history().unwrap().document();
+            for (entry, gains) in [(owner, first), (other, second)] {
+                let effect = doc.effect_snapshot(&entry.id).unwrap();
+                assert_eq!((effect.inputs, effect.outputs), (4, 4));
+                assert_eq!(effect.code, lane_code(gains));
+            }
+            doc.revision()
+        })
+    };
+    let base = check_saved(cx);
+    assert_history(cx, &project, false, None);
+    let capture = dir.path().join("saved-quad.pcm");
+    let pass = Performance::start(&shell, &mut view, &capture);
+    insertion::command(&mut view, OWNER, "mixer-toggle-entry");
+    let mut bypassed = initial.clone();
+    bypassed.channels[2].post[0].enabled = false;
+    assert_eq!(mixer(cx, &project), bypassed);
+    assert_history(cx, &project, true, Some("Bypass Mixer Entry"));
+    let off = occupied::settled_frame(&pass, &mut view, base + 1, 1);
+    project_key(&mut view, "z");
+    assert_eq!(check_saved(cx), base + 2);
+    assert_eq!(initial, mixer(cx, &project));
+    assert_history(cx, &project, false, None);
+    let on = occupied::settled_frame(&pass, &mut view, base + 2, 2);
+
+    // A width mismatch must leave the two saved processors sounding. Undo
+    // before inserting a compatible third owner on this same Score pass.
+    add_stereo(&mut view);
+    assert_history(cx, &project, true, Some("Add Project Effect"));
+    let rejected = mixer(cx, &project);
+    assert_eq!(rejected.channels[2].post.len(), 3);
+    assert_eq!(&rejected.channels[2].post[..2], master.post.as_slice());
+    let held = wait_for_refusal(cx, &pass, &mut view, base + 3);
+    project_key(&mut view, "z");
+    assert_eq!(check_saved(cx), base + 4);
+    assert_eq!(initial, mixer(cx, &project));
+    assert_history(cx, &project, false, None);
+
+    add_quad(&mut view, "Third", &lane_code(third));
+    assert_history(cx, &project, true, Some("Add Project Effect"));
+    let extended = mixer(cx, &project);
+    let chain = &extended.channels[2].post;
+    assert_eq!(chain.len(), 3);
+    assert_eq!(&chain[..2], master.post.as_slice());
+    assert_ne!(chain[2].id, rejected.channels[2].post[2].id);
+    assert_eq!(check_saved(cx), base + 5);
+    assert!(chain[2].enabled && chain[2].name == "Third");
+    let added = occupied::settled_frame(&pass, &mut view, base + 5, 3);
+    project_key(&mut view, "z");
+    assert_eq!(check_saved(cx), base + 6);
+    assert_eq!(initial, mixer(cx, &project));
+    assert_history(cx, &project, false, None);
+    let removed = occupied::settled_frame(&pass, &mut view, base + 6, 4);
+    assert!(cx.read(|cx| pass.player.read(cx).mixer_warning().is_none()));
+    finish_quad(pass, &mut view, &initial);
+
+    let direct = 10_f64.powf(-6. / 20.);
+    let saved: [f64; 4] = std::array::from_fn(|i| direct * first[i] * second[i]);
+    let extended = std::array::from_fn(|i| saved[i] * third[i]);
+    check_capture(
+        &capture,
+        &[
+            (RATE / 5, saved),
+            (off + RATE / 20, second.map(|gain| direct * gain)),
+            (on + RATE / 20, saved),
+            (held + RATE / 10, saved),
+            (added + RATE / 20, extended),
+            (removed + RATE / 20, saved),
+        ],
+    );
+}
+
+fn finish_quad(
+    pass: Performance,
+    view: &mut VisualTestContext,
+    initial: &blue_data::project::MixerSnapshot,
+) {
+    let mut measured = false;
+    let (status, log, _) = finish_observing(&pass.player, view, 6.1, |meters| {
+        if let MeterObservation::Data(frame) = meters {
+            assert_eq!(frame.layout.nchnls(), 4);
+            assert_eq!(frame.layout.strips().len(), initial.channels.len());
+            for (strip, expected) in frame.layout.strips().iter().zip(&initial.channels) {
+                assert_eq!(strip.strip_id, expected.id);
+            }
+            assert_eq!(frame.lanes.len(), initial.channels.len() * 4);
+            let master = &frame.lanes[frame.lanes.len() - 4..];
+            measured |= master
+                .iter()
+                .all(|lane| lane.rms > 0. && lane.rms.is_finite());
+        }
+    });
+    assert_eq!(status, "Finished", "{log}");
+    assert!(measured, "no complete four-lane Master observation: {log}");
 }
 
 fn expected_sample(frame: usize, lane: usize, gain: f64) -> f64 {

@@ -440,6 +440,8 @@ The [private filter](specs/csd-generation/evidence.md#phase-308a-install-a-priva
 
 [Four-channel saved startup](specs/csd-generation/evidence.md#phase-310g-restore-saved-four-channel-master-post-owners) is verified for two independent enabled Master Post gains on a fixed ordinary Score. Four-lane PCM covers startup and edits in one host pass. No broader shared writer, hardware or platform claim.
 
+[Reopened desktop Master Post rack](specs/desktop-workbench/evidence.md#phase-310h-reopen-and-edit-saved-four-channel-master-post-gains) starts with two saved independent four-channel gains in an ordinary Score. The GPUI test exercises bypass, an incompatible insertion, a matching insertion and Undo with a paced null engine.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

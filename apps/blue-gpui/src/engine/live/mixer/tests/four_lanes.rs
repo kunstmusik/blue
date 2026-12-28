@@ -1,7 +1,55 @@
-//! Dry Score admission and queue behavior without a running engine.
+//! Fixed Score admission and queue behavior without a running engine.
 use super::dynamic::edit;
 use super::*;
 use crate::engine::live::{Delivery, Write};
+
+#[test]
+fn four_lane_saved_owners_require_an_enabled_startup_rack() {
+    let mut source = routed_gain_study(4);
+    let channel = source.mixer_snapshot().channels.pop().unwrap().id;
+    edit(
+        &mut source,
+        MixerEdit::AddEffect {
+            channel,
+            tap: MixerTap::Post,
+            edits: vec![EffectEdit::Definition {
+                name: "Quad".into(),
+                inputs: 4,
+                outputs: 4,
+                modern: true,
+                code: "aout1 = ain1\naout2 = ain2\naout3 = ain3 * 0.5\naout4 = ain4 * -1".into(),
+                comments: String::new(),
+            }],
+        },
+    );
+    let xml = source.project().unwrap().checked_save_xml().unwrap();
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "saved.blue", "quad-reopen").ok);
+    let id = doc.mixer_snapshot().channels.pop().unwrap().post[0]
+        .id
+        .clone();
+    let prepare = |doc: &ProjectDocument| {
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        MixerStartup::prepare(doc, &plan)
+    };
+    let Some(MixerStartup::Routing(layout, None, _)) = prepare(&doc) else {
+        panic!("expected fixed routing after reopen");
+    };
+    assert_eq!(layout.output_channels(), 4);
+    assert_eq!(layout.initial().processors[0].key, id);
+    edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: id,
+            enabled: false,
+        },
+    );
+    // This is a supported change during the run. A fresh start with a
+    // bypassed definition must use stock playback, without a partial bank.
+    let update = doc.live_mixer_routing_update(&layout).unwrap();
+    assert!(!update.effect().processors[0].enabled);
+    assert!(prepare(&doc).is_none());
+}
 
 #[test]
 fn four_lane_refusal_returns_to_stock_without_trying_a_stereo_rack() {

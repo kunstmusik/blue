@@ -414,7 +414,7 @@ impl MixerStartup {
                 Err(_) => {}
             }
         }
-        // A dry four-channel Score has no stereo effects companion.
+        // Fixed four-channel Scores bind their own Master Post owners.
         // Keep stereo admission dependent on its usual rack here.
         let routed = if dynamic {
             doc.prepare_dynamic_mixer_routing(plan)
