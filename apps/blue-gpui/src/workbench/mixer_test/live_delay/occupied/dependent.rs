@@ -258,7 +258,7 @@ fn exercise(cx: &mut TestAppContext, play: bool, resolution: Resolution, indepen
                 pass,
                 &mut view,
                 rx,
-                base,
+                (base + 1, 1),
                 "Independent Mixer effect applied. Other Mixer placements are still waiting.",
             ));
             check(4, 4, PASTE);

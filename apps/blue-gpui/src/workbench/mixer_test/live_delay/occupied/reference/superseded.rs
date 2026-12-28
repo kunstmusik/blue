@@ -34,22 +34,31 @@ fn fade(age: usize) -> f64 {
 pub(in super::super) fn verify(path: &std::path::Path, frames: &[usize]) {
     let bytes = std::fs::read(path).unwrap();
     let pcm = capture(&bytes, true, frames);
-    let (removal, correction, movement) = match *frames {
-        [remove, movement] => (remove, None, movement),
-        [remove, x, movement] => {
+    let (c_changes, correction, movement) = match *frames {
+        [_, movement] => (&frames[..1], None, movement),
+        [_, x, movement] | [_, _, _, x, movement] => {
             assert!(movement >= x + BLOCK);
-            (remove, Some(x), movement)
+            (&frames[..frames.len() - 2], Some(x), movement)
         }
         _ => panic!("unexpected adoptions {frames:?}"),
     };
     assert!(frames.iter().all(|n| n.is_multiple_of(BLOCK)));
-    assert!(removal >= 3 * TAP && frames[1] >= removal + 3 * TAP && movement + 3 * TAP < RELEASE);
+    assert!(frames[0] >= 3 * TAP && movement + 3 * TAP < RELEASE);
+    for pair in frames[..=c_changes.len()].windows(2) {
+        assert!(pair[1] >= pair[0] + 3 * TAP);
+    }
     let mut study = Study::new(false);
     let mut previous = [0.; 2];
     let mut offset: Pair = [0.; 2];
     let mut peak = [0_f64; 2];
     for (n, frame) in pcm[..END].iter().enumerate() {
-        let c = 1. - n.checked_sub(removal).map_or(0., fade);
+        // Remove, optional Undo and Redo all fade at the original Pre
+        // site. Keep the same Master feedback history across all three.
+        let c = match c_changes.partition_point(|&start| start <= n) {
+            0 => 1.,
+            2 => fade(n - c_changes[1]),
+            count => 1. - fade(n - c_changes[count - 1]),
+        };
         let x = correction
             .and_then(|start| n.checked_sub(start))
             .map_or(0., fade);

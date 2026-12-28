@@ -54,6 +54,23 @@ fn assignment_notice() -> String {
     format!("{DEFERRED}\nHeld notes and later Score notes keep their original assignments.")
 }
 
+#[cfg(test)]
+impl Player {
+    pub(crate) fn confirmed_mixer_placements(&self) -> Vec<(String, usize, usize)> {
+        self.live
+            .as_ref()
+            .expect("active Score")
+            .queue()
+            .desired()
+            .expect("live queue")
+            .gate_owners
+            .as_ref()
+            .expect("confirmed Mixer")
+            .cold_placements()
+            .to_vec()
+    }
+}
+
 #[cfg(all(feature = "visual-audit", target_os = "macos"))]
 impl Player {
     // Inject at the worker-to-Player boundary. The normal Output observer
@@ -562,15 +579,29 @@ impl Live {
     /// Whatever the pass cannot take stays in the project with a notice.
     /// Returns whether this edit raised one.
     fn commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> bool {
-        let (mut earlier, cancelled) = {
+        let (mut earlier, cancelled, delivery_kind) = {
             let Ok(mut desired) = self.queue.desired() else {
                 return false;
+            };
+            // Capture the warning category before a failed handoff consumes
+            // the proof. Editing code outside Master Post normally uses Compiled.
+            let delivery_kind = if kind == LiveEdit::Compiled
+                && desired
+                    .routing
+                    .as_ref()
+                    .is_some_and(|layout| layout.is_dynamic())
+                && self.dependencies.is_waiting_correction(doc)
+            {
+                LiveEdit::MixerEffects
+            } else {
+                kind
             };
             desired.readback = None;
             // Serialize cancellation with the worker's exact owner handoff.
             (
                 desired.notice.take(),
                 self.dependencies.begin_commit(desired.dynamic_pending),
+                delivery_kind,
             )
         };
         let checking_layout = self.catching_up || self.held_layout;
@@ -612,7 +643,7 @@ impl Live {
                 // Removing it must not silently install the refused edit.
                 desired.fence_unresolved_inserts(doc);
             }
-            self.defer(doc, kind, reason);
+            self.defer(doc, delivery_kind, reason);
         }
         let Ok(mut desired) = self.queue.desired() else {
             return false;
@@ -682,12 +713,24 @@ impl Live {
         if !waits
             && !(matches!(earlier, Some(DeliveryNotice::MixerWaiting(_)))
                 && desired.mixer_warning_resolved())
-            && !matches!(
-                earlier.as_deref(),
-                Some(mixer::INSERTION_APPLIED | mixer::REMOVAL_APPLIED)
-            )
         {
-            desired.notice = earlier;
+            // A protective gate invalidates the unpolled stage announcement,
+            // but it cannot confirm the remaining placements.
+            desired.notice = match earlier {
+                Some(DeliveryNotice::MixerWaiting(text))
+                    if matches!(
+                        text.as_str(),
+                        mixer::INSERTION_APPLIED
+                            | mixer::REMOVAL_APPLIED
+                            | mixer::RESTORATION_APPLIED
+                    ) =>
+                {
+                    desired
+                        .blocked_cold_inserts
+                        .map(|_| DeliveryNotice::MixerWaiting(DEFERRED.into()))
+                }
+                other => other,
+            };
         }
         if waits {
             desired.waits = doc.revision();
@@ -883,7 +926,7 @@ impl Live {
         // Only the exact never-installed successor can supply a correction.
         let correction = dynamic
             && matches!(kind, LiveEdit::Compiled | LiveEdit::MixerEffects)
-            && self.dependencies.is_correction(doc);
+            && self.dependencies.is_waiting_correction(doc);
         if mixer_only || correction {
             return self.commit_mixer(doc, kind, parallel, correction);
         }

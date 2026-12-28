@@ -15,7 +15,9 @@ use std::sync::{
 };
 
 mod dependency;
-pub(super) use dependency::{Dependencies, INSERTION_APPLIED, REMOVAL_APPLIED};
+pub(super) use dependency::{
+    Dependencies, INSERTION_APPLIED, REMOVAL_APPLIED, RESTORATION_APPLIED,
+};
 
 pub(super) type RoutedState = (Arc<LiveMixerRoutingStartup>, Arc<EngineLiveState>);
 pub(super) struct Routes {

@@ -420,7 +420,10 @@ fn run(response: Response, correction: bool) {
     }
     confirmed(&queue, &sounding);
     assert!(!resolve(&mut history, &mut live));
-    assert_eq!(queue.take_notice(), None);
+    assert_eq!(
+        queue.take_notice().as_deref(),
+        Some(crate::engine::live::DEFERRED)
+    );
     let group = history.document().mixer_snapshot();
     let post = &group.channels[0].post;
     let mut moved = vec![

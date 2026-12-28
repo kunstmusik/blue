@@ -774,7 +774,16 @@ impl ProjectDocument {
         };
         let before = self.history_state();
         let stamp = placement.map(|intent| (self.publication(), intent));
+        let removal_replay =
+            travel.and_then(|record| match (&record.direction, &record.operation) {
+                (Direction::Undo, UndoOperation::Mixer(MixerAction::Restore { key, .. }))
+                | (Direction::Redo { .. }, UndoOperation::Mixer(MixerAction::Detach { key })) => {
+                    Some((self.publication(), *key))
+                }
+                _ => None,
+            });
         let direction = self.publish_revision(next, travel);
+        self.last_removal_replay = removal_replay;
         self.last_placement = stamp;
         // The inverse holds the displaced value on commit and both replay
         // directions. Restoring "on" proves this transition switched it off.

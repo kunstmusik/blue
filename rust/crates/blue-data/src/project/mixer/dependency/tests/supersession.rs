@@ -313,3 +313,115 @@ fn replay_and_equal_forks_never_resolve_a_superseded_move() {
     assert!(!proof.is_correction(&doc));
     assert!(proof.release_superseded(&doc).is_none());
 }
+
+#[test]
+fn replay_reverses_only_the_heard_removal_and_preserves_the_authored_moves() {
+    for (first, second) in [(0, 1), (1, 1), (2, 1)] {
+        let mut doc = master();
+        let original = doc.mixer_snapshot();
+        let mut audible = original.clone();
+        audible.channels[2].pre.remove(first);
+        let slot = doc.revision() + 1;
+        let mut proof = append(&mut doc);
+        for (source, index) in [(first, 2), (second, 3)] {
+            relocate(&mut doc, source, index);
+            assert!(proof.advance(&doc));
+        }
+        let moved = doc.mixer_snapshot();
+        let mut undo = remove(&mut doc, 2);
+        let removed = doc.mixer_snapshot();
+        let partial = proof.advance_independent(&doc).unwrap();
+        assert_eq!(partial.mixer_snapshot(), audible);
+        assert_eq!(partial.revision(), slot);
+        for cycle in 0..2 {
+            let redo = doc.replay(&undo).unwrap().inverse;
+            let publication = doc.publication();
+            let mut restored = proof.advance_superseded_replay(&doc).unwrap();
+            assert!(proof.superseded() && proof.restored());
+            assert_eq!(restored.revision(), slot + 2 * cycle + 1);
+            assert_eq!(restored.mixer_snapshot(), original);
+            assert_eq!(
+                restored.replay(&redo).unwrap_err(),
+                EditError::HistoryStateMismatch
+            );
+            assert_eq!(doc.publication(), publication);
+            assert_eq!(doc.mixer_snapshot(), moved);
+            assert!(doc.last_placement.is_none());
+
+            undo = doc.replay(&redo).unwrap().inverse;
+            let replayed = proof.advance_superseded_replay(&doc).unwrap();
+            assert!(proof.superseded() && !proof.restored());
+            assert_eq!(replayed.revision(), slot + 2 * cycle + 2);
+            assert_eq!(replayed.mixer_snapshot(), audible);
+            assert_eq!(doc.mixer_snapshot(), removed);
+            assert!(doc.last_placement.is_none());
+        }
+        let target = removed.channels[2].post[3].id.clone();
+        edit(
+            &mut doc,
+            MixerEdit::EditEffect {
+                target,
+                edits: vec![definition(CORRECTED)],
+            },
+        );
+        assert!(proof.is_correction(&doc));
+        let Some(SupersededMixerRelease::Corrected(image)) = proof.release_superseded(&doc) else {
+            panic!("missing correction after redo")
+        };
+        audible.channels[2]
+            .post
+            .push(doc.mixer_snapshot().channels[2].post[3].clone());
+        assert_eq!(image.mixer_snapshot(), audible);
+        assert_eq!(image.revision(), slot + 5);
+        assert_eq!(doc.revision(), slot + 8);
+    }
+}
+
+#[test]
+fn replay_requires_the_exact_preceding_publication_even_at_equal_history_states() {
+    let mut doc = master();
+    let mut proof = both_moves(&mut doc);
+    let undo = remove(&mut doc, 2);
+    proof.advance_independent(&doc).unwrap();
+    let mut fork = doc.clone();
+    let redo = doc.replay(&undo).unwrap().inverse;
+    proof.advance_superseded_replay(&doc).unwrap();
+    let other_redo = fork.replay(&undo).unwrap().inverse;
+    assert_ne!(doc.publication(), fork.publication());
+    fork.replay(&other_redo).unwrap();
+    doc.replay(&redo).unwrap();
+    assert_eq!(doc.revision(), fork.revision());
+    assert_eq!(doc.history_state(), fork.history_state());
+    assert_eq!(doc.mixer_snapshot(), fork.mixer_snapshot());
+    assert!(proof.advance_superseded_replay(&fork).is_none());
+    assert!(proof.advance_superseded_replay(&doc).is_none());
+}
+
+#[test]
+fn restoring_the_first_move_cannot_release_either_move_or_recognize_a_new_removal_as_redo() {
+    for correction in [false, true] {
+        let mut doc = master();
+        let mut proof = both_moves(&mut doc);
+        let undo = remove(&mut doc, 2);
+        let removed = doc.mixer_snapshot();
+        proof.advance_independent(&doc).unwrap();
+        doc.replay(&undo).unwrap();
+        proof.advance_superseded_replay(&doc).unwrap();
+        if correction {
+            let target = doc.mixer_snapshot().channels[2].post[4].id.clone();
+            edit(
+                &mut doc,
+                MixerEdit::EditEffect {
+                    target,
+                    edits: vec![definition(CORRECTED)],
+                },
+            );
+            assert!(!proof.is_correction(&doc));
+            assert!(proof.release_superseded(&doc).is_none());
+        } else {
+            remove(&mut doc, 2);
+            assert_eq!(doc.mixer_snapshot(), removed);
+            assert!(proof.advance_superseded_replay(&doc).is_none());
+        }
+    }
+}

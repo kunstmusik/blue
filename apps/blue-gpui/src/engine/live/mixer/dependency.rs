@@ -99,7 +99,7 @@ impl Live {
         doc: &ProjectDocument,
     ) -> Option<Box<ProjectDocument>> {
         let pending = self.dependencies.blocked.take();
-        self.dependencies.independent = None;
+        let prior = self.dependencies.independent.take();
         if self.live_input
             || self.catching_up
             || self.held_layout
@@ -111,12 +111,36 @@ impl Live {
             let state = self.queue.desired().ok()?;
             let layout = state.routing.as_ref()?;
             let owners = state.settled_owners(self.epoch)?;
+            if let Some(prior) = &prior
+                && (!prior.matches(&state, layout, owners)
+                    || prior.slot.checked_add(3) != Some(self.revision)
+                    || state.blocked_cold_inserts != Some(self.revision)
+                    || state.waits != self.revision)
+            {
+                return None;
+            }
             let confirmed = state.blocked_cold_inserts.is_none()
                 && (self.dependencies.topology_revision == self.plan.revision
                     || self.dependencies.topology_revision == state.bypasses_confirmed_at);
             (layout.clone(), owners.clone(), confirmed)
         };
         if let Some((mut proof, base)) = pending {
+            if let Some(prior) = prior {
+                // History changes the authored Post chain. Only replay the
+                // removal on the confirmed Pre chain, one settled slot at a time.
+                if prior.operation == Operation::Insertion || !proof.superseded() {
+                    return None;
+                }
+                let image = proof.advance_superseded_replay(doc)?;
+                if prior.slot.checked_add(1) == Some(image.revision())
+                    && self.qualifies_images(&owners, &layout, [image.as_ref()], true)
+                {
+                    self.dependencies.independent = Some(prior);
+                    self.dependencies.blocked = Some((proof, owners));
+                    return Some(image);
+                }
+                return None;
+            }
             if !Arc::ptr_eq(&base, &owners) {
                 return None;
             }
@@ -216,15 +240,39 @@ impl Live {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Insertion,
+    Removal,
+    Restoration,
+}
+
 // Only the worker can bind a delivery slot to the actual post-receipt
 // owners. An equal revision watermark or a predicted rack is insufficient.
 struct Handoff {
-    superseded: bool,
+    operation: Operation,
     layout: Arc<LiveMixerRoutingStartup>,
     slot: u32,
     before: Arc<LiveMixerRoutingOwners>,
     interrupted: std::sync::atomic::AtomicBool,
     applied: std::sync::OnceLock<Arc<LiveMixerRoutingOwners>>,
+}
+
+impl Handoff {
+    fn matches(
+        &self,
+        state: &super::super::Desired,
+        layout: &Arc<LiveMixerRoutingStartup>,
+        owners: &Arc<LiveMixerRoutingOwners>,
+    ) -> bool {
+        !self.interrupted.load(Ordering::Acquire)
+            && Arc::ptr_eq(layout, &self.layout)
+            && state.bypasses_confirmed_at == self.slot
+            && self
+                .applied
+                .get()
+                .is_some_and(|applied| Arc::ptr_eq(owners, applied))
+    }
 }
 
 pub(super) struct Release {
@@ -247,15 +295,25 @@ impl Dependencies {
         let Some((proof, base)) = &self.blocked else {
             return;
         };
+        let prior = self.independent.take();
         if let Some(layout) = state.routing.clone()
             && state
                 .settled_owners(epoch)
                 .is_some_and(|old| Arc::ptr_eq(old, base))
             && state.blocked_cold_inserts == Some(authored)
             && state.bypasses_confirmed_at < image.revision()
+            && prior
+                .as_ref()
+                .is_none_or(|previous| previous.matches(state, &layout, base))
         {
             let handoff = Arc::new(Handoff {
-                superseded: proof.superseded(),
+                operation: if proof.restored() {
+                    Operation::Restoration
+                } else if proof.superseded() {
+                    Operation::Removal
+                } else {
+                    Operation::Insertion
+                },
                 layout: layout.clone(),
                 slot: image.revision(),
                 before: base.clone(),
@@ -263,7 +321,7 @@ impl Dependencies {
                 applied: Default::default(),
             });
             state.push_route(layout, image, false, true, false, None);
-            self.arm(state, None, Some(handoff.clone()));
+            self.arm(state, prior, Some(handoff.clone()));
             self.independent = Some(handoff);
         } else {
             // Losing eligibility cannot resurrect the original release.
@@ -271,10 +329,10 @@ impl Dependencies {
         }
     }
 
-    pub(in crate::engine::live) fn is_correction(&self, doc: &ProjectDocument) -> bool {
+    pub(in crate::engine::live) fn is_waiting_correction(&self, doc: &ProjectDocument) -> bool {
         self.blocked
             .as_ref()
-            .is_some_and(|(proof, _)| proof.is_correction(doc))
+            .is_some_and(|(proof, _)| proof.is_waiting_correction(doc))
     }
 
     pub(super) fn requires_handoff(&self) -> bool {
@@ -287,7 +345,7 @@ impl Dependencies {
         let (paste, movement) = if proof.superseded() {
             // The earlier move was cancelled by removing its processor.
             // Only the confirmed removal can release the surviving move.
-            if !independent.as_ref()?.superseded {
+            if independent.as_ref()?.operation != Operation::Removal {
                 return None;
             }
             match proof.release_superseded(doc)? {
@@ -321,6 +379,9 @@ pub(in crate::engine::live) const INSERTION_APPLIED: &str =
 pub(in crate::engine::live) const REMOVAL_APPLIED: &str =
     "Mixer effect removal applied. Other Mixer placements are still waiting.";
 
+pub(in crate::engine::live) const RESTORATION_APPLIED: &str =
+    "Mixer effect restoration applied. Other Mixer placements are still waiting.";
+
 #[derive(Clone)]
 pub(super) struct Stage {
     predecessor: Option<Arc<LiveMixerRoutingOwners>>,
@@ -339,16 +400,9 @@ impl Stage {
     // settled. A receipt alone cannot authorize the next user gesture.
     pub(super) fn announce(&self, state: &mut super::super::Desired) {
         if let Some(handoff) = &self.handoff
-            && !handoff.interrupted.load(Ordering::Acquire)
-            && let Some(applied) = handoff.applied.get()
-            && state
-                .settled_owners(self.epoch)
-                .is_some_and(|owners| Arc::ptr_eq(owners, applied))
-            && state
-                .routing
-                .as_ref()
-                .is_some_and(|r| Arc::ptr_eq(r, &handoff.layout))
-            && state.bypasses_confirmed_at == handoff.slot
+            && let Some(owners) = state.settled_owners(self.epoch)
+            && let Some(layout) = &state.routing
+            && handoff.matches(state, layout, owners)
             && state.blocked_cold_inserts == Some(state.waits)
             && handoff.slot.checked_add(3) == Some(state.waits)
             && state
@@ -356,10 +410,10 @@ impl Stage {
                 .as_ref()
                 .is_none_or(|notice| notice.starts_with(super::super::DEFERRED))
         {
-            let notice = if handoff.superseded {
-                REMOVAL_APPLIED
-            } else {
-                INSERTION_APPLIED
+            let notice = match handoff.operation {
+                Operation::Removal => REMOVAL_APPLIED,
+                Operation::Restoration => RESTORATION_APPLIED,
+                Operation::Insertion => INSERTION_APPLIED,
             };
             state.notice = Some(super::super::DeliveryNotice::MixerWaiting(notice.into()));
         }
@@ -461,14 +515,18 @@ impl Dependencies {
                     predecessor: predecessor.take(),
                     handoff: handoff.clone(),
                     shifted: if let Some(current) = &handoff {
-                        Some(if current.superseded {
-                            "Mixer effect removal"
-                        } else {
-                            "Independent Mixer effect"
+                        Some(match current.operation {
+                            Operation::Removal => "Mixer effect removal",
+                            Operation::Restoration => "Mixer effect restoration",
+                            Operation::Insertion => "Independent Mixer effect",
                         })
                     } else if prior.is_none() || index == last {
                         None
-                    } else if index + 1 == last && prior.as_ref().is_some_and(|p| !p.superseded) {
+                    } else if index + 1 == last
+                        && prior
+                            .as_ref()
+                            .is_some_and(|p| p.operation == Operation::Insertion)
+                    {
                         Some("Mixer move")
                     } else {
                         Some("Mixer correction")

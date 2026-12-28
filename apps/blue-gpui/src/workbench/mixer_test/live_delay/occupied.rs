@@ -103,7 +103,7 @@ fn partial_frame(
     pass: &Performance,
     view: &mut VisualTestContext,
     rx: &std::sync::mpsc::Receiver<(u32, u64, u64)>,
-    base: u32,
+    expected: (u32, u64),
     notice: &str,
 ) -> usize {
     // Partial progress has a dedicated notice, not a revision label.
@@ -120,7 +120,7 @@ fn partial_frame(
             );
             match rx.try_recv() {
                 Ok((revision, audible, frame)) => {
-                    assert_eq!((revision, audible), (base + 1, 1));
+                    assert_eq!((revision, audible), expected);
                     assert!(adoption.is_none());
                     let frame = usize::try_from(frame).unwrap();
                     let until = player.elapsed().unwrap().max(frame as f64 / 48_000.) + 0.15;
@@ -130,7 +130,8 @@ fn partial_frame(
                 Err(error) => panic!("lost Mixer observer: {error}"),
             }
             adoption.is_some_and(|(_, until)| {
-                player.elapsed().is_some_and(|t| t >= until) && player.messages().contains(notice)
+                player.elapsed().is_some_and(|t| t >= until)
+                    && player.mixer_warning().as_deref() == Some(notice)
             })
         });
         if settled {

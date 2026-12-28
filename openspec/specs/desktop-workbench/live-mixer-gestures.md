@@ -138,6 +138,8 @@ The [superseding removal proof](../project-editing/evidence.md#phase-305f9-super
 
 **Phase 306a.** [Install one manual stereo gain](../host-execution/evidence.md#phase-306a-install-a-manual-mixer-gain) in an empty ordinary Score rack on Master Post. Measured installation, two committed value transitions including Undo, bypass, restoration and retirement. Preview and multiple controls remain open.
 
+**Phase 305f11.** [Replay one confirmed removal](../host-execution/evidence.md#phase-305f11-replay-a-pending-mixer-removal) on an ordinary Score while two moves wait on an unresolved effect. The restored effect reappears in the heard Pre chain. Redo removes it again. This proof does not cover every partial edit.
+
 ## Evidence to collect for each increment
 
 1. Exercise the actual pointer, menu and keyboard paths, including empty, first and last positions. Compare matched Electron and GPUI captures. Record one history action per durable gesture, cancellation, Undo/Redo, dirty state, saved XML and ordinary disk render. Preserve the authored chain even when audio declines a valid change.

@@ -56,9 +56,21 @@ fn mixer_delivery_keeps_the_chain_available_until_stop(cx: &mut TestAppContext) 
     assert!(view.debug_bounds("mixer-status").is_none());
 }
 
+#[gpui::test]
+fn superseded_score_remove_undo_redo_correct_history(cx: &mut TestAppContext) {
+    exercise(cx, false, Resolution::RemoveUndoRedoCorrect);
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7; paced file capture only"]
+fn superseded_score_remove_undo_redo_correct_playback(cx: &mut TestAppContext) {
+    exercise(cx, true, Resolution::RemoveUndoRedoCorrect);
+}
+
 enum Resolution {
     CutDelete,
     RemoveCorrect,
+    RemoveUndoRedoCorrect,
 }
 
 fn definition(name: &str, code: &str) -> Vec<EffectEdit> {
@@ -156,12 +168,21 @@ fn exercise(cx: &mut TestAppContext, play: bool, resolution: Resolution) {
     let receipts = playing
         .as_ref()
         .map(|pass| view.update(|_, cx| pass.player.read(cx).watch_mixer_adoptions()));
+    let replay = matches!(resolution, Resolution::RemoveUndoRedoCorrect);
+    let final_step = if replay { 7 } else { 5 };
     let check = |step: u32, cursor: usize, label: &str| {
         assert_history(cx, &project, true, Some(label));
         let position = cx.read(|cx| project.read(cx).history().unwrap().position());
         assert_eq!(position.cursor, cursor);
         assert_eq!(position.revision, base + step);
-        assert_eq!(position.len, step.min(5) as usize);
+        assert_eq!(
+            position.len,
+            if step < final_step {
+                step.min(4) as usize
+            } else {
+                5
+            }
+        );
     };
     let submit = |view: &mut VisualTestContext, edit: MixerEdit| {
         view.update(|window, cx| {
@@ -236,7 +257,7 @@ fn exercise(cx: &mut TestAppContext, play: bool, resolution: Resolution) {
             cx.read(|cx| assert_eq!(project.read(cx).effect_clipboard().unwrap().xml(), copied));
             "Cut Project Effect"
         }
-        Resolution::RemoveCorrect => {
+        Resolution::RemoveCorrect | Resolution::RemoveUndoRedoCorrect => {
             submit(
                 &mut view,
                 MixerEdit::RemoveEntry {
@@ -255,20 +276,73 @@ fn exercise(cx: &mut TestAppContext, play: bool, resolution: Resolution) {
     assert_eq!(mixer(cx, &project), waiting);
     check(4, 4, removal);
     let mut frames = vec![];
-    if let (Some(pass), Some(rx)) = (&playing, &receipts) {
-        frames.push(partial_frame(
-            pass,
+    // Scalar stages can commute across the fader. Check the host's adopted
+    // identities as well as comparing the independently captured stereo file.
+    let confirmed = |pass: &Performance,
+                     view: &mut VisualTestContext,
+                     pre: &[&MixerEntry],
+                     post: &[&MixerEntry]| {
+        let actual = view.update(|_, cx| pass.player.read(cx).confirmed_mixer_placements());
+        let expected: Vec<_> = pre
+            .iter()
+            .map(|entry| (entry.id.clone(), 0, 0))
+            .chain(post.iter().map(|entry| (entry.id.clone(), 1, 0)))
+            .collect();
+        assert_eq!(
+            actual
+                .into_iter()
+                .filter(|(_, site, _)| *site < 2)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    };
+    let mut partial = |view: &mut VisualTestContext, step: u32, notice: &str| {
+        if let (Some(pass), Some(rx)) = (&playing, &receipts) {
+            // X and the moves are pending. Each partial receipt advances the
+            // delivered and audible revisions once, independent of the cursor.
+            frames.push(partial_frame(
+                pass,
+                view,
+                rx,
+                (base + step, u64::from(step)),
+                notice,
+            ));
+            if step == 2 {
+                confirmed(pass, view, &[a, b, c], &[d, e]);
+            } else {
+                confirmed(pass, view, &[a, b], &[d, e]);
+            }
+            assert!(view.debug_bounds("mixer-status").is_some());
+        }
+    };
+    let removed = "Mixer effect removal applied. Other Mixer placements are still waiting.";
+    partial(&mut view, 1, removed);
+    if replay {
+        // The document restores C in Post before B. The running pass must
+        // restore C in Pre after B until X becomes available.
+        click(&mut view, "mixer-entry-0-post-0");
+        project_key(&mut view, "z");
+        check(5, 3, MOVE);
+        assert_eq!(mixer(cx, &project), moved);
+        cx.read(|cx| {
+            assert_eq!(
+                project.read(cx).history().unwrap().redo_label(),
+                Some(removal)
+            )
+        });
+        partial(
             &mut view,
-            rx,
-            base,
-            "Mixer effect removal applied. Other Mixer placements are still waiting.",
-        ));
-    }
-    if play {
-        assert!(view.debug_bounds("mixer-status").is_some());
+            2,
+            "Mixer effect restoration applied. Other Mixer placements are still waiting.",
+        );
+        project_key(&mut view, "shift-z");
+        check(6, 4, removal);
+        assert_eq!(mixer(cx, &project), waiting);
+        cx.read(|cx| assert_eq!(project.read(cx).history().unwrap().redo_label(), None));
+        partial(&mut view, 3, removed);
     }
     let mut released = waiting.clone();
-    let corrected = matches!(resolution, Resolution::RemoveCorrect);
+    let corrected = !matches!(resolution, Resolution::CutDelete);
     let (edit, label) = match resolution {
         Resolution::CutDelete => {
             assert_eq!(released.channels[0].post.pop(), Some(x.clone()));
@@ -279,7 +353,7 @@ fn exercise(cx: &mut TestAppContext, play: bool, resolution: Resolution) {
                 "Remove Mixer Chain Entry",
             )
         }
-        Resolution::RemoveCorrect => {
+        Resolution::RemoveCorrect | Resolution::RemoveUndoRedoCorrect => {
             released.channels[0].post[3].name = "X".into();
             (
                 MixerEdit::EditEffect {
@@ -291,18 +365,32 @@ fn exercise(cx: &mut TestAppContext, play: bool, resolution: Resolution) {
         }
     };
     submit(&mut view, edit);
-    check(5, 5, label);
+    check(final_step, 5, label);
     assert_eq!(mixer(cx, &project), released);
     if let (Some(pass), Some(rx)) = (&playing, &receipts) {
-        let complete = settled_frame(pass, &mut view, base + 5, if corrected { 3 } else { 2 });
+        let next = frames.len() as u32 + 1;
+        let complete = settled_frame(
+            pass,
+            &mut view,
+            base + final_step,
+            next + u32::from(corrected),
+        );
+        if corrected {
+            confirmed(pass, &mut view, &[a], &[d, e, b, &x]);
+        } else {
+            confirmed(pass, &mut view, &[a], &[d, e, b]);
+        }
         if corrected {
             let (revision, audible, frame) = rx.try_recv().unwrap();
-            assert_eq!((revision, audible), (base + 2, 2));
+            assert_eq!((revision, audible), (base + next, u64::from(next)));
             frames.push(usize::try_from(frame).unwrap());
         }
         assert!(view.debug_bounds("mixer-status").is_none());
         let (revision, audible, frame) = rx.try_recv().unwrap();
-        assert_eq!((revision, audible), (base + 5, frames.len() as u64 + 1));
+        assert_eq!(
+            (revision, audible),
+            (base + final_step, frames.len() as u64 + 1)
+        );
         assert_eq!(usize::try_from(frame).unwrap(), complete);
         frames.push(complete);
     }
@@ -311,20 +399,33 @@ fn exercise(cx: &mut TestAppContext, play: bool, resolution: Resolution) {
         assert!(receipts.unwrap().try_recv().is_err(), "unexpected adoption");
         reference::superseded::verify(&path, &frames);
     }
-    // Replay after Stop. Restoring a partial projection on live Undo is separate.
-    for (step, key, cursor, title, expected) in [
-        (6, "z", 4, removal, &waiting),
-        (7, "z", 3, MOVE, &moved),
-        (8, "shift-z", 4, removal, &waiting),
-        (9, "shift-z", 5, label, &released),
+    // Exercise the completed edit and its predecessor again after Stop.
+    for (offset, key, cursor, title, expected) in [
+        (1, "z", 4, removal, &waiting),
+        (2, "z", 3, MOVE, &moved),
+        (3, "shift-z", 4, removal, &waiting),
+        (4, "shift-z", 5, label, &released),
     ] {
         project_key(&mut view, key);
-        check(step, cursor, title);
+        check(final_step + offset, cursor, title);
         assert_eq!(&mixer(cx, &project), expected);
     }
     let (disk, restored) = save_reopen_disk(cx, &project, &mut view, dir.path(), label);
-    assert_eq!(restored.channels[0].pre[0].name, a.name);
-    assert_eq!(restored.channels[0].post[2].name, b.name);
+    assert_eq!(mixer(cx, &project), released);
+    let names = |entries: &[MixerEntry]| {
+        entries
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(&restored.channels[0].pre),
+        names(&released.channels[0].pre)
+    );
+    assert_eq!(
+        names(&restored.channels[0].post),
+        names(&released.channels[0].post)
+    );
     if play {
         reference::superseded::verify_disk(&disk, corrected);
     }

@@ -320,6 +320,8 @@ A [pending Mixer warning](specs/desktop-workbench/evidence.md#phase-305h-keep-th
 
 **Phase 306a.** [A new manual gain on Master Post](specs/host-execution/evidence.md#phase-306a-install-a-manual-mixer-gain) starts at its authored setting. Committed values and Undo were measured in silent stereo playback. Desktop receipt checks use a simulated worker. Interface drags, multiple bindings and automation remain separate.
 
+**Phase 305f11.** [Live Undo and Redo of a partial removal](specs/host-execution/evidence.md#phase-305f11-replay-a-pending-mixer-removal) now preserve the last heard placement while another edit is pending. Verified one settled replay sequence in captured Score playback. Unsettled changes still defer.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

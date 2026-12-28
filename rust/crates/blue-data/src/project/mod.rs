@@ -247,6 +247,9 @@ pub struct ProjectDocument {
     // closure against retained inserts. Never infer intent from the graph.
     last_send_off: Option<editing::identity::NodeId>,
     last_placement: Option<(Publication, mixer::PlacementIntent)>,
+    // A replay never asserts a new placement. Only the immediately preceding
+    // publication can prove which observed removal this inverse revisits.
+    last_removal_replay: Option<(Publication, editing::identity::NodeId)>,
     // A detached intermediate image has the real move revision but no edit authority.
     routing_projection: bool,
     // Recovery may still inspect or save the previous project after a rejected
@@ -264,6 +267,7 @@ impl ProjectDocument {
         self.revision = revision;
         self.last_send_off = None;
         self.last_placement = None;
+        self.last_removal_replay = None;
     }
 
     /// Parse a replacement in isolation. The caller must provide a fresh ID

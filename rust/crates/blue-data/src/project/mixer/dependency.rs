@@ -3,7 +3,7 @@ use super::{
     Effect, EffectEdit, Entry, MixerAction, MixerEdit, MixerEntryLocation, MixerEntryTransfer,
     MixerTap,
 };
-use crate::project::{ProjectDocument, Publication, editing::identity::NodeId};
+use crate::project::{HistoryState, ProjectDocument, Publication, editing::identity::NodeId};
 
 #[derive(Retained, Clone, Copy, Debug)]
 pub(in crate::project) enum PlacementIntent {
@@ -150,31 +150,60 @@ fn observed(doc: &ProjectDocument, state: &Publication, revision: u32) -> Option
 enum Waiting {
     Move,
     Group(Movement),
-    Resolution { movement: Movement, count: usize },
+    Resolution {
+        movement: Movement,
+        count: usize,
+    },
     Independent(Movement),
     Append,
-    SecondMove { first: NodeId },
-    RemoveFirst { first: NodeId, survivor: Survivor },
-    Superseded(Survivor),
+    SecondMove(PreMove),
+    RemoveFirst {
+        first: PreMove,
+        second: PreMove,
+        moved: HistoryState,
+    },
+    Superseded(Supersession),
 }
 
-/// Capture the Pre index after the first mover has already left Pre.
-/// Removing it from Post cannot change this index in either move order.
 #[derive(Debug)]
-struct Survivor {
+struct PreMove {
     mover: NodeId,
     origin: MixerEntryLocation,
-    correction_revision: u32,
 }
 
-impl Survivor {
-    fn restore(&self, doc: &ProjectDocument, revision: u32) -> Option<Box<ProjectDocument>> {
-        let mut image = projection(doc, revision);
+impl PreMove {
+    fn restore(&self, image: &mut ProjectDocument) -> Option<()> {
         image
             .swap_mixer(&mut MixerAction::Move {
                 key: self.mover,
                 location: self.origin,
             })
+            .ok()??;
+        Some(())
+    }
+}
+
+#[derive(Debug)]
+struct Supersession {
+    first: PreMove,
+    second: PreMove,
+    moved: HistoryState,
+    removed: HistoryState,
+    restored: bool,
+    slot: u32,
+}
+
+impl Supersession {
+    fn partial(&self, doc: &ProjectDocument, anchor: NodeId) -> Option<Box<ProjectDocument>> {
+        let mut image = projection(doc, self.slot);
+        // The second origin was captured after the first mover left Pre.
+        // Reverse in that order even when the first originally preceded it.
+        self.second.restore(&mut image)?;
+        if self.restored {
+            self.first.restore(&mut image)?;
+        }
+        image
+            .swap_mixer(&mut MixerAction::Detach { key: anchor })
             .ok()??;
         Some(image)
     }
@@ -280,23 +309,22 @@ impl PendingMixerDependency {
             (
                 Some(Waiting::Append),
                 Some(PlacementIntent::PreToPost {
-                    mover, successor, ..
+                    mover,
+                    origin,
+                    successor,
                 }),
-            ) if successor == self.anchor => Some(Waiting::SecondMove { first: mover }),
+            ) if successor == self.anchor => Some(Waiting::SecondMove(PreMove { mover, origin })),
             (
-                Some(Waiting::SecondMove { first }),
+                Some(Waiting::SecondMove(first)),
                 Some(PlacementIntent::PreToPost {
                     mover,
                     origin,
                     successor,
                 }),
-            ) if successor == self.anchor && mover != first => Some(Waiting::RemoveFirst {
+            ) if successor == self.anchor && mover != first.mover => Some(Waiting::RemoveFirst {
                 first,
-                survivor: Survivor {
-                    mover,
-                    origin,
-                    correction_revision: self.revision,
-                },
+                second: PreMove { mover, origin },
+                moved: doc.history_state(),
             }),
             _ => return false,
         };
@@ -320,17 +348,25 @@ impl PendingMixerDependency {
     /// Any other publication or failure consumes the proof.
     pub fn advance_independent(&mut self, doc: &ProjectDocument) -> Option<Box<ProjectDocument>> {
         let (mut movement, count, at) = match (self.waiting.take()?, self.next(doc)?) {
-            (Waiting::RemoveFirst { first, survivor }, PlacementIntent::Remove(key))
-                if key == first =>
-            {
-                // Removal supersedes the first move, but not the second.
-                // Publish only the removal in the unused append slot.
-                let mut removal =
-                    survivor.restore(doc, survivor.correction_revision.checked_sub(1)?)?;
-                removal
-                    .swap_mixer(&mut MixerAction::Detach { key: self.anchor })
-                    .ok()??;
-                self.waiting = Some(Waiting::Superseded(survivor));
+            (
+                Waiting::RemoveFirst {
+                    first,
+                    second,
+                    moved,
+                },
+                PlacementIntent::Remove(key),
+            ) if key == first.mover => {
+                // Use the unused append slot. Neither move was heard.
+                let interrupted = Supersession {
+                    first,
+                    second,
+                    moved,
+                    removed: doc.history_state(),
+                    restored: false,
+                    slot: self.revision.checked_sub(2)?,
+                };
+                let removal = interrupted.partial(doc, self.anchor)?;
+                self.waiting = Some(Waiting::Superseded(interrupted));
                 self.state = doc.publication();
                 self.revision = doc.revision;
                 return Some(removal);
@@ -421,22 +457,65 @@ impl PendingMixerDependency {
         matches!(self.waiting, Some(Waiting::Superseded(_)))
     }
 
+    /// Undo restored the first processor to its heard position. Both moves
+    /// remain pending and cannot be released by the single-survivor path.
+    pub fn restored(&self) -> bool {
+        matches!(&self.waiting, Some(Waiting::Superseded(sequence)) if sequence.restored)
+    }
+
+    /// Observe only adjacent history travel across the original removal.
+    /// The pass must confirm the preceding partial image before each step.
+    /// A new removal with identical contents is a different history edge.
+    pub fn advance_superseded_replay(
+        &mut self,
+        doc: &ProjectDocument,
+    ) -> Option<Box<ProjectDocument>> {
+        let Waiting::Superseded(mut sequence) = self.waiting.take()? else {
+            return None;
+        };
+        let (before, key) = doc.last_removal_replay.as_ref()?;
+        let destination = if sequence.restored {
+            &sequence.removed
+        } else {
+            &sequence.moved
+        };
+        if doc.load_failed
+            || doc.document != self.document
+            || doc.revision != self.revision.checked_add(1)?
+            || before != &self.state
+            || *key != sequence.first.mover
+            || &doc.history_state != destination
+        {
+            return None;
+        }
+        sequence.restored = !sequence.restored;
+        sequence.slot = sequence.slot.checked_add(1)?;
+        let image = sequence.partial(doc, self.anchor)?;
+        self.waiting = Some(Waiting::Superseded(sequence));
+        self.state = doc.publication();
+        self.revision = doc.revision;
+        Some(image)
+    }
+
     /// Only the surviving mover remains. For a correction restore it temporarily
     /// on a detached copy of the corrected document, without resurrecting the
     /// removed processor. The caller must qualify each view before delivery.
     pub fn release_superseded(self, doc: &ProjectDocument) -> Option<SupersededMixerRelease> {
         let next = self.next(doc)?;
-        let Waiting::Superseded(survivor) = self.waiting? else {
+        let Waiting::Superseded(sequence) = self.waiting? else {
             return None;
         };
+        if sequence.restored {
+            return None;
+        }
         match next {
             PlacementIntent::Remove(key) if key == self.anchor => {
                 Some(SupersededMixerRelease::Current)
             }
             PlacementIntent::ChangeCode(key) if key == self.anchor => {
-                Some(SupersededMixerRelease::Corrected(
-                    survivor.restore(doc, survivor.correction_revision)?,
-                ))
+                let mut image = projection(doc, sequence.slot.checked_add(1)?);
+                sequence.second.restore(&mut image)?;
+                Some(SupersededMixerRelease::Corrected(image))
             }
             _ => None,
         }
@@ -464,6 +543,12 @@ impl PendingMixerDependency {
     /// Only an explicit, committed code change to this waiting anchor qualifies.
     /// This does not decide whether the corrected definition can run.
     pub fn is_correction(&self, doc: &ProjectDocument) -> bool {
+        !self.restored() && self.is_waiting_correction(doc)
+    }
+
+    /// Recognize an edit to the blocked anchor even when Undo has restored
+    /// its predecessor. This only selects the pending notice, never release.
+    pub fn is_waiting_correction(&self, doc: &ProjectDocument) -> bool {
         matches!(
             self.waiting,
             Some(Waiting::Resolution { .. } | Waiting::Independent(_) | Waiting::Superseded(_))
