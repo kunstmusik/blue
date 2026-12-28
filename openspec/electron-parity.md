@@ -280,6 +280,8 @@ The shared delay and Score use the same placement rules where qualified. The sav
 
 [Ordered Subchannel removal in the portable model](specs/csd-generation/evidence.md#phase-304b-ordered-score-processor-removal) matches the arrangement of Electron's saved gain and new stereo delay. Two Post Sends keep their control identity and become Master inputs. Restoring the original sites, running new instances and hearing them are distinct checks.
 
+Ordinary Score [removal and Undo with two Pre processors](specs/host-execution/evidence.md#phase-304c-ordered-score-processor-retirement) now have native stereo evidence including two Post Sends and a surviving delay. The desktop worker has separate simulated fader and refusal checks. This leaves shared-session admission, physical audio and pointer coverage open for this combination.
+
 ## Playback and export
 
 Compare the [Project menu](../packages/blue-app/src/main/application-menu.ts), [toolbar](../packages/blue-app/src/renderer/components/menu-bar/MainToolbar.tsx) and [playback controls](../packages/blue-app/src/renderer/components/menu-bar/PlaybackControls.tsx). Recheck both enabled and disabled actions on the correct project and after moving focus to a floating frame.

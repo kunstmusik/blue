@@ -63,23 +63,140 @@ pub(super) fn same_routes(before: &LiveMixerRoutingGraph, after: &LiveMixerRouti
     &expected == after
 }
 
-fn settled(snapshot: &wire::Snapshot<'_>, cold: u16, check_age: bool) -> bool {
+/// The portable witness covers authored identities, including uninstalled
+/// bypasses. Check the physical reduction and installed owners separately.
+#[derive(Clone, Copy)]
+pub(super) enum Ordered {
+    Remove(LiveMixerRouteStrip),
+    Restore(LiveMixerRouteStrip),
+}
+
+type Image<'a> = (&'a LiveMixerRoutingGraph, &'a [bool], &'a [cold::Placement]);
+
+impl Ordered {
+    pub(super) fn validate(
+        self,
+        startup: &LiveMixerRoutingGraph,
+        current: Image<'_>,
+        next: Image<'_>,
+        installed: &EffectChain,
+        rack: &LiveMixerCandidate,
+    ) -> Result<(), DeliveryError> {
+        use DeliveryError::Unsupported;
+        let (mut witness, (full, switches, positions), reduced) = match self {
+            Self::Remove(strip) => (strip, current, next),
+            Self::Restore(strip) => (strip, next, current),
+        };
+        let slot = witness.slot;
+        let home = startup.strips.get(usize::from(slot)).ok_or(Unsupported)?;
+        // Both native images use the compiled fader. The portable witness
+        // already reconciled separate, committed channel writes.
+        witness.level_db = home.level_db;
+        let index = full
+            .strips
+            .iter()
+            .position(|s| s.slot == slot)
+            .ok_or(Unsupported)?;
+        let strip = full.strips[index];
+        let master = full.strips.last().ok_or(Unsupported)?;
+        let identity = match self {
+            Self::Remove(_) => strip == witness,
+            Self::Restore(_) => restores(witness, strip),
+        };
+        let survivors = positions.iter().filter(|p| p.1 / 2 != usize::from(slot));
+        if home.role != 1
+            || home.slot != slot
+            || strip.role != 1
+            || strip.output != master.slot
+            || master.role != 2
+            || strip.gate != 1.
+            || switches.get(index) != Some(&false)
+            || !identity
+            || positions.len() <= reduced.2.len()
+            || !survivors.eq(reduced.2)
+            || !cold::valid_order(next.2, rack)
+        {
+            return Err(Unsupported);
+        }
+        let mut expected = full.clone();
+        expected.strips.remove(index);
+        let mut mutes = switches.to_vec();
+        mutes.remove(index);
+        for survivor in &mut expected.strips {
+            if survivor.output == slot {
+                survivor.output = master.slot;
+            }
+        }
+        for send in &mut expected.sends {
+            if send.destination == slot {
+                send.destination = master.slot;
+            }
+        }
+        // No outgoing Send may disappear or move with the rack.
+        if (&expected, mutes.as_slice()) != (reduced.0, reduced.1) {
+            return Err(Unsupported);
+        }
+
+        // A survivor must keep its complete installed descriptor. A bypass
+        // without an installation must stay uninstalled. Restoration alone
+        // may introduce new enabled processors, never a retained token.
+        for ((key, site, _), processor) in next.2.iter().zip(&rack.processors) {
+            let old = installed.owners.iter().find(|o| o.processor.key == *key);
+            let matches = match old {
+                Some(owner) => *site / 2 != usize::from(slot) && owner.processor == *processor,
+                None => *site / 2 == usize::from(slot) || !processor.enabled,
+            };
+            if !matches {
+                return Err(Unsupported);
+            }
+        }
+        Ok(())
+    }
+}
+
+// Startup ordinals include gaps. A later logical owner uses a cold rack
+// even during bypass. Materialization already verified unique bounded slots.
+pub(super) fn cold_count(owners: &[super::super::Owner], startup_len: usize) -> u16 {
+    owners
+        .iter()
+        .filter(|owner| usize::from(owner.slot) >= startup_len)
+        .count() as u16
+}
+
+fn require_settled(
+    completed_frame: &mut u64,
+    snapshot: &wire::Snapshot<'_>,
+    cold: u16,
+    check_age: bool,
+) -> Result<(), DeliveryError> {
+    if snapshot.frame < *completed_frame || snapshot.settled_cold.is_some_and(|owned| owned != cold)
+    {
+        return Err(DeliveryError::Unresolved(malformed()));
+    }
+    // recordBoundary reports the start of a completed block. Even when
+    // a fade prevents this edit, a later adoption must follow that block.
+    *completed_frame = snapshot.frame;
     // The engine counts a retiring warm owner only in draining, and a
     // newly installed processor is already owned throughout its fade-in.
     let fade = ((u64::from(snapshot.rate) + 50) / 100).max(2);
-    snapshot.settled_cold == Some(cold)
-        && (!check_age || snapshot.frame.saturating_sub(snapshot.applied.frame) >= fade)
+    if snapshot.settled_cold.is_none()
+        || (check_age && snapshot.frame.saturating_sub(snapshot.applied.frame) < fade)
+    {
+        return Err(DeliveryError::Rejected(
+            "Undo the edit and wait for the previous Mixer change to finish fading before trying again.".into(),
+        ));
+    }
+    Ok(())
 }
 
 impl Session {
     pub(super) fn check_transition(
-        &self,
+        &mut self,
         peer: &mut Peer<'_>,
-        layout: Layout<'_>,
+        rows: Vec<Vec<u16>>,
         strip_change: bool,
         deadline: Instant,
     ) -> Result<(), DeliveryError> {
-        let rows = layout.materialize(&self.audible, &self.effect.owners)?;
         let observed = peer
             .send(Request::RouteStatus, &[], deadline)
             .and_then(status)
@@ -108,21 +225,18 @@ impl Session {
             || observed.strips != self.audible.strips
             || observed.sends != self.audible.sends
             || snapshot.rate != self.rate
+            || snapshot.frame % u64::from(self.quantum) != 0
             || snapshot.chains != rows
         {
             return Err(DeliveryError::Unresolved(malformed()));
         }
-        let cold = match self.effect.owners.as_slice() {
-            [] => 0,
-            [owner] => u16::from(owner.slot != 0),
-            _ => return Err(DeliveryError::Unsupported),
-        };
-        if !settled(snapshot, cold, strip_change && self.last_applied.is_some()) {
-            return Err(DeliveryError::Rejected(
-                "Undo the edit and wait for the previous Mixer change to finish fading before trying again.".into(),
-            ));
-        }
-        Ok(())
+        let cold = cold_count(&self.effect.owners, self.startup.initial.processors.len());
+        require_settled(
+            &mut self.completed_frame,
+            snapshot,
+            cold,
+            strip_change && self.last_applied.is_some(),
+        )
     }
 }
 
@@ -132,6 +246,7 @@ mod tests {
 
     #[test]
     fn a_fresh_installation_must_finish_fading_even_after_the_last_tail_expires() {
+        let mut completed = 1000;
         let mut status = wire::Snapshot {
             frame: 1479,
             rate: 48000,
@@ -145,14 +260,37 @@ mod tests {
                 order: 0,
             },
         };
-        assert!(!settled(&status, 1, true));
+        assert!(matches!(
+            require_settled(&mut completed, &status, 1, true),
+            Err(DeliveryError::Rejected(_))
+        ));
+        assert_eq!(completed, 1479);
         status.frame += 1;
-        assert!(settled(&status, 1, true));
-        assert!(!settled(&status, 0, true));
+        require_settled(&mut completed, &status, 1, true).unwrap();
+        assert!(matches!(
+            require_settled(&mut completed, &status, 0, true),
+            Err(DeliveryError::Unresolved(_))
+        ));
+        status.frame += 64;
         status.settled_cold = None;
-        assert!(!settled(&status, 1, true));
-        assert!(!settled(&status, 0, true));
+        for cold in [0, 1] {
+            assert!(matches!(
+                require_settled(&mut completed, &status, cold, true),
+                Err(DeliveryError::Rejected(_))
+            ));
+        }
+        assert_eq!(completed, 1544);
         status.settled_cold = Some(0);
-        assert!(settled(&status, 0, true));
+        assert!(matches!(
+            require_settled(&mut completed, &status, 1, false),
+            Err(DeliveryError::Unresolved(_))
+        ));
+        require_settled(&mut completed, &status, 0, true).unwrap();
+        status.frame -= 64;
+        assert!(matches!(
+            require_settled(&mut completed, &status, 0, true),
+            Err(DeliveryError::Unresolved(_))
+        ));
+        assert_eq!(completed, 1544);
     }
 }

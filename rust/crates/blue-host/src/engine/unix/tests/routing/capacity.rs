@@ -6,7 +6,7 @@ use blue_data::project::{
     ProjectOperation,
 };
 
-fn edit(doc: &mut ProjectDocument, edit: MixerEdit) -> ProjectChange {
+pub(super) fn edit(doc: &mut ProjectDocument, edit: MixerEdit) -> ProjectChange {
     doc.submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
         .unwrap()
         .unwrap()
@@ -128,7 +128,16 @@ fn launch_for(
 ) -> (EngineSession, LiveMixerRoutingStartup, PathBuf) {
     let (config, trace) = scripted(private, mode);
     let startup = layout(doc);
-    let preparation = LiveRoutingPreparation::new("host-test", doc.revision(), &startup).unwrap();
+    let run = start_session(config, doc, &startup);
+    (run, startup, trace)
+}
+
+pub(super) fn start_session(
+    config: EngineConfig,
+    doc: &ProjectDocument,
+    startup: &LiveMixerRoutingStartup,
+) -> EngineSession {
+    let preparation = LiveRoutingPreparation::new("host-test", doc.revision(), startup).unwrap();
     let controls = preparation.controls.clone();
     let mut run = EngineSession::start_worker(
         config,
@@ -140,10 +149,10 @@ fn launch_for(
     .unwrap();
     run.routing_binding = Some(startup.binding());
     run.dynamic_controls = controls;
-    (run, startup, trace)
+    run
 }
 
-fn publish(
+pub(super) fn publish(
     run: &mut EngineSession,
     doc: &ProjectDocument,
     startup: &LiveMixerRoutingStartup,

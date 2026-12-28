@@ -25,7 +25,7 @@ fn gain(channel: String, tap: MixerTap) -> MixerEdit {
     }
 }
 
-fn study() -> (ProjectDocument, LiveMixerRoutingStartup) {
+pub(super) fn study(room_enabled: bool) -> (ProjectDocument, LiveMixerRoutingStartup) {
     let fixture = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../fixtures/live-delay.blue"
@@ -49,14 +49,16 @@ fn study() -> (ProjectDocument, LiveMixerRoutingStartup) {
         },
     );
     edit(&mut doc, gain(room.id, MixerTap::Pre));
-    let target = doc.mixer_snapshot().channels[1].pre[0].id.clone();
-    edit(
-        &mut doc,
-        MixerEdit::SetEntryEnabled {
-            target,
-            enabled: false,
-        },
-    );
+    if !room_enabled {
+        let target = doc.mixer_snapshot().channels[1].pre[0].id.clone();
+        edit(
+            &mut doc,
+            MixerEdit::SetEntryEnabled {
+                target,
+                enabled: false,
+            },
+        );
+    }
     edit(&mut doc, gain(master.id, MixerTap::Post));
 
     let xml = doc.project().unwrap().checked_save_xml().unwrap();
@@ -68,7 +70,7 @@ fn study() -> (ProjectDocument, LiveMixerRoutingStartup) {
 }
 
 pub(super) fn graph() -> LiveMixerRoutingGraph {
-    study().1.graph
+    study(false).1.graph
 }
 
 fn rows(revision: u64) -> Vec<u8> {
@@ -112,7 +114,7 @@ pub(super) fn check_request(request: u64, bytes: &[u8]) {
 
 #[test]
 fn indexed_layout_binds_all_ordinals_and_leaves_sends_in_the_graph() {
-    let (doc, startup) = study();
+    let (doc, startup) = study(false);
     let owners = startup.dynamic_owners().unwrap();
     assert!(owners.supports_cold_placements());
     let positions = owners.cold_placements();
@@ -138,7 +140,7 @@ fn indexed_rows_authenticate_startup_and_recovery_then_enable_and_bypass() {
         "routing-indexed",
     ] {
         let (config, trace) = scripted(&private, mode);
-        let (mut doc, startup) = study();
+        let (mut doc, startup) = study(false);
         let prep = LiveRoutingPreparation::new("host-test", doc.revision(), &startup).unwrap();
         let controls = prep.controls.clone();
         let result = EngineSession::start_worker(

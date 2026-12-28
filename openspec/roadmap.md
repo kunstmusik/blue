@@ -662,8 +662,8 @@ Compare complete graphs around removal and restoration. Retire only the owners o
 
 - **304.** [Remove a sounding Subchannel](specs/desktop-workbench/evidence.md#phase-304-removing-a-sounding-subchannel) during shared playback with one enabled saved Pre delay and one incoming Post Send. The Send switches to Master. Undo restores the routing with fresh delay and meter state. More complex graphs follow in 304a and 304b.
 - **304a.** [Preserve Sends across Score Subchannel removal](specs/host-execution/evidence.md#phase-304a-subchannel-send-and-output-ownership) during playback and after reopen. Verify main output, Pre, Post, disabled and outgoing Sends separately and together. Preserve fixed routing for cascaded main outputs.
-- **304b.** [Validate ordered Subchannel removal](specs/csd-generation/evidence.md#phase-304b-ordered-score-processor-removal) for manual Score through a saved gain, live stereo delay, two Post Sends, independent survivors and typed history. Keep publication behind the host check in 304c.
-- **304c. Ordered processor publication.** Publish both changes together and verify receipts, restored state, independent memory, refusal and audio. Track unsupported definitions, automation and shared profiles independently.
+- **304b.** [Validate ordered Subchannel removal](specs/csd-generation/evidence.md#phase-304b-ordered-score-processor-removal) for manual Score through a saved gain, live stereo delay, two Post Sends, independent survivors and typed history. See 304c for the corresponding host and audio checks.
+- **304c.** [Retire and restore ordered Score processors](specs/host-execution/evidence.md#phase-304c-ordered-score-processor-retirement) in the same revision as their Subchannel and both incoming Post Sends. The saved gain returns bypassed. The new delay starts clean and keeps its memory when the gain is enabled. Shared sessions, other definitions and automation need separate qualification.
 
 #### Live effects after the saved delay
 

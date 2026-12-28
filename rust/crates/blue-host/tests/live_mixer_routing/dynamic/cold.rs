@@ -119,3 +119,5 @@ fn cold_inserts_follow_source_subchannel_and_master_taps_in_send_order() {
     audio.adopt(&doc, "Undo removal", sum * 0.5);
     audio.verify();
 }
+
+mod retirement;

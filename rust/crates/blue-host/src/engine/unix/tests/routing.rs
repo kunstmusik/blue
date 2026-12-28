@@ -1,5 +1,6 @@
 mod capacity;
 mod indexed;
+mod ordered;
 
 use super::*;
 use crate::engine::{MixerApplied, MixerRouteControlKind, RoutedMixerEdit};
@@ -90,6 +91,7 @@ pub(super) struct Script {
     effect: bool,
     controls: usize,
     restored: capacity::status::Restored,
+    ordered: ordered::Recovery,
 }
 
 impl Script {
@@ -98,6 +100,9 @@ impl Script {
             assert!(payload.is_empty());
             if mode.starts_with("routing-rack-move-") && self.audible != 0 {
                 return self.restored.snapshot(mode, self.audible);
+            }
+            if mode.starts_with("routing-ordered-") {
+                return self.ordered.status(mode, self.audible);
             }
             return self.status(mode);
         }
@@ -110,7 +115,12 @@ impl Script {
             let length = u32::from_le_bytes(payload[9..13].try_into().unwrap()) as usize;
             let (fence, proposed_graph) = payload[13..].split_at(length);
             let output = if self.audible == 0 { 1 } else { 2 };
-            if mode.starts_with("routing-indexed") {
+            if mode.starts_with("routing-ordered-") {
+                assert_eq!(
+                    proposed_graph,
+                    graph_bytes(ordered::image(self.audible + 1))
+                );
+            } else if mode.starts_with("routing-indexed") {
                 assert_eq!(proposed_graph, graph_bytes(indexed::graph()));
             } else if mode.starts_with("routing-rack-") {
                 assert_eq!(proposed_graph, graph_bytes(capacity::startup_graph()));
@@ -177,7 +187,10 @@ impl Script {
         let revision = number(24);
         if proposed {
             assert_eq!(&fence[32..34], &512_u16.to_le_bytes());
-            if mode.starts_with("routing-indexed") {
+            if mode.starts_with("routing-ordered-") {
+                assert_eq!(request, self.audible + 1);
+                ordered::check_request(request, &fence[34..]);
+            } else if mode.starts_with("routing-indexed") {
                 indexed::check_request(request, &fence[34..]);
             } else if mode.starts_with("routing-rack-move-") {
                 capacity::status::check_move(mode, request, &fence[34..]);
@@ -262,6 +275,19 @@ impl Script {
             0x46 if mode == "routing-gain-decline" && request == 2 => 6,
             0x46 if mode == "routing-gain-decline" && request == 3 => 1,
             0x4a if mode == "routing-gain-decline" && request == 2 => 4,
+            0x48 if request == 4 && matches!(mode, ordered::CAPACITY | ordered::FAILED) => {
+                assert_eq!((base, self.audible), (3, 3));
+                let (outcome, reason) = if mode == ordered::CAPACITY {
+                    (8, 2_u32)
+                } else {
+                    (7, 0)
+                };
+                let mut body = receipt(outcome, base, request, revision);
+                // CompilerBudget (capacity only), failed delay slot 4 plus one.
+                body[41..45].copy_from_slice(&((reason << 16) | 5).to_le_bytes());
+                return body;
+            }
+            0x49 if request == 4 && mode == ordered::CANCELLED => 4,
             0x48 if mode == "routing-rack-capacity" && request == 2 => {
                 assert_eq!((base, self.audible), (1, 1));
                 let mut body = receipt(8, base, request, revision);
@@ -293,6 +319,10 @@ impl Script {
                     thread::sleep(Duration::from_millis(100));
                 }
                 1
+            }
+            0x49 if mode.starts_with("routing-ordered-") => {
+                self.audible += 1;
+                return self.ordered.commit(mode, self.audible, request, revision);
             }
             0x49 if mode == "routing-mismatch" => {
                 return receipt(3, base + 1, request + 1, revision);
@@ -358,10 +388,12 @@ impl Script {
             48_000
         };
         mixer.extend_from_slice(&rate.to_le_bytes());
-        mixer.extend_from_slice(&[0; 6]); // Owned, reserved, draining.
-        let installed = mode == "routing-warm"
-            || mode.starts_with("routing-rack-")
-            || self.audible != 0 && self.effect && mode != "routing-snapshot-chain";
+        // Only the newly installed gain occupies a cold position. The
+        // missing-chain snapshot omits that owner as well as its row.
+        let cold = self.audible != 0 && self.effect && mode != "routing-snapshot-chain";
+        mixer.extend_from_slice(&u16::from(cold).to_le_bytes());
+        mixer.extend_from_slice(&[0; 4]); // Reserved, draining.
+        let installed = mode == "routing-warm" || mode.starts_with("routing-rack-") || cold;
         let owners = if mode.starts_with("routing-indexed") {
             2
         } else {

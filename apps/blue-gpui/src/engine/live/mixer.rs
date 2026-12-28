@@ -523,10 +523,9 @@ pub(super) struct RoutingUpdate {
 
 impl RoutingUpdate {
     pub(super) fn capture_faders(&mut self, committed: &super::Values) {
-        if !self.block_open
-            && self.changes_topology()
-            && self.layout.startup_warm_transfer().is_some()
-        {
+        // Ordered racks and saved delays both compare the surviving strips
+        // against the previous graph. Faders have independent receipts.
+        if !self.block_open && self.changes_topology() {
             self.confirmed_levels
                 .extend(committed.values().filter(|value| value.level).cloned());
         }
@@ -1744,11 +1743,14 @@ impl Queue {
         // unmute must still let a corrected attenuation through, but a mixed
         // close/open is indivisible. The host alone admits the actual write.
         let mut resolved = None;
+        let mut ordered_retirement = false;
         if layout.is_dynamic() {
             if let (Some(owners), Ok(proposal)) = (owners, &candidate) {
                 let mut copy = proposal.clone();
                 // Model address bounds, independent of native admission limits.
                 if let Ok(next) = copy.resolve_dynamic(&owners, 256, 1024) {
+                    ordered_retirement =
+                        owners.retired_ordered_strip() != next.retired_ordered_strip();
                     resolved = Some((Arc::new(next), copy.graph().clone()));
                 }
             }
@@ -1928,6 +1930,12 @@ impl Queue {
             if delay_change && applied.is_none_or(|receipt| receipt.retained_rack) {
                 return Err(DeliveryError::Rejected(
                     "The saved delay stayed on its previously confirmed path.".into(),
+                ));
+            }
+            if ordered_retirement && applied.is_none_or(|receipt| receipt.retained_rack) {
+                return Err(DeliveryError::Rejected(
+                    "The Subchannel and its inserts stayed on their previously confirmed path."
+                        .into(),
                 ));
             }
             let mut state = self.desired().map_err(delivery_failure)?;

@@ -96,7 +96,9 @@ Use the [panel][panel], [strip][strip], [chain menu][menu] and [Send dialogs][se
 
 [Score removal with multiple Sends](../host-execution/evidence.md#phase-304a-subchannel-send-and-output-ownership) compares both channels around each adoption on live and saved strips. An independent Post path stays connected, disabled incoming and outgoing paths can be enabled after Undo, and the former runtime controls remain invalid. Cascaded main outputs retain their existing profile.
 
-[Ordered processor reduction](../csd-generation/evidence.md#phase-304b-ordered-score-processor-removal) verifies the surviving subsequence, identity, tap, bypass and strict restoration of a saved Subchannel’s inserts on Score. Mixed owner deletion remains guarded until the ordered host handles both directions.
+[Ordered processor reduction](../csd-generation/evidence.md#phase-304b-ordered-score-processor-removal) verifies the surviving subsequence, identity, tap, bypass and strict restoration of a saved Subchannel’s inserts on Score. Phase 304c covers host publication in both directions for the qualified Score case.
+
+**304c · Ordinary Score.** [One adoption for a Subchannel and its ordered Pre chain](../host-execution/evidence.md#phase-304c-ordered-score-processor-retirement) redirects two half-level Post Sends to Master. Undo restores the original bypass state and starts a fresh delay. A later enable preserves the new delay. A second capture covers a surviving stereo delay and repeated Undo and Redo. Rapid Undo overlapping the correction is refused in a scripted peer. Shared sessions and more general chains remain separate.
 
 ## Evidence to collect for each increment
 

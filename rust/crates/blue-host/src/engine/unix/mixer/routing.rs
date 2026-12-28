@@ -313,6 +313,7 @@ pub(in crate::engine::unix) struct Session {
     quantum: u32,
     rate: u32,
     last_applied: Option<wire::Applied>,
+    completed_frame: u64,
     audible: LiveMixerRoutingGraph,
     // Only a receipt may retire this identity or authorize a fresh one.
     retired_strip: Option<LiveMixerRouteStrip>,
@@ -423,6 +424,7 @@ impl Peer<'_> {
                     quantum: state.ksmps,
                     rate,
                     last_applied: None,
+                    completed_frame: 0,
                     capacity: RackCapacity::default(),
                     automation: automation::Lanes::new(route_automation),
                     effect,
@@ -611,6 +613,7 @@ impl Session {
         let mut next_owners = None;
         let mut gates_only = false;
         let mut send_closure = false;
+        let mut ordered_change = None;
         let private;
         let (mut graph, rack, mutes, transferred) = match edit {
             RoutedMixerEdit::Qualified(mut candidate) => {
@@ -639,10 +642,22 @@ impl Session {
                             usize::from(self.limits.sends),
                         )
                         .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
-                    // Keep both directions fenced until the native host can
-                    // verify and settle the ordered owners together with the strip.
-                    if proposed.retired_ordered_strip() != owners.retired_ordered_strip() {
-                        return Err(DeliveryError::Unsupported);
+                    let retired = owners.retired_ordered_strip();
+                    let retiring = proposed.retired_ordered_strip();
+                    if retired != retiring {
+                        if gates_only
+                            || private
+                            || self.refusal != Refusal::None
+                            || !proposed.matches_cold_inserts(&candidate)
+                            || !proposed.required_automation().is_empty()
+                        {
+                            return Err(DeliveryError::Unsupported);
+                        }
+                        ordered_change = Some(match (retired, retiring) {
+                            (None, Some(strip)) => transition::Ordered::Remove(strip),
+                            (Some(strip), None) => transition::Ordered::Restore(strip),
+                            _ => return Err(DeliveryError::Unsupported),
+                        });
                     }
                     // Gates reuse the confirmed graph. Its requirement list
                     // can predate later assignments or releases. Only a full
@@ -767,7 +782,8 @@ impl Session {
         // An ordinary Master Post rack can otherwise change in place. A
         // saved Subchannel delay stays pinned to its original token even
         // while it occupies the Master Post site.
-        let away = |position: (usize, usize)| position.0 != self.startup.post_site;
+        let post_site = self.startup.post_site;
+        let away = |position: (usize, usize)| position.0 != post_site;
         let transfer = retirement.is_none()
             && (saved_delay || placement.is_some_and(away) || confirmed.is_some_and(away));
         if transfer {
@@ -851,6 +867,21 @@ impl Session {
         if previous.is_some() != proposed.is_some() || (gates_only && previous != proposed) {
             return Err(DeliveryError::Unsupported);
         }
+        if let Some(change) = ordered_change {
+            let (old, new) = previous.zip(proposed).ok_or(DeliveryError::Unsupported)?;
+            change.validate(
+                &self.startup.graph,
+                (&self.audible, &self.startup.mutes, old),
+                (&graph, &mutes, new),
+                &self.effect,
+                rack.as_ref().ok_or(DeliveryError::Unsupported)?,
+            )?;
+            let rows = Layout::Ordered(old).materialize(&self.audible, &self.effect.owners)?;
+            self.check_transition(peer, rows, true, deadline)?;
+            if desired.load(Ordering::Acquire) != revision {
+                return Err(DeliveryError::Fenced);
+            }
+        }
         let private_gain = self
             .startup
             .owners
@@ -878,6 +909,7 @@ impl Session {
             )?
         };
         let mut moved = false;
+        let previous = cold::placements(self.startup.owners.as_deref());
         if let Some((old, new)) = previous.zip(proposed) {
             if retained_rack
                 || (!gates_only && rack.is_none())
@@ -920,7 +952,9 @@ impl Session {
             || (retirement == Some((DelayOwner::Restored, DelayOwner::Restored))
                 && placement != confirmed)
         {
-            self.check_transition(peer, Layout::dedicated(confirmed)?, strip_change, deadline)?;
+            let rows =
+                Layout::dedicated(confirmed)?.materialize(&self.audible, &self.effect.owners)?;
+            self.check_transition(peer, rows, strip_change, deadline)?;
             if desired.load(Ordering::Acquire) != revision {
                 return Err(DeliveryError::Fenced);
             }
@@ -957,6 +991,7 @@ impl Session {
         }
         if next_owners.is_some()
             && !strip_change
+            && ordered_change.is_none()
             && graph.strips.len() < self.audible.strips.len()
             && !self.effect.unchanged(&effect)
         {
@@ -1039,8 +1074,8 @@ impl Session {
                 deadline,
             )
             .map_err(DeliveryError::Unresolved)?;
-        let applied = match receipt.outcome {
-            wire::Outcome::Applied => receipt.applied,
+        let (applied, observed_frame) = match receipt.outcome {
+            wire::Outcome::Applied => (receipt.applied, receipt.applied.frame),
             wire::Outcome::Unknown | wire::Outcome::Stale => {
                 // A missing retained receipt only proves adoption if the
                 // native snapshot names this exact request and graph.
@@ -1051,8 +1086,22 @@ impl Session {
                 if observed.limits != self.limits {
                     return Err(DeliveryError::Unresolved(malformed()));
                 }
-                exact_snapshot(observed, &fence, &graph, self.rate, &rows)
-                    .ok_or(DeliveryError::Unresolved(malformed()))?
+                let cold =
+                    transition::cold_count(&effect.next, self.startup.initial.processors.len());
+                exact_snapshot(
+                    observed,
+                    &fence,
+                    &graph,
+                    self.rate,
+                    self.quantum,
+                    &rows,
+                    if ordered_change.is_some() {
+                        ColdEvidence::Settled(cold)
+                    } else {
+                        ColdEvidence::MayDrain(cold)
+                    },
+                )
+                .ok_or(DeliveryError::Unresolved(malformed()))?
             }
             _ if receipt.audible != self.base => {
                 return Err(DeliveryError::Unresolved(malformed()));
@@ -1094,20 +1143,13 @@ impl Session {
             }
             _ => return Err(DeliveryError::Unresolved(malformed())),
         };
-        if self
-            .last_applied
-            .is_some_and(|previous| applied.frame <= previous.frame)
-            || applied.frame == 0
-            || applied.frame % u64::from(self.quantum) != 0
-            || applied.order != 0
-        {
-            return Err(DeliveryError::Unresolved(malformed()));
-        }
+        validate_adoption(applied, self.completed_frame, self.quantum)?;
         self.base = fence
             .base
             .checked_add(1)
             .ok_or(DeliveryError::Unresolved(malformed()))?;
         self.last_applied = Some(applied);
+        self.completed_frame = observed_frame;
         self.startup.mutes = mutes;
         self.return_transferred = transferred;
         // The native revision supersedes all outstanding transient writes.
@@ -1522,13 +1564,38 @@ fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
     })
 }
 
+fn validate_adoption(
+    applied: wire::Applied,
+    completed_frame: u64,
+    quantum: u32,
+) -> Result<(), DeliveryError> {
+    if applied.frame <= completed_frame
+        || !applied.frame.is_multiple_of(u64::from(quantum))
+        || applied.order != 0
+    {
+        return Err(DeliveryError::Unresolved(malformed()));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum ColdEvidence {
+    // Ordered removal discards owners with the strip. Neither direction
+    // leaves a draining token after a settled preflight. An unknown count
+    // could hide a reservation inconsistent with this request.
+    Settled(u16),
+    MayDrain(u16),
+}
+
 fn exact_snapshot(
     status: Status<'_>,
     fence: &wire::Fence<'_>,
     desired: &LiveMixerRoutingGraph,
     rate: u32,
+    quantum: u32,
     rows: &[Vec<u16>],
-) -> Option<wire::Applied> {
+    cold: ColdEvidence,
+) -> Option<(wire::Applied, u64)> {
     let snapshot = status.mixer.snapshot?;
     (status.mixer.ready
         && status.mixer.cold
@@ -1539,10 +1606,17 @@ fn exact_snapshot(
         && status.sends == desired.sends
         && snapshot.document == fence.document
         && snapshot.rate == rate
+        && snapshot.frame.is_multiple_of(u64::from(quantum))
+        // A retiring tail can obscure the count. Once settled, the native
+        // count must include every installed cold token, even during bypass.
+        && match cold {
+            ColdEvidence::Settled(count) => snapshot.settled_cold == Some(count),
+            ColdEvidence::MayDrain(count) => snapshot.settled_cold.is_none_or(|owned| owned == count),
+        }
         && snapshot.chains == rows
         && snapshot.applied.request == fence.request
         && snapshot.applied.desired == u64::from(fence.desired))
-    .then_some(snapshot.applied)
+    .then_some((snapshot.applied, snapshot.frame))
 }
 
 #[cfg(test)]
@@ -1824,6 +1898,143 @@ mod tests {
     }
 
     #[test]
+    fn ordered_retirement_checks_survivors_and_restores_only_fresh_enabled_tokens() {
+        let mut doc = blue_data::project::ProjectDocument::default();
+        let xml = include_str!("../../../../../../fixtures/live-delay.blue");
+        assert!(doc.load_xml(xml, "study.blue", "ordered").ok);
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let startup = doc.prepare_live_mixer_startup(&plan).unwrap();
+        let mut rack = startup.initial().clone();
+        let mut initial = rack.clone();
+        initial.processors.truncate(2);
+        let mut chain = EffectChain::startup(&initial);
+        chain.delay_layout = startup.cold_delay_layout();
+        rack.processors[1].enabled = false;
+        let installed = chain.propose(rack.clone()).unwrap();
+        assert_eq!(installed.tokens, [0, wire::BYPASS | 1, 2]);
+        chain.reserve(&installed);
+        chain.adopt(installed);
+        assert_eq!(transition::cold_count(&chain.owners, 2), 1);
+
+        let full = saved_delay_graph();
+        let mut reduced = full.clone();
+        let witness = reduced.strips.remove(1);
+        reduced.sends[0].destination = 2;
+        let mut survivor = rack.clone();
+        survivor.processors.truncate(1);
+        let positions = [
+            (rack.processors[0].key.clone(), 1, 1),
+            (rack.processors[1].key.clone(), 2, 0),
+            (rack.processors[2].key.clone(), 2, 0),
+        ];
+        let remove = |graph: &LiveMixerRoutingGraph,
+                      kept: &[cold::Placement],
+                      candidate: &LiveMixerCandidate| {
+            transition::Ordered::Remove(witness).validate(
+                &full,
+                (&full, &[false; 3], &positions),
+                (graph, &[false; 2], kept),
+                &chain,
+                candidate,
+            )
+        };
+        remove(&reduced, &positions[..1], &survivor).unwrap();
+        let mut wrong = reduced.clone();
+        wrong.sends[0].amount = 0.25;
+        assert!(remove(&wrong, &positions[..1], &survivor).is_err());
+        let mut moved = positions[0].clone();
+        moved.2 = 0;
+        assert!(remove(&reduced, &[moved], &survivor).is_err());
+        let mut switched = survivor.clone();
+        switched.processors[0].enabled = false;
+        assert!(remove(&reduced, &positions[..1], &switched).is_err());
+
+        let cut = chain.propose(survivor).unwrap();
+        assert_eq!(cut.tokens, [0]);
+        chain.adopt(cut);
+        let restore = |graph| {
+            transition::Ordered::Restore(witness).validate(
+                &full,
+                (&reduced, &[false; 2], &positions[..1]),
+                (graph, &[false; 3], &positions),
+                &chain,
+                &rack,
+            )
+        };
+        assert!(restore(&full).is_err());
+        let mut fresh = full.clone();
+        fresh.strips[1].incarnation += 1;
+        restore(&fresh).unwrap();
+
+        let mut capacity = RackCapacity::default();
+        let (undo, retained) = capacity.prepare(&chain, Some(&rack), true, 4).unwrap();
+        assert!(!retained);
+        assert_eq!(undo.tokens, [0, 3]);
+        let rows = Layout::Ordered(&positions)
+            .materialize(&fresh, &undo.next)
+            .unwrap();
+        assert_eq!(rows[2], [3]);
+        let cold = transition::cold_count(&undo.next, initial.processors.len());
+        assert_eq!(cold, 1);
+        let recover = |owned, frame| {
+            recover_snapshot(
+                &fresh,
+                &rows,
+                &fresh,
+                rows.clone(),
+                ColdEvidence::Settled(cold),
+                owned,
+                frame,
+            )
+        };
+        let (applied, completed_frame) = recover(Some(1), 6464).unwrap();
+        // An exact recovered receipt and an ordinary Applied reply share
+        // the same lower bound, including the block observed at preflight.
+        validate_adoption(applied, 6336, 64).unwrap();
+        for completed in [6400, 6464] {
+            assert!(matches!(
+                validate_adoption(applied, completed, 64),
+                Err(DeliveryError::Unresolved(_))
+            ));
+        }
+        assert!(recover(Some(0), 6464).is_none());
+        assert!(recover(Some(2), 6464).is_none());
+        assert!(recover(Some(1), 6465).is_none());
+        assert!(recover(None, 6464).is_none());
+        let next = wire::Applied {
+            frame: 6464,
+            ..applied
+        };
+        assert!(validate_adoption(next, completed_frame, 64).is_err());
+        validate_adoption(
+            wire::Applied {
+                frame: 6528,
+                ..next
+            },
+            completed_frame,
+            64,
+        )
+        .unwrap();
+        let mut bypassed = undo.next.clone();
+        bypassed[1].processor.enabled = false;
+        assert_eq!(
+            transition::cold_count(&bypassed, initial.processors.len()),
+            1
+        );
+        chain.reserve(&undo);
+        // A failed reservation cannot claim the prior delay or startup gain.
+        assert_eq!(chain.propose_routed(None).unwrap().tokens, [0]);
+        let undo = chain.propose(rack.clone()).unwrap();
+        assert_eq!(undo.tokens, [0, 4]);
+        chain.reserve(&undo);
+        chain.adopt(undo);
+        rack.processors[1].enabled = true;
+        let enable = chain.propose(rack).unwrap();
+        assert_eq!(enable.tokens, [0, 5, 4]);
+        assert_eq!(enable.cold().len(), 1);
+    }
+
+    #[test]
     fn retirement_requires_the_exact_surviving_owners_and_a_fresh_restoration() {
         let mut full = saved_delay_graph();
         full.strips[1].slot = 7;
@@ -1992,6 +2203,56 @@ mod tests {
         });
     }
 
+    fn recover_snapshot(
+        desired: &LiveMixerRoutingGraph,
+        expected: &[Vec<u16>],
+        actual: &LiveMixerRoutingGraph,
+        chains: Vec<Vec<u16>>,
+        cold: ColdEvidence,
+        settled_cold: Option<u16>,
+        frame: u64,
+    ) -> Option<(wire::Applied, u64)> {
+        let fence = wire::Fence {
+            document: "delay",
+            generation: 7,
+            request: 2,
+            base: 0,
+            desired: 4,
+        };
+        let observed = Status {
+            epoch: 1,
+            limits: Limits {
+                entries: 2048,
+                strips: 256,
+                sends: 1024,
+            },
+            mixer: wire::Status {
+                max_entries: 2048,
+                ready: true,
+                cold: true,
+                scoped_numeric: false,
+                generation: 7,
+                audible: 1,
+                snapshot: Some(wire::Snapshot {
+                    frame,
+                    settled_cold,
+                    rate: 48000,
+                    document: "delay",
+                    chains,
+                    applied: wire::Applied {
+                        request: 2,
+                        desired: 4,
+                        frame: 6400,
+                        order: 0,
+                    },
+                }),
+            },
+            strips: actual.strips.clone(),
+            sends: actual.sends.clone(),
+        };
+        exact_snapshot(observed, &fence, desired, 48000, 64, expected, cold)
+    }
+
     #[test]
     fn a_saved_delay_receipt_needs_the_original_site_and_the_complete_send_row() {
         let mut graph = saved_delay_graph();
@@ -2009,51 +2270,22 @@ mod tests {
         // An uncertain retarget cannot be acknowledged by a receipt
         // that moves the delay to Master or loses the saved Send.
         graph.sends[0].destination = 2;
-        let fence = wire::Fence {
-            document: "delay",
-            generation: 7,
-            request: 2,
-            base: 0,
-            desired: 4,
-        };
         let recover = |desired: &LiveMixerRoutingGraph,
                        expected: &[Vec<u16>],
                        actual: &LiveMixerRoutingGraph,
-                       chains| {
-            let observed = Status {
-                epoch: 1,
-                limits: Limits {
-                    entries: 2048,
-                    strips: 256,
-                    sends: 1024,
-                },
-                mixer: wire::Status {
-                    max_entries: 2048,
-                    ready: true,
-                    cold: true,
-                    scoped_numeric: false,
-                    generation: 7,
-                    audible: 1,
-                    snapshot: Some(wire::Snapshot {
-                        frame: 6400,
-                        settled_cold: Some(0),
-                        rate: 48000,
-                        document: "delay",
-                        chains,
-                        applied: wire::Applied {
-                            request: 2,
-                            desired: 4,
-                            frame: 6400,
-                            order: 0,
-                        },
-                    }),
-                },
-                strips: actual.strips.clone(),
-                sends: actual.sends.clone(),
-            };
-            exact_snapshot(observed, &fence, desired, 48000, expected)
+                       chains,
+                       cold| {
+            recover_snapshot(
+                desired,
+                expected,
+                actual,
+                chains,
+                ColdEvidence::MayDrain(cold),
+                Some(cold),
+                6400,
+            )
         };
-        let recovered = |chains| recover(&graph, &rows, &graph, chains);
+        let recovered = |chains| recover(&graph, &rows, &graph, chains, 0);
         assert!(recovered(rows.clone()).is_some());
         let mut wrong = rows.clone();
         wrong.swap(2, 5);
@@ -2071,18 +2303,30 @@ mod tests {
             .unwrap()
             .materialize(&reduced, &[])
             .unwrap();
-        assert!(recover(&reduced, &empty, &reduced, empty.clone()).is_some());
-        assert!(recover(&reduced, &empty, &graph, empty.clone()).is_none());
-        assert!(recover(&reduced, &empty, &reduced, rows.clone()).is_none());
+        assert!(recover(&reduced, &empty, &reduced, empty.clone(), 0).is_some());
+        assert!(
+            recover_snapshot(
+                &reduced,
+                &empty,
+                &reduced,
+                empty.clone(),
+                ColdEvidence::MayDrain(0),
+                None,
+                6400
+            )
+            .is_some()
+        );
+        assert!(recover(&reduced, &empty, &graph, empty.clone(), 0).is_none());
+        assert!(recover(&reduced, &empty, &reduced, rows.clone(), 0).is_none());
         let mut restored = saved_delay_graph();
         restored.strips[1].incarnation += 1;
         let fresh = Layout::dedicated(Some((2, 0)))
             .unwrap()
             .materialize(&restored, &[delay_owner(5, true)])
             .unwrap();
-        assert!(recover(&restored, &fresh, &restored, fresh.clone()).is_some());
-        assert!(recover(&restored, &fresh, &saved_delay_graph(), fresh.clone()).is_none());
-        assert!(recover(&restored, &fresh, &restored, rows).is_none());
+        assert!(recover(&restored, &fresh, &restored, fresh.clone(), 1).is_some());
+        assert!(recover(&restored, &fresh, &saved_delay_graph(), fresh.clone(), 1).is_none());
+        assert!(recover(&restored, &fresh, &restored, rows, 1).is_none());
     }
 
     #[test]
