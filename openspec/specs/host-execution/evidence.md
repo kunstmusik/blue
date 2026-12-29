@@ -1342,7 +1342,7 @@ The [Windows Server 2022 rerun on 40dad0cc2](https://github.com/kunstmusik/blue/
 
 ## Phase 341 Managed recording cleanup
 
-The Windows adapter shares its existing volume and 128-bit file ID reader with the desktop. A Windows-only case holds a reader without delete sharing, verifies cleanup preserves the registration's file and then explicitly retries after closing the reader. Real teardown does not schedule a retry. The host job requires that test plus unchanged and substituted recording cases by name. On macOS the portable engine filter passed 169 cases with 93 ignored. See [platform qualification](../rust-development/platforms.md#file-identity-checks-to-qualify-on-windows) for the separate Windows work.
+The Windows adapter shares its existing volume and 128-bit file ID reader with the desktop. A Windows-only case holds a reader without delete sharing, verifies cleanup preserves the registration's file and then explicitly retries after closing the reader. Real teardown does not schedule a retry. The host job requires that test plus unchanged and substituted recording cases by name. On macOS the portable engine filter passed 169 cases with 93 ignored. At `069fa88c0` the [Windows host job](https://github.com/kunstmusik/blue/actions/runs/52554488872/job/162605191560) passed 177 tests (2 ignored). All three named checks passed. Cleanup removed the unchanged recording, preserved a replacement and respected the reader until the explicit retry. The separate PowerShell descendant test also passed. Local macOS host engine tests, workflow validation and lint passed. See [platform qualification](../rust-development/platforms.md#file-identity-checks-to-qualify-on-windows) for remaining volume checks.
 
 ## Phase 343 installed manual gain placement
 
