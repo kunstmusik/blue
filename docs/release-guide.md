@@ -26,8 +26,13 @@ The GitHub `release` Environment is still used as the tagged-release publisher b
 ## Release Channels
 
 [Pull requests](../.github/workflows/pr.yml) and [pushes](../.github/workflows/develop.yml)
-on the configured branches use the [Rust package workflow](../.github/workflows/desktop-packages.yml).
-They upload commit-specific test installers without publishing a GitHub Release.
+on `develop`, `main` and `codex/rust-gpui` independently start
+[Rust desktop checks](../.github/workflows/desktop-checks.yml),
+[test installers](../.github/workflows/desktop-packages.yml) and
+[silent native audio tests](../.github/workflows/audio-clip-correctness.yml).
+Check all three on the same revision. The installer jobs upload commit-specific
+downloads even if another job fails. They never publish a GitHub Release.
+For a focused audio rerun, dispatch the audio workflow directly.
 
 The Electron workflow publishes a prerelease for an immutable
 `vX.Y.Z-<prerelease>` tag or a stable release for `vX.Y.Z`. The tag must

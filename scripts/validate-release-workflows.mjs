@@ -153,8 +153,7 @@ const triggers = {
   develop: { push: { branches }, workflow_dispatch: null },
   'desktop-checks': { workflow_call: null },
   'audio-clip-correctness': {
-    pull_request: { branches: ['develop', 'main'] },
-    push: { branches: ['develop'] },
+    workflow_call: null,
     workflow_dispatch: null,
   },
   'desktop-packages': { workflow_call: null },
@@ -201,7 +200,15 @@ export function checkDesktopWorkflow(name, workflow) {
   );
 
   if (name === 'pr' || name === 'develop') {
-    for (const lane of ['desktop-checks', 'desktop-packages']) {
+    check(
+      'DESKTOP_CONCURRENCY',
+      workflow.concurrency?.group ===
+        '${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}' &&
+        workflow.concurrency?.['cancel-in-progress'] ===
+          "${{ github.event_name == 'pull_request' }}",
+      'Supersede stale PR runs and keep independent pushes',
+    );
+    for (const lane of ['desktop-checks', 'desktop-packages', 'audio-clip-correctness']) {
       const calls = jobs.filter((job) => job.uses === './.github/workflows/' + lane + '.yml');
       check(
         'DESKTOP_CALL',
@@ -209,11 +216,19 @@ export function checkDesktopWorkflow(name, workflow) {
           calls[0].if == null &&
           calls[0].needs == null &&
           calls[0].strategy == null &&
+          calls[0].concurrency == null &&
           !calls[0]['continue-on-error'],
         'Call ' + lane + ' once per run without depending on other jobs',
       );
     }
   } else if (name === 'audio-clip-correctness') {
+    check(
+      'AUDIO_SCHEDULING',
+      workflow.concurrency == null &&
+        workflow.jobs?.acoustic?.concurrency == null &&
+        workflow.jobs?.acoustic?.strategy?.['fail-fast'] === false,
+      'Let the caller own supersession and keep all acoustic targets independent',
+    );
     const job = workflow.jobs?.acoustic;
     const steps = job?.steps ?? [];
     const build = steps.findIndex((step) => step.id === 'build_audio');
@@ -242,64 +257,94 @@ export function checkDesktopWorkflow(name, workflow) {
     );
     const client = steps.findIndex((step) => step.id === 'loopback_client');
     const probe = steps.findIndex((step) => step.id === 'loopback_probe');
+    const unix = steps.findIndex((step) => step.id === 'loopback_unix');
     const run = steps.findIndex((step) => step.run?.includes('--test loopback_tcp'));
     const cleanup = steps.findIndex((step) => step.run?.includes('Get-Process'));
+    const library = '${{ steps.loopback_client.outputs.BLUE_ZMQ_LIBRARY }}';
     const ready = "${{ !cancelled() && steps.loopback_probe.outcome == 'success' }}";
     const engine = '${{ steps.loopback_probe.outputs.engine }}';
+    const targets = [
+      ['darwin-arm64', 'macos-arm64', 'macos-15'],
+      ['win32-x64', 'windows-x64', 'windows-2022'],
+      ['linux-x64', 'linux-x64', 'ubuntu-22.04'],
+    ];
+    const matrix = job?.strategy?.matrix;
     check(
-      'WINDOWS_LOOPBACK',
+      'RUST_LOOPBACK',
       required(job) &&
         job['runs-on'] === '${{ matrix.runner }}' &&
-        job.strategy?.matrix?.include?.some(
-          (row) => row['target-id'] === 'win32-x64' && row.runner === 'windows-2022',
+        isDeepStrictEqual(Object.keys(matrix ?? {}), ['include']) &&
+        matrix?.include?.length === targets.length &&
+        targets.every(([target, clientId, runner]) =>
+          matrix.include.some(
+            (row) =>
+              row['target-id'] === target && row['client-id'] === clientId && row.runner === runner,
+          ),
         ) &&
         build >= 0 &&
         build < client &&
         client < probe &&
+        client < unix &&
+        unix < run &&
         probe < run &&
         run < cleanup &&
         required(steps[build]),
-      'Run the Windows acoustic steps in order after building the engine',
+      'Run the Rust acoustic steps in order after building the engine',
     );
     check(
-      'WINDOWS_LOOPBACK',
-      required(
-        steps[client],
-        "${{ !cancelled() && matrix.target-id == 'win32-x64' && steps.build_audio.outcome == 'success' }}",
-      ) &&
+      'RUST_LOOPBACK',
+      required(steps[client], "${{ !cancelled() && steps.build_audio.outcome == 'success' }}") &&
         steps[client].shell === 'bash' &&
         !steps[client]['working-directory'] &&
         !job.defaults?.run?.['working-directory'] &&
-        steps[client].run === 'bash apps/blue-gpui/packaging/zmq.sh windows-x64' &&
+        steps[client].env?.CLIENT_ID === '${{ matrix.client-id }}' &&
+        steps[client].run ===
+          'GITHUB_ENV="$GITHUB_OUTPUT" bash apps/blue-gpui/packaging/zmq.sh "$CLIENT_ID"' &&
+        [probe, unix].every(
+          (idx) =>
+            steps[idx]?.env?.BLUE_ZMQ_LIBRARY === library &&
+            !steps[idx]['working-directory'] &&
+            steps[idx].run?.includes('--probe-csound --json'),
+        ) &&
+        required(
+          steps[unix],
+          "${{ !cancelled() && matrix.target-id != 'win32-x64' && steps.loopback_client.outcome == 'success' }}",
+        ) &&
+        steps[unix].shell === 'bash' &&
+        steps[unix].env?.TARGET_ID === '${{ matrix.target-id }}' &&
+        steps[unix].run.includes('native/blue-engine/dist/$TARGET_ID/blue-engine') &&
+        steps[unix].run.includes('echo "engine=$engine" >> "$GITHUB_OUTPUT"') &&
         required(
           steps[probe],
-          "${{ !cancelled() && steps.loopback_client.outcome == 'success' }}",
+          "${{ !cancelled() && matrix.target-id == 'win32-x64' && steps.loopback_client.outcome == 'success' }}",
         ) &&
         steps[probe].shell === 'pwsh' &&
-        !steps[probe]['working-directory'] &&
+        steps[probe].run.includes('native/blue-engine/dist/win32-x64/blue-engine.exe') &&
         steps[probe].run?.includes('$env:BLUE_ZMQ_LIBRARY') &&
-        steps[probe].run.includes('--probe-csound --json') &&
         steps[probe].run.includes('"engine=$engine" >> $env:GITHUB_OUTPUT'),
       'Build the reviewed client and probe Csound',
     );
     check(
-      'WINDOWS_LOOPBACK',
-      required(steps[run], ready) &&
+      'RUST_LOOPBACK',
+      required(
+        steps[run],
+        "${{ !cancelled() && (steps.loopback_probe.outcome == 'success' || steps.loopback_unix.outcome == 'success') }}",
+      ) &&
+        steps[run].env?.BLUE_ENGINE_PATH ===
+          '${{ steps.loopback_probe.outputs.engine || steps.loopback_unix.outputs.engine }}' &&
+        steps[run].env?.BLUE_ZMQ_LIBRARY === library &&
         steps[run].shell === 'bash' &&
         steps[run]['working-directory'] === 'rust' &&
         steps[run].run.includes(
-          'cargo test --locked -p blue-host --test loopback_tcp -- --ignored --exact --test-threads=1',
+          'cargo test --locked -p blue-host --test loopback_tcp -- --ignored --exact --test-threads=1 "${cases[@]}"',
         ) &&
         required(steps[cleanup], ready) &&
         steps[cleanup].shell === 'pwsh' &&
         !steps[cleanup]['working-directory'] &&
         steps[cleanup].run.includes('if ($left) { throw') &&
-        [run, cleanup].every(
-          (idx) =>
-            steps[idx].env?.BLUE_ENGINE_PATH === engine &&
-            !Object.hasOwn(steps[idx].env, 'BLUE_ZMQ_LIBRARY'),
-        ),
-      'Run serial Windows loopback and check for leftover children',
+        steps[cleanup].env?.BLUE_ENGINE_PATH === engine &&
+        !Object.hasOwn(steps[cleanup].env, 'BLUE_ZMQ_LIBRARY'),
+      'Run serial Rust loopback and check for leftover children',
     );
   } else if (name === 'desktop-checks') {
     function requireChecks(id, platforms, commands, jobCondition) {

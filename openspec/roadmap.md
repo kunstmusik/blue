@@ -873,6 +873,10 @@ Continue this work alongside the numbered phases. Record results and outstanding
 - **After Electron feature parity**, revisit removing Node.js and pnpm from desktop development and releases. Evaluate Cargo aliases and a small `xtask` for orchestration, license checks and packaging. Keep CMake and Maven for the engine and Java helper. Try a pinned standalone OpenSpec CLI with Blue’s delivery checks. Verify a clean desktop build, test run and package with Node and pnpm absent. Decide which JavaScript tooling to retain separately for WASM consumers, browser tests, reference comparisons and documentation.
 - **After Electron feature parity**, update the [changelog](../CHANGELOG.md) by [its guide](../docs/changelog.md) and update the READMEs, starting with the [root](../README.md), [desktop](../apps/blue-gpui/README.md), [Rust](../rust/README.md) and [engine](../native/blue-engine/README.md) ones. Cover what users of the Electron application will notice, new permissions and settings, and intentional differences. Remove statements about unfinished work that no longer hold.
 
+## Desktop branch verification
+
+[Native audio checks](specs/rust-development/evidence.md#rust-audio-in-branch-ci) run alongside desktop verification and installer builds. Inspect the three hosted results for the same revision. Keep device, installed engine and release checks separate.
+
 ## Remaining automation
 
 - **Render safety.** Repeat the [direct output control](changes/compare-exchanged-composition-audio/tasks.md) with the original composition in an isolated profile. Keep the separate check for the final 30 frames of the [recording](specs/desktop-workbench/evidence.md#phase-332-exchange-the-welcome-composition).

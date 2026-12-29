@@ -15,3 +15,5 @@ jobs:
     uses: ./.github/workflows/desktop-checks.yml
   installers:
     uses: ./.github/workflows/desktop-packages.yml
+  audio:
+    uses: ./.github/workflows/audio-clip-correctness.yml

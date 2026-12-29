@@ -34,7 +34,7 @@ const checks = 'desktop-checks';
 const audio = 'audio-clip-correctness';
 const lanes = ['pr', 'develop', checks, packages, audio];
 
-test('the committed branch workflows and both desktop lanes satisfy the tester contract', () => {
+test('the committed branch workflows and all desktop lanes satisfy the tester contract', () => {
   for (const name of lanes) {
     assert.deepEqual(
       checkDesktopWorkflow(name, workflow(name)).filter((check) => !check.ok),
@@ -43,16 +43,23 @@ test('the committed branch workflows and both desktop lanes satisfy the tester c
   }
 });
 
-test('each entry point covers the same three branches and invokes both lanes', () => {
+test('each entry point covers the same three branches and invokes all three lanes', () => {
   for (const name of ['pr', 'develop']) {
     rejected(name, 'DESKTOP_TRIGGER', (draft) => {
       draft.on[name === 'pr' ? 'pull_request' : 'push'].branches.pop();
     });
-    for (const id of ['checks', 'installers']) {
+    rejected(name, 'DESKTOP_CONCURRENCY', (draft) => {
+      draft.concurrency['cancel-in-progress'] = true;
+    });
+    for (const id of ['checks', 'installers', 'audio']) {
+      rejected(name, 'DESKTOP_CALL', (draft) => {
+        delete draft.jobs[id];
+      });
       for (const change of [
         { if: 'false' },
         { needs: id === 'checks' ? 'installers' : 'checks' },
         { strategy: { matrix: { repeat: [1, 2] } } },
+        { concurrency: { group: 'audio', 'cancel-in-progress': true } },
         { 'continue-on-error': true },
       ]) {
         rejected(name, 'DESKTOP_CALL', (draft) => Object.assign(draft.jobs[id], change));
@@ -76,6 +83,30 @@ test('each entry point covers the same three branches and invokes both lanes', (
       draft.on.push = {};
     });
   }
+});
+
+test('audio follows the caller once and remains independently dispatchable', () => {
+  for (const mutate of [
+    (draft) => {
+      delete draft.on.workflow_dispatch;
+    },
+    (draft) => {
+      delete draft.on.workflow_call;
+    },
+    (draft) => {
+      draft.on.push = {};
+    },
+    (draft) => {
+      draft.on.pull_request = {};
+    },
+  ])
+    rejected(audio, 'DESKTOP_TRIGGER', mutate);
+  rejected(audio, 'AUDIO_SCHEDULING', (draft) => {
+    draft.concurrency = { group: 'audio', 'cancel-in-progress': true };
+  });
+  rejected(audio, 'AUDIO_SCHEDULING', (draft) => {
+    delete draft.jobs.acoustic.strategy['fail-fast'];
+  });
 });
 
 test('job permissions, signing credentials, environments and publishing cannot leak into test lanes', () => {
@@ -251,23 +282,37 @@ test('legacy Score requires exactly one passing result for the named negotiation
   }
 });
 
-test('Windows loopback keeps the reviewed client, probe, test and cleanup linked', () => {
+test('Rust loopback keeps the reviewed client, probe, test and cleanup linked', () => {
   const job = (draft) => draft.jobs.acoustic;
   for (const fragment of [
-    'bash apps/blue-gpui/packaging/zmq.sh windows-x64',
+    'bash apps/blue-gpui/packaging/zmq.sh "$CLIENT_ID"',
     '--probe-csound --json',
+    'native/blue-engine/dist/$TARGET_ID/blue-engine',
     '--test loopback_tcp',
     'Get-Process',
   ]) {
-    requireCommand(audio, 'WINDOWS_LOOPBACK', job, fragment);
+    requireCommand(audio, 'RUST_LOOPBACK', job, fragment);
   }
-  for (const id of ['build_audio', 'loopback_client', 'loopback_probe']) {
-    rejected(audio, 'WINDOWS_LOOPBACK', (draft) => {
+  for (const id of ['build_audio', 'loopback_client', 'loopback_probe', 'loopback_unix']) {
+    rejected(audio, 'RUST_LOOPBACK', (draft) => {
       job(draft).steps.find((step) => step.id === id).id = 'renamed';
     });
   }
+  rejected(audio, 'RUST_LOOPBACK', (draft) => {
+    job(draft).strategy.matrix.mode = ['one'];
+  });
+  for (const row of job(workflow(audio)).strategy.matrix.include) {
+    rejected(audio, 'RUST_LOOPBACK', (draft) => {
+      const matrix = job(draft).strategy.matrix;
+      matrix.include = matrix.include.filter((item) => item.runner !== row.runner);
+    });
+    rejected(audio, 'RUST_LOOPBACK', (draft) => {
+      job(draft).strategy.matrix.include.find((item) => item.runner === row.runner)['client-id'] =
+        'wrong';
+    });
+  }
   for (const change of [{ 'working-directory': '.' }, { env: {} }]) {
-    rejected(audio, 'WINDOWS_LOOPBACK', (draft) => {
+    rejected(audio, 'RUST_LOOPBACK', (draft) => {
       Object.assign(
         job(draft).steps.find((step) => step.run?.includes('--test loopback_tcp')),
         change,
@@ -276,16 +321,66 @@ test('Windows loopback keeps the reviewed client, probe, test and cleanup linked
   }
 });
 
+test(
+  'Unix loopback publishes only a ready Csound 7 engine',
+  { skip: process.platform === 'win32' },
+  () => {
+    const step = workflow(audio).jobs.acoustic.steps.find((item) => item.id === 'loopback_unix');
+    const root = mkdtempSync(join(tmpdir(), 'blue probe-'));
+    try {
+      const dist = join(root, 'native/blue-engine/dist/linux-x64');
+      mkdirSync(dist, { recursive: true });
+      const engine = join(dist, 'blue-engine');
+      const output = join(root, 'output');
+      writeFileSync(
+        engine,
+        '#!/bin/sh\n[ "$1 $2" = "--probe-csound --json" ] && [ "$CSOUND_LIBRARY_PATH" = "fixture" ] || exit 2\necho "$PROBE"\nexit "$STATUS"\n',
+        { mode: 0o700 },
+      );
+      function run(ready, major, status = 0) {
+        writeFileSync(output, '');
+        const child = spawnSync('bash', ['-eo', 'pipefail', '-c', step.run], {
+          env: {
+            PATH: process.env.PATH,
+            GITHUB_OUTPUT: output,
+            GITHUB_WORKSPACE: root,
+            TARGET_ID: 'linux-x64',
+            LIBCSOUND_PATH: 'fixture',
+            BLUE_ZMQ_LIBRARY: engine,
+            PROBE: JSON.stringify({ ready, csound: { major } }),
+            STATUS: String(status),
+          },
+        });
+        assert.ifError(child.error);
+        assert.equal(
+          readFileSync(output, 'utf8'),
+          child.status === 0 ? 'engine=' + engine + '\n' : '',
+        );
+        return child.status;
+      }
+      assert.equal(run(true, 7), 0);
+      assert.notEqual(run(false, 7), 0);
+      assert.notEqual(run(true, 6), 0);
+      assert.notEqual(run(true, 7, 1), 0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
 // Exercise the actual GitHub Bash steps with synthetic libtest output and no build.
 function cargoResult(step, output, status = 0) {
   const cwd = mkdtempSync(join(tmpdir(), 'blue-workflow-'));
   try {
     const stub = 'cargo() { printf "%s\\n" "$RESULT"; return "$STATUS"; }\n';
-    const run = spawnSync('bash', ['-eo', 'pipefail', '-c', stub + step.run], {
+    const tools = 'node() { echo 1.91.0; }\nrustc() { echo "release: 1.91.0"; }\n';
+    const run = spawnSync('bash', ['-eo', 'pipefail', '-c', stub + tools + step.run], {
       cwd,
       encoding: 'utf8',
       env: {
         PATH: process.env.PATH,
+        HOME: cwd,
+        LIBCSOUND_PATH: 'fixture',
         RUNNER_TEMP: '.',
         GITHUB_STEP_SUMMARY: 'summary',
         RESULT: output,
@@ -324,7 +419,7 @@ test('Windows headless results require an unfiltered run and report the counts',
   assert.notEqual(cargoResult(full, summary.replace('0 filtered', '7 filtered')), 0);
 });
 
-test('Windows loopback requires both named ignored cases to run serially and pass', () => {
+test('Rust loopback requires both named ignored cases to run serially and pass', () => {
   const { steps } = workflow('audio-clip-correctness').jobs.acoustic;
   const loop = steps.find((step) => step.run?.includes('--test loopback_tcp'));
   assert.match(loop.run, /--ignored --exact --test-threads=1/);
