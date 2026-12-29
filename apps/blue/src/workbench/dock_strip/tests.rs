@@ -90,6 +90,16 @@ fn vertical_horizontal_and_diagonal_scrolling_stops_at_real_edges(cx: &mut TestA
 #[gpui::test]
 fn chevrons_browse_without_selecting_and_new_selection_reveals(cx: &mut TestAppContext) {
     let (_dir, shell, mut view) = right_group(cx);
+    let assert_selected = |view: &mut VisualTestContext, key| {
+        view.update(|_, cx| {
+            let owner = shell.read(cx);
+            let pane = owner.pane_for(key, cx).unwrap();
+            assert!(
+                owner.active_panel(pane.entity_id().into(), cx),
+                "expected {key:?}"
+            );
+        });
+    };
     let start = view.debug_bounds(FIRST).unwrap();
     let edge = view.debug_bounds(RIGHT).unwrap().right();
     // Stop with the trailing close target underneath the right chevron.
@@ -109,6 +119,7 @@ fn chevrons_browse_without_selecting_and_new_selection_reveals(cx: &mut TestAppC
     assert!(view.debug_bounds(RIGHT).is_none());
     assert!((view.debug_bounds(LAST).unwrap().right() - edge).abs() <= px(1.));
     assert!(view.debug_bounds("blue-tab-divider-Undo History").is_some());
+    assert_selected(&mut view, crate::workbench::PanelKey::Properties);
     // Narrow the viewport until the middle tab can hide on the left too.
     width(&mut view, &shell, 250.);
     view.dispatch_action(crate::ShowLibraries);
@@ -128,11 +139,22 @@ fn chevrons_browse_without_selecting_and_new_selection_reveals(cx: &mut TestAppC
     click(&mut view, LEFT);
     width(&mut view, &shell, 366.);
     assert_eq!(view.debug_bounds(FIRST), Some(start));
+    assert_selected(&mut view, crate::workbench::PanelKey::Libraries);
     view.dispatch_action(crate::ShowUndoHistory);
     view.run_until_parked();
+    assert_selected(&mut view, crate::workbench::PanelKey::UndoHistory);
     view.dispatch_action(crate::ShowLibraries);
     view.run_until_parked();
-    assert!((view.debug_bounds(LAST).unwrap().right() - edge).abs() <= px(1.));
+    assert_selected(&mut view, crate::workbench::PanelKey::Libraries);
+    // Overflow::edges updates the offset in prepaint and requests the next
+    // frame. The headless window has no platform frame loop to deliver it.
+    view.update(|window, cx| window.simulate_next_frame(cx));
+    view.run_until_parked();
+    let last = view.debug_bounds(LAST).unwrap().right();
+    assert!(
+        (last - edge).abs() <= px(1.),
+        "last {last:?}, edge {edge:?}"
+    );
     width(&mut view, &shell, 580.);
     assert!(view.debug_bounds(RIGHT).is_none() && view.debug_bounds(LEFT).is_none());
 }

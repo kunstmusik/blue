@@ -74,7 +74,15 @@ impl Render for Libraries {
                 )
             })
             .when_some(self.failure.clone(), |this, error| {
-                this.child(self.recovery_view(error, cx))
+                // Recovery replaces the tree and its row focus target.
+                this.role(Role::Group)
+                    .aria_label("Libraries need recovery")
+                    .track_focus(&self.focus)
+                    .tab_index(0)
+                    .border_1()
+                    .border_color(rgb(palette::BACKGROUND))
+                    .focus_visible(|panel| panel.border_color(rgb(palette::FOCUS)))
+                    .child(self.recovery_view(error, cx))
             })
             .when_some(
                 self.copy_status(cx)

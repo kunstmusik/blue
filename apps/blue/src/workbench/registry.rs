@@ -805,3 +805,6 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+mod commands;

@@ -85,3 +85,20 @@ A dash denotes action dispatch without a GPUI panel shortcut. Shortcut labels re
 |            | Clojure REPL            | —        | **out**. Both showed a prompt. Verify connected state only under a separate grant.                                                                                                     |
 
 Carry native keyboard, menu overflow, accessibility APIs, reverse traversal and detached-frame ownership into platform and floating-window checks. Empty, blocked or differently configured panels remain partial.
+
+## Phase 350 Window commands
+
+The [command regression](../../../apps/blue/src/workbench/registry/commands.rs) follows the 26 rows above in GPUI menu order. Run `pnpm rust:ui:test workbench::registry::commands`. The separate [menu contract](../../../apps/blue/src/menus/tests.rs) pins the order and action identities. Generated CSD and Source are additional GPUI commands. Library Item is outside the menu. Since the paired capture, GPUI has renamed MIDI Input to MIDI Mapping while retaining `MidiInputPanelTopComponent` and its Properties position. Device connections belong to Settings → MIDI.
+
+| Window group | Commands | Hidden tab via key | Hidden tab via action | Closed tab via action |
+| ------------ | -------- | ------------------ | --------------------- | --------------------- |
+| Editors      | 9        | 8                  | 1                     | 9                     |
+| Properties   | 9        | 5                  | 4                     | 9                     |
+| Output       | 5        | 3                  | 2                     | 5                     |
+| REPL         | 3        | 0                  | 3                     | 3                     |
+
+All five focused tests passed on macOS arm64. The headless fixture opens [Two phrases](../../../rust/fixtures/targets.blue) at 1300 × 920 with a temporary File Manager home. Each group gets its own window. Setup activates the target and a peer in its dock. The test checks enabled, unchecked action metadata and dispatch availability while hidden and after direct dock removal. It checks the same window, one registered pane with the original identity, one docked copy, active selection and keyboard focus inside the pane. After reopen it checks the selected Tab role and title in GPUI's simulated AccessKit tree, sends Tab and invokes the command again. Tab can move outside the pane or edit text. This last check measures return focus, leaving traversal order open.
+
+Libraries reproduced the missing recovery focus target from Phase 212a. The recovery group now has the name “Libraries need recovery” and tracks the panel's keyboard focus. A separate disposable SQLite profile supplies an Instruments folder named Studies. Home, Right and Down select that child. Switching to Scratch Pad and back checks the selected TreeItem and tree focus. The general test uses unavailable storage and never requests repair.
+
+Use the [dock strip tests](../../../apps/blue/src/workbench/dock_strip/tests.rs) for simulated overflow, and [floating window tests](../../../apps/blue/src/workbench/floating_test.rs) for specific detached owners and modal guards. No new paired captures or native OS menu, screen reader, physical keyboard, device, clipboard or pointer results are implied. Repeat the per-panel comparisons above with matched populated fixtures, especially the recovery focus border, overflow and reverse traversal at constrained zoom. The Electron close/reopen comparison still covers only Orchestra.
