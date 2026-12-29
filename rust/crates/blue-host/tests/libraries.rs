@@ -133,8 +133,48 @@ fn round_trips_crud_search_payloads_and_reopen() {
     let (mut reopened, snapshot) = Client::open(&profile, Arc::default()).unwrap();
     assert_eq!(snapshot, committed);
     assert_eq!(reopened.get_root(LibraryType::Instrument).unwrap(), root);
+    // Match the persisted key with fullwidth letters and a decomposed accent.
+    let found = reopened
+        .search_items("ＢＡ\u{301}ＳＳ", None, 0, 10)
+        .unwrap();
+    assert_eq!(found.total, 1);
+    assert_eq!(found.items[0].node, renamed);
     assert_eq!(reopened.list_children(&folder.id).unwrap(), [renamed]);
     assert_eq!(reopened.get_item_payload(&item.id).unwrap(), payload);
+    reopened.close().unwrap();
+}
+
+#[test]
+fn finds_persisted_library_names_across_unicode_table_updates() {
+    let temp = TempProfile::new();
+    let profile = temp.paths();
+    fs::create_dir(&profile.legacy).unwrap();
+    let (mut client, _) = Client::open(&profile, Arc::default()).unwrap();
+    let root = client.get_root(LibraryType::Instrument).unwrap();
+    let name = "Pad \u{a7f1}\u{209d}";
+    let item = client
+        .create_item(LibraryType::Instrument, &root.id, name, INSTRUMENT)
+        .unwrap();
+    client.close().unwrap();
+
+    // Reproduce the key written by Unicode 16 independently of the current
+    // writer. Unicode 17 and 18 add decompositions for these two characters.
+    let db = rusqlite::Connection::open(&profile.database).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE library_nodes SET search_name = ?1 WHERE id = ?2",
+            ["pad \u{a7f1}\u{209d}", &item.id],
+        )
+        .unwrap(),
+        1
+    );
+    drop(db);
+
+    let (mut reopened, _) = Client::open(&profile, Arc::default()).unwrap();
+    let found = reopened.search_items(name, None, 0, 10).unwrap();
+    assert_eq!(found.total, 1);
+    assert_eq!(found.items[0].node.id, item.id);
+    assert_eq!(found.items[0].node.display_name, name);
     reopened.close().unwrap();
 }
 

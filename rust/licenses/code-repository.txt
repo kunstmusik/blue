@@ -1,5 +1,5 @@
 Native Code Repository dependencies
-SQLite 3.50.2 amalgamation (public domain), bundled by libsqlite3-sys.
+SQLite 3.55.0 amalgamation (public domain), bundled by libsqlite3-sys.
 https://www.sqlite.org/copyright.html
 
 fallible-iterator@0.3.0 crates.io
@@ -48,7 +48,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-foldhash@0.1.5 crates.io
+foldhash@0.2.0 crates.io
 https://github.com/orlp/foldhash
 
 Copyright (c) 2024 Orson Peters
@@ -71,7 +71,7 @@ the following restrictions:
 
 3. This notice may not be removed or altered from any source distribution.
 
-hashbrown@0.15.5 crates.io
+hashbrown@0.17.2 crates.io
 https://github.com/rust-lang/hashbrown
 
 Copyright (c) 2016 Amanieu d'Antras
@@ -100,7 +100,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-hashlink@0.10.0 crates.io
+hashlink@0.12.3 crates.io
 https://github.com/kyren/hashlink
 
 This work is derived in part from the `linked-hash-map` crate, Copyright (c)
@@ -130,7 +130,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-libsqlite3-sys@0.35.0 crates.io
+libsqlite3-sys@0.41.0 crates.io
 https://github.com/rusqlite/rusqlite
 
 Copyright (c) 2014 The rusqlite developers
@@ -153,7 +153,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-rusqlite@0.37.0 crates.io
+rusqlite@0.44.0 crates.io
 https://github.com/rusqlite/rusqlite
 
 Copyright (c) 2014 The rusqlite developers

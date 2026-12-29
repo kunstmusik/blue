@@ -450,6 +450,8 @@ fn write_tree(db: &Connection, root: &Node, ids: &HashSet<&str>, now: i64) -> Re
                 Content::Snippet(code) => ("snippet", Some(code)),
                 Content::Root(_) => return Err(Error::Invalid("additional root.")),
             };
+            let order = i64::try_from(order)
+                .map_err(|_| Error::Invalid("sibling order exceeds SQLite integer range."))?;
             upsert.execute(params![
                 child.id, parent.id, kind, child.name, code, order, now, now
             ])?;

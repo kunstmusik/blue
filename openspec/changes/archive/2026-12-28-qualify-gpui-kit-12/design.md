@@ -8,7 +8,7 @@ Qualify the desktop dependency against the existing desktop-workbench requiremen
 
 ## Electron UI reference
 
-Use the [Phase 178 captures](../../specs/desktop-workbench/visual-audit.md) and the later panel refresh of `packages/blue-app/src/renderer/components/workbench/panels/ScoreObjectEditorPanel.tsx` at ecbd0b403. On macOS with a dark profile, Retina 2× and a disposable copy of sine.blue, the wide (1200 × 768, 100%) and constrained (900 × 650, 120%) captures put Test above the numbered score text. Verify the same selection and action placement. Preserve the current Rust tab strip, tool sizing and Body labels.
+Use the [Phase 178 captures](../../../specs/desktop-workbench/visual-audit.md) and the later panel refresh of `packages/blue-app/src/renderer/components/workbench/panels/ScoreObjectEditorPanel.tsx` at ecbd0b403. On macOS with a dark profile, Retina 2× and a disposable copy of sine.blue, the wide (1200 × 768, 100%) and constrained (900 × 650, 120%) captures put Test above the numbered score text. Verify the same selection and action placement. Preserve the current Rust tab strip, tool sizing and Body labels.
 
 The desktop keeps a rejected preedit focused by showing the existing warning notification in place of a modal. This is intentional because opening a modal would finalize the marked range in Kit 1.2. Checked popups initially highlight the current value. Kit fades a disabled checkbox label as a unit. A focused checkbox or button receives Enter before a surrounding dialog. Verify these transient states by dispatch and text probes separately from screenshots.
 

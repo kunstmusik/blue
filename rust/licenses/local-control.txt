@@ -1,10 +1,10 @@
 Native local-control dependencies in blue-host and the GPUI desktop application.
 
-getrandom@0.3.4 crates.io (MIT)
-https://crates.io/crates/getrandom/0.3.4
-https://github.com/rust-random/getrandom/blob/38e4ad38309a85b56eef4fc759535ccfc322ba9a/LICENSE-MIT
+getrandom@0.4.4 crates.io (MIT)
+https://crates.io/crates/getrandom/0.4.4
+https://github.com/rust-random/getrandom/blob/c825e843b9fc1dd4b9b678241faeb4114efc0bf3/LICENSE-MIT
 
-Copyright (c) 2018-2025 The rust-random Project Developers
+Copyright (c) 2018-2026 The rust-random Project Developers
 Copyright (c) 2014 The Rust Project Developers
 
 Permission is hereby granted, free of charge, to any

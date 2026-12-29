@@ -86,7 +86,9 @@ pub(super) fn restore_database_files(database_path: &Path, preserved: Vec<Preser
 }
 
 pub(super) fn is_sqlite_code(error: &rusqlite::Error, code: i32) -> bool {
-    matches!(error, rusqlite::Error::SqliteFailure(ffi, _) if (ffi.extended_code & 0xff) == code)
+    error
+        .sqlite_extended_error_code()
+        .is_some_and(|extended| (extended & 0xff) == code)
 }
 
 pub(super) fn assert_failed_library(database_path: &Path) -> Result<(), Error> {
