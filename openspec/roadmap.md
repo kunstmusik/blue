@@ -892,14 +892,14 @@ Continue this work alongside the numbered phases. Record results and outstanding
 
 ### Phases 348–357 and remaining checks
 
-The next hosted check is the Windows offline launcher on a build containing `58e361fa7`. Then repeat the installed recovery exercise with settings and library journals in an isolated account. In parallel, profile a dense Score in a release build. Keep physical checks separate.
+The Windows desktop launcher passed on `da39aa7cc`. Repeat the installed recovery exercise with settings and library journals in an isolated account. In parallel, profile a dense Score in a release build. Keep physical checks separate.
 
 - **349. Editor menus.** [Compared Linux Live Code menus](specs/desktop-workbench/evidence.md#phase-349-live-code-menus) at both sizes and densities. Keep native macOS and Windows comparisons separate.
 - **350. Panel commands.** [26 panel commands](specs/desktop-workbench/visual-audit.md#phase-350-window-commands) passed hidden and closed tests. Continue [populated and native checks](changes/audit-populated-panel-commands/tasks.md).
 - **351. Dialogs and transient controls.** [Permission and offline actions](specs/desktop-workbench/evidence.md#phase-351-constrained-dialogs) passed. Continue [title, clipping, transient and native checks](changes/unify-dialog-and-transient-typography/tasks.md).
 - **352. Installed recovery and rollback.** [Linux packaged recovery, rollback and cancellation](specs/desktop-workbench/evidence.md#phase-352-packaged-linux-recovery) passed on a disposable project. Repeat the [paired render study](changes/compare-exchanged-composition-audio/tasks.md) and test installed settings and library rollback.
 - **348. Windows storage.** The [publication test](specs/rust-development/platforms.md#phase-348-wav-publication-on-disposable-storage) passed on APFS. Run it on disposable Windows exFAT storage to qualify new files, competing destinations and cleanup.
-- **353. Offline launcher.** [Linux frozen commands](specs/rust-development/evidence.md#phase-353-frozen-launcher-on-linux) passed. Check the [Windows desktop trial](changes/check-windows-offline-launcher/tasks.md) on a runner. Keep the portable Windows check separate.
+- **353. Offline launcher.** [Linux frozen commands](specs/rust-development/evidence.md#phase-353-frozen-launcher-on-linux) passed. The [Windows desktop trial](specs/rust-development/evidence.md#phase-353-windows-launcher-verification) also passed. Trace the repeat compilation and verify the portable Windows graph separately.
 - **354. Audio lifecycle.** [Linux Stop and replay](specs/rust-development/evidence.md#phase-354-linux-stop-and-replay) passed with paced null output. Continue [controlled lifecycle measurements](changes/measure-desktop-audio-lifecycle/tasks.md).
 - **355. Composition workloads.** [Linux diagnostics](specs/rust-development/evidence.md#phase-355-linux-composition-diagnostics) cover six headless probes. Profile dense Score edits in a release build and measure presentation and retained memory.
 - **356. Real projects.** [Two Linux desktop and exchange cases](specs/desktop-workbench/evidence.md#phase-356-linux-project-exchange) passed. Continue case-by-case review of the [remaining projects](specs/rust-development/bundled-project-compatibility.md).

@@ -2,7 +2,7 @@
 
 - [x] 1.1 Verify launcher units, frozen commands and named desktop and portable tests on Linux.
 - [x] 1.2 Add the Windows desktop check and guard its order, invocation and explicit success evidence.
-- [ ] 1.3 Confirm the hosted Windows run executes the launcher units and named desktop test.
+- [x] 1.3 Confirm the hosted Windows run executes the launcher units and named desktop test. See Phase 353 Windows launcher verification in rust-development evidence.
 
 ## Delivery
 
