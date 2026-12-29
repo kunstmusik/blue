@@ -10,9 +10,9 @@
 
 - [x] 3.1 Migrate explicit choices and replace startup and manual connect controls with live status, Rescan and a shared mapping route.
 
-## 4. Monitor
+## 4. Input feedback
 
-- [x] 4.1 Show state, activity, target and actions by Project Audio. Check narrow layout and disabled states.
+- [x] 4.1 Keep status in Settings and routing in MIDI Mapping. Verify the transport has no MIDI button at any width.
 
 ## Delivery
 

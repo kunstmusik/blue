@@ -6,7 +6,7 @@ A composer enabled MPKmini2 and saved startup preferences, but Rescan consumed r
 
 ## What Changes
 
-Use midir on all desktop targets. Keep one application connection per chosen device, with independent project routing and a visible monitor. Replace the two device checkboxes with one explicit opt-in. Preserve release and stale input protections.
+Use midir on all desktop targets. Keep one application connection per chosen device, with independent project routing and status in Settings. Replace the two device checkboxes with one explicit opt-in. Preserve release and stale input protections.
 
 ## Capabilities
 

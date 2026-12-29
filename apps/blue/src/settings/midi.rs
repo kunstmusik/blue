@@ -249,8 +249,8 @@ impl MidiFields {
         self.rows = rows;
     }
 
-    // Reserve the exact labels shown in the transport, including missing
-    // inputs, before numbering any additional devices discovered in Settings.
+    // Keep approved inputs numbered consistently, even when one is missing
+    // and a scan discovers another device with the same name.
     fn labels(&self, committed: &MidiPreferences) -> Vec<String> {
         let enabled: Vec<_> = committed.enabled().collect();
         let labels = device_labels(enabled.iter().map(|(_, name)| *name));
@@ -552,7 +552,7 @@ mod tests {
     }
 
     #[test]
-    fn transport_labels_survive_a_missing_first_device_and_a_disabled_namesake() {
+    fn approved_input_labels_survive_a_missing_first_device_and_a_disabled_namesake() {
         let mut fields = MidiFields::new(&MidiPreferences::default());
         fields.finish_scan(Ok(vec![device(1), device(2)]));
         fields.set_enabled(device(1).key, true);

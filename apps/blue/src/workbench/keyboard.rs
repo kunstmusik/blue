@@ -292,7 +292,7 @@ impl Keyboard {
     }
 }
 
-pub(super) fn routing_view(project: &ProjectEditor) -> (Mode, String) {
+fn routing_view(project: &ProjectEditor) -> (Mode, String) {
     let mode = project.midi_routing.mode();
     let label = match project.midi_routing.target() {
         Some(FocusedTarget::Orchestra(key)) => {

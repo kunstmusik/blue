@@ -1,8 +1,6 @@
 //! The workbench owns transport actions. Buttons and menus route to the same
 //! guarded document operations, even when high zoom moves controls off the bar.
 mod display;
-mod midi_monitor;
-pub(super) use midi_monitor::MidiMonitor;
 mod readout;
 pub(super) use readout::{FORMATS, Readout};
 pub(super) mod format;
@@ -54,11 +52,6 @@ impl Layout {
 
     fn single_row(self) -> bool {
         self.width >= 1190.
-    }
-    // Keep both time cards centered at the single-row breakpoint. At
-    // narrower widths preserve the existing compact playback essentials.
-    fn midi_on_right(self) -> bool {
-        self.single_row() && self.width < 1360.
     }
     fn live_row(self) -> bool {
         !self.short() && (420. ..700.).contains(&self.width)
@@ -882,10 +875,7 @@ impl Workbench {
             Playback::Project(preview) => Some(preview.read(cx)),
             _ => None,
         };
-        let mut controls = self.controls(layout, project, cx);
-        if layout.width >= 420. && !layout.midi_on_right() {
-            controls = controls.children(self.midi_monitor.clone());
-        }
+        let controls = self.controls(layout, project, cx);
         let player = self.player.read(cx);
         let clock = self.playhead_clock(cx);
         let cards = display::cards(
@@ -907,18 +897,13 @@ impl Workbench {
                 workbench.all_notes_off(&port, cx);
             }));
         }
-        let notes_off = control("blue-notes-off", panic, enabled);
-        let right = if layout.midi_on_right() {
-            div()
-                .flex()
-                .items_center()
-                .gap(unit(6.))
-                .children(self.midi_monitor.clone())
-                .child(notes_off)
-        } else {
-            notes_off
-        };
-        bar(layout, controls, cards, right, cx)
+        bar(
+            layout,
+            controls,
+            cards,
+            control("blue-notes-off", panic, enabled),
+            cx,
+        )
     }
 }
 

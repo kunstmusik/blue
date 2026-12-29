@@ -37,6 +37,10 @@ fn navigation_and_reset_keep_other_drafts_until_cancel(cx: &mut TestAppContext) 
     let author = cx.read(|cx| settings.read(cx).draft(cx).author);
     assert_ne!(author, saved.author);
 
+    click(&mut view, "settings-midi");
+    assert!(view.debug_bounds("settings-midi-rescan").is_some());
+    assert_eq!(cx.read(|cx| settings.read(cx).draft(cx).author), author);
+
     click(&mut view, "settings-realtime");
     click(&mut view, "settings-sample-rate");
     view.simulate_keystrokes("x");
@@ -873,38 +877,4 @@ fn project_audio_mode_tracks_toolbar_without_publishing_other_drafts(cx: &mut Te
         cx.read(|cx| settings.read(cx).draft(cx).project_audio_mode),
         AlwaysOn
     );
-}
-
-#[gpui::test]
-fn midi_shortcut_opens_settings_and_preserves_existing_drafts(cx: &mut TestAppContext) {
-    let (_dir, _owner, mut project) =
-        crate::test_support::open_score(cx, crate::test_support::SINE, true);
-    project.update(|window, _| window.activate_window());
-    project.run_until_parked();
-    click(&mut project, "blue-midi");
-    click(&mut project, "blue-midi-settings");
-    assert!(cx.read(|cx| {
-        cx.try_global::<SettingsWindow>()
-            .and_then(|s| s.0)
-            .is_some()
-    }));
-    let (mut view, settings) = open(cx);
-    assert!(view.debug_bounds("settings-midi-rescan").is_some());
-    cx.update(super::show_scripts);
-    cx.run_until_parked();
-    assert_eq!(
-        cx.read(|cx| settings.read(cx).section),
-        super::Section::Scripts
-    );
-    click(&mut view, "settings-project");
-    click(&mut view, "settings-author");
-    view.simulate_keystrokes("a");
-    view.run_until_parked();
-    let draft = cx.read(|cx| settings.read(cx).draft(cx));
-    assert_ne!(draft.author, cx.read(current).author);
-    cx.update(super::show_midi);
-    cx.run_until_parked();
-    assert!(view.debug_bounds("settings-midi-rescan").is_some());
-    assert_eq!(cx.read(|cx| settings.read(cx).draft(cx)), draft);
-    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
 }
