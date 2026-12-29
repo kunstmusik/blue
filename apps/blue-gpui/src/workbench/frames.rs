@@ -24,8 +24,7 @@ impl Frame {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (area, skin) = DockSkin::dock_area("floating-workbench", None, window, cx);
-        skin.set_panel_style(PanelStyle::TabBar, cx);
+        let area = super::dock_strip::area("floating-workbench", window, cx);
         let mut frame = Self {
             owner,
             area,

@@ -521,7 +521,7 @@ pub(super) fn drag_grip(
     )
 }
 
-struct DragLabel(&'static str);
+pub(super) struct DragLabel(pub(super) &'static str);
 
 impl Render for DragLabel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

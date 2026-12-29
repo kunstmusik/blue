@@ -1,6 +1,7 @@
 mod clipboard;
 mod clips;
 mod dock_commands;
+mod dock_strip;
 mod drafts;
 mod evaluation;
 mod frame_actions;
@@ -357,9 +358,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (area, skin) = DockSkin::dock_area("blue", None, window, cx);
-        skin.set_panel_style(PanelStyle::TabBar, cx);
-        skin.set_collapsed_tab_bar_visible(false, cx);
+        let area = dock_strip::area("blue", window, cx);
         let rails = cx.new(|_| presentation::Rails::default());
         let mut center = vec![];
         let mut bottom = vec![];

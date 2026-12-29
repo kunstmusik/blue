@@ -814,6 +814,10 @@ The [Phase 217 audit](specs/rust-development/evidence.md#phase-217-engineering-a
 - **329.** [Deterministic desktop tests](specs/rust-development/evidence.md#phase-329-deterministic-desktop-tests) uses real lock contention and a smaller dialog fixture. The full project, audio, process and zoom workflows stay covered.
 - **330.** [Desktop library boundaries](specs/rust-development/evidence.md#phase-330-desktop-library-boundaries) keeps the current package after a render planner extraction trial. Isolated tests were faster but the full desktop still needed relinking.
 
+### Before Phase 331 — Dock tab navigation
+
+[Overflowing dock tabs](specs/desktop-workbench/evidence.md#overflowing-dock-tabs) in main and floating frames support directional hints, chevrons, wheel and trackpad browsing, keyboard reveal and end placement without a blank scrolling tail.
+
 ### Parallel platform work
 
 Continue this work alongside the numbered phases. Record results and outstanding checks in the [platform inventory](specs/rust-development/platforms.md). Keep these as independent changes so editor work can proceed while native runners or devices are unavailable.
