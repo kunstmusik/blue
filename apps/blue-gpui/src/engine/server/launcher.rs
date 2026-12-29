@@ -103,9 +103,11 @@ impl LauncherBinding {
 pub(crate) struct LauncherStatus {
     pub(crate) input: Port,
     pub(crate) powered: bool,
+    /// Published with the worker observation that proved the initial ticket.
+    pub(crate) startup_confirmed: bool,
     /// Only a mode-owned host follows subsequent preference changes.
     /// Explicit Power remains held until the user switches it off.
-    pub(crate) mode_hold: Option<Arc<AtomicBool>>,
+    pub(crate) mode_hold: Arc<OnceLock<AtomicBool>>,
     pub(crate) document: String,
     pub(crate) revision: u32,
     pub(crate) run: u64,
@@ -135,6 +137,43 @@ pub(crate) struct LauncherStatus {
 }
 
 impl LauncherStatus {
+    fn observe_start(
+        &mut self,
+        result: &LauncherResult,
+        token: u64,
+        within_deadline: bool,
+    ) -> Result<bool, String> {
+        self.startup_confirmed = confirm_start(result, token, within_deadline)?;
+        Ok(self.startup_confirmed)
+    }
+
+    /// All published snapshots share this run's hold. Once acquired, release
+    /// waits for the worker's idle checks even if the user changes back at once.
+    pub(crate) fn sync_mode_hold(&self, always_on: bool, busy: bool) {
+        if let Some(hold) = self.mode_hold.get() {
+            hold.store(always_on || busy, Ordering::Release);
+        } else if always_on
+            && self.startup_confirmed
+            && !self.powered
+            && !self.ordinary
+            && self.input.ready()
+            && self.state.as_ref().is_some_and(|state| {
+                state.run_token != 0
+                    && matches!(
+                        state.transport,
+                        ScheduledTransport::Playing | ScheduledTransport::Paused
+                    )
+            })
+        {
+            self.mode_hold.get_or_init(|| AtomicBool::new(true));
+        }
+    }
+
+    /// Stop can arrive before the worker publishes its next observation.
+    pub(crate) fn can_park(&self) -> bool {
+        self.powered || (!self.ordinary && self.mode_hold.get().is_some() && self.input.ready())
+    }
+
     pub(crate) fn observe_state(&mut self, state: impl Into<Arc<ClipSessionState>>) {
         let state = state.into();
         if self
@@ -591,7 +630,7 @@ impl Handle {
             return Err("Stop the active audition before controlling Clips.".into());
         }
         if let Some(request) = self.transport_request
-            && self.latest.powered
+            && self.latest.can_park()
             && matches!(command, LauncherCommand::Park)
         {
             self.park_after_request = true;
@@ -649,7 +688,7 @@ impl Handle {
                     LauncherCommand::Pause => state.transport == ScheduledTransport::Playing,
                     LauncherCommand::Resume => state.transport == ScheduledTransport::Paused,
                     LauncherCommand::Park => {
-                        self.latest.powered
+                        self.latest.can_park()
                             && matches!(
                                 state.transport,
                                 ScheduledTransport::Playing
@@ -1108,7 +1147,9 @@ impl Player {
             return Err("Stop the current performance before changing audio bin sessions.".into());
         }
         let powered = self.clips_status().is_some_and(|status| status.powered);
-        let mode_owned = self.clips_status().is_some_and(|s| s.mode_hold.is_some());
+        let mode_owned = self
+            .clips_status()
+            .is_some_and(|s| s.mode_hold.get().is_some());
         let keep =
             mode_owned && crate::settings::audio_mode(cx) == crate::settings::AudioMode::AlwaysOn;
         let powered = powered && (!mode_owned || keep);
@@ -1855,7 +1896,7 @@ impl Startup {
                         // There is no Clip transport to take anything else.
                         Ok(job) => refuse_job(&published, &mut reports, job, &unshared)?,
                         Err(TryRecvError::Empty)
-                            if hold.as_ref().is_some_and(|h| !h.load(Ordering::Acquire))
+                            if hold.get().is_some_and(|h| !h.load(Ordering::Acquire))
                                 && live_delivery
                                     .as_ref()
                                     .is_none_or(|(_, queue, _)| !queue.has_pending())
@@ -2161,7 +2202,12 @@ fn channel_with_recall(
     let latest = LauncherStatus {
         input: Port::for_document(document),
         powered: matches!(command, LauncherCommand::Power),
-        mode_hold: keep.then(|| Arc::new(AtomicBool::new(true))),
+        startup_confirmed: false,
+        mode_hold: Arc::new(if keep {
+            OnceLock::from(AtomicBool::new(true))
+        } else {
+            OnceLock::new()
+        }),
         document: document.document_id().into(),
         revision: document.revision(),
         run: next_run(),
@@ -2614,7 +2660,7 @@ fn perform(
     {
         // Retention is optional for Play and Launch. Negotiate input first,
         // preserving ordinary playback on engines without that capability.
-        status.powered |= status.mode_hold.is_some();
+        status.powered |= status.mode_hold.get().is_some();
         Some(performer(status.input.clone(), &score))
     } else if status.powered {
         return Err("Project Audio requires managed note input in Blue Engine.".into());
@@ -2709,7 +2755,7 @@ fn perform(
         observe(&mut reports, &state, log);
         if let Some(deadline) = confirmation {
             let report = reports.front().ok_or("Missing initial Clip request")?;
-            if confirm_start(&report.result, state.run_token, Instant::now() < deadline)? {
+            if status.observe_start(&report.result, state.run_token, Instant::now() < deadline)? {
                 confirmation = None;
             }
         }
@@ -2807,6 +2853,9 @@ fn perform(
                 last_clip_notice = status.clip_notice.clone();
             }
         }
+        // A preference change can retain a ready managed performance without
+        // recompiling it or disturbing the transport token.
+        status.powered |= input.is_some() && status.mode_hold.get().is_some();
         let score_finished = score_first
             && !status.powered
             && !state.audition_active
@@ -2977,7 +3026,7 @@ fn perform(
                 if launches.is_empty()
                     && status
                         .mode_hold
-                        .as_ref()
+                        .get()
                         .is_some_and(|hold| !hold.load(Ordering::Acquire))
                     && status.audition_fence().is_some()
                     && status.state.as_ref().is_some_and(|s| !s.commands_in_flight)

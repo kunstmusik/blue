@@ -607,20 +607,14 @@ impl Workbench {
     }
 
     pub(super) fn sync_audio_hold(&self, cx: &App) {
-        if let Some(hold) = self
-            .player
-            .read(cx)
-            .clips_status()
-            .and_then(|s| s.mode_hold.as_ref())
-        {
-            // Repeat and a pending Blue Live trigger can be silent between
-            // notes, so the audio worker alone cannot establish idleness.
-            let keep = settings::audio_mode(cx) == AudioMode::AlwaysOn
-                || self.blue_live.as_ref().is_some_and(|view| {
-                    let live = view.read(cx);
-                    live.repeat_active() || live.preparing()
-                });
-            hold.store(keep, std::sync::atomic::Ordering::Release);
+        if let Some(status) = self.player.read(cx).clips_status() {
+            // Blue Live can be silent between notes. Only a preference may
+            // acquire a hold, but pending input can delay its release.
+            let busy = self.blue_live.as_ref().is_some_and(|view| {
+                let live = view.read(cx);
+                live.repeat_active() || live.preparing()
+            });
+            status.sync_mode_hold(settings::audio_mode(cx) == AudioMode::AlwaysOn, busy);
         }
     }
 
@@ -819,7 +813,7 @@ impl Workbench {
                 revision: project.history().map(|h| h.document().revision()),
                 playback: playback_fence,
                 launcher,
-                mode_owned: status.is_some_and(|s| s.mode_hold.is_some()),
+                mode_owned: status.is_some_and(|s| s.mode_hold.get().is_some()),
             };
             div().flex().flex_none().child(
                 control

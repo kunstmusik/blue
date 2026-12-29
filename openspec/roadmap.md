@@ -834,7 +834,7 @@ The [Phase 217 audit](specs/rust-development/evidence.md#phase-217-engineering-a
 
 ### Phases 333–339 — Playback, editing and migration
 
-- **333. Project Audio lifetime.** Compare Always On and Render on Play across eligible shared and independent playback. Check warming, Stop, replay, cancellation, stale edits, ownership and explicit Power. Keep unsupported profiles visible.
+- **333. Project Audio lifetime.** [Always On during confirmed shared playback](specs/desktop-workbench/evidence.md#phase-333-adopt-confirmed-playback) retains managed input at Stop. Independent Score warming needs reusable output without reinitializing project code.
 - **334. Dynamic Mixer.** Reconcile the gesture matrix with Phases 316–323. Exercise changes to automation assignments, live instruments and processor placement, preserving held voices, distinct Subchannel routing, recovery and Mixer-last execution.
 - **335. Editor interaction.** Complete matched panel and dialog comparisons, typography, command and keyboard checks. Automate existing visual and interaction tasks where possible and keep physical focus and accessibility evidence separate.
 - **336. Platform playback.** Check actual Windows engine and cross-platform MIDI coverage against the platform inventory. Distinguish native CI execution, simulated devices and physical playback.

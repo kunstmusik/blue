@@ -268,7 +268,7 @@ impl Workbench {
             requires_clean_drafts: shared || is_clip,
             mode_owned: shared_status
                 .as_ref()
-                .is_some_and(|s| s.mode_hold.is_some()),
+                .is_some_and(|s| s.mode_hold.get().is_some()),
         };
         if !shared {
             if self.permit_audition(&request, window, cx) {

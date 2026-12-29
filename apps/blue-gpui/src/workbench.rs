@@ -1745,7 +1745,7 @@ impl Workbench {
                 .player
                 .read(cx)
                 .clips_status()
-                .filter(|status| status.powered)
+                .filter(|status| status.can_park())
                 .map(|status| {
                     (
                         status.run,

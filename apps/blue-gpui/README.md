@@ -1980,9 +1980,11 @@ Right-click the **Project Audio** power button or use **Project Audio Mode**
 in Realtime Settings. The preference applies across projects.
 
 - **Render on Play** (default) releases the engine after playback stops.
-- **Always On** keeps the engine ready after Stop, starting with the next
-  compatible shared Score or Clips run with managed input. Score-only
-  scheduled playback keeps live note and Orchestra editing and ends at Stop.
+- **Always On** keeps a shared Score or Clips session ready after Stop.
+  You can select it during confirmed playback or Pause if managed input
+  is available, or before your next compatible performance. Independent
+  Score playback still ends at Stop or completion. Play starts a fresh pass.
+  Scheduled playback keeps live note and Orchestra editing.
   Opening a project and choosing a mode never start audio on their own.
 
 Click the power button to hold Project Audio manually or turn it off.

@@ -561,6 +561,49 @@ fn powered_fallback_requires_a_definite_capability_refusal() {
 }
 
 #[test]
+fn active_managed_run_can_park_immediately_after_a_mode_change() {
+    let doc = document();
+    for transport in [ScheduledTransport::Playing, ScheduledTransport::Paused] {
+        let (mut handle, pending, _) = channel(&doc, launch());
+        let request = pending.try_recv().unwrap().id;
+        let before = handle.latest.clone();
+        handle.latest.sync_mode_hold(true, false);
+        assert!(before.mode_hold.get().is_none());
+        observe_run(&mut handle, 1);
+        Arc::get_mut(handle.latest.state.as_mut().unwrap())
+            .unwrap()
+            .transport = transport;
+        handle.latest.sync_mode_hold(true, false);
+        assert!(before.mode_hold.get().is_none());
+        let _worker = Performer::new(handle.latest.input.clone());
+        let mut initial = Report::applied(request).result;
+        for code in [ClipResultCode::Reserved, ClipResultCode::Ready] {
+            initial.code = code;
+            assert!(!handle.latest.observe_start(&initial, 1, true).unwrap());
+            handle.latest.sync_mode_hold(true, false);
+            assert!(before.mode_hold.get().is_none());
+        }
+        initial.code = ClipResultCode::Applied;
+        assert!(handle.latest.observe_start(&initial, 1, true).unwrap());
+        handle.latest.sync_mode_hold(false, true);
+        assert!(before.mode_hold.get().is_none());
+        handle.latest.sync_mode_hold(true, false);
+        let hold = before.mode_hold.get().unwrap();
+        assert!(hold.load(Ordering::Acquire));
+        handle.queue(&doc, LauncherCommand::Park).unwrap();
+        let park = pending.try_recv().unwrap();
+        assert!(matches!(park.command, LauncherCommand::Park));
+        assert_eq!(park.observed_run, 1);
+        handle.latest.sync_mode_hold(false, true);
+        assert!(hold.load(Ordering::Acquire));
+        handle.latest.sync_mode_hold(false, false);
+        assert!(!hold.load(Ordering::Acquire));
+        let (replacement, _, _) = channel(&doc, launch());
+        assert!(replacement.latest.mode_hold.get().is_none());
+    }
+}
+
+#[test]
 fn mode_stop_follows_the_first_score_or_scene_onto_its_confirmed_token() {
     let doc = document();
     for first in [LauncherCommand::PlayScore, launch()] {
@@ -640,7 +683,7 @@ fn mode_stop_cancels_a_deferred_first_scene_without_fencing_replay_or_release() 
             handle
                 .latest
                 .mode_hold
-                .as_ref()
+                .get()
                 .unwrap()
                 .store(false, Ordering::Release);
             assert!(matches!(

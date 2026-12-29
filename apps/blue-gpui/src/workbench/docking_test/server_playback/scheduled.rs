@@ -244,6 +244,60 @@ fn apply_orchestra_draft_and_travel_without_restarting(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+#[ignore = "requires Blue Engine shared stock Score support and paced null PCM"]
+fn project_audio_mode_retires_stock_after_stop_and_completion(cx: &mut TestAppContext) {
+    use crate::settings::{self, AudioMode::*};
+    let (dir, _, input) = editable(include_str!("../../../../../../rust/fixtures/sine.blue"));
+    cx.update(|cx| {
+        settings::install_at(dir.path().join("settings.json"), cx);
+        settings::save_audio_mode(AlwaysOn, cx).unwrap();
+    });
+    let (shell, cx) = open_input(cx, input);
+    let path = dir.path().join("stock.pcm");
+    let player = capture(&shell, cx, &path);
+    let wait = |cx: &mut VisualTestContext, ready: fn(&Player) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            drive(cx);
+            if let Some(epoch) = cx.update(|_, cx| {
+                let p = player.read(cx);
+                assert!(
+                    !p.failed && Instant::now() < deadline,
+                    "{} {}",
+                    p.status(),
+                    p.messages()
+                );
+                ready(p).then(|| p.transport_epoch())
+            }) {
+                return epoch;
+            }
+        }
+    };
+    let playing =
+        |p: &Player| p.ordinary_pause_status().is_some() && p.elapsed().is_some_and(|t| t > 0.1);
+    click_transport(cx, "blue-play");
+    let first = wait(cx, playing);
+    click_transport(cx, "blue-stop");
+    // Stock performers are single use. Stop must not initialize another
+    // copy of authored Global Orchestra code as a side effect.
+    wait(cx, |p| !p.active());
+    cx.update(|_, cx| assert!(player.read(cx).elapsed().is_none()));
+    click_transport(cx, "blue-play");
+    let replay = wait(cx, playing);
+    assert_ne!(first, replay);
+    wait(cx, |p| !p.active());
+    let bytes = fs::read(&path).unwrap();
+    assert!(
+        bytes[16..]
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .any(|s| f64::from_le_bytes(*s).abs() > 0.1)
+    );
+    cx.update(|_, cx| assert_eq!(player.read(cx).transport_epoch(), replay));
+}
+
+#[gpui::test]
 #[ignore = "requires Blue Engine scheduled Orchestra and paced null PCM"]
 fn project_audio_mode_preserves_scheduled_orchestra_apply(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

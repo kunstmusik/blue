@@ -1307,17 +1307,32 @@ fn check_audio_bin_replay(cx: &mut TestAppContext, looping: bool) {
 #[gpui::test]
 #[ignore = "requires Blue Engine managed input and paced null PCM"]
 fn project_audio_mode_keeps_a_clip_launch_until_released(cx: &mut TestAppContext) {
+    check_clip_mode(cx, true);
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn project_audio_mode_adopts_an_active_clip_launch(cx: &mut TestAppContext) {
+    check_clip_mode(cx, false);
+}
+
+fn check_clip_mode(cx: &mut TestAppContext, cold: bool) {
     use crate::settings::{self, AudioMode::*};
     let (dir, _, input) = editable(&study(0));
     cx.update(|cx| {
         settings::install_at(dir.path().join("settings.json"), cx);
-        settings::save_audio_mode(AlwaysOn, cx).unwrap();
+        if cold {
+            settings::save_audio_mode(AlwaysOn, cx).unwrap();
+        }
     });
     let (shell, cx) = open_input(cx, input);
     let player = capture(&shell, cx, &dir.path().join("mode-clips.pcm"));
     start(&player, &shell, cx);
     settle(&player, cx, 2);
     let run = cx.update(|_, cx| player.read(cx).clips_status().unwrap().run);
+    if !cold {
+        cx.update(|_, cx| settings::save_audio_mode(AlwaysOn, cx).unwrap());
+    }
     click_transport(cx, "blue-stop");
     let deadline = Instant::now() + Duration::from_secs(10);
     while !cx.update(|_, cx| {
