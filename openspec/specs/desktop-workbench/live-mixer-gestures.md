@@ -150,7 +150,7 @@ Phase 306e — [Duplicate a manual gain while playing](../host-execution/evidenc
 
 Phase 306f — [Independent left and right controls](../host-execution/evidence.md#phase-306f-install-independent-stereo-gain-ports). Right-first parameter storage still produces left-first lane execution. Confirmed both channels through initial admission and concurrent restore and commit. An active detached GPUI frame previews, cancels, commits and undoes the right knob.
 
-Phase 306g — [Move across a Pre Send](../host-execution/evidence.md#phase-306g-move-installed-gains-across-sends). The desktop exercise seeds a typed clipboard then uses the Mixer menus and shortcuts to change order. A separate host test measures both lanes at the adoption frames and checks stale and current controls. Source Post and Subchannel gain installation remain outside this proof.
+Phase 306g — [Move across a Pre Send](../host-execution/evidence.md#phase-306g-move-installed-gains-across-sends). The desktop exercise seeds a typed clipboard then uses the Mixer menus and shortcuts to change order. A separate host test measures both lanes at the adoption frames and checks stale and current controls. [Phase 343](../host-execution/evidence.md#phase-343-installed-manual-gain-placement) extends the host checks to source Post, Subchannels and Master Pre on eligible ordinary Score passes.
 
 Phase 306h — [Saved owners with matching local IDs](../csd-generation/evidence.md#phase-306h-check-saved-mixer-widget-ownership). The test uses two equal names, two equal local knob IDs and distinct parameter IDs. Each committed delta and Undo agrees with the generated reader in the correct slot. This is model verification.
 

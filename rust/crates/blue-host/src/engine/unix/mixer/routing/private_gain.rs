@@ -212,22 +212,24 @@ pub(super) fn manual(
 
 // Use the physical slot, not the authored index. Dynamic Subchannels can
 // precede Master in execution order while owning a higher slot number.
-fn manual_site(graph: &LiveMixerRoutingGraph, site: usize, before: usize) -> bool {
+fn manual_site(graph: &LiveMixerRoutingGraph, site: usize, before: usize, selector: bool) -> bool {
     let Some(row) = graph.chains.get(site) else {
         return false;
     };
-    let Some(master) = graph.strips.last().filter(|strip| strip.role == 2) else {
+    let Some(strip) = graph
+        .strips
+        .iter()
+        .find(|strip| usize::from(strip.slot) == site / 2)
+    else {
         return false;
     };
-    if site == usize::from(master.slot) * 2 + 1 {
-        return before == 0 && row.is_empty();
-    }
-    site.is_multiple_of(2)
-        && before <= row.len()
-        && graph
-            .strips
-            .iter()
-            .any(|strip| strip.role == 0 && usize::from(strip.slot) == site / 2)
+    before <= row.len()
+        && match strip.role {
+            0 => !selector || site.is_multiple_of(2),
+            1 => !selector,
+            2 => row.is_empty(),
+            _ => false,
+        }
 }
 
 fn validate<'a>(
@@ -237,7 +239,10 @@ fn validate<'a>(
     graph: &LiveMixerRoutingGraph,
 ) -> Result<Vec<Selector>, DeliveryError> {
     let sites = cold::placements(Some(owners)).ok_or(DeliveryError::Unsupported)?;
-    if gains.len() != sites.len() || processors.len() != gains.len() {
+    if gains.len() != sites.len()
+        || processors.len() != gains.len()
+        || !owners.matches_cold_rows(graph)
+    {
         return Err(DeliveryError::Unsupported);
     }
     let labels = owners.cold_selectors();
@@ -254,14 +259,10 @@ fn validate<'a>(
                 return Err(DeliveryError::Unsupported);
             }
             selectors.push(Selector::parse(label).ok_or(DeliveryError::Unsupported)?);
-            let master_pre = *before == 0
-                && graph.chains.get(*site).is_some_and(Vec::is_empty)
-                && graph.strips.last().is_some_and(|master| {
-                    master.role == 2 && *site == usize::from(master.slot) * 2
-                });
-            processor.enabled && (master_pre || manual_site(graph, *site, *before))
+            processor.enabled && manual_site(graph, *site, *before, true)
         } else {
-            !bindings.iter().any(LiveMixerGain::has_selector) && manual_site(graph, *site, *before)
+            !bindings.iter().any(LiveMixerGain::has_selector)
+                && manual_site(graph, *site, *before, false)
         };
         if key.is_empty()
             || placed != key

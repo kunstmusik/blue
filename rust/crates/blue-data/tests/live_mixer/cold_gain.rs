@@ -205,35 +205,27 @@ fn the_same_name_and_value_cannot_replace_a_confirmed_owner() {
 }
 
 #[test]
-fn wrong_site_extra_effect_automation_and_untrusted_definitions_fail_closed() {
+fn extra_effect_automation_and_untrusted_definitions_fail_closed() {
     let (mut doc, copy) = empty(&manual_gain_study());
     let plan = doc.to_realtime_engine_plan().unwrap();
     let cold = doc.prepare_cold_mixer_routing(&plan).unwrap();
     paste(&mut doc, copy);
     let candidate = doc.live_mixer_routing_update(&cold).unwrap();
     let target = &candidate.effect().processors[0].key;
-    for change in [
-        MixerEdit::MoveEntry {
-            target: target.clone(),
-            tap: MixerTap::Pre,
-            index: 0,
-        },
-        MixerEdit::EditEffect {
-            target: target.clone(),
-            edits: vec![EffectEdit::Definition {
-                name: "Gain".into(),
-                inputs: 2,
-                outputs: 2,
-                modern: false,
-                code: "aout1 = ain1 * <gain>\naout2 = ain2 * <gain>\nprints \"extra\"".into(),
-                comments: String::new(),
-            }],
-        },
-    ] {
-        let applied = edit(&mut doc, change);
-        assert!(doc.live_mixer_routing_update(&cold).is_err());
-        doc.replay(&applied.inverse).unwrap();
-    }
+    let change = MixerEdit::EditEffect {
+        target: target.clone(),
+        edits: vec![EffectEdit::Definition {
+            name: "Gain".into(),
+            inputs: 2,
+            outputs: 2,
+            modern: false,
+            code: "aout1 = ain1 * <gain>\naout2 = ain2 * <gain>\nprints \"extra\"".into(),
+            comments: String::new(),
+        }],
+    };
+    let applied = edit(&mut doc, change);
+    assert!(doc.live_mixer_routing_update(&cold).is_err());
+    doc.replay(&applied.inverse).unwrap();
     let extra = add(&mut doc, MixerTap::Pre, GAIN);
     assert!(doc.live_mixer_routing_update(&cold).is_err());
     doc.replay(&extra.inverse).unwrap();
@@ -971,12 +963,14 @@ fn source_pre_gains_cross_enabled_and_disabled_sends_without_rebinding_on_replay
             .unwrap();
         let bindings = installed.cold_manual_gains();
         let key = bindings[0].0;
-        for (channel, tap) in [
-            (source.clone(), MixerTap::Post),
-            (bus.clone(), MixerTap::Pre),
-            (bus, MixerTap::Post),
+        let master = doc.mixer_snapshot().channels.pop().unwrap().id;
+        for (channel, tap, site) in [
+            (source.clone(), MixerTap::Post, 1),
+            (bus.clone(), MixerTap::Pre, 2),
+            (bus, MixerTap::Post, 3),
+            (master, MixerTap::Pre, cold.post_site - 1),
         ] {
-            let refused = edit(
+            let moved = edit(
                 &mut doc,
                 MixerEdit::MoveEntryTo {
                     target: key.into(),
@@ -985,8 +979,21 @@ fn source_pre_gains_cross_enabled_and_disabled_sends_without_rebinding_on_replay
                     index: 0,
                 },
             );
-            assert!(doc.live_mixer_routing_update(&cold).is_err());
-            doc.replay(&refused.inverse).unwrap();
+            let relocated = doc
+                .live_mixer_routing_update(&cold)
+                .unwrap()
+                .resolve_dynamic(&installed, 16, 16)
+                .unwrap();
+            assert_eq!(relocated.cold_placements(), [(key.to_owned(), site, 0)]);
+            assert_eq!(relocated.cold_manual_gains(), bindings);
+            doc.replay(&moved.inverse).unwrap();
+            let restored = doc
+                .live_mixer_routing_update(&cold)
+                .unwrap()
+                .resolve_dynamic(&relocated, 16, 16)
+                .unwrap();
+            assert_eq!(restored.cold_placements(), installed.cold_placements());
+            assert_eq!(restored.cold_manual_gains(), bindings);
         }
         edit(
             &mut doc,

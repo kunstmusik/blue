@@ -484,7 +484,7 @@ fn walk<'a>(
 ) -> Result<(Image, Vec<&'a Entry>), CompileError> {
     let refusal = || {
         error(
-            "Cold Mixer inserts require independent stereo lanes, manual Source Pre or Master Post gains, an isolated UDO or a private delay.",
+            "Cold Mixer inserts require independent stereo lanes, manual numeric gains, an isolated UDO or a private delay.",
         )
     };
     let mut image = Image::default();
@@ -607,14 +607,7 @@ fn walk<'a>(
                         stereo_lanes(fx).ok_or_else(refusal)?
                     };
                     if let Some(gain) = gain {
-                        if !empty_score_start
-                            || (!gain.has_selector()
-                                && !matches!(
-                                    (slot, tap),
-                                    (MixerChannelSlot::Source(_), MixerTap::Pre)
-                                        | (MixerChannelSlot::Master, MixerTap::Post)
-                                ))
-                        {
+                        if !empty_score_start {
                             return Err(refusal());
                         }
                         // The widget proves a local binding. The project inventory
@@ -1248,6 +1241,19 @@ impl LiveMixerRoutingOwners {
     /// Startup and new inserts share the ordered placement bank.
     pub fn supports_cold_placements(&self) -> bool {
         self.confirmed.cold.is_some()
+    }
+
+    /// Check the physical rows before binding manual controls. A Subchannel
+    /// can use a slot above Master and a reused slot has a new incarnation.
+    /// Levels and gates may have changed through independent controls.
+    pub fn matches_cold_rows(&self, graph: &LiveMixerRoutingGraph) -> bool {
+        let expected = &self.confirmed.graph;
+        self.supports_cold_placements()
+            && expected.chains == graph.chains
+            && expected.strips.len() == graph.strips.len()
+            && expected.strips.iter().zip(&graph.strips).all(|(a, b)| {
+                a.role == b.role && a.slot == b.slot && a.incarnation == b.incarnation
+            })
     }
 
     /// Compare authored owners, bypass states and placement on the same pass,

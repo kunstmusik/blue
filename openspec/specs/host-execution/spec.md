@@ -1889,7 +1889,7 @@ An eligible ordinary Score host SHALL admit a qualified manual two-knob Master P
 
 ### Requirement: Move installed manual gains across a Send
 
-In qualified ordinary Score playback the host SHALL retain each installed manual gain and its independent control bindings when moving it between Master Post and source Pre or across a Send on source Pre. Playback SHALL follow the confirmed order without restarting.
+In qualified ordinary Score playback the host SHALL retain each installed manual numeric gain and its one or two independent control bindings when moving it between Pre and Post on sources, Subchannels and Master or across a Send at either eligible tap. Playback SHALL follow the confirmed order without restarting.
 
 #### Scenario: Change only execution order
 
@@ -1902,6 +1902,12 @@ In qualified ordinary Score playback the host SHALL retain each installed manual
 - **WHEN** an unsupported move or stale control targets the processor
 - **THEN** no unconfirmed placement or value can take effect
 - **AND** a confirmed new handle can still adjust the correct gain
+
+#### Scenario: Move a numeric bank member between roles
+
+- **WHEN** an admitted ordinary stereo Score moves an inserted gain to a new Subchannel whose physical slot follows Master
+- **THEN** the gain runs at the chosen tap before Master with the same token and control destinations
+- **AND** missing or mismatched physical owners, Sends on Master and unsupported selector placements are rejected before publication
 
 ### Requirement: Read an inserted automated gain at the stock Score boundary
 

@@ -578,8 +578,8 @@ impl LiveMixerRoutingStartup {
             .map(|(state, _)| state)
     }
 
-    /// Retain the authored amount of a released private writer even at a
-    /// site that cannot accept a manual-only insert. The host must still
+    /// Retain the authored amount of a released private writer only at
+    /// its confirmed placement on this pass. The host must still
     /// confirm the exact receipt and value before preview or delivery.
     pub fn installed_gain_controls(
         &self,
@@ -674,17 +674,24 @@ impl LiveMixerRoutingStartup {
                 ControlPolicy::InsertedGain => {
                     doc.live_mixer_routing_with_inserted_gain(self, plan)
                 }
-                ControlPolicy::Installed(Some(owners)) => {
-                    profile.candidate(self, doc, project).or_else(|original| {
-                        // Resolve only an authored manual amount. This is never
-                        // a topology proposal or an independent manual insert.
-                        let candidate = doc.live_mixer_inserted_gain_amount(self, plan)?;
-                        if owners.matches_released_gain(&candidate) {
-                            Ok(candidate)
-                        } else {
-                            Err(original)
-                        }
-                    })
+                ControlPolicy::Installed(Some(owners))
+                    if owners.inserted_gain_automation().is_some() =>
+                {
+                    // A released knob can also project as an ordinary manual
+                    // insert. That projection cannot authenticate an existing
+                    // private writer. Keep removal and non-gain edits separate.
+                    match profile.candidate(self, doc, project) {
+                        Ok(route) if route.cold_manual_processors().is_empty() => Ok(route),
+                        _ => doc
+                            .live_mixer_inserted_gain_amount(self, plan)
+                            .and_then(|amount| {
+                                if owners.matches_released_gain(&amount) {
+                                    Ok(amount)
+                                } else {
+                                    Err(error("The released gain no longer matches its writer."))
+                                }
+                            }),
+                    }
                 }
                 _ => profile.candidate(self, doc, project),
             };

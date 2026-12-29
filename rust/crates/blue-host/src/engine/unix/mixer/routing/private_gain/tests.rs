@@ -786,3 +786,64 @@ fn selector_copies_keep_private_slots_and_labels_when_reordered() {
     both_changed.next[1].processor.binding = None;
     assert!(both_changed.batch().is_err());
 }
+
+#[test]
+fn installed_numeric_ports_follow_physical_rows_before_master_and_reject_stale_slots() {
+    let (mut doc, pass) = bank(1);
+    let mut chain = EffectChain::startup(pass.initial());
+    let (mut prior, install) = propose_bank(&doc, &pass, &chain, &pass.dynamic_owners().unwrap());
+    chain.reserve(&install);
+    chain.adopt(install);
+    let key = chain.owners[0].processor.key.clone();
+    let token = chain.owners[0].token();
+    let mut graph = pass.graph.clone();
+    edit(&mut doc, MixerEdit::AddSubchannel {});
+    let [source, room, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+    for (channel, tap, ordinal, offset) in [
+        (room.id.clone(), MixerTap::Pre, 1, 0),
+        (source.id, MixerTap::Post, 0, 1),
+        (room.id, MixerTap::Post, 1, 1),
+        (master.id, MixerTap::Pre, 2, 0),
+    ] {
+        edit(
+            &mut doc,
+            MixerEdit::MoveEntryTo {
+                target: key.clone(),
+                channel,
+                tap,
+                index: 0,
+            },
+        );
+        let mut image = doc.live_mixer_routing_update(&pass).unwrap();
+        let next = image.resolve_dynamic(&prior, 256, 1024).unwrap();
+        let proposed = image.graph();
+        assert!(proposed.strips[1].slot > proposed.strips[2].slot);
+        assert_eq!(proposed.strips[2].role, 2);
+        let site = usize::from(proposed.strips[ordinal].slot) * 2 + offset;
+        let attempt =
+            |candidate| manual(&chain, image.effect(), (&graph, candidate), &prior, &next);
+        let mut bad = proposed.clone();
+        bad.strips[1].incarnation += 1;
+        assert!(attempt(&bad).is_err());
+        let mut missing = proposed.clone();
+        missing.strips.remove(1);
+        assert!(attempt(&missing).is_err());
+        let mut reordered = proposed.clone();
+        reordered.strips.swap(1, 2);
+        assert!(attempt(&reordered).is_err());
+        let proposal = attempt(proposed).unwrap();
+        assert!(chain.unchanged(&proposal));
+        assert_eq!(
+            next.cold_manual_processors(),
+            prior.cold_manual_processors()
+        );
+        let rows = Layout::Ordered(next.cold_placements())
+            .materialize(proposed, &proposal.next)
+            .unwrap();
+        assert_eq!(rows[site], [token]);
+        assert_eq!(rows.iter().flatten().count(), 1);
+        chain.adopt(proposal);
+        graph = proposed.clone();
+        prior = next;
+    }
+}

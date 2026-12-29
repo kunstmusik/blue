@@ -494,6 +494,8 @@ The [typed Clip refresh](specs/csd-generation/evidence.md#phase-316k-refresh-aut
 
 [Paired automated Sends](specs/csd-generation/evidence.md#phase-319-reopen-independent-shared-routing-curves) reopen together. [One manual and one automated Send](specs/csd-generation/evidence.md#phase-334-reopen-a-mixed-send-pair) also reopen together. Both must be enabled. One can be released and restored independently during a performance. [Edit and Undo frames](specs/csd-generation/evidence.md#phase-343-mixed-send-frames) and [loop refresh frames](specs/desktop-workbench/evidence.md#phase-343-clip-repeat-frames) have paced null evidence.
 
+[Moving an inserted manual gain](specs/host-execution/evidence.md#phase-343-installed-manual-gain-placement) has host evidence for both taps on a compatible stereo Score, including crossing a Post Send and Undo.
+
 [Mixed startup automation](specs/host-execution/evidence.md#phase-319b-bind-saved-subchannel-level-to-the-shared-clock) admits one compiled Subchannel level with two dynamic Sends on a compatible engine. The compiled owner remains locked during playback. Shared audition is unavailable in this mode.
 
 [Overlapping curve and route changes](specs/desktop-workbench/evidence.md#phase-320-coordinate-shared-routing-and-automation-edits) have queue and capture coverage for one independent addition. Structural reassignment of an active owner is still open.

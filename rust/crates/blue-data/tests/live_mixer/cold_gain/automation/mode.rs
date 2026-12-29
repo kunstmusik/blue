@@ -418,10 +418,27 @@ fn a_released_subchannel_knob_needs_its_original_placement_and_pass() {
             .manual_gain_preview(&lane.owner, lane.binding.parameter_id(), 0.3)
             .map(|(_, amount)| amount)
     };
-    // A released value is available to the private writer alone. The
-    // identical startup on another companion cannot borrow that receipt.
-    assert!(doc.live_mixer_routing_update(&cold).is_err());
-    assert_eq!(preview(cold.installed_controls(&plan, &doc).unwrap()), None);
+    // As on Master Post, a disabled line can describe an ordinary insert
+    // on an empty bank. It cannot replace the installed private writer.
+    let manual = doc.live_mixer_routing_update(&cold).unwrap();
+    let released = active
+        .with_inserted_gain_mode(
+            doc.live_mixer_inserted_gain_mode(&cold, &plan).unwrap(),
+            16,
+            16,
+        )
+        .unwrap();
+    for owners in [&active, &released] {
+        assert!(manual.clone().resolve_dynamic(owners, 16, 16).is_err());
+        assert!(owners.cold_manual_gains().is_empty());
+    }
+    assert!(
+        manual
+            .clone()
+            .resolve_dynamic(&cold.dynamic_owners().unwrap(), 16, 16)
+            .is_ok()
+    );
+    // An identical startup on another companion cannot borrow that receipt.
     assert_eq!(
         preview(other.installed_gain_controls(&plan, &doc, &active).unwrap()),
         None
@@ -438,8 +455,12 @@ fn a_released_subchannel_knob_needs_its_original_placement_and_pass() {
             index: 0,
         },
     );
-    assert_eq!(
-        preview(cold.installed_gain_controls(&plan, &doc, &active).unwrap()),
-        None
-    );
+    for owners in [&active, &released] {
+        assert_eq!(
+            preview(cold.installed_gain_controls(&plan, &doc, owners).unwrap()),
+            None
+        );
+        let mut moved = doc.live_mixer_routing_update(&cold).unwrap();
+        assert!(moved.resolve_dynamic(owners, 16, 16).is_err());
+    }
 }

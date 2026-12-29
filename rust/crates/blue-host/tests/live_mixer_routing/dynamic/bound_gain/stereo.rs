@@ -245,3 +245,93 @@ fn paste_a_stereo_gain_directly_after_an_existing_source_send() {
     assert!(audio.run.confirmed_manual_gains().is_empty());
     audio.verify();
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and double-precision Csound 7"]
+fn inserted_stereo_gain_follows_source_subchannel_and_master_at_adoption() {
+    let (mut doc, mut audio, key) = start_with_pair();
+    let dry = level(-6.);
+    let gains = [0.75, 0.25];
+    let pre = 0.25;
+    let post = 0.125;
+    let parallel = pre + dry * post;
+    let master_mix = gains.map(|gain| (dry + parallel) * gain);
+    let before = gains.map(|gain| pre + dry * (1. + post) * gain);
+    let after = gains.map(|gain| dry * gain + parallel);
+    let room_mix = gains.map(|gain| dry + parallel * gain);
+    audio.adopt_stereo(&doc, "install", gains.map(|gain| dry * gain));
+    let initial = audio.run.confirmed_manual_gains().to_vec();
+    assert_eq!(initial.len(), 2);
+    edit(&mut doc, MixerEdit::AddSubchannel {});
+    let [source, room, master] = doc.mixer_snapshot().channels.try_into().unwrap();
+    add_send(&mut doc, &source.id, MixerTap::Pre, &room.id, pre);
+    let tap = add_send(&mut doc, &source.id, MixerTap::Post, &room.id, post);
+    audio.adopt_stereo(&doc, "parallel Pre and Post Sends", master_mix);
+    let relocate = |channel, tap| MixerEdit::MoveEntryTo {
+        target: key.clone(),
+        channel,
+        tap,
+        index: 0,
+    };
+    edit(&mut doc, relocate(source.id, MixerTap::Post));
+    audio.adopt_stereo(&doc, "before source Post Send", before);
+    edit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: key.clone(),
+            tap: MixerTap::Post,
+            index: 2,
+        },
+    );
+    assert_eq!(doc.mixer_snapshot().channels[0].post[0].id, tap);
+    audio.adopt_stereo(&doc, "after source Post Send", after);
+    let stale = audio.run.confirmed_manual_gains()[1].clone();
+    let moved = edit(&mut doc, relocate(room.id, MixerTap::Post));
+    audio.adopt_stereo(&doc, "Subchannel Post", room_mix);
+    assert!(matches!(
+        audio.run.write_manual_gain(&stale, 0.9),
+        Err(DeliveryError::Fenced)
+    ));
+    let redo = doc.replay(&moved.inverse).unwrap();
+    audio.adopt_stereo(&doc, "Undo to after source Post Send", after);
+    doc.replay(&redo.inverse).unwrap();
+    audio.adopt_stereo(&doc, "Redo to Subchannel", room_mix);
+    edit(&mut doc, relocate(master.id, MixerTap::Pre));
+    audio.adopt_stereo(&doc, "Master Pre", master_mix);
+    let current = audio.run.confirmed_manual_gains();
+    assert_eq!(current.len(), 2);
+    for (old, new) in initial.iter().zip(current) {
+        assert_eq!(new.owner(), key);
+        assert_eq!(old.binding(), new.binding());
+        assert_eq!(old.amount(), new.amount());
+    }
+    // Isolate order-only corrections from the initial install and Send gate.
+    let steps = audio.changes[2..].to_vec();
+    let right = current[1].clone();
+    for (name, value) in [
+        ("preview Master Pre", 0.6),
+        ("cancel Master Pre preview", gains[1]),
+    ] {
+        audio.run.write_manual_gain(&right, value).unwrap();
+        let state = audio.run.state().unwrap();
+        assert_eq!(state.pass_id, Some(audio.pass));
+        let window = master_windows(&mut audio.run, state.sample_frames);
+        audio
+            .changes
+            .push((name, window, [master_mix[0], (dry + parallel) * value]));
+    }
+    audio.verify_with(|pcm| {
+        for pair in steps.windows(2) {
+            let (_, _, previous) = pair[0];
+            let (_, window, next) = pair[1];
+            super::super::edges::verify_stereo_edges(
+                pcm,
+                adoption(window),
+                previous,
+                next,
+                0.,
+                true,
+            );
+        }
+    });
+}
