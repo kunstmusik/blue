@@ -902,7 +902,8 @@ Start with **349–352**, then run **348** before **353–357**. Keep the phase 
 - **353. Offline launcher.** [Linux frozen commands](specs/rust-development/evidence.md#phase-353-frozen-launcher-on-linux) passed. Check the [Windows desktop trial](changes/check-windows-offline-launcher/tasks.md) on a runner. Keep the portable Windows check separate.
 - **354. Audio lifecycle.** [Linux Stop and replay](specs/rust-development/evidence.md#phase-354-linux-stop-and-replay) passed with paced null output. Continue [controlled lifecycle measurements](changes/measure-desktop-audio-lifecycle/tasks.md).
 - **355. Composition workloads.** [Linux diagnostics](specs/rust-development/evidence.md#phase-355-linux-composition-diagnostics) cover six headless probes. Profile dense Score edits in a release build and measure presentation and retained memory.
-- **356–357.** Continue with real-project exchange and release readiness.
+- **356. Real projects.** [Two Linux desktop and exchange cases](specs/desktop-workbench/evidence.md#phase-356-linux-project-exchange) passed. Continue case-by-case review of the [remaining projects](specs/rust-development/bundled-project-compatibility.md).
+- **357.** Reassess release readiness.
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.
 

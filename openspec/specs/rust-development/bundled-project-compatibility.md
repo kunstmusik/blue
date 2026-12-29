@@ -4,6 +4,8 @@ Phase 210 refreshed the [Phase 165 audit](evidence.md#phase-165-compatibility-au
 
 Each tree has 67 paths. They share 57 byte-identical originals. Six relative names have different bytes across trees and each tree has four names absent from the other. Use the complete path and original SHA-256 together. Each row groups one original and its aliases.
 
+[Phase 356 on Linux](../desktop-workbench/evidence.md#phase-356-linux-project-exchange) repeated playback, edited reopen and disk checks for `mixer.blue` and `blueLiveMidi.blue` alongside a separate exchange comparison.
+
 ## Results and next checks
 
 | First host-free result  | Originals | Paths | Earlier Java results by original | Next check                                                                                                                                                                            |

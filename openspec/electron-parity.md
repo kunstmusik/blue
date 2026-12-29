@@ -72,6 +72,8 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Linux composition diagnostics](specs/rust-development/evidence.md#phase-355-linux-composition-diagnostics) cover headless progress, range edits and history across three projects. Next, profile dense Score presentation on a release build.
 
+[Linux project exchange](specs/desktop-workbench/evidence.md#phase-356-linux-project-exchange) verified two bundled examples after a Master edit and compared separate native and Node exchange renders with TypeScript.
+
 ## Window panels
 
 [Constrained dialogs](specs/desktop-workbench/evidence.md#phase-351-constrained-dialogs) have simulated control and focus checks. Full label fit and screen reader output remain open.

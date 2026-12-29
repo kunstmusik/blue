@@ -4179,3 +4179,16 @@ On the dedicated Ubuntu 24.04 x86-64 test account, use a private Xvfb display, D
 In a second disposable profile extend both subjective durations and the sine note to 240 beats. Run Ctrl+Shift+F9 in the current package at 1200×900 and select a fresh WAV in the native picker. Repeat with another free name. After a staged file exceeded 1,000 KiB, exclusively create the nine bytes `competing` at the destination. The dialog showed 3.4 seconds processed. Escape produced Cancelled, preserved the competitor and removed the stage. A fresh-path retry matched the first WAV byte for byte. Both had 10,584,000 stereo PCM16 frames at 44.1 kHz. The interval from one to two seconds in the retry had equal channels and 440 positive crossings.
 
 Separately, `node rust/parity/library-interop.mjs --rollback` passed on Node 24.24.0, including SQLite, nested payloads, unresolved XML, migration state, recovery and media. The package test exercised project rollback between Rust builds. It leaves actual library journals after a crash, user settings downgrade, Electron profile rollback, other platforms and the [exact paired render study](#phase-342-recording-boundaries) open. No hardware output or project script execution.
+
+## Phase 356 Linux project exchange
+
+At `5e5482c77`, use the [Phase 354 Linux environment](../rust-development/evidence.md#phase-354-linux-stop-and-replay) and run the [existing project tests](../../../apps/blue/src/workbench/offline/tests/authoring/existing_projects.rs) with `workbench::offline::tests::authoring::existing_projects::reviewed_ --ignored --test-threads=1 --nocapture`. Both approved source digests matched. Simulated GPUI ran Play, Stop, replay and Render to Disk before and after a typed Master change to −6 dB, Undo, Redo, Save As with a simulated picker and fresh reopen. Both projects retained Master identity through history and reopened cleanly. Original bytes were unchanged.
+
+- `mixer.blue` kept 176,400 frames with a −6.000 dB RMS change on each channel.
+- `blueLiveMidi.blue` kept 298,364 frames with a −6.001 dB RMS change on each channel.
+
+Both outputs were 44.1 kHz stereo PCM16. The separate `perform_ui_authored_composition` and `exchanged_study_stop_replay_cancel_and_retry` controls also passed using the packaged engine. These checks use null playback and simulated desktop input. They do not exercise physical MIDI, speakers or installed UI gestures.
+
+For the separate [exchange render comparison](../../../rust/parity/exchange-audio.mjs), the first build encountered wasm-bindgen CLI 0.2.130. Running `node rust/bindings.mjs --setup` installed the pinned 0.2.131 in the checkout. Then `node rust/parity/build.mjs --fixture "bundled exchange"` passed on native Rust, Node WASM and Chromium WASM. With the same packaged engine, `node rust/parity/exchange-audio.mjs` checked the TypeScript originals and compared both exchanged stages per project. Native and Node disk PCM matched TypeScript byte for byte at those stages. The exchanged edits differ from the desktop Master test. Chromium participated in generation only.
+
+The [bundled project inventory](../rust-development/bundled-project-compatibility.md) retains its original classifications. This run adds no script permissions, External executions or redistributed project files.
