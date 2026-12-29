@@ -197,7 +197,7 @@ node rust/parity/welcome-exchange.mjs verify
 
 Check that each Cargo invocation ran one test. The first recreates the GPUI workflow, including its recording, through simulated desktop input. The TypeScript stage uses Electron’s project history. The second GPUI stage receives the edit and separately edits the unmodified Electron save. Verification checks XML, both profiles and offline stereo samples. It runs only the reviewed CSD and WAV digests in a private render directory. Review differences before changing pins. The exchange directory retains the disposable XML, WAV and CSD for inspection. Remove that directory when finished.
 
-The no-fade reference reader plays to the block boundary. Rust gates at the requested duration. See [the comparison](../openspec/specs/desktop-workbench/evidence.md#phase-332-exchange-the-welcome-composition) for the measured residual and separate live playback limits.
+Verification requires identical PCM through the last frame, checks the final 64 selected frames against the source tone and requires silence in the 30 frames of block padding. See [the earlier comparison](../openspec/specs/desktop-workbench/evidence.md#phase-332-exchange-the-welcome-composition) for the original overrun and separate live playback limits.
 
 ### Optional offline audio comparison
 

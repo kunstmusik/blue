@@ -832,7 +832,7 @@ The [Phase 217 audit](specs/rust-development/evidence.md#phase-217-engineering-a
 
 ### Phase 332 — Exchange and hear the same composition
 
-[Both directions](specs/desktop-workbench/evidence.md#phase-332-exchange-the-welcome-composition) preserve the exact Phase 331 XML and recording using typed receiving edits. Rendered PCM matched until the final 30 frames where Rust trims the source and Electron continues to the block boundary. [Ordinary render cancellation](specs/desktop-workbench/evidence.md#direct-render-cancellation-gap) now passes at the reference coordinator. Keep [paired progress views](changes/compare-exchanged-composition-audio/tasks.md) and the blocked Electron nested editor step open.
+[Both directions](specs/desktop-workbench/evidence.md#phase-332-exchange-the-welcome-composition) preserve the exact Phase 331 XML and recording using typed receiving edits. [Phase 342](specs/desktop-workbench/evidence.md#phase-342-recording-boundaries) closes the 30-frame difference in offline PCM. [Ordinary render cancellation](specs/desktop-workbench/evidence.md#direct-render-cancellation-gap) now passes at the reference coordinator. Keep [paired progress views](changes/compare-exchanged-composition-audio/tasks.md) and the blocked Electron nested editor step open.
 
 ### Phases 333–339 — Playback, editing and migration
 
@@ -881,7 +881,7 @@ Continue this work alongside the numbered phases. Record results and outstanding
 
 - **340. [Desktop source](specs/rust-development/evidence.md#phase-340-desktop-source-move).** Moved the main desktop to [apps/blue](../apps/blue/README.md) with its tooling, export and packaging checks. Kept the executable, Cargo package identity, upgrade checks and existing settings.
 - **341. [Windows file safety](changes/protect-windows-export-identity/tasks.md).** Render destinations and instrument exports check for same-path replacements. Qualify the new identity and cleanup cases on native Windows.
-- **342. Render boundaries.** Repeat the historical direct-render cancellation control with a disposable destination. Compare both edited compositions through the very last sample of the recording. Preserve the precise Rust trim.
+- **342. [Render boundaries](specs/desktop-workbench/evidence.md#phase-342-recording-boundaries).** The original and edited exchanges match through the final sample. Replayed the historical direct-render cancellation control with temporary destinations and picker substitution.
 - **343. Live editing.** Verify Clips and Mixer changes at the exact audio frames where edits take effect. Extend compatible processor gestures under the shared execution model. Check held notes, rejected changes, undo and Mixer-last execution. Evaluate independent Score warming without re-running project code.
 - **344. Desktop interaction.** Finish the 26-panel command and focus audit, dialog names, typography, editor context menus, zoom, wheel gestures and remaining matched captures. Separate simulated input from actual keyboards, pointing devices and displays.
 - **345. Long sessions.** Use the existing composition and audio lifecycle changes. Measure installed startup, large saves, edit latency, retained memory, replay and cancellation under controlled conditions. Keep timing opt-in.
@@ -890,7 +890,7 @@ Continue this work alongside the numbered phases. Record results and outstanding
 
 ## Remaining automation
 
-- **Render safety.** Repeat the [direct output control](changes/compare-exchanged-composition-audio/tasks.md) with the original composition in an isolated profile. Keep the separate check for the final 30 frames of the [recording](specs/desktop-workbench/evidence.md#phase-332-exchange-the-welcome-composition).
+- **Render safety.** The [direct output control](changes/compare-exchanged-composition-audio/tasks.md) passed with disposable profiles. Keep the isolated account and paired progress views open.
 - **Windows storage.** Exercise destination and parent replacement, open handles, sharing violations and stale cleanup in a disposable directory on native Windows CI. See [file identity checks](specs/rust-development/platforms.md#file-identity-checks-to-qualify-on-windows).
 - **Editing during playback.** [Paired Clips views](specs/desktop-workbench/evidence.md#playing-clip-after-an-edit) cover a simulated half-cycle before and after an edit. [Both mixed Send assignments](specs/csd-generation/evidence.md#phase-334-reopen-a-mixed-send-pair) have desktop Undo and settled stereo checks. Compare the exact adoption frames next.
 - **Measurements.** Collect [manual Rust diagnostics](specs/rust-development/evidence.md#manual-rust-desktop-diagnostics) on all three targets when requested. Keep controlled installed comparisons separate.

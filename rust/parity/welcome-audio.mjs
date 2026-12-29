@@ -12,11 +12,11 @@ const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const approved = {
   recording: 'a7d79e607a5c0619def7152e3fc17cf0147ea26a65d616acdc7057c4c31427e3',
   original: [
-    '290d9e8827b77db227a986de063b47e8c4ed493a3e550a9e6a1adc4b10becf15',
+    '1a23b13d3d55fa85ac6cd4ce01896cb0d56d33003e6577c186ed0e2192b88eb1',
     'a8aab402f4739f2bd97b95a106d437ed1e1dcc6325470f54fb279ef79170b67e',
   ],
   edited: [
-    '495c53742325cc726f7086b107c00d60e37a21f64b73b581e16d6b01105677f1',
+    'b2e01321c2594d78ecb939e134cf531f05334d0dfd4d94d8fe773b392c5973e5',
     'c2a0f8ee98bc274f777771c320148bd223b8bb5d220ae801af836d47c831bcbc',
   ],
 };
@@ -88,33 +88,19 @@ function measure(pcm, edited) {
 
 // The Track starts on the nearest 64-frame boundary. 0.5 s is exactly
 // 22,050 samples but its scheduled duration rounds up to 345 blocks.
-// Rust gates at the trim. Electron's no-fade reader sounds 30 extra frames.
-// This is an explicit difference, not a tolerance for any other region.
-function compareTail(stage, electron, rust, log) {
+function compareTail(stage, electron, rust) {
   const cutoff = Math.round(frame(3) / block) * block + frame(0.5);
   assert.equal(cutoff, 154338);
-  assert.ok(
-    electron.subarray(0, cutoff * 4).equals(rust.subarray(0, cutoff * 4)),
-    stage + ' before trim',
-  );
-  assert.ok(!rust.subarray(cutoff * 4).some(Boolean), stage + ' Rust trim');
-  for (const channel of [0, 1]) {
-    let power = 0,
-      peak = 0,
-      changed = 0;
-    for (let i = cutoff; i < electron.length / 4; i++) {
-      const value = electron.readInt16LE(i * 4 + channel * 2);
-      // The 880 Hz recording is 440 cycles into the clip at this point.
-      // Quantization and 48 kHz to 44.1 kHz interpolation allow two units.
-      const tone = 4096 * Math.sin((2 * Math.PI * 880 * (i - cutoff)) / rate);
-      assert.ok(Math.abs(value - (channel ? -tone : tone)) <= 2, 'Electron continuation at ' + i);
-      if (value) changed++;
-      power += value * value;
-      peak = Math.max(peak, Math.abs(value));
-    }
-    assert.equal(changed, channel ? 30 : 29);
-    log(stage, { channel, changed, peak, rms: Math.sqrt(power / (electron.length / 4)) });
+  assert.ok(electron.equals(rust), stage + ' full stereo PCM');
+  // Check against the source too, so matching early cuts cannot pass.
+  // The trim falls exactly 440 cycles into the 880 Hz recording.
+  // Allow two PCM units for quantization and 48 to 44.1 kHz interpolation.
+  for (let i = cutoff - block; i < cutoff; i++) {
+    const tone = 4096 * Math.sin((2 * Math.PI * 880 * (i - cutoff)) / rate);
+    assert.ok(Math.abs(rust.readInt16LE(i * 4) - tone) <= 2, stage + ' left at ' + i);
+    assert.ok(Math.abs(rust.readInt16LE(i * 4 + 2) + tone) <= 2, stage + ' right at ' + i);
   }
+  assert.ok(!rust.subarray(cutoff * 4).some(Boolean), stage + ' silent trim padding');
 }
 
 export async function compareAudio(recording, pairs, measurements) {
@@ -156,7 +142,7 @@ export async function compareAudio(recording, pairs, measurements) {
       expected[stage] = [sha(electron), sha(rust)];
       observations[stage] = measure(electron, stage === 'edited');
       assert.deepEqual(measure(rust, stage === 'edited'), observations[stage]);
-      compareTail(stage, electron, rust, log);
+      compareTail(stage, electron, rust);
       log(
         stage,
         electron.length / 4,
