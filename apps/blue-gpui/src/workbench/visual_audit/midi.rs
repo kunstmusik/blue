@@ -1,5 +1,5 @@
 //! Display two saved grouping choices without requesting a port scan or
-//! committing an import. See audit/midi.mjs for the matching renderer preview.
+//! committing an import. See rust/parity/desktop-audit/midi.mjs for the matching renderer preview.
 use super::*;
 use crate::settings;
 use gpui_kit::component::WindowExt;
