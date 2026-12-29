@@ -634,6 +634,69 @@ fn relink_missing_recording_refreshes_peaks_and_preserves_history(cx: &mut TestA
 }
 
 #[gpui::test]
+fn first_recording_waits_for_startup_then_links_in_an_external_folder(cx: &mut TestAppContext) {
+    use crate::test_support;
+    let mut xml = test_support::TRACK_MEDIA.replace(
+        "<projectProperties>",
+        "<projectProperties><copyToMediaFileOnImport>false</copyToMediaFileOnImport>",
+    );
+    let start = xml.find("<audioClip>").unwrap();
+    let end = xml.find("</audioClip>").unwrap() + "</audioClip>".len();
+    xml.replace_range(start..end, "");
+    let (dir, shell, project, mut view) = setup(cx, &xml);
+    let external = test_support::project_dir();
+    let root = external.path().canonicalize().unwrap();
+    let source = external.path().join("take.wav");
+    test_support::write_track_wave(&source, 3000, -2000);
+    let add = |view: &mut VisualTestContext| {
+        let lane = view.debug_bounds("timeline-lane-0-0").unwrap();
+        right_click(view, point(lane.left() + px(20.), lane.center().y));
+        click(view, "score-add-audio-clip");
+    };
+
+    // Simulate the interval before recovery has decided whether to prompt.
+    cx.update(|cx| shell.update(cx, |owner, _| owner.audio_open_pending = true));
+    add(&mut view);
+    assert!(!view.has_pending_prompt());
+    assert!(!cx.did_prompt_for_paths());
+    cx.read(|cx| {
+        assert!(!shell.read(cx).picking);
+        assert!(project.read(cx).track_audio_root().is_none());
+        assert!(!project.read(cx).history().unwrap().dirty());
+    });
+    cx.update(|cx| shell.update(cx, |owner, _| owner.audio_open_pending = false));
+    add(&mut view);
+    assert!(
+        view.pending_prompt()
+            .unwrap()
+            .1
+            .contains("folder containing the recording")
+    );
+    view.simulate_prompt_answer("Choose Folder…");
+    view.run_until_parked();
+    cx.simulate_path_prompt_response(|_| Some(vec![external.path().to_owned()]));
+    view.run_until_parked();
+    cx.simulate_path_prompt_response(|_| Some(vec![source.clone()]));
+    view.run_until_parked();
+    cx.read(|cx| {
+        let editor = project.read(cx);
+        assert_eq!(editor.track_audio_root(), Some(root.as_path()));
+        let score = editor.history().unwrap().document().keyed_score_timeline();
+        let [clip] = score[0].layers[0].clips.as_slice() else {
+            panic!("expected one linked clip");
+        };
+        assert_eq!(
+            std::path::Path::new(&clip.media.path)
+                .canonicalize()
+                .unwrap(),
+            source.canonicalize().unwrap()
+        );
+        assert!(!shell.read(cx).picking);
+    });
+    assert!(!dir.path().join("media").exists());
+}
+
+#[gpui::test]
 fn audio_clip_create_reobserves_missing_source_and_rebases_saved_text(cx: &mut TestAppContext) {
     use crate::{
         project::WaveformPreview,

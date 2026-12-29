@@ -57,22 +57,18 @@ impl Request {
             let shell = owner.upgrade()?;
             shell.update(cx, |shell, cx| {
                 self.current(shell, window, cx)?;
-                let request = file_dialog::specs::PROJECT_AUDIO_FOLDER
-                    .request()
-                    .starting_folder(self.file.parent().map(Path::to_owned));
-                Some(file_dialog::open_paths(request, window, cx))
+                Some(choose_audio_folder(
+                    &self.file,
+                    FolderUse::Discover,
+                    window,
+                    cx,
+                ))
             })
         });
         let Ok(Some(picker)) = picker else {
             return Ok(None);
         };
-        let Some(paths) = picker.await.map_err(|e| e.to_string())? else {
-            return Ok(None);
-        };
-        cx.background_executor()
-            .spawn(async move { check_folder(paths) })
-            .await
-            .map(Some)
+        picker.await
     }
 }
 
@@ -112,6 +108,75 @@ pub(in crate::workbench) fn on_open(
             });
         },
     );
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::workbench) enum FolderUse {
+    Discover,
+    CopyImport,
+    LinkImport,
+}
+
+/// Each caller checks its own document and target before opening and accepting the picker.
+pub(in crate::workbench) fn audio_folder_consent(
+    purpose: FolderUse,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl Future<Output = bool> + use<> {
+    let detail = match purpose {
+        FolderUse::Discover => {
+            "Choose a folder for this session. Blue will look there for recordings, show waveforms and check for missing files. You can also choose later from Missing Audio Assets."
+        }
+        FolderUse::CopyImport => {
+            "Choose the folder containing this project for this session. Blue will copy the selected recording into the project’s media folder."
+        }
+        FolderUse::LinkImport => {
+            "Choose the folder containing the recording. Blue can use audio in that folder for this session."
+        }
+    };
+    let question = window.prompt(
+        PromptLevel::Info,
+        "Allow this project to use local audio?",
+        Some(detail),
+        &["Cancel", "Choose Folder…"],
+        cx,
+    );
+    async move { matches!(question.await, Ok(1)) }
+}
+
+pub(in crate::workbench) fn choose_audio_folder(
+    file: &Path,
+    purpose: FolderUse,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl Future<Output = Result<Option<PathBuf>, String>> + use<> {
+    let folder = file.parent().map(Path::to_owned);
+    let request = file_dialog::specs::PROJECT_AUDIO_FOLDER
+        .request()
+        .starting_folder(folder.clone());
+    let picker = file_dialog::open_paths(request, window, cx);
+    let executor = cx.background_executor().clone();
+    async move {
+        let Some(paths) = picker.await.map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        executor
+            .spawn(async move {
+                let root = check_folder(paths)?;
+                // Copy publication needs this exact root. Refuse before installing
+                // an unusable session grant, so Add AudioClip can ask again.
+                if matches!(purpose, FolderUse::CopyImport)
+                    && folder.and_then(|path| path.canonicalize().ok()).as_ref() != Some(&root)
+                {
+                    return Err(
+                        "Choose the folder containing the saved project to copy imported media."
+                            .into(),
+                    );
+                }
+                Ok(Some(root))
+            })
+            .await
+    }
 }
 
 fn check_folder(paths: Vec<PathBuf>) -> Result<PathBuf, String> {
@@ -168,15 +233,9 @@ impl Workbench {
             return;
         }
         self.picking = true;
-        let question = window.prompt(
-            PromptLevel::Info,
-            "Allow this project to use local audio?",
-            Some("Choose a folder for this session. Blue will look there for recordings, show waveforms and check for missing files. You can also choose later from Missing Audio Assets."),
-            &["Cancel", "Choose Folder…"],
-            cx,
-        );
+        let question = audio_folder_consent(FolderUse::Discover, window, cx);
         cx.spawn_in(window, async move |owner, cx| {
-            let folder = if matches!(question.await, Ok(1)) {
+            let folder = if question.await {
                 request.pick(&owner, cx).await
             } else {
                 Ok(None)

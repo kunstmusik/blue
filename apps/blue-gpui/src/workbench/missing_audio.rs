@@ -26,7 +26,7 @@ use std::{
 };
 
 mod folder;
-pub(super) use folder::on_open;
+pub(super) use folder::{FolderUse, audio_folder_consent, choose_audio_folder, on_open};
 #[cfg(test)]
 mod tests;
 

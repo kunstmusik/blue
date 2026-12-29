@@ -9,7 +9,7 @@ use blue_data::project::{AudioClipSpeedMode, AutomationEdit};
 
 const STUDY: &str = include_str!("../../../../../../../rust/fixtures/exchange-study.blue");
 
-fn recording(path: &Path) {
+pub(super) fn recording(path: &Path) {
     test_support::write_track_wave(path, 0, 0);
     let mut wave = fs::read(path).unwrap();
     for (i, frame) in wave[44..].as_chunks_mut::<4>().0.iter_mut().enumerate() {

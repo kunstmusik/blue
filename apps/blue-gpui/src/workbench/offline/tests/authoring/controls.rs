@@ -1,6 +1,8 @@
 //! Ordinary desktop input. Keep the reopened window available for playback checks.
-//! Project reads are checkpoints. The only substituted answers are file pickers.
+//! Project reads are checkpoints. The harness answers prompts and native file pickers.
+mod automation;
 mod performance;
+mod recording;
 
 use super::{
     Entity, Modifiers, ProjectDocument, ProjectEditor, TestAppContext, VisualTestContext,
@@ -415,6 +417,10 @@ fn reorder(
 }
 
 fn verify(doc: &ProjectDocument) -> [String; 2] {
+    verify_with_media(doc, &Default::default())
+}
+
+fn verify_with_media(doc: &ProjectDocument, options: &blue_host::Options) -> [String; 2] {
     check_timing(doc);
     let groups = doc.keyed_score_timeline();
     assert_eq!(groups.len(), 2);
@@ -461,7 +467,7 @@ fn verify(doc: &ProjectDocument) -> [String; 2] {
     );
 
     [false, true].map(|disk| {
-        let csd = blue_host::compile(doc, disk, &Default::default()).unwrap();
+        let csd = blue_host::compile(doc, disk, options).unwrap();
         let score = csd
             .split_once("<CsScore>")
             .unwrap()
@@ -756,5 +762,178 @@ fn reverse_unequal_track_phrases_in_the_reopened_study(cx: &mut TestAppContext) 
     let (_, next) = workbench(&mut view);
     assert_ne!(next, project);
     assert_eq!(read(&mut view, &next, xml), saved);
+    crate::recents::flush(cx);
+}
+
+fn complete_profiles(editor: &ProjectEditor) -> [String; 2] {
+    check_instruments(editor);
+    let doc = editor.history().unwrap().document();
+    automation::check(doc);
+    recording::check(doc);
+    let options = editor.audio_probe_options().expect("explicit folder grant");
+    let profiles = verify_with_media(doc, &options);
+    for profile in &profiles {
+        assert!(profile.contains("source.wav"));
+    }
+    profiles
+}
+
+#[gpui::test]
+fn compose_with_automation_and_a_track_recording(cx: &mut TestAppContext) {
+    let (dir, shell, mut view) = reopened(cx);
+    let path = view.document_path().unwrap();
+    let (_, project) = workbench(&mut view);
+    let original = fs::read_to_string(&path).unwrap();
+    automation::author(&mut view, &project);
+    recording::author(cx, &mut view, &project, dir.path());
+    let xml = |doc: &ProjectDocument| doc.project().unwrap().save_xml();
+    let profiles = cx.read(|cx| complete_profiles(project.read(cx)));
+    let saved = read(&mut view, &project, xml);
+    let dirty = |cx: &gpui::App| project.read(cx).history().unwrap().dirty();
+    assert!(cx.read(dirty));
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    shortcut(&mut view, "s");
+    assert!(!cx.read(dirty));
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+
+    click(&mut view, "timeline-use-tempo");
+    let edited = read(&mut view, &project, xml);
+    assert_ne!(edited, saved);
+    assert!(cx.read(dirty));
+    shortcut(&mut view, "z");
+    assert!(!cx.read(dirty));
+    assert_eq!(read(&mut view, &project, xml), saved);
+    shortcut(&mut view, "shift-z");
+    assert!(cx.read(dirty));
+    assert_eq!(read(&mut view, &project, xml), edited);
+    shortcut(&mut view, "z");
+    assert!(!cx.read(dirty));
+    assert_eq!(read(&mut view, &project, xml), saved);
+    shortcut(&mut view, "shift-w");
+    assert!(view.debug_bounds("welcome").is_some());
+    click(&mut view, "welcome-open");
+    cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    view.run_until_parked();
+    let (next, fresh) = workbench(&mut view);
+    assert_ne!(next, shell);
+    assert_ne!(fresh, project);
+    assert_eq!(view.document_path().as_ref(), Some(&path));
+    recording::consent(cx, &mut view, &fresh, dir.path());
+    cx.read(|cx| {
+        let editor = fresh.read(cx);
+        let history = editor.history().unwrap();
+        assert!(!history.dirty());
+        assert!(history.undo_label().is_none());
+        assert_eq!(xml(history.document()), saved);
+        assert_eq!(complete_profiles(editor), profiles);
+    });
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+    crate::recents::flush(cx);
+}
+
+#[gpui::test]
+fn first_recording_requires_explicit_folder_consent(cx: &mut TestAppContext) {
+    let dir = test_support::project_dir();
+    let path = dir.path().join("New Track.blue");
+    test_support::init(cx);
+    cx.update(|cx| crate::recents::install_at(dir.path().join("recents.json"), cx));
+    let mut view = welcome(cx);
+    click(&mut view, "welcome-new");
+    let (shell, project) = workbench(&mut view);
+    shortcut(&mut view, "s");
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    view.run_until_parked();
+
+    let snapshot = |cx: &gpui::App| {
+        let history = project.read(cx).history().unwrap();
+        let doc = history.document();
+        assert!(doc.keyed_score_timeline()[0].layers[0].clips.is_empty());
+        (
+            doc.project().unwrap().save_xml(),
+            doc.revision(),
+            history.dirty(),
+            history.undo_label(),
+            history.redo_label(),
+        )
+    };
+    let saved = cx.read(snapshot);
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved.0);
+    assert!(!saved.2);
+    let choose = |view: &mut VisualTestContext| {
+        let lane = view.debug_bounds("timeline-lane-0-0").unwrap();
+        context_menu(view, point(lane.left() + px(20.), lane.center().y));
+        click(view, "score-add-audio-clip");
+        assert!(
+            view.pending_prompt()
+                .unwrap()
+                .1
+                .contains("folder containing this project")
+        );
+        view.simulate_prompt_answer("Choose Folder…");
+        view.run_until_parked();
+        assert!(view.did_prompt_for_paths());
+        assert!(view.read(|cx| shell.read(cx).picking));
+    };
+    let settled = |view: &mut VisualTestContext, root: Option<&std::path::Path>| {
+        view.run_until_parked();
+        assert!(!view.has_pending_prompt());
+        assert!(!view.did_prompt_for_paths());
+        view.read(|cx| {
+            assert!(!shell.read(cx).picking);
+            assert_eq!(project.read(cx).track_audio_root(), root);
+        });
+    };
+
+    choose(&mut view);
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files && !options.multiple);
+        None
+    });
+    settled(&mut view, None);
+    assert_eq!(cx.read(snapshot), saved);
+
+    // Copy Imported Media requires the project folder, even for the first clip.
+    let other = test_support::project_dir();
+    choose(&mut view);
+    cx.simulate_path_prompt_response(|_| Some(vec![other.path().to_owned()]));
+    view.run_until_parked();
+    assert!(
+        view.pending_prompt()
+            .unwrap()
+            .1
+            .contains("folder containing the saved project")
+    );
+    view.simulate_prompt_answer("OK");
+    settled(&mut view, None);
+    assert_eq!(cx.read(snapshot), saved);
+
+    choose(&mut view);
+    click(&mut view, "timeline-use-tempo");
+    let edited = cx.read(snapshot);
+    assert_ne!(edited.0, saved.0);
+    assert!(edited.2);
+    cx.simulate_path_prompt_response(|_| Some(vec![dir.path().to_owned()]));
+    settled(&mut view, None);
+    assert_eq!(cx.read(snapshot), edited);
+    shortcut(&mut view, "z");
+    let restored = cx.read(snapshot);
+    assert_eq!(restored.0, saved.0);
+    assert!(!restored.2);
+    assert!(restored.4.is_some());
+
+    // The retry advances straight to the WAV picker. Cancelling it keeps
+    // only the explicitly granted folder and leaves the tempo edit redoable.
+    choose(&mut view);
+    cx.simulate_path_prompt_response(|_| Some(vec![dir.path().to_owned()]));
+    view.run_until_parked();
+    assert!(cx.read(|cx| shell.read(cx).picking));
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && !options.multiple);
+        None
+    });
+    settled(&mut view, Some(&dir.path().canonicalize().unwrap()));
+    assert_eq!(cx.read(snapshot), restored);
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved.0);
+    assert!(!dir.path().join("media").exists());
     crate::recents::flush(cx);
 }

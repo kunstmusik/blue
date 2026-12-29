@@ -1,5 +1,6 @@
 //! The Score owns media selection and waveform presentation. Its host, placement, selection, project
 //! revision and grant must still match after both the picker and the worker.
+mod consent;
 mod gesture;
 pub(in crate::workbench) mod import;
 mod stretch;
@@ -272,6 +273,19 @@ impl Timeline {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let project = self.project.read(cx);
+        if matches!(choice, MediaChoice::Create { .. }) && project.track_audio_root().is_none() {
+            let Some(file) = project.path().map(PathBuf::from) else {
+                crate::workbench::files::alert(
+                    "Save the project before choosing an audio folder.",
+                    window,
+                    cx,
+                );
+                return;
+            };
+            self.request_import_folder(file, scope, target, choice, window, cx);
+            return;
+        }
         let Some(request) = self.media_request(scope, target, choice, None, window, cx) else {
             return;
         };

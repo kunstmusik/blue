@@ -337,8 +337,16 @@ and each unfrozen object gets a new WAV. Blue renders them one at a time. The pr
 If a render fails or you cancel, the selection stays unchanged. One Undo
 restores the entire batch.
 
-Open the project with `--audio-root` pointing to the recording folder to
-see Track waveforms. Right-click a clip and choose **Relink Audio File…**
+To add the first recording, save the project, right-click an empty part of
+a Track and choose **Add AudioClip…**. If Blue needs audio access, choose
+**Choose Folder…**. With **Copy Imported Media** enabled, select the folder
+containing the saved project. Otherwise select the folder containing the
+recording. Then choose the WAV. Cancelling the WAV picker keeps the folder
+available for this project session. Cancelling the folder request grants
+nothing. When reopening the project, approve the folder again to see Track
+waveforms or specify it with `--audio-root`.
+
+Right-click a clip and choose **Relink Audio File…**
 to repair a missing or changed mono or stereo WAV. Choose **Refresh Waveform**
 to read its peaks again. A tooltip identifies missing recordings and sampled
 previews of large files.
@@ -355,7 +363,7 @@ For several missing files, choose **Tools → Missing Audio Assets** in a
 saved editable project. Browse for replacements within the audio root and
 choose **OK**. Blue relinks matching paths in the Score, Project SoundObjects, Clips and Blue Live in one undo step. It includes disabled Live cells, nested objects and originals inside Frozen objects. Empty rows stay unresolved. This repair references existing files directly. Repairing a Blue Live recording does not enable triggering recorded audio.
 
-Right-click an empty part of a Track and choose **Add AudioClip…** to link a WAV under the same media rules. Drag a clip within or between eligible Tracks, drag its ends to trim or use the two upper handles to set fade lengths. Hold Shift to bypass snap. Escape cancels a drag. Trimmed excerpts and fades require the project clock without competing Score sections or note processors.
+Drag a clip within or between eligible Tracks, drag its ends to trim or use the two upper handles to set fade lengths. Hold Shift to bypass snap. Escape cancels a drag. Trimmed excerpts and fades require the project clock without competing Score sections or note processors.
 
 Select a Track clip to open its **Score Object Editor**. Set **Source In**
 and **Source Out** in seconds to choose an excerpt. If the project does

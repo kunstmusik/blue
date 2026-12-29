@@ -824,6 +824,14 @@ The [Phase 217 audit](specs/rust-development/evidence.md#phase-217-engineering-a
 2. [Qualified GPUI Kit 1.2](specs/rust-development/evidence.md#pre-331-gpui-kit-12) locally for prompt defaults, keyboard navigation, composition and draft ownership.
 3. [Coordinated WASM tooling and native storage](specs/rust-development/evidence.md#pre-331-native-storage-and-wasm). Keep Unicode normalization at 0.1.24 until shared search handles existing keys across client versions.
 
+### Phase 331 — Compose from Welcome through reopen
+
+[Phase 331](specs/desktop-workbench/evidence.md#phase-331-compose-with-automation-and-a-recording) extends the Phase 251a composition through Master volume automation and a trimmed Track recording. A saved project can now grant session audio access on its first Add AudioClip. The GPUI study checks history, saved XML and both generated profiles after a second reopen.
+
+### Phase 332 — Exchange and hear the same composition
+
+Carry the exact Phase 331 project and WAV through [bidirectional Electron and Rust editing](changes/exchange-authored-composition/tasks.md) and [measured audio comparisons](changes/compare-exchanged-composition-audio/tasks.md). Keep blocked Electron UI steps, typed setup, generated CSD and rendered sound distinct.
+
 ### Parallel platform work
 
 Continue this work alongside the numbered phases. Record results and outstanding checks in the [platform inventory](specs/rust-development/platforms.md). Keep these as independent changes so editor work can proceed while native runners or devices are unavailable.
