@@ -15,6 +15,8 @@ See the [measurement protocol and current results](../../specs/rust-development/
 
 - [x] 1.6 Compare optimized dense Score edits and history in both run orders and retain [paired samples](../../specs/desktop-workbench/evidence.md#phase-358b-dense-score-controls). Keep installed presentation and retention measurements separate.
 
+- [ ] 1.7 Run the optimized headless Score comparison on Linux and Windows with identical pinned revisions, both run orders and complete raw sample checks. Record timing limits and preserve the existing manual debug workflow.
+
 ## Delivery
 
 - [ ] 2.1 Checks — Run `node scripts/check-electron-parity.mjs`, `pnpm spec:check` and `git diff --check`. Separate simulated, runtime and physical results on macOS, Linux and Windows. Keep unavailable checks open with a next step in platforms.md.

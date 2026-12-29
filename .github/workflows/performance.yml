@@ -3,6 +3,10 @@ name: Performance measurements
 on:
   workflow_dispatch:
     inputs:
+      windows_score_comparison:
+        description: Compare two pinned Score release builds on Windows instead of the debug matrix
+        type: boolean
+        default: false
       include_reference:
         description: Also collect Electron reference and engine measurements
         type: boolean
@@ -17,6 +21,7 @@ permissions:
 
 jobs:
   gpui-measurements:
+    if: ${{ !inputs.windows_score_comparison }}
     name: Headless GPUI debug diagnostics (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -114,6 +119,45 @@ jobs:
         with:
           name: gpui-headless-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/gpui-headless/
+          if-no-files-found: error
+          retention-days: 14
+
+  windows-score-comparison:
+    if: inputs.windows_score_comparison
+    name: Compare Score release builds on Windows
+    runs-on: windows-2022
+    timeout-minutes: 110
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the comparison driver
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Check out the Score baseline
+        uses: actions/checkout@v5
+        with:
+          ref: da39aa7cc829a3cd72f64bca8a94cf87445bc75e
+          path: before
+          persist-credentials: false
+      - name: Check out the optimized Score
+        uses: actions/checkout@v5
+        with:
+          ref: 522dcd1960f5a335eb7f38ceefb1f33c9bbbf9a5
+          path: after
+          persist-credentials: false
+      - name: Test sample validation
+        run: python -B scripts/performance/test_score_comparison.py
+      - name: Measure both revisions without hardware
+        run: python scripts/performance/score-comparison.py before after
+      - name: Upload Score comparison observations
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: score-comparison-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/score-comparison/
           if-no-files-found: error
           retention-days: 14
 

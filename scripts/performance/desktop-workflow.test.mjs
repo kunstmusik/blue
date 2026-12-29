@@ -21,7 +21,11 @@ test('manual diagnostics default to Rust with independent reference jobs', () =>
   }
   assert.deepEqual(workflow.permissions, { contents: 'read' });
   assert.equal(job.permissions, undefined);
-  assert.equal(job.if, undefined);
+  const comparison = workflow.on.workflow_dispatch.inputs.windows_score_comparison;
+  assert.equal(comparison.type, 'boolean');
+  assert.equal(comparison.default, false);
+  assert.equal(job.if, '${{ !inputs.windows_score_comparison }}');
+  assert.equal(workflow.jobs['windows-score-comparison'].if, 'inputs.windows_score_comparison');
   assert.equal(job.needs, undefined);
   assert.equal(job.strategy['fail-fast'], false);
   assert.deepEqual(job.strategy.matrix, { os: ['macos-26', 'ubuntu-24.04', 'windows-2022'] });
@@ -37,6 +41,42 @@ test('manual diagnostics default to Rust with independent reference jobs', () =>
   assert.ok(upload.with.name.includes('${{ matrix.os }}'));
   assert.ok(upload.with.name.includes('${{ github.run_attempt }}'));
   assert.equal(upload.with.path, '${{ runner.temp }}/gpui-headless/');
+});
+
+test('the Windows Score comparison keeps the driver and both pinned source trees separate', () => {
+  const comparison = workflow.jobs['windows-score-comparison'];
+  assert.equal(comparison['runs-on'], 'windows-2022');
+  assert.equal(comparison['timeout-minutes'], 110);
+  assert.deepEqual(comparison.defaults.run, { shell: 'bash' });
+  assert.equal(comparison.permissions, undefined);
+  assert.equal(comparison.needs, undefined);
+  assert.equal(comparison.env, undefined);
+  assert.ok(!comparison['continue-on-error']);
+  const checkout = (ref, path) => ({
+    uses: 'actions/checkout@v5',
+    with: { ref, ...(path ? { path } : {}), 'persist-credentials': false },
+  });
+  // Run from the root, with no cache restore or subsequent checkout over either build.
+  assert.deepEqual(
+    comparison.steps.map(({ name: _name, ...step }) => step),
+    [
+      checkout('${{ github.workflow_sha }}'),
+      checkout('da39aa7cc829a3cd72f64bca8a94cf87445bc75e', 'before'),
+      checkout('522dcd1960f5a335eb7f38ceefb1f33c9bbbf9a5', 'after'),
+      { run: 'python -B scripts/performance/test_score_comparison.py' },
+      { run: 'python scripts/performance/score-comparison.py before after' },
+      {
+        if: 'always()',
+        uses: 'actions/upload-artifact@v7',
+        with: {
+          name: 'score-comparison-windows-${{ github.run_id }}-${{ github.run_attempt }}',
+          path: '${{ runner.temp }}/score-comparison/',
+          'if-no-files-found': 'error',
+          'retention-days': 14,
+        },
+      },
+    ],
+  );
 });
 
 const samples = [];
