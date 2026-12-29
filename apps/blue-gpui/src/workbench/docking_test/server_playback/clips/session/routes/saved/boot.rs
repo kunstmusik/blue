@@ -392,7 +392,7 @@ fn paired_saved_send_curves_release_and_undo_one_writer_at_a_time(cx: &mut TestA
     check_attack_block(&pcm, gain(0.25, 0.875));
     let mut cursor = 0;
     check_attacks(&pcm, &mut cursor, 2, gain(0.25, 0.875));
-    wait_for_post_plateau(cx, &player);
+    wait_for_curve_plateau(cx, &player);
     witness.measure(cx, "Post changes while Pre holds", mix(0.25, 0.125));
     for (index, expected) in [(0, mix(0.625, 0.125)), (1, mix(0.25, 0.375))] {
         let (owner, id, manual) = &targets[index];
@@ -426,18 +426,56 @@ fn paired_saved_send_curves_release_and_undo_one_writer_at_a_time(cx: &mut TestA
 #[gpui::test]
 #[ignore = "requires Blue Engine shared routing, managed input and paced null PCM"]
 fn mixed_saved_sends_preserve_post_automation_during_manual_pre_edits(cx: &mut TestAppContext) {
+    mixed_saved_pair(cx, MixerTap::Pre);
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine shared routing, managed input and paced null PCM"]
+fn mixed_saved_sends_preserve_pre_and_level_automation_during_manual_post_edits(
+    cx: &mut TestAppContext,
+) {
+    mixed_saved_pair(cx, MixerTap::Post);
+}
+
+fn mixed_saved_pair(cx: &mut TestAppContext, manual_tap: MixerTap) {
     let mut doc = ProjectDocument::default();
     assert!(doc.load_xml(&saved_curve(), "mixed.blue", "before-save").ok);
     crate::test_support::add_automated_pre_send(&mut doc);
-    let entry = &doc.mixer_snapshot().channels[0].pre[0];
     let layer = doc
         .automation_snapshot()
         .layers
         .into_iter()
         .find(|l| !l.track)
-        .unwrap();
+        .unwrap()
+        .id;
+    let source = &doc.mixer_snapshot().channels[0];
+    // Expected plateaus are [Pre amount, Post amount, Subchannel dB].
+    let (manual, start, late, changed, passes) = match manual_tap {
+        MixerTap::Pre => (0, [0.625, 0.875, -6.], [0.625, 0.125, -6.], 0.25, 1),
+        MixerTap::Post => {
+            let pre = &source.pre[0];
+            for (index, time, value) in [(1, 8., 0.25), (2, 12., 0.75)] {
+                let patch = doc.automation_patch(
+                    layer.clone(),
+                    AutomationEdit::InsertPoint {
+                        owner: pre.id.clone(),
+                        id: pre.send.as_ref().unwrap().parameter_id.clone(),
+                        index,
+                        time,
+                        value,
+                    },
+                );
+                doc.submit(ProjectOperation::Automation(patch))
+                    .unwrap()
+                    .unwrap();
+            }
+            add_subchannel_level_curve(&mut doc);
+            (1, [0.25, 0.375, -3.], [0.75, 0.375, -12.], 0.875, 2)
+        }
+    };
+    let entry = [&source.pre[0], &source.post[0]][manual];
     let patch = doc.automation_patch(
-        layer.id,
+        layer,
         AutomationEdit::Remove {
             owner: entry.id.clone(),
             id: entry.send.as_ref().unwrap().parameter_id.clone(),
@@ -448,98 +486,76 @@ fn mixed_saved_sends_preserve_post_automation_during_manual_pre_edits(cx: &mut T
         .unwrap();
     let (dir, _, input) = editable(&doc.project().unwrap().checked_save_xml().unwrap());
     let (shell, cx) = open_input(cx, input);
-    let pcm = dir.path().join("mixed-saved.pcm");
-    let player = capture(&shell, cx, &pcm);
-    power_and_launch(&shell, &player, cx);
-    let mut witness = Witness::new(cx, &pcm, &player, true);
-    let (project, lease) = cx.update(|_, cx| {
-        let Playback::Project(project) = &shell.read(cx).playback else {
-            panic!("editable")
+    let mut previous = None;
+    for pass in 0..passes {
+        let pcm = dir.path().join(format!("mixed-saved-{pass}.pcm"));
+        let player = capture(&shell, cx, &pcm);
+        power_and_launch(&shell, &player, cx);
+        let mut witness = Witness::new(cx, &pcm, &player, true);
+        assert_ne!(previous.replace(witness.run), Some(witness.run));
+        let (project, lease) = cx.update(|_, cx| {
+            let Playback::Project(project) = &shell.read(cx).playback else {
+                panic!("editable")
+            };
+            (
+                project.clone(),
+                player
+                    .read(cx)
+                    .clips_status()
+                    .unwrap()
+                    .input
+                    .lease()
+                    .unwrap(),
+            )
+        });
+        let mix = |[pre, post, sub]: [f64; 3]| {
+            let level = 0.12 * paired_gain(pre, post, sub);
+            [level, level, 0., 0., 0., 0.]
         };
-        (
-            project.clone(),
-            player
-                .read(cx)
-                .clips_status()
-                .unwrap()
-                .input
-                .lease()
-                .unwrap(),
-        )
-    });
-    let gain = |pre, post| paired_gain(pre, post, -6.);
-    let mix = |pre, post| {
-        let level = 0.12 * gain(pre, post);
-        [level, level, 0., 0., 0., 0.]
-    };
-    witness.measure(cx, "manual Pre at startup", mix(0.625, 0.875));
-    check_attack_block(&pcm, gain(0.625, 0.875));
-    let mut cursor = 0;
-    check_attacks(&pcm, &mut cursor, 2, gain(0.625, 0.875));
-    wait_for_post_plateau(cx, &player);
-    witness.measure(cx, "only Post follows the line", mix(0.625, 0.125));
-    let pre = cx.update(|_, cx| {
-        let doc = project.read(cx).history().unwrap().document();
-        let source = &doc.mixer_snapshot().channels[0];
-        for (entry, manual) in [(&source.pre[0], true), (&source.post[0], false)] {
-            let send = entry.send.as_ref().unwrap();
-            let preview = player.read(cx).preview(
-                doc.document_id(),
-                doc.revision(),
-                vec![(entry.id.clone(), send.parameter_id.clone(), send.amount)],
-            );
-            assert_eq!(preview.is_some(), manual);
-        }
-        source.pre[0].id.clone()
-    });
-    apply(&shell, cx, |doc| {
-        ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetSendAmount {
-            target: pre,
-            amount: 0.25,
-        }))
-        .into()
-    });
-    witness.measure(cx, "manual Pre edit", mix(0.25, 0.125));
-    apply(&shell, cx, |_| Command::Undo);
-    witness.measure(cx, "manual Pre Undo", mix(0.625, 0.125));
-    assert!(!cx.update(|_, cx| project.read(cx).history().unwrap().dirty()));
-    check_attacks(&pcm, &mut cursor, 0, gain(0.625, 0.125));
-    click_transport(cx, "blue-audio");
-    witness.await_retirement(cx, &lease);
-}
-
-fn wait_for_post_plateau(cx: &mut VisualTestContext, player: &Entity<Player>) {
-    let deadline = Instant::now() + Duration::from_secs(6);
-    while cx.update(|_, cx| {
-        player
-            .read(cx)
-            .clips_status()
-            .unwrap()
-            .state
-            .as_ref()
-            .unwrap()
-            .beat
-    }) < 12.
-    {
-        assert!(Instant::now() < deadline, "waiting for the Post curve");
-        drive(cx);
+        let initial = paired_gain(start[0], start[1], start[2]);
+        witness.measure(cx, "mixed Sends at startup", mix(start));
+        check_attack_block(&pcm, initial);
+        let mut cursor = 0;
+        check_attacks(&pcm, &mut cursor, 2, initial);
+        wait_for_curve_plateau(cx, &player);
+        witness.measure(cx, "saved curves at beat 12", mix(late));
+        let target = cx.update(|_, cx| {
+            let doc = project.read(cx).history().unwrap().document();
+            let source = &doc.mixer_snapshot().channels[0];
+            let entries = [&source.pre[0], &source.post[0]];
+            for (index, entry) in entries.iter().enumerate() {
+                let send = entry.send.as_ref().unwrap();
+                assert_eq!(send.amount_automated, index != manual);
+                let preview = player.read(cx).preview(
+                    doc.document_id(),
+                    doc.revision(),
+                    vec![(entry.id.clone(), send.parameter_id.clone(), send.amount)],
+                );
+                assert_eq!(preview.is_some(), index == manual);
+            }
+            entries[manual].id.clone()
+        });
+        apply(&shell, cx, |doc| {
+            ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetSendAmount {
+                target,
+                amount: changed,
+            }))
+            .into()
+        });
+        let mut edited = late;
+        edited[manual] = changed;
+        witness.measure(cx, "manual Send edit", mix(edited));
+        assert!(cx.update(|_, cx| project.read(cx).history().unwrap().dirty()));
+        apply(&shell, cx, |_| Command::Undo);
+        witness.measure(cx, "manual Send Undo", mix(late));
+        assert!(!cx.update(|_, cx| project.read(cx).history().unwrap().dirty()));
+        check_attacks(&pcm, &mut cursor, 0, paired_gain(late[0], late[1], late[2]));
+        click_transport(cx, "blue-audio");
+        witness.await_retirement(cx, &lease);
     }
 }
 
-// Both Sends share the same Subchannel. Only Post crosses the source fader.
-fn paired_gain(pre: f64, post: f64, subchannel: f64) -> f64 {
-    let db = |level: f64| 10_f64.powf(level / 20.);
-    db(-6.) * (db(-3.) + db(subchannel) * (pre + db(-3.) * post))
-}
-
-#[gpui::test]
-#[ignore = "requires Blue Engine shared routing, managed input and paced null PCM"]
-fn paired_sends_keep_the_compiled_subchannel_level_until_project_audio_restarts(
-    cx: &mut TestAppContext,
-) {
-    let mut doc = ProjectDocument::default();
-    assert!(doc.load_xml(&saved_curve(), "level.blue", "fixture").ok);
-    crate::test_support::add_automated_pre_send(&mut doc);
+fn add_subchannel_level_curve(doc: &mut ProjectDocument) {
     let layer = doc
         .automation_snapshot()
         .layers
@@ -586,6 +602,44 @@ fn paired_sends_keep_the_compiled_subchannel_level_until_project_audio_restarts(
         .unwrap()
         .unwrap();
     }
+}
+
+fn wait_for_curve_plateau(cx: &mut VisualTestContext, player: &Entity<Player>) {
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while cx.update(|_, cx| {
+        player
+            .read(cx)
+            .clips_status()
+            .unwrap()
+            .state
+            .as_ref()
+            .unwrap()
+            .beat
+    }) < 12.
+    {
+        assert!(
+            Instant::now() < deadline,
+            "waiting for the saved curve plateau"
+        );
+        drive(cx);
+    }
+}
+
+// Both Sends share the same Subchannel. Only Post crosses the source fader.
+fn paired_gain(pre: f64, post: f64, subchannel: f64) -> f64 {
+    let db = |level: f64| 10_f64.powf(level / 20.);
+    db(-6.) * (db(-3.) + db(subchannel) * (pre + db(-3.) * post))
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine shared routing, managed input and paced null PCM"]
+fn paired_sends_keep_the_compiled_subchannel_level_until_project_audio_restarts(
+    cx: &mut TestAppContext,
+) {
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&saved_curve(), "level.blue", "fixture").ok);
+    crate::test_support::add_automated_pre_send(&mut doc);
+    add_subchannel_level_curve(&mut doc);
     let (dir, _, input) = editable(&doc.project().unwrap().checked_save_xml().unwrap());
     let (shell, cx) = open_input(cx, input);
     let (project, layer, owner, id) = cx.update(|_, cx| {
@@ -650,7 +704,7 @@ fn paired_sends_keep_the_compiled_subchannel_level_until_project_audio_restarts(
         check_attack_block(&pcm, paired_gain(0.25, 0.875, -3.));
         let mut cursor = 0;
         check_attacks(&pcm, &mut cursor, 2, paired_gain(0.25, 0.875, -3.));
-        wait_for_post_plateau(cx, &player);
+        wait_for_curve_plateau(cx, &player);
         witness.measure(
             cx,
             "Post and Subchannel reach the saved points",
