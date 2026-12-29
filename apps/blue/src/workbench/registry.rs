@@ -142,7 +142,7 @@ impl PanelKey {
             Self::FileManager => "File Manager",
             Self::Markers => "Markers",
             Self::UndoHistory => "Undo History",
-            Self::MidiInput => "MIDI Input",
+            Self::MidiInput => "MIDI Mapping",
             Self::VirtualKeyboard => "Virtual Keyboard",
             Self::Generated => "Generated CSD",
             Self::Source => "Source",

@@ -471,7 +471,7 @@ impl Workbench {
         } else if !matches!(owner, EditOwner::BlueLive) && self.live_dirty(cx) {
             Some("Apply or discard the text in Blue Live first.")
         } else if !matches!(owner, EditOwner::MidiInput) && self.midi_dirty(cx) {
-            Some("Finish the MIDI Input edit or press Escape in its field first.")
+            Some("Finish the MIDI Mapping edit or press Escape in its field first.")
         } else if !matches!(owner, EditOwner::Markers) && self.markers_dirty(cx) {
             Some("Finish the edit in Markers or press Escape in its field first.")
         } else if !matches!(owner, EditOwner::ScratchPad) && self.scratch_pad_dirty(cx) {

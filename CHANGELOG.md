@@ -63,7 +63,7 @@ before switching, especially if it uses scripts or external commands.
 ### Removed
 
 - The old Script Library and its Java application scripting API are unavailable in Blue 3. Supported Jython project code still runs through the Java helper. Review scripts that call Java Blue application APIs before relying on them in a render.
-- The old **Scanned Synthesis Matrix Editor** and **Manage Tools** menu are absent. Blue Live's old **SCO Pad** and toolbar MIDI Input toggle are absent as well. On macOS, connect physical MIDI inputs in **Window → MIDI Input**. Physical input is disabled on Linux and Windows. MIDI file import and the virtual keyboard remain available.
+- The old **Scanned Synthesis Matrix Editor** and **Manage Tools** menu are absent. Blue Live's old **SCO Pad** and toolbar MIDI Input toggle are absent as well. Enable physical inputs once in **Settings → MIDI** on Apple silicon, Windows or Linux. **Apply** connects them and remembers them for future launches. **Window → Properties → MIDI Mapping** and Virtual Keyboard share the project’s routing choice. Hardware testing is still in progress. MIDI file import and the virtual keyboard remain available.
 
 ### Fixed
 

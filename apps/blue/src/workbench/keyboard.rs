@@ -18,6 +18,7 @@ use crate::{
     style::palette,
 };
 use blue_data::project::ProjectDocument;
+pub(super) use controls::RoutingSelector;
 use controls::{Controls, Field};
 use gpui_kit::*;
 use std::{collections::HashMap, sync::Arc};

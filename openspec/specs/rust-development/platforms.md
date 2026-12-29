@@ -8,11 +8,9 @@ Source baseline `7ccd58da3` (through Phase 113). This review covers Blue-owned R
 
 ### Physical MIDI input
 
-**macOS only at baseline.** [Device discovery and sessions](../../../apps/blue/src/workbench/midi/devices.rs) call CoreMIDI directly through `devices/macos.rs`. Device identity combines a signed integer and endpoint. Discovery, the session worker and the event adapter are gated on macOS. The [panel](../../../apps/blue/src/workbench/midi/devices/panel.rs) reports unavailable input elsewhere. [Phase 103.5 evidence](../desktop-workbench/evidence.md#phase-1035-managed-midi-input) covers synthetic input. MIDI file import and the on-screen keyboard are separate paths.
+[Application MIDI](../desktop-workbench/evidence.md#application-midi-input--lifetime-and-consent) uses [one service](../../../apps/blue/src/workbench/midi/devices/service.rs) for all projects. Apply in Settings connects explicitly enabled sources. Prior enabled startup grants carry forward. Use Rescan to retry failures. The [original panel-owned reader](../desktop-workbench/evidence.md#phase-1035-managed-midi-input) has been retired. MIDI file import and the on-screen keyboard remain separate paths.
 
 [Phase 113.5](../../roadmap.md#phase-1135-cross-platform-physical-midi-input) introduced the [native adapter](../desktop-workbench/evidence.md#phase-1135-native-midi-adapter). The [MIDI lifecycle change](../../changes/simplify-midi-input/tasks.md) makes midir the desktop input path. The owner played an MPKmini2 with the Apple silicon trial. Intel macOS is excluded by the receiver alignment restriction. Linux ALSA and Windows WinMM poll endpoint identity. Unreported driver overruns and removal followed by rapid identical replacement may escape detection. Verify actual connections, held notes, loss, panic and reconnection with installed packages on each platform. Portable consumers still opt into the host feature separately.
-
-[Phase 151](../desktop-workbench/evidence.md#phase-151-realtime-settings-and-device-choices) persists MIDI input choices with explicit reconnect. Duplicate CoreMIDI source IDs are refused. Simulated checks cover stale connections. Qualify physical devices on both macOS adapters and other platforms separately.
 
 ### Managed Project Audio
 

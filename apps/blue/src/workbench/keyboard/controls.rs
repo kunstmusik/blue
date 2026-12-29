@@ -1,11 +1,12 @@
-use super::{Keyboard, Mode};
+use super::{Keyboard, Mode, ProjectEditor};
 use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
+use crate::workbench::{PanelKey, Playback, file_drop::window_owner};
 use gpui_kit::{
     component::{
         Disableable, Icon, IconName, Sizable, Size as ControlSize,
-        button::{Button, ButtonVariants},
+        button::{Button, ButtonRounded, ButtonVariants},
         checkbox::Checkbox,
         input::{InputEvent, InputState, NumberInput},
         menu::DropdownMenu,
@@ -192,60 +193,6 @@ impl Keyboard {
             )
     }
 
-    fn routing_selector(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let selected = self.routing_view.0;
-        let editor = cx.weak_entity();
-        label("Routing").child(
-            Button::new("virtual-keyboard-routing")
-                .debug_selector(|| "virtual-keyboard-routing".into())
-                .ghost()
-                .rounded(px(4.))
-                .bg(rgb(palette::BACKGROUND))
-                .border_1()
-                .border_color(rgb(palette::SURFACE_EDGE))
-                .text_color(rgb(palette::FOREGROUND))
-                .px(unit(6.))
-                .py_0()
-                .gap(unit(6.))
-                .blue_label(selected.label())
-                .child(
-                    Icon::new(IconName::ChevronDown)
-                        .size(unit(12.))
-                        .text_color(rgb(palette::MUTED)),
-                )
-                .accessibility_label("MIDI routing mode for Virtual Keyboard and physical input")
-                .compact()
-                .h(unit(26.))
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, popup_window, _| {
-                    let menu = crate::menus::bounded_popup(menu, popup_window);
-                    [Mode::Focused, Mode::Direct]
-                        .into_iter()
-                        .fold(menu, |menu, mode| {
-                            let editor = editor.clone();
-                            let id = match mode {
-                                Mode::Focused => "keyboard-route-focused",
-                                Mode::Direct => "keyboard-route-direct",
-                            };
-                            menu.item(
-                                crate::style::popup::identified(mode.label(), id)
-                                    .checked(mode == selected)
-                                    .on_click(move |_, window, cx| {
-                                        _ = editor.update(cx, |editor, cx| {
-                                            if editor.in_host(window) {
-                                                editor.project.update(cx, |project, cx| {
-                                                    if project.midi_routing.set_mode(mode) {
-                                                        cx.notify();
-                                                    }
-                                                });
-                                            }
-                                        });
-                                    }),
-                            )
-                        })
-                }),
-        )
-    }
-
     pub(super) fn toolbar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let enabled = self.port.as_ref().is_some_and(super::Port::ready);
         let checked = self.velocity_override;
@@ -276,7 +223,11 @@ impl Keyboard {
             .bg(rgb(palette::SIDEBAR))
             .px(unit(12.))
             .py(unit(8.))
-            .child(self.routing_selector(cx))
+            .child(
+                label("Routing").child(
+                    RoutingSelector::Keyboard(cx.entity_id()).button(self.routing_view.0, true),
+                ),
+            )
             .when(self.routing_view.0 == Mode::Direct, |toolbar| {
                 toolbar.child(label("Channel").child(self.number(Field::Channel)))
             })
@@ -335,4 +286,143 @@ fn label(content: impl IntoElement) -> Div {
         .gap(unit(6.))
         .text_color(rgb(palette::MUTED))
         .child(content)
+}
+
+/// Both surfaces edit the same transient project routing. Capture the owner
+/// when the popup opens, then require the original visible panel on selection.
+#[derive(Clone, Copy)]
+pub(in crate::workbench) enum RoutingSelector {
+    Keyboard(EntityId),
+    Mapping(EntityId),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct RouteScope {
+    host: AnyWindowHandle,
+    root: EntityId,
+    document: String,
+    revision: u32,
+    prompt: Option<u64>,
+    project: EntityId,
+    selected: Mode,
+}
+
+impl RoutingSelector {
+    pub(super) fn scope(
+        self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(RouteScope, Entity<ProjectEditor>)> {
+        let owner = window_owner(window, cx)?;
+        let owner = owner.read(cx);
+        let host = window.window_handle();
+        let key = match self {
+            Self::Keyboard(id)
+                if owner.keyboard.as_ref().is_some_and(|keyboard| {
+                    keyboard.entity_id() == id && keyboard.read(cx).in_host(window)
+                }) =>
+            {
+                PanelKey::VirtualKeyboard
+            }
+            Self::Mapping(id) if owner.midi.as_ref()?.entity_id() == id => PanelKey::MidiInput,
+            _ => return None,
+        };
+        let panel = owner.pane_for(key, cx)?.entity_id().into();
+        if !window.is_window_active()
+            || owner.panel_window(panel, cx) != host
+            || !owner.performance_panel_visible(panel, cx)
+            || (host != owner.main_window && !owner.frames.owns_content(window, cx))
+        {
+            return None;
+        }
+        let Playback::Project(project) = &owner.playback else {
+            return None;
+        };
+        let editor = project.read(cx);
+        if editor.prompt_active() {
+            return None;
+        }
+        let patch = &editor.transport()?.patch;
+        Some((
+            RouteScope {
+                host,
+                root: crate::window_content_id(window, cx)?,
+                document: patch.document.clone(),
+                revision: patch.revision,
+                prompt: editor.prompt_epoch(),
+                project: project.entity_id(),
+                selected: editor.midi_routing.mode(),
+            },
+            project.clone(),
+        ))
+    }
+
+    pub(super) fn apply(self, scope: &RouteScope, mode: Mode, window: &Window, cx: &mut App) {
+        if let Some((current, project)) = self.scope(window, cx)
+            && &current == scope
+        {
+            project.update(cx, |editor, cx| {
+                if editor.midi_routing.set_mode(mode) {
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    pub(in crate::workbench) fn button(self, selected: Mode, enabled: bool) -> impl IntoElement {
+        let (id, focused, direct) = match self {
+            Self::Keyboard(_) => (
+                "virtual-keyboard-routing",
+                "keyboard-route-focused",
+                "keyboard-route-direct",
+            ),
+            Self::Mapping(_) => (
+                "midi-input-routing",
+                "midi-input-route-focused",
+                "midi-input-route-direct",
+            ),
+        };
+        Button::new(id)
+            .debug_selector(move || id.into())
+            .ghost()
+            .rounded(ButtonRounded::Small)
+            .bg(rgb(palette::BACKGROUND))
+            .border_1()
+            .border_color(rgb(palette::SURFACE_EDGE))
+            .text_color(rgb(palette::FOREGROUND))
+            .px(unit(6.))
+            .py_0()
+            .gap(unit(6.))
+            .blue_label(selected.label())
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .size(unit(12.))
+                    .text_color(rgb(palette::MUTED)),
+            )
+            .accessibility_label("MIDI routing mode for Virtual Keyboard and physical input")
+            .compact()
+            .h(unit(26.))
+            .disabled(!enabled)
+            .when(matches!(self, Self::Mapping(_)), |button| {
+                button.w_full().min_w_0()
+            })
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                let Some((scope, _)) = self.scope(window, cx) else {
+                    return menu;
+                };
+                let menu = crate::menus::bounded_popup(menu, window);
+                [(Mode::Focused, focused), (Mode::Direct, direct)]
+                    .into_iter()
+                    .fold(menu, |menu, (mode, id)| {
+                        let scope = scope.clone();
+                        menu.item(
+                            crate::style::popup::identified(mode.label(), id)
+                                .checked(mode == scope.selected)
+                                .on_click(move |_, window, cx| {
+                                    self.apply(&scope, mode, window, cx)
+                                }),
+                        )
+                    })
+            })
+    }
 }

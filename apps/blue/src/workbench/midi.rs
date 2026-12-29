@@ -1,4 +1,4 @@
-//! The MIDI Input pane publishes finalized field changes through project history.
+//! The MIDI Mapping pane publishes finalized field changes through project history.
 //! Menus, temporary inputs and Scala requests are bound to their presentation.
 mod devices;
 pub(super) use devices::service::{activate, deselect, retire};
@@ -238,7 +238,7 @@ impl Midi {
         let project = self.project.read(cx);
         if project.pending(cx) {
             self.report(
-                "Apply or discard the pending project edit before changing MIDI Input.".into(),
+                "Apply or discard the pending project edit before changing MIDI Mapping.".into(),
                 cx,
             );
             return false;
@@ -278,7 +278,7 @@ impl Midi {
             self.pick = None;
             cx.notify();
         } else {
-            self.report("The MIDI Input change could not be applied.".into(), cx);
+            self.report("The MIDI Mapping change could not be applied.".into(), cx);
         }
         accepted
     }
@@ -407,7 +407,7 @@ impl Midi {
         }
         let document = project
             .history()
-            .ok_or("Open an editable project to change MIDI Input.")?
+            .ok_or("Open an editable project to change MIDI Mapping.")?
             .document();
         let patch = document.midi_input_patch(field.kind.edit(input.text().to_string()));
         document

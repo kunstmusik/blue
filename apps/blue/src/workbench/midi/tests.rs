@@ -177,3 +177,30 @@ fn cancelled_or_stale_scale_completion_cannot_modify_the_project(cx: &mut TestAp
         assert_eq!(snapshot(&project, cx).scale, original.scale);
     });
 }
+
+#[gpui::test]
+fn mapping_and_keyboard_share_live_routing_without_project_edits(cx: &mut TestAppContext) {
+    use crate::engine::input::routing::Mode;
+
+    let (_dir, owner, mut view) = open_score(cx, SINE, true);
+    let project = view.update(|window, cx| {
+        window.activate_window();
+        owner.update(cx, |owner, cx| {
+            owner.activate_panel(PanelKey::MidiInput, window, cx);
+            owner.script_project().unwrap()
+        })
+    });
+    view.run_until_parked();
+    let mode = |cx: &App| project.read(cx).midi_routing.mode();
+    assert_eq!(view.read(mode), Mode::Focused);
+    click(&mut view, "midi-input-routing");
+    click(&mut view, "midi-input-route-direct");
+    assert_eq!(view.read(mode), Mode::Direct);
+    view.dispatch_action(crate::ShowVirtualKeyboard);
+    view.run_until_parked();
+    assert!(view.debug_bounds("virtual-keyboard-channel").is_some());
+    click(&mut view, "virtual-keyboard-routing");
+    click(&mut view, "keyboard-route-focused");
+    assert_eq!(view.read(mode), Mode::Focused);
+    assert!(!view.read(|cx| project.read(cx).history().unwrap().dirty()));
+}

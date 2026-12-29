@@ -3,6 +3,7 @@ use crate::style::BlueButton;
 use crate::style::popup;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
+use crate::workbench::keyboard::RoutingSelector;
 use blue_data::project::{MidiInputScale, MidiKeyMapping, MidiVelocityMapping};
 use gpui_kit::{
     component::{
@@ -100,6 +101,11 @@ impl Render for Midi {
                 .child(row(
                     "Constant",
                     self.constant(Constant::Amplitude, values, &scope, enabled, cx),
+                ))
+                .child(row(
+                    "Routing",
+                    RoutingSelector::Mapping(cx.entity_id())
+                        .button(self.project.read(cx).midi_routing.mode(), enabled),
                 ))
                 .when_some(self.physical_routing_status.clone(), |form, message| {
                     form.child(

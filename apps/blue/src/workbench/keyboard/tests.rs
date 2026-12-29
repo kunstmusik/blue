@@ -294,3 +294,93 @@ fn focused_keyboard_follows_explicit_orchestra_and_track_selection_without_guess
     assert!(view.debug_bounds("virtual-keyboard-channel").is_none());
     assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
 }
+
+#[gpui::test]
+fn stale_routing_menu_cannot_change_a_replaced_project(cx: &mut TestAppContext) {
+    use super::RoutingSelector;
+    use crate::workbench::{PanelKey, file_drop::window_owner};
+
+    let (dir, owner, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    view.update(|window, _| window.activate_window());
+    view.update(|window, cx| {
+        owner.update(cx, |owner, cx| {
+            owner.activate_panel(PanelKey::MidiInput, window, cx)
+        });
+    });
+    view.run_until_parked();
+    let (selector, scope, project) = view.update(|window, cx| {
+        let selector = RoutingSelector::Mapping(owner.read(cx).midi.as_ref().unwrap().entity_id());
+        let (scope, project) = selector.scope(window, cx).unwrap();
+        (selector, scope, project)
+    });
+    view.update(|window, cx| {
+        crate::replace_project(
+            ProjectEditor::open(dir.path().join("score.blue"), true),
+            window,
+            cx,
+        );
+        selector.apply(&scope, Mode::Direct, window, cx);
+        let replacement = window_owner(window, cx)
+            .unwrap()
+            .read(cx)
+            .script_project()
+            .unwrap();
+        assert_ne!(project.entity_id(), replacement.entity_id());
+        for editor in [&project, &replacement] {
+            assert_eq!(editor.read(cx).midi_routing.mode(), Mode::Focused);
+            assert!(!editor.read(cx).history().unwrap().dirty());
+        }
+    });
+}
+
+#[gpui::test]
+fn detached_mapping_owns_its_routing_menu_after_a_move(cx: &mut TestAppContext) {
+    use crate::workbench::PanelKey;
+    let click = |view: &mut VisualTestContext, selector: &'static str| {
+        let point = view
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("Missing {selector}"))
+            .center();
+        view.simulate_click(point, Modifiers::default());
+        view.run_until_parked();
+    };
+    use crate::workbench::keyboard::RoutingSelector;
+    let (_dir, owner, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    view.update(|window, cx| {
+        window.activate_window();
+        owner.update(cx, |owner, cx| {
+            owner.activate_panel(PanelKey::MidiInput, window, cx)
+        });
+    });
+    view.run_until_parked();
+    let (pane, project, selector, scope) = view.update(|window, cx| {
+        let selector = RoutingSelector::Mapping(owner.read(cx).midi.as_ref().unwrap().entity_id());
+        let (scope, project) = selector.scope(window, cx).unwrap();
+        let pane = owner
+            .read(cx)
+            .pane_for(PanelKey::MidiInput, cx)
+            .unwrap()
+            .entity_id()
+            .into();
+        owner.update(cx, |owner, cx| owner.float_panels(pane, false, window, cx));
+        (pane, project, selector, scope)
+    });
+    // Floating publishes the new host only after its window opens.
+    view.run_until_parked();
+    let handle = cx.read(|cx| owner.read(cx).frames.host(pane).unwrap().0);
+    view.update(|window, cx| {
+        window.activate_window();
+        selector.apply(&scope, Mode::Direct, window, cx);
+        assert_eq!(project.read(cx).midi_routing.mode(), Mode::Focused);
+    });
+    let mut frame = gpui::VisualTestContext::from_window(handle, cx);
+    frame.update(|window, _| window.activate_window());
+    frame.run_until_parked();
+    click(&mut frame, "midi-input-routing");
+    click(&mut frame, "midi-input-route-direct");
+    assert_eq!(
+        frame.read(|cx| project.read(cx).midi_routing.mode()),
+        Mode::Direct
+    );
+    assert!(!frame.read(|cx| project.read(cx).history().unwrap().dirty()));
+}

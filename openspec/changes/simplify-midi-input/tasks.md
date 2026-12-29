@@ -8,7 +8,7 @@
 
 ## 3. Device choices and mapping
 
-- [ ] 3.1 Migrate explicit choices and replace startup and manual connect controls with live status, Rescan and a shared mapping route.
+- [x] 3.1 Migrate explicit choices and replace startup and manual connect controls with live status, Rescan and a shared mapping route.
 
 ## 4. Monitor
 
