@@ -151,7 +151,7 @@ jobs:
       - name: Test sample validation
         run: python -B scripts/performance/test_score_comparison.py
       - name: Measure both revisions without hardware
-        run: python scripts/performance/score-comparison.py before after
+        run: python scripts/performance/score-comparison.py before after --panel-order
       - name: Upload Score comparison observations
         if: always()
         uses: actions/upload-artifact@v7

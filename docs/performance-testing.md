@@ -437,6 +437,14 @@ study and action within each pair. Times are in microseconds and include
 simulated frame work in the total. See the [Score study](../openspec/specs/rust-development/evidence.md#phase-358e-optimized-score-comparison)
 for the pinned inputs and limitations.
 
+The Windows job also passes `--panel-order` to compare range edits with
+Generated CSD visible, with and without preceding Score edits. Use only disposable
+pinned checkouts for this mode. It temporarily instruments the identical ignored
+Rust test in each checkout before building. Both conditions start by opening
+Score. Compare `direct-N` and `score-first-N` for each of four blocks, and
+`tapePiece-1` with its full-suite counterpart. Build and panel order reverse
+on alternate blocks. Each folder contains fresh-process logs and its own CSV.
+
 Select `include_reference` to also collect serial Electron Node, TypeScript data
 and Chromium measurements on all three platforms, plus real-engine measurements on Linux
 with stock Csound 7.0.0. The runtime-only CI install follows the SDK-free build, so

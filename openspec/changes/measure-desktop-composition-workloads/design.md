@@ -14,6 +14,12 @@ Compare `da39aa7cc` and `522dcd196` on the same host per platform. Use locked re
 
 Use the dedicated Linux host and add an explicit Windows-only comparison mode to the manual diagnostics workflow. Pin the two checkouts, build both before timing, retain raw output and keep the existing debug matrix as the default. Python uses the standard library on the test runner only. No services or hardware are required. Hosted load, display presentation and process memory remain outside this comparison.
 
+### Windows Generated CSD isolation
+
+Compare dense edits with Generated CSD visible in two conditions. Open Generated CSD directly after the initial Score opens, or first run the original 23 Score edit, Undo and Redo sequences. Keep project history and prior allocation effects together as one experimental factor. Use the same executable for both conditions. In the two disposable pinned checkouts only, verify the identical test source, add the same test-only switch before the measured loop, check panel visibility and restore the file after compilation. Keep the command, pane and frame timer boundaries unchanged.
+
+After the full comparison, run four blocks of each dense condition with two before and two after processes per block. Reverse build and condition order on alternate blocks. Run tapePiece on its own as a small-project control. Preserve the three warmups and 20 measured sequences per phase. Check generated lengths against the full study. Compare per-process medians and paired differences, including the residual after subtracting command and pane work per sample. A hosted result can establish repeatability on that runner. It cannot identify a CPU, allocator or display cause by itself.
+
 ## UI scope
 
 No visible change. This work adds verification and evidence for existing behavior only.

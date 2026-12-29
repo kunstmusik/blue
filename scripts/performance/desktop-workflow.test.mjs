@@ -64,7 +64,7 @@ test('the Windows Score comparison keeps the driver and both pinned source trees
       checkout('da39aa7cc829a3cd72f64bca8a94cf87445bc75e', 'before'),
       checkout('522dcd1960f5a335eb7f38ceefb1f33c9bbbf9a5', 'after'),
       { run: 'python -B scripts/performance/test_score_comparison.py' },
-      { run: 'python scripts/performance/score-comparison.py before after' },
+      { run: 'python scripts/performance/score-comparison.py before after --panel-order' },
       {
         if: 'always()',
         uses: 'actions/upload-artifact@v7',
