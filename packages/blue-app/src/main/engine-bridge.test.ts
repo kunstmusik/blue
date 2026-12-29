@@ -1,7 +1,7 @@
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type {
   EngineStateSnapshot,
   MixerRevisionStatus,
@@ -51,6 +51,8 @@ vi.mock('electron', () => ({
   BrowserWindow: class BrowserWindow {},
   dialog: { showErrorBox },
 }));
+
+afterAll(renderCommand.cleanupTempCsdSnapshots);
 
 function windowStub() {
   return { webContents: { send: vi.fn() } } as never;
