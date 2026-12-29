@@ -117,6 +117,46 @@ struct Route {
     mapping: MidiInputSnapshot,
     port: Port,
     routing: Routing,
+    direct: [bool; 16],
+}
+
+impl Route {
+    fn new(document: &ProjectDocument, port: Port, routing: Routing) -> Option<Self> {
+        // Capture the channels before another edit changes the port's moved
+        // set in place. Never prepare a live score just to compare routes.
+        let live = port.live_only_targets();
+        let scheduled = if live.is_none() {
+            document
+                .midi_input_assignment()
+                .ok()
+                .map(|(_, number)| number)
+        } else {
+            None
+        };
+        let direct = std::array::from_fn(|index| {
+            let channel = index as u32 + 1;
+            (scheduled == Some(channel)
+                || live
+                    .as_ref()
+                    .is_some_and(|targets| targets.orchestra_numeric.contains(&channel)))
+                && !port.moved(&MidiTarget::Number(channel))
+        });
+        Some(Self {
+            mapping: document.midi_input().ok()?,
+            document: document.clone(),
+            port,
+            routing,
+            direct,
+        })
+    }
+
+    fn continues(&self, next: &Self) -> bool {
+        self.port.same_run(&next.port)
+            && self.document.document_id() == next.document.document_id()
+            && self.mapping == next.mapping
+            && (self.direct == next.direct
+                || self.routing.mode() == crate::engine::input::routing::Mode::Focused)
+    }
 }
 
 struct Input {
@@ -129,6 +169,14 @@ struct Input {
 
 impl Input {
     fn replace_route(&mut self, route: Option<Arc<Route>>) {
+        // Compatible edits advance the worker snapshot, preserving every
+        // held key and pending release. Changed admission fences old packets.
+        if let (Some(old), Some(next)) = (&self.route, &route)
+            && old.continues(next)
+        {
+            self.route = route;
+            return;
+        }
         self.voices.clear();
         if matches!(self.state, State::Rejected(_)) {
             self.state = State::Listening;

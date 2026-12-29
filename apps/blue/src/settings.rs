@@ -90,7 +90,15 @@ pub(crate) fn audit_scripts(
 
 /// Open Settings on the Scripts page.
 pub(crate) fn show_scripts(cx: &mut App) {
-    cx.set_global(RequestedSection(Section::Scripts));
+    show_section(Section::Scripts, cx);
+}
+
+pub(crate) fn show_midi(cx: &mut App) {
+    show_section(Section::Midi, cx);
+}
+
+fn show_section(section: Section, cx: &mut App) {
+    cx.set_global(RequestedSection(section));
     show(cx);
     let open = cx.try_global::<SettingsWindow>().and_then(|state| state.0);
     if let Some(handle) = open {
@@ -105,6 +113,9 @@ pub(crate) fn show_scripts(cx: &mut App) {
                 let section = cx.remove_global::<RequestedSection>().0;
                 view.update(cx, |settings, cx| {
                     settings.section = section;
+                    if section == Section::Midi {
+                        settings.discover_midi(window, cx);
+                    }
                     cx.notify();
                 });
             }
@@ -156,6 +167,9 @@ pub(crate) fn show(cx: &mut App) {
         let saved = current(cx);
         crate::window_frame::set_title(window, cx, "Settings");
         let view = cx.new(|cx| Settings::new(saved, window, cx));
+        if view.read(cx).section == Section::Midi {
+            view.update(cx, |settings, cx| settings.discover_midi(window, cx));
+        }
         cx.set_global(SettingsWindow(Some(window.window_handle())));
         view
     });

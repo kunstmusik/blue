@@ -226,6 +226,7 @@ fn physical_press_survives_mixer_edit_undo_redo_but_not_mapping_change(cx: &mut 
         (input, project.clone(), ProjectOperation::Mixer(patch))
     });
     let held = play(&input);
+    let initial = input.lock().unwrap().generation;
     for command in [edit.into(), Command::Undo, Command::Redo] {
         view.update(|window, cx| {
             owner.update(cx, |owner, cx| {
@@ -234,6 +235,12 @@ fn physical_press_survives_mixer_edit_undo_redo_but_not_mapping_change(cx: &mut 
             port.advance_revision(project.read(cx).history().unwrap().document());
         });
         assert!(held.upgrade().unwrap().active());
+        let input = input.lock().unwrap();
+        assert_eq!(input.generation, initial);
+        assert_eq!(
+            input.route.as_ref().unwrap().document.revision(),
+            view.read(|cx| project.read(cx).history().unwrap().document().revision())
+        );
     }
     let old = input.lock().unwrap().generation;
     view.update(|window, cx| {
@@ -356,12 +363,7 @@ fn a_blocked_read_cannot_deliver_to_a_new_route_and_loss_releases_fresh_voices()
             .assignment_key(&document.instrument_targets()[0].id)
             .unwrap(),
     ));
-    let route = Arc::new(Route {
-        mapping: document.midi_input().unwrap(),
-        document,
-        port: port.lease().unwrap(),
-        routing,
-    });
+    let route = Arc::new(Route::new(&document, port.lease().unwrap(), routing).unwrap());
     let (ready, reading) = mpsc::channel();
     let (send, resume) = mpsc::channel();
     let mut session = Session::spawn(None, move |_| {
@@ -530,4 +532,74 @@ fn startup_and_retry_obey_committed_choices_and_retiring_workers(cx: &mut TestAp
         retry_midi(key.clone(), cx);
         assert!(service.read(cx).sources.is_empty());
     });
+}
+
+#[gpui::test]
+fn direct_hardware_follows_renumber_and_fences_pending_attacks_on_undo(cx: &mut TestAppContext) {
+    use crate::engine::input::routing::Mode;
+    use blue_data::project::ArrangementEdit;
+    let xml = include_str!("../../../../../../../rust/fixtures/scheduled-piano-roll.blue");
+    let (_dir, owner, mut view) = open_score(cx, xml, true);
+    let port = cx.read(|cx| port_for(&owner, cx));
+    let _worker = Performer::new(port.clone());
+    let (input, project, edit) = view.update(|window, cx| {
+        let input = simulate(cx);
+        select(&owner, Some(&port), window, cx);
+        let Playback::Project(project) = &owner.read(cx).playback else {
+            unreachable!()
+        };
+        let editor = project.read(cx);
+        editor.midi_routing.set_mode(Mode::Direct);
+        let doc = editor.history().unwrap().document();
+        let edit = ArrangementEdit::Renumber {
+            target: doc.instrument_targets()[0].id.clone(),
+            id: "7".into(),
+        };
+        (
+            input,
+            project.clone(),
+            ProjectOperation::Arrangement(doc.arrangement_patch(edit)),
+        )
+    });
+    let held = play(&input);
+    let lease = port.lease().unwrap();
+    let before = input.lock().unwrap().generation;
+    let mut apply = |command| {
+        view.update(|window, cx| {
+            owner.update(cx, |owner, cx| {
+                assert!(owner.apply_project_command(command, window, cx))
+            });
+            port.advance_revision(project.read(cx).history().unwrap().document());
+        });
+        assert!(lease.ready());
+    };
+    apply(edit.into());
+    assert!(held.upgrade().is_none());
+    let moved = {
+        let mut input = input.lock().unwrap();
+        let moved = input.generation;
+        assert_ne!(moved, before);
+        for channel in [1, 7] {
+            input
+                .deliver(
+                    moved,
+                    Message::NoteOn {
+                        channel,
+                        key: 61,
+                        velocity: 90,
+                    },
+                )
+                .unwrap();
+            assert!(input.voices.notes[&(channel, 61)][0].is_none());
+        }
+        moved
+    };
+    apply(Command::Undo);
+    let mut restored = input.lock().unwrap();
+    assert_ne!(restored.generation, moved);
+    restored.deliver(moved, NOTE).unwrap();
+    assert!(restored.voices.notes.is_empty());
+    assert_eq!(port.queued_notes().len(), 1);
+    drop(restored);
+    assert!(play(&input).upgrade().unwrap().active());
 }

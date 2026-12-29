@@ -144,7 +144,6 @@ enum Discovery {
 struct Row {
     key: MidiPreferenceKey,
     name: String,
-    label: String,
     enabled: bool,
     available: bool,
     selectable: bool,
@@ -234,7 +233,6 @@ impl MidiFields {
                 key: device.key.clone(),
                 selectable: MidiPreferences::eligible_label(&device.name),
                 name,
-                label: String::new(),
                 enabled: saved.is_some_and(|choice| choice.enabled && choice.startup),
                 available: true,
             });
@@ -243,17 +241,42 @@ impl MidiFields {
             rows.push(Row {
                 key,
                 name: choice.name,
-                label: String::new(),
                 enabled: choice.enabled && choice.startup,
                 available: false,
                 selectable: false,
             });
         }
-        let labels = device_labels(rows.iter().map(|row| row.name.as_str()));
-        for (row, label) in rows.iter_mut().zip(labels) {
-            row.label = label;
-        }
         self.rows = rows;
+    }
+
+    // Reserve the exact labels shown in the transport, including missing
+    // inputs, before numbering any additional devices discovered in Settings.
+    fn labels(&self, committed: &MidiPreferences) -> Vec<String> {
+        let enabled: Vec<_> = committed.enabled().collect();
+        let labels = device_labels(enabled.iter().map(|(_, name)| *name));
+        let mut used: std::collections::BTreeSet<_> = labels.iter().cloned().collect();
+        let assigned: BTreeMap<_, _> = enabled.into_iter().zip(labels).collect();
+        let candidates = device_labels(self.rows.iter().map(|row| row.name.as_str()));
+        self.rows
+            .iter()
+            .zip(candidates)
+            .map(|(row, candidate)| {
+                if let Some(label) = assigned.get(&(&row.key, row.name.as_str())) {
+                    return label.clone();
+                }
+                if used.insert(candidate.clone()) {
+                    return candidate;
+                }
+                let mut ordinal = 1;
+                loop {
+                    let label = format!("{} ({ordinal})", row.name);
+                    if used.insert(label.clone()) {
+                        return label;
+                    }
+                    ordinal += 1;
+                }
+            })
+            .collect()
     }
 
     fn status(&self) -> (&str, bool) {
@@ -440,43 +463,50 @@ impl Settings {
                     ))),
             );
         let full = self.midi.preferences.enabled().count() >= MidiPreferences::MAX_ENABLED;
-        let rows = self.midi.rows.iter().enumerate().map(|(index, row)| {
-            let key = row.key.clone();
-            let name = row.name.clone();
-            let enabled = Checkbox::new(("settings-midi-enabled", index))
-                .debug_selector(move || format!("settings-midi-enabled-{index}"))
-                .accessibility_label(format!("Enable {}", row.label))
-                .checked(row.enabled)
-                .disabled(!row.enabled && (full || !row.selectable))
-                .focus_visible(|style| style.bg(rgba(palette::SELECTION)))
-                .child(div().min_w_0().truncate().child(row.label.clone()))
-                .on_click(cx.listener(move |settings, enabled, _, cx| {
-                    if !settings
-                        .midi
-                        .rows
-                        .iter()
-                        .any(|r| r.key == key && r.name == name)
-                    {
-                        return;
-                    }
-                    settings.midi.set_enabled(key.clone(), *enabled);
-                    settings.changed(cx);
-                }));
-            let status = self
-                .midi
-                .row_status(row, midi_state(&row.key, cx), &self.saved.midi);
-            let line = table_row().border_t_1().border_color(rgb(palette::BORDER));
-            if wide {
-                line.child(div().flex_1().min_w_0().overflow_hidden().child(enabled))
-                    .child(status_column().child(status))
-            } else {
-                line.flex_col()
-                    .items_start()
-                    .gap(unit(6.))
-                    .child(enabled)
-                    .child(div().text_color(rgb(palette::MUTED)).child(status))
-            }
-        });
+        let labels = self.midi.labels(&self.saved.midi);
+        let rows = self
+            .midi
+            .rows
+            .iter()
+            .zip(labels)
+            .enumerate()
+            .map(|(index, (row, label))| {
+                let key = row.key.clone();
+                let name = row.name.clone();
+                let enabled = Checkbox::new(("settings-midi-enabled", index))
+                    .debug_selector(move || format!("settings-midi-enabled-{index}"))
+                    .accessibility_label(format!("Enable {label}"))
+                    .checked(row.enabled)
+                    .disabled(!row.enabled && (full || !row.selectable))
+                    .focus_visible(|style| style.bg(rgba(palette::SELECTION)))
+                    .child(div().min_w_0().truncate().child(label))
+                    .on_click(cx.listener(move |settings, enabled, _, cx| {
+                        if !settings
+                            .midi
+                            .rows
+                            .iter()
+                            .any(|r| r.key == key && r.name == name)
+                        {
+                            return;
+                        }
+                        settings.midi.set_enabled(key.clone(), *enabled);
+                        settings.changed(cx);
+                    }));
+                let status = self
+                    .midi
+                    .row_status(row, midi_state(&row.key, cx), &self.saved.midi);
+                let line = table_row().border_t_1().border_color(rgb(palette::BORDER));
+                if wide {
+                    line.child(div().flex_1().min_w_0().overflow_hidden().child(enabled))
+                        .child(status_column().child(status))
+                } else {
+                    line.flex_col()
+                        .items_start()
+                        .gap(unit(6.))
+                        .child(enabled)
+                        .child(div().text_color(rgb(palette::MUTED)).child(status))
+                }
+            });
         div()
             .flex()
             .flex_col()
@@ -522,12 +552,32 @@ mod tests {
     }
 
     #[test]
+    fn transport_labels_survive_a_missing_first_device_and_a_disabled_namesake() {
+        let mut fields = MidiFields::new(&MidiPreferences::default());
+        fields.finish_scan(Ok(vec![device(1), device(2)]));
+        fields.set_enabled(device(1).key, true);
+        fields.set_enabled(device(2).key, true);
+        let saved = fields.value();
+        fields.finish_scan(Ok(vec![device(3), device(2)]));
+        assert_eq!(
+            fields.labels(&saved),
+            ["Piano (3)", "Piano (2)", "Piano (1)"]
+        );
+        fields.set_enabled(device(2).key, false);
+        assert_eq!(
+            fields.labels(&saved),
+            ["Piano (3)", "Piano (2)", "Piano (1)"]
+        );
+    }
+
+    #[test]
     fn scans_preserve_the_choice_and_keep_duplicate_labels_distinct() {
         let mut fields = MidiFields::new(&MidiPreferences::default());
         let [first, second] = [device(12), device(13)];
         fields.begin_scan();
         fields.finish_scan(Ok(vec![first.clone(), second.clone()]));
-        assert_ne!(fields.rows[0].label, fields.rows[1].label);
+        let labels = fields.labels(&MidiPreferences::default());
+        assert_ne!(labels[0], labels[1]);
         assert_eq!(fields.value(), MidiPreferences::default());
         assert!(fields.rows.iter().all(|row| !row.enabled));
         fields.set_enabled(first.key.clone(), true);

@@ -103,7 +103,6 @@ pub(in crate::workbench) fn activate(
                 service.replace_route(None);
                 service.owner = Some(Owner {
                     id,
-                    verified_revision: None,
                     project: project.downgrade(),
                     player: player.downgrade(),
                     _project: cx.observe(project, |service, _, cx| service.refresh_route(cx)),
@@ -138,7 +137,6 @@ pub(in crate::workbench) fn deselect(id: Option<EntityId>, cx: &mut App) {
 
 struct Owner {
     id: EntityId,
-    verified_revision: Option<u32>,
     project: WeakEntity<ProjectEditor>,
     player: WeakEntity<Player>,
     _project: Subscription,
@@ -146,31 +144,21 @@ struct Owner {
 }
 
 impl Owner {
-    fn route(&mut self, current: Option<&Arc<Route>>, cx: &App) -> Option<Arc<Route>> {
+    fn route(&self, current: Option<&Arc<Route>>, cx: &App) -> Option<Arc<Route>> {
         let project = self.project.upgrade()?;
         let editor = project.read(cx);
         let doc = editor.history()?.document();
         let port = self.player.upgrade()?.read(cx).input_port(doc)?;
-        // Compatible live edits preserve installed instruments, mapping
-        // and lease. Share one immutable snapshot across all sources.
+        // A lease may span many revisions. Share one snapshot per current
+        // revision rather than keeping the document from the first attack.
         if let Some(route) = current
             && route.document.document_id() == doc.document_id()
+            && route.document.revision() == doc.revision()
             && route.port.same_run(&port)
-            && (self.verified_revision == Some(doc.revision())
-                || doc
-                    .midi_input()
-                    .is_ok_and(|mapping| mapping == route.mapping))
         {
-            self.verified_revision = Some(doc.revision());
             return Some(route.clone());
         }
-        self.verified_revision = Some(doc.revision());
-        Some(Arc::new(Route {
-            document: doc.clone(),
-            mapping: doc.midi_input().ok()?,
-            port,
-            routing: editor.midi_routing.clone(),
-        }))
+        Route::new(doc, port, editor.midi_routing.clone()).map(Arc::new)
     }
 }
 
@@ -316,7 +304,7 @@ impl Service {
     fn refresh_route(&mut self, cx: &App) {
         let next = self
             .owner
-            .as_mut()
+            .as_ref()
             .filter(|_| {
                 self.sources
                     .values()

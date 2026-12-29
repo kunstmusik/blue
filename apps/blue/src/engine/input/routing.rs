@@ -130,56 +130,22 @@ impl Routing {
         document: &ProjectDocument,
         port: Option<&super::Port>,
     ) -> String {
-        if let Some(targets) = port.and_then(super::Port::live_only_targets) {
-            let Ok(state) = self.0.lock() else {
-                return "MIDI routing is unavailable.".into();
-            };
-            let mode = state.mode;
-            let reason = match (mode, &state.target) {
-                (Mode::Direct, _) => {
-                    let direct: Vec<String> = (1..=16)
-                        .filter(|channel| targets.orchestra_numeric.contains(channel))
-                        .map(|channel| channel.to_string())
-                        .collect();
-                    match direct.as_slice() {
-                        [] => {
-                            "No direct MIDI channel (1–16) is available. Use Focused Target.".into()
-                        }
-                        [channel] => format!("Accepts Channel {channel}."),
-                        channels => format!("Accepts Channels {}.", channels.join(", ")),
-                    }
-                }
-                (Mode::Focused, Some(FocusedTarget::Orchestra(key))) => {
-                    let available = match document.orchestra_input_target(key) {
-                        Some(OrchestraInputTarget::Number(number)) => {
-                            targets.orchestra_numeric.contains(&number)
-                        }
-                        Some(OrchestraInputTarget::Named(name)) => {
-                            targets.orchestra_named.contains(&name)
-                        }
-                        None => false,
-                    };
-                    if available {
-                        "Accepts all channels for the focused Orchestra assignment.".into()
-                    } else {
-                        "The focused Orchestra assignment is unavailable in Project Audio.".into()
-                    }
-                }
-                (Mode::Focused, Some(FocusedTarget::Track(key))) => {
-                    if document
-                        .track_input_id(key)
-                        .is_some_and(|id| targets.tracks.contains_key(id))
-                    {
+        let mode = self.mode();
+        if let Some(port) = port.filter(|port| port.ready()) {
+            // Report the same admission decision as an incoming note. A
+            // renumbered assignment can still sound at its installed number.
+            let reason = match mode {
+                Mode::Direct => self.direct_status(document, port),
+                Mode::Focused => match self.resolve_active(document, port, 1) {
+                    Err(reason) => reason,
+                    Ok(_) if matches!(self.target(), Some(FocusedTarget::Track(_))) => {
                         "Accepts all channels for the focused Track instrument.".into()
-                    } else {
-                        "The focused Track instrument is unavailable in Project Audio.".into()
                     }
-                }
-                (Mode::Focused, None) => "No focused instrument.".into(),
+                    Ok(_) => "Accepts all channels for the focused Orchestra assignment.".into(),
+                },
             };
             return format!("Routing: {}. {reason}", mode.label());
         }
-        let mode = self.mode();
         let Profile {
             voice, live_only, ..
         } = match self.cached_profile(document) {
@@ -203,6 +169,34 @@ impl Routing {
             Err(reason) => reason,
         };
         format!("Routing: {}. {reason}", mode.label())
+    }
+
+    fn direct_status(&self, document: &ProjectDocument, port: &super::Port) -> String {
+        let mut direct = Vec::new();
+        let mut moved = false;
+        for channel in 1..=16 {
+            match self.resolve_active(document, port, channel) {
+                Ok(_) => direct.push(channel.to_string()),
+                Err(reason) => moved |= reason == super::MOVED,
+            }
+        }
+        match direct.as_slice() {
+            [] if moved => super::MOVED.into(),
+            [] => {
+                // Preserve the more specific scheduled-profile diagnostic,
+                // for example when the instrument number is outside 1–16.
+                if port.live_only_targets().is_none()
+                    && let Err(reason) = self
+                        .qualified_voice(document)
+                        .and_then(|voice| self.resolve_voice(Ok(&voice), None))
+                {
+                    return reason;
+                }
+                "No direct MIDI channel (1–16) is available. Use Focused Target.".into()
+            }
+            [channel] => format!("Accepts Channel {channel}."),
+            channels => format!("Accepts Channels {}.", channels.join(", ")),
+        }
     }
 
     pub(crate) fn resolve(&self, voice: &Voice, channel: u8) -> Result<u32, String> {
@@ -374,6 +368,64 @@ mod tests {
         let next = attack(second);
         assert!(next.active());
         assert_eq!(port.queued_notes().len(), 2);
+    }
+
+    #[test]
+    fn physical_status_follows_installed_identity_and_admitted_channels_after_renumber() {
+        use super::super::{MOVED, Performer, Port};
+        use blue_data::project::{ArrangementEdit, ProjectOperation};
+
+        let xml = include_str!("../../../../../rust/fixtures/scheduled-piano-roll.blue");
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml(xml, "moved.blue", "moved").ok);
+        let routing = Routing::default();
+        let target = doc.instrument_targets()[0].id.clone();
+        routing.focus(FocusedTarget::Orchestra(
+            doc.assignment_key(&target).unwrap(),
+        ));
+        let live = Port::for_document(&doc);
+        let _live = Performer::live_only(
+            live.clone(),
+            LiveTargets {
+                orchestra_numeric: vec![1],
+                ..Default::default()
+            },
+        );
+        let scheduled = Port::for_document(&doc);
+        let _scheduled = Performer::new(scheduled.clone());
+
+        let edit = ArrangementEdit::Renumber {
+            target,
+            id: "7".into(),
+        };
+        doc.submit(ProjectOperation::Arrangement(doc.arrangement_patch(edit)))
+            .unwrap();
+        live.advance_revision(&doc);
+        scheduled.advance_revision(&doc);
+
+        for port in [&live, &scheduled] {
+            assert_eq!(
+                routing.resolve_active(&doc, port, 7),
+                Ok(MidiTarget::Number(1))
+            );
+            assert_eq!(
+                routing.physical_status(&doc, Some(port)),
+                "Routing: Focused Target. Accepts all channels for the focused Orchestra assignment."
+            );
+        }
+        routing.set_mode(Mode::Direct);
+        assert_eq!(
+            routing.physical_status(&doc, Some(&live)),
+            "Routing: Direct Channel. Accepts Channel 1."
+        );
+        assert_eq!(
+            routing.resolve_active(&doc, &scheduled, 7),
+            Err(MOVED.into())
+        );
+        assert_eq!(
+            routing.physical_status(&doc, Some(&scheduled)),
+            format!("Routing: Direct Channel. {MOVED}")
+        );
     }
 
     #[test]

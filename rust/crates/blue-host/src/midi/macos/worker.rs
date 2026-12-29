@@ -18,7 +18,7 @@ use std::{
 // Four bytes of ID, then an optional UTF-8 startup label (256 characters).
 const MAX_REQUEST: usize = 4 + 4 * 256;
 
-fn unchanged(expected: &[u8], actual: &str) -> bool {
+pub(super) fn unchanged(expected: &[u8], actual: &str) -> bool {
     let actual = actual.trim();
     !actual.is_empty()
         && !actual.eq_ignore_ascii_case("MIDI Input")

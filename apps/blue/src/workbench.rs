@@ -318,6 +318,7 @@ pub struct Workbench {
     pub(crate) picking: bool,
     audio_browse: Option<Arc<std::sync::atomic::AtomicBool>>,
     playhead_modes: [transport::Readout; 2],
+    midi_monitor: Option<Entity<transport::MidiMonitor>>,
     audio_open_pending: bool,
     missing_audio_discovery: Option<Arc<std::sync::atomic::AtomicBool>>,
     offline: Option<Arc<offline::Job>>,
@@ -903,6 +904,10 @@ impl Workbench {
                 }
             },
         ));
+        let monitor_owner = cx.weak_entity();
+        let midi_monitor = midi
+            .as_ref()
+            .map(|_| cx.new(|cx| transport::MidiMonitor::new(monitor_owner, cx)));
         let mut this = Self {
             retired: false,
             main_window: window.window_handle(),
@@ -940,6 +945,7 @@ impl Workbench {
             picking: false,
             audio_browse: None,
             playhead_modes: Default::default(),
+            midi_monitor,
             audio_open_pending: true,
             missing_audio_discovery: None,
             offline: None,

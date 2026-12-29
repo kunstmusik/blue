@@ -336,6 +336,18 @@ fn transport_matches_electron_geometry_and_reflows(cx: &mut TestAppContext) {
             }
             if width >= 420. {
                 let live = bounds("blue-notes-off");
+                let midi = bounds("blue-midi");
+                assert_eq!(midi.size, size(px(58.), px(36.)));
+                assert_eq!(midi.top(), play.top());
+                assert!(midi.right() <= px(width - 12.));
+                if (1190. ..1360.).contains(&width) {
+                    assert!(selection.right() < midi.left() && midi.right() < live.left());
+                } else {
+                    assert_eq!(midi.left(), bounds("blue-audio").right() + px(6.));
+                    if width >= 1360. {
+                        assert!(midi.right() < playhead.left());
+                    }
+                }
                 assert_eq!(live.right(), px(width - 12.));
                 assert!(live.bottom() <= bar.bottom());
                 assert_eq!(live.top() >= play.bottom(), width < 700.);
@@ -349,6 +361,9 @@ fn transport_matches_electron_geometry_and_reflows(cx: &mut TestAppContext) {
             assert!(bounds("blue-range").right() < bounds("blue-notes-off").left());
         } else {
             assert!(playhead.bottom() < play.top());
+        }
+        if width < 420. {
+            assert!(view.debug_bounds("blue-midi").is_none());
         }
         for id in ["blue-more", "blue-reset-layout"] {
             assert!(view.debug_bounds(id).is_none());
@@ -1472,4 +1487,44 @@ fn project_audio_mode_failed_publish_never_starts_audio(cx: &mut TestAppContext)
         std::fs::read(dir.path().join("settings.json")).unwrap(),
         b"another writer"
     );
+}
+
+#[gpui::test]
+fn midi_monitor_exposes_the_current_route_without_powering_audio(cx: &mut TestAppContext) {
+    use crate::engine::input::routing::Mode;
+    let (_dir, shell, project, mut view) = setup(cx);
+    view.update(|window, _| window.activate_window());
+    view.simulate_resize(size(px(1200.), px(768.)));
+    view.run_until_parked();
+    click(&mut view, "blue-midi");
+    for selector in [
+        "blue-midi-audio",
+        "blue-midi-routing",
+        "blue-midi-target",
+        "blue-midi-empty",
+        "blue-midi-settings",
+        "blue-midi-mapping",
+    ] {
+        assert!(view.debug_bounds(selector).is_some(), "{selector}");
+    }
+    click(&mut view, "blue-midi-mapping");
+    assert!(view.debug_bounds("midi-input-routing").is_some());
+    click(&mut view, "midi-input-routing");
+    click(&mut view, "midi-input-route-direct");
+    assert_eq!(
+        view.read(|cx| project.read(cx).midi_routing.mode()),
+        Mode::Direct
+    );
+    view.simulate_resize(size(px(700.), px(680.)));
+    view.run_until_parked();
+    click(&mut view, "blue-midi");
+    assert!(view.debug_bounds("blue-midi-routing").is_some());
+    assert!(view.debug_bounds("blue-midi-target").is_none());
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert!(view.debug_bounds("blue-midi-mapping").is_none());
+    view.read(|cx| {
+        assert!(!shell.read(cx).player.read(cx).active());
+        assert!(!project.read(cx).history().unwrap().dirty());
+    });
 }

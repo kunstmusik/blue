@@ -89,7 +89,13 @@ impl Active {
     fn notify(&self, notification: &Notification) -> Result<(), ()> {
         let object = match notification {
             Notification::ObjectRemoved(info) => Some(&info.child),
-            Notification::PropertyChanged(info) => Some(&info.object),
+            // A name notification requests revalidation on the input worker.
+            // Only a changed approved label, not a manual port, loses consent.
+            Notification::PropertyChanged(info)
+                if matches!(info.property_name.as_str(), "offline" | "uniqueID") =>
+            {
+                Some(&info.object)
+            }
             // The binding exposes a driver device but no endpoint-to-device
             // association. Fail closed if loss cannot be attributed safely.
             Notification::IoError(_) => None,
@@ -139,7 +145,10 @@ fn affects_input(notification: &Notification) -> bool {
         | Notification::SerialPortOwnerChanged
         | Notification::IoError(_) => true,
         Notification::PropertyChanged(info) => {
-            matches!(info.property_name.as_str(), "offline" | "uniqueID")
+            matches!(
+                info.property_name.as_str(),
+                "offline" | "uniqueID" | "name" | "displayName"
+            )
         }
         Notification::ThruConnectionsChanged => false,
     }
@@ -326,6 +335,7 @@ pub struct Connection {
     worker: worker::Worker,
     lost: Arc<AtomicBool>,
     failed: bool,
+    remembered: bool,
     device: Device,
     checked_at: Instant,
 }
@@ -355,11 +365,32 @@ impl Connection {
             lost: monitor()?.active.watch(&device.selection.source)?,
             worker: worker::Worker::start(device, expected)?,
             failed: false,
+            remembered: expected.is_some(),
             device: device.clone(),
             checked_at: Instant::now(),
         };
         device.verify()?;
+        connection.check_label()?;
         Ok(connection)
+    }
+
+    fn check_label(&self) -> Result<(), String> {
+        // midir 0.11.2 reads the CoreMIDI display name for port_name. Use
+        // the original endpoint here, without creating another MIDI client.
+        if self.remembered
+            && !self
+                .device
+                .selection
+                .source
+                .display_name()
+                .is_some_and(|name| worker::unchanged(self.device.name.as_bytes(), &name))
+        {
+            return Err(
+                "MIDI input name changed or became unavailable. Check MIDI Settings and rescan."
+                    .into(),
+            );
+        }
+        Ok(())
     }
 
     fn check_active(&mut self) -> Result<(), String> {
@@ -378,7 +409,8 @@ impl Connection {
             {
                 return Err(SOURCE_CHANGED.into());
             }
-            selection.stamp.scanned_at = now;
+            self.check_label()?;
+            self.device.selection.stamp.scanned_at = now;
             self.checked_at = Instant::now();
         }
         Ok(())
@@ -544,6 +576,17 @@ mod tests {
         assert!(connection.drain(&mut output).is_err());
         drop(connection);
         let mut next = Connection::open(&replacement.unwrap()).unwrap();
+        // The endpoint ID is still present, but its remembered name no
+        // longer matches. Retire this input even if no new packets arrive.
+        second
+            .set_property(&Properties::name(), format!("{name} renamed"))
+            .unwrap();
+        wait_until(|| second_connection.drain(&mut output).is_err());
+        assert!(output.is_empty());
+        second.received(&*fresh).unwrap();
+        assert!(second_connection.drain(&mut output).is_err());
+        assert!(output.is_empty());
+        next.drain(&mut output).unwrap();
         next.worker.stop_for_test();
         assert!(next.drain(&mut output).is_err());
         assert!(output.is_empty());

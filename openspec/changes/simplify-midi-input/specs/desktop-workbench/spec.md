@@ -48,6 +48,13 @@ Blue SHALL use midir to manage one connection per explicitly enabled source at a
 
 - **WHEN** the composer checks the transport without either panel open
 - **THEN** show activity, device state and access to target information and MIDI settings without relying on color alone
+- **AND** on compact layouts below 420 logical units keep MIDI settings and mapping accessible from the menus when the indicator is hidden
+
+#### Scenario: Identify the correct device and route
+
+- **WHEN** identical device labels, device loss or live instrument renumbering complicate routing
+- **THEN** the monitor and Settings agree on the displayed identities of approved inputs
+- **AND** the ready project's advertised channels agree with the channels admitted for new notes
 
 ### Requirement: Remember MIDI device choices
 
