@@ -416,6 +416,26 @@ export function checkDesktopWorkflow(name, workflow) {
           ].join('\n'),
       'Require the named Windows PowerShell cleanup test independently of other jobs',
     );
+    const portable = host?.steps?.find((step) => step.run?.includes('blue-dev.exe'));
+    check(
+      'DESKTOP_CHECKS',
+      required(portable, windows) &&
+        (portable.shell ?? host.defaults?.run?.shell) === 'bash' &&
+        (portable['working-directory'] ?? host.defaults?.run?.['working-directory']) === 'rust' &&
+        portable.run.trim() ===
+          [
+            'set -o pipefail',
+            'cargo fetch --locked --target x86_64-pc-windows-msvc',
+            'rustc --edition=2024 blue-dev.rs -o target/blue-dev.exe',
+            "pin=$(awk -F'\"' '/^channel = / {print $2}' rust-toolchain.toml)",
+            '[[ "$pin" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]]',
+            'log="$RUNNER_TEMP/blue-dev-portable.log"',
+            './target/blue-dev.exe portable check 2>&1 | tr -d \'\\r\' | tee "$log"',
+            'sed -n \'s/^\\[.* Rust /[Rust /p\' "$log" | grep -Fx "[Rust $pin] cargo check --frozen -p blue-data -p blue-host" >> "$GITHUB_STEP_SUMMARY"',
+            'grep -E \'^ +Finished `dev` profile .* target\\(s\\) in \' "$log" >> "$GITHUB_STEP_SUMMARY"',
+          ].join('\n'),
+      'Provision Windows dependencies and verify the pinned frozen portable launcher',
+    );
     requireChecks(
       'gpui',
       ['macos'],
@@ -470,7 +490,16 @@ export function checkDesktopWorkflow(name, workflow) {
             '../../rust/target/blue-dev-tests.exe',
             'case_name=launch::tests::reject_ambiguous_grants_and_compile_options_before_loading',
             'log="$RUNNER_TEMP/blue-dev-gpui.log"',
-            String.raw`../../rust/target/blue-dev.exe gpui test "$case_name" | tr -d '\r' | tee "$log"`,
+            '{',
+            '  CARGO_LOG=cargo::compiler::fingerprint=info ../../rust/target/blue-dev.exe gpui test "$case_name" | tr -d \'\\r\' | tee "$log"',
+            "} 2>&1 | awk '",
+            '  /cargo::compiler::fingerprint:/ {',
+            '    if (/package_id=cpufeatures v0\\.3\\.2 / && match($0, /dirty: [A-Za-z]+/))',
+            '      print "cpufeatures v0.3.2 " substr($0, RSTART, RLENGTH) (/EnvVarChanged \\{ name: "RUSTC",/ ? " (RUSTC)" : "")',
+            '    next',
+            '  }',
+            '  { print }',
+            "'",
             'grep -Fx "test $case_name ... ok" "$log" >> "$GITHUB_STEP_SUMMARY"',
             `grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log" >> "$GITHUB_STEP_SUMMARY"`,
           ].join('\n'),

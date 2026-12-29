@@ -289,6 +289,62 @@ test('Windows lint and headless steps cannot be dropped or made optional', () =>
   }
 });
 
+test('Windows provisions the portable graph and proves the pinned frozen check finished', () => {
+  const host = (draft) => draft.jobs['physical-midi'];
+  for (const fragment of [
+    'cargo fetch --locked --target x86_64-pc-windows-msvc',
+    'rustc --edition=2024 blue-dev.rs',
+    './target/blue-dev.exe portable check',
+    'cargo check --frozen -p blue-data -p blue-host',
+    'Finished `dev` profile',
+  ]) {
+    requireCommand(checks, 'DESKTOP_CHECKS', host, fragment);
+  }
+  const step = host(workflow(checks)).steps.find((s) => s.run?.includes('blue-dev.exe'));
+  // Use the scratch directory and simulate a different future pin with Windows line endings.
+  step.run =
+    `printf 'channel = "1.99.0"\\r\\n' > rust-toolchain.toml\n` +
+    step.run.slice(step.run.indexOf('pin=')).replace('./target/blue-dev.exe', 'cargo');
+  const plan = '[D:\\blue\\rust Rust 1.99.0] cargo check --frozen -p blue-data -p blue-host';
+  const done = '    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.59s';
+  const passed = plan + '\r\n' + done;
+  assert.equal(cargoResult(step, passed, 0, {}, ['portable', 'check']), 0);
+  assert.notEqual(cargoResult(step, passed, 1), 0);
+  for (const invalid of [
+    plan,
+    done,
+    passed.replace('1.99.0', '1.98.0'),
+    passed.replace('--frozen', '--locked'),
+    passed.replace('blue-host', 'blue-data-wasm'),
+    passed.replace('blue-host', 'blue-host --no-default-features'),
+  ]) {
+    assert.notEqual(cargoResult(step, invalid), 0);
+  }
+});
+
+test('Windows launcher diagnostics report cpufeatures reasons without fingerprint values', () => {
+  const job = workflow(checks).jobs['gpui-cross-platform'];
+  const step = job.steps.find((s) => s.run?.includes('blue-dev.exe'));
+  const filter = step.run.slice(step.run.indexOf("awk '"), step.run.indexOf('grep -Fx'));
+  const prefix =
+    'INFO prepare_target{force=false package_id=cpufeatures v0.3.2 target="build-script-build"}: cargo::compiler::fingerprint:     dirty: ';
+  const run = spawnSync('bash', ['-c', filter], {
+    encoding: 'utf8',
+    input: [
+      prefix + 'EnvVarChanged { name: "RUSTC", old_value: None, new_value: Some("private") }',
+      prefix + 'UnitDependencyInfoChanged { unit: UnitIndex(3) }',
+      prefix.replace('0.3.2', '0.2.17') + 'EnvVarChanged { name: "OTHER" }',
+      'error: build failed',
+    ].join('\r\n'),
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(run.stdout.trim().split(/\r?\n/), [
+    'cpufeatures v0.3.2 dirty: EnvVarChanged (RUSTC)',
+    'cpufeatures v0.3.2 dirty: UnitDependencyInfoChanged',
+    'error: build failed',
+  ]);
+});
+
 test('the offline Windows launcher requires a warm desktop and one named test pass', () => {
   const desktop = (draft) => draft.jobs['gpui-cross-platform'];
   const name = 'launch::tests::reject_ambiguous_grants_and_compile_options_before_loading';
@@ -297,6 +353,7 @@ test('the offline Windows launcher requires a warm desktop and one named test pa
     'rustc --edition=2024 --test',
     '../../rust/target/blue-dev-tests.exe\n',
     name,
+    'CARGO_LOG=cargo::compiler::fingerprint=info',
     'blue-dev.exe gpui test',
     'grep -Fx "test $case_name ... ok"',
     'test result: ok. 1 passed',
@@ -314,6 +371,18 @@ test('the offline Windows launcher requires a warm desktop and one named test pa
     .replace('../../rust/target/blue-dev.exe', 'cargo');
   const passed = 'test ' + name + ' ... ok\r\ntest result: ok. 1 passed; 0 failed; 0 ignored;';
   assert.equal(cargoResult(step, passed, 0, {}, ['gpui', 'test', name]), 0);
+  // A diagnostic stream must never supply the missing named pass on stdout.
+  const [named, summary] = passed.split('\r\n');
+  const fingerprint =
+    'INFO prepare_target{package_id=cpufeatures v0.3.2 target="cpufeatures"}: cargo::compiler::fingerprint: dirty: UnitDependencyInfoChanged';
+  assert.equal(
+    cargoResult(step, summary, 0, { MOCK_STDERR: fingerprint + '\r\n' + named }, [
+      'gpui',
+      'test',
+      name,
+    ]),
+    1,
+  );
   assert.notEqual(cargoResult(step, passed, 1), 0);
   assert.notEqual(cargoResult(step, passed.replace(name, 'other')), 0);
   assert.notEqual(cargoResult(step, passed.replace('1 passed', '0 passed')), 0);
@@ -530,7 +599,7 @@ function cargoResult(step, output, status = 0, paths = {}, expectedArgs) {
   const cwd = mkdtempSync(join(tmpdir(), 'blue-workflow-'));
   try {
     const stub =
-      'cargo() { printf "%s\\n" "$@" > cargo-args; printf "%s\\n" "$RESULT"; return "$STATUS"; }\n';
+      'cargo() { printf "%s\\n" "$@" > cargo-args; printf "%s\\n" "$RESULT"; if [[ -n "$MOCK_STDERR" ]]; then printf "%s\\n" "$MOCK_STDERR" >&2; fi; return "$STATUS"; }\n';
     const tools =
       'node() { if [[ "$1" = toolchain.mjs ]]; then echo 1.91.0; else command node "$@"; fi; }\nrustc() { echo "release: 1.91.0"; }\n';
     const run = spawnSync('bash', ['-eo', 'pipefail', '-c', stub + tools + step.run], {
