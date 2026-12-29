@@ -260,7 +260,7 @@ fn startup_matches_selected_ids_even_when_names_repeat_but_never_guesses() {
     assert!(notices[0].contains("unavailable"));
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[gpui::test]
 fn startup_waits_for_visible_input_and_audio_and_failed_scan_never_retries(
     cx: &mut TestAppContext,
@@ -339,28 +339,19 @@ fn startup_waits_for_visible_input_and_audio_and_failed_scan_never_retries(
     view.read(|cx| assert_eq!(panel.read(cx).devices.scan_id, 2));
 }
 
-#[cfg(all(
-    target_os = "macos",
-    not(all(target_arch = "aarch64", feature = "physical-midi"))
-))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[gpui::test]
 fn startup_success_stays_in_one_project(cx: &mut TestAppContext) {
     two_projects(cx, false);
 }
 
-#[cfg(all(
-    target_os = "macos",
-    not(all(target_arch = "aarch64", feature = "physical-midi"))
-))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[gpui::test]
 fn focus_change_during_startup_scan_does_not_move_or_retry_the_request(cx: &mut TestAppContext) {
     two_projects(cx, true);
 }
 
-#[cfg(all(
-    target_os = "macos",
-    not(all(target_arch = "aarch64", feature = "physical-midi"))
-))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn two_projects(cx: &mut TestAppContext, pending: bool) {
     use crate::{
         Input,

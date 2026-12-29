@@ -41,7 +41,7 @@ jobs:
           case "$RUNNER_OS" in
             Linux)
               sudo apt-get update
-              sudo apt-get install -y build-essential pkg-config libfontconfig-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev desktop-file-utils
+              sudo apt-get install -y build-essential pkg-config libasound2-dev libfontconfig-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev desktop-file-utils
               ;;
             Windows)
               if ! command -v makensis; then

@@ -15,7 +15,7 @@ With rustup first on your PATH, run Cargo in `apps/blue` to select the
 compiler for QuickJS and native GPUI tools. On macOS install Xcode with Metal
 support. On Windows use the MSVC toolchain and Windows SDK. On Linux see the
 [desktop CI packages](../../.github/workflows/desktop-checks.yml), including
-Fontconfig, Wayland, XCB and xkbcommon development headers.
+ALSA, Fontconfig, Wayland, XCB and xkbcommon development headers.
 
 ```sh
 cargo run --locked
@@ -1983,7 +1983,7 @@ Open **Window → MIDI Input** to set key and velocity mappings or load a Scala 
 
 On macOS, choose **Scan MIDI Inputs** in the MIDI Input panel and explicitly connect a MIDI 1.0 source. The routing status shows which target can receive notes. Hiding the panel, leaving its window, changing the project, losing the source or using All Notes Off requires reconnecting. Physical device behavior still needs hardware verification.
 
-To test the midir candidate on Apple Silicon, run `node rust/toolchain.mjs gpui run --locked --features physical-midi` from the repository root. One short-lived instance of the app receives MIDI for each connection. A device setup change can require a fresh scan. Ordinary and Intel Mac builds use the original CoreMIDI adapter. Linux and Windows device connections remain disabled pending driver loss checks. The optional Linux host build requires pkg-config and ALSA headers (`libasound2-dev` on Debian).
+Desktop builds use midir on Apple silicon, Linux and Windows. On macOS a separate instance of Blue receives each input, with a native CoreMIDI observer for device changes. Intel Mac input is unavailable because the receiver requires Apple silicon packet alignment. Linux builds require pkg-config and ALSA headers (`libasound2-dev` on Debian). Linux and Windows periodically check device identity. Linux remembers the ALSA port address and name. Identical hardware can reuse a port across launches. A rapid disconnect and reconnection at the same address or a driver overrun can go unnoticed. Use All Notes Off if a note sticks.
 
 ## Play audio
 

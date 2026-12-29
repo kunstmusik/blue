@@ -186,8 +186,8 @@ jobs:
           test -s assets/fonts/NOTICE.txt
           test -s assets/fonts/Roboto-SemiBold.ttf
           test -s assets/fonts/Roboto-SemiBold-OFL.txt
-      - name: Test the candidate MIDI path without opening hardware
-        run: 'node ../../rust/toolchain.mjs gpui test --locked --features physical-midi,gpui-kit/test-support -- workbench::midi::'
+      - name: Test desktop MIDI routing without opening hardware
+        run: 'node ../../rust/toolchain.mjs gpui test --locked --features gpui-kit/test-support -- workbench::midi::'
       - name: Check the desktop app without an audio device
         run: node ../../rust/dev.mjs ui-verify
 
@@ -209,7 +209,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
+          sudo apt-get install -y build-essential pkg-config libasound2-dev libfontconfig-dev \
             libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
             fontconfig fonts-dejavu-core openjdk-17-jre-headless
           mkdir -p "$HOME/.local/share/fonts"

@@ -25,7 +25,27 @@ impl MidiPreferenceKey {
         (id != 0).then(|| Self(format!("coremidi:{id}")))
     }
 
+    pub(crate) fn from_backend(id: &str) -> Option<Self> {
+        if cfg!(target_os = "macos") {
+            return Self::core_midi(id.parse().ok()?);
+        }
+        let backend = if cfg!(target_os = "windows") {
+            "winmm"
+        } else {
+            "alsa"
+        };
+        let key = Self(format!("{backend}:{id}"));
+        key.valid().then_some(key)
+    }
+
     fn valid(&self) -> bool {
+        if let Some(id) = self
+            .0
+            .strip_prefix("winmm:")
+            .or_else(|| self.0.strip_prefix("alsa:"))
+        {
+            return !id.trim().is_empty() && id.len() <= 1024 && !id.contains(char::is_control);
+        }
         self.0
             .strip_prefix("coremidi:")
             .and_then(|id| id.parse().ok())
@@ -611,7 +631,7 @@ mod tests {
         assert_eq!(fields.value().startup().count(), 0);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[gpui::test]
     fn failed_manual_settings_rescan_consumes_startup(cx: &mut TestAppContext) {
         crate::test_support::init(cx);

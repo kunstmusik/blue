@@ -1,6 +1,6 @@
 use std::sync::{
     Arc,
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicU8, AtomicU64, Ordering},
     mpsc::{self, Receiver, SyncSender},
 };
 
@@ -33,31 +33,41 @@ fn stop(state: &AtomicU8, failure: Failure) {
     let _ = state.compare_exchange(0, failure as u8, Ordering::AcqRel, Ordering::Acquire);
 }
 
+type Packet = (u64, [u8; 3]);
+
 pub(super) struct Inbox {
-    receiver: Receiver<[u8; 3]>,
+    receiver: Receiver<Packet>,
     state: Arc<AtomicU8>,
+    generation: Arc<AtomicU64>,
 }
 
 pub(super) struct Producer {
-    sender: SyncSender<[u8; 3]>,
+    sender: SyncSender<Packet>,
     state: Arc<AtomicU8>,
+    generation: Arc<AtomicU64>,
 }
 
 pub(super) fn channel() -> (Inbox, Producer) {
     let (sender, receiver) = mpsc::sync_channel(MAX_PENDING);
     let state = Arc::new(AtomicU8::new(0));
+    let generation = Arc::new(AtomicU64::new(0));
     (
         Inbox {
             receiver,
+            generation: generation.clone(),
             state: state.clone(),
         },
-        Producer { sender, state },
+        Producer {
+            sender,
+            state,
+            generation,
+        },
     )
 }
 
 impl Inbox {
     #[cfg(target_os = "macos")]
-    pub(super) fn next(&self, wait: std::time::Duration) -> Result<Option<[u8; 3]>, String> {
+    pub(super) fn next(&self, wait: std::time::Duration) -> Result<Option<Packet>, String> {
         self.check()?;
         let message = match self.receiver.recv_timeout(wait) {
             Ok(message) => Some(message),
@@ -70,15 +80,30 @@ impl Inbox {
         Ok(message)
     }
 
-    #[cfg(test)]
+    pub(super) fn generation(&self) -> &Arc<AtomicU64> {
+        &self.generation
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows", test))]
     pub(super) fn drain(&self, out: &mut Vec<[u8; 3]>) -> Result<(), String> {
         out.clear();
         self.check()?;
-        out.extend(self.receiver.try_iter().take(MAX_PENDING));
+        let generation = self.generation().load(Ordering::Acquire);
+        for _ in 0..MAX_PENDING {
+            match self.receiver.try_recv() {
+                Ok((stamp, bytes)) if stamp == generation => out.push(bytes),
+                Ok(_) => continue,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.retire();
+                    break;
+                }
+            }
+        }
         self.check().inspect_err(|_| out.clear())
     }
 
-    fn check(&self) -> Result<(), String> {
+    pub(super) fn check(&self) -> Result<(), String> {
         match self.state.load(Ordering::Acquire) {
             0 => Ok(()),
             code => Err(Failure::error(code)),
@@ -96,8 +121,18 @@ impl Drop for Inbox {
     }
 }
 
+impl Drop for Producer {
+    fn drop(&mut self) {
+        // A backend handler can disappear with a full queue. Revoke even
+        // if the next bounded drain would not yet observe disconnection.
+        stop(&self.state, Failure::Retired);
+    }
+}
+
 impl Producer {
     pub(super) fn receive(&self, bytes: &[u8]) {
+        // Capture ownership at callback entry, before parsing or queueing.
+        let generation = self.generation.load(Ordering::Acquire);
         if self.state.load(Ordering::Acquire) != 0 {
             return;
         }
@@ -106,7 +141,7 @@ impl Producer {
         };
         if status == 0xff {
             if bytes.len() == 1 {
-                self.push([0xff, 0, 0]);
+                self.push(generation, [0xff, 0, 0]);
             } else {
                 stop(&self.state, Failure::Malformed);
             }
@@ -123,12 +158,12 @@ impl Producer {
         if data1 > 127 || data2 > 127 {
             stop(&self.state, Failure::Malformed);
         } else if kind != 0xb0 || matches!(data1, 120 | 123) {
-            self.push([status, data1, data2]);
+            self.push(generation, [status, data1, data2]);
         }
     }
 
-    fn push(&self, message: [u8; 3]) {
-        if self.sender.try_send(message).is_err() {
+    fn push(&self, generation: u64, message: [u8; 3]) {
+        if self.sender.try_send((generation, message)).is_err() {
             stop(&self.state, Failure::Overflow);
         }
     }
@@ -216,5 +251,31 @@ mod tests {
         source.receive(&[0x90, 63, 100]);
         inbox.drain(&mut output).unwrap();
         assert_eq!(output, [[0x90, 63, 100]]);
+    }
+
+    #[test]
+    fn route_change_filters_queued_and_late_callbacks_without_touching_other_inputs() {
+        let (input, source) = channel();
+        let (other, second) = channel();
+        source.receive(&[0x90, 60, 90]);
+        second.receive(&[0x90, 61, 90]);
+        input.generation().store(1, Ordering::Release);
+        source.push(0, [0x80, 60, 0]);
+        source.receive(&[0x90, 62, 90]);
+        let mut output = Vec::new();
+        input.drain(&mut output).unwrap();
+        assert_eq!(output, [[0x90, 62, 90]]);
+        other.drain(&mut output).unwrap();
+        assert_eq!(output, [[0x90, 61, 90]]);
+    }
+
+    #[test]
+    fn callback_disappearance_discards_the_batch() {
+        let (input, source) = channel();
+        source.receive(&[0x90, 60, 90]);
+        drop(source);
+        let mut output = Vec::new();
+        assert!(input.drain(&mut output).is_err());
+        assert!(output.is_empty());
     }
 }

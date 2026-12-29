@@ -29,7 +29,7 @@ for Codex. Copyright 2025 FISSION AI INC, [MIT](.agents/skills/OpenSpec-MIT.txt)
 [Playwright 1.63.0](https://www.npmjs.com/package/playwright/v/1.63.0)
 provides Chromium test automation under Apache-2.0. Both are development tools.
 
-The optional native MIDI input adapter uses midir 0.11.2. The [MIDI notices](rust/licenses/physical-midi-MIT.txt) include the macOS CoreMIDI and Core Foundation bindings and Linux ALSA bindings. Review native system dependencies separately when packaging.
+The desktop MIDI input adapter uses midir 0.11.2. The [MIDI notices](rust/licenses/physical-midi-MIT.txt) include the macOS CoreMIDI and Core Foundation bindings and Linux ALSA bindings. Review native system dependencies separately when packaging.
 
 ## BlueX7 modern renderer
 

@@ -1,27 +1,12 @@
 //! Opt-in physical MIDI 1.0 input. A connection owns one source and one
 //! document mapping and engine lease. The UI drops it when its host loses
 //! eligibility. The worker drops all voice guards before closing the source.
-#[cfg(any(target_os = "macos", test))]
 mod message;
 mod panel;
 pub(super) use panel::Panel;
-#[cfg(all(
-    target_os = "macos",
-    target_arch = "aarch64",
-    feature = "physical-midi"
-))]
 mod host;
-#[cfg(all(
-    target_os = "macos",
-    not(all(target_arch = "aarch64", feature = "physical-midi"))
-))]
-mod macos;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-pub(in crate::workbench) use tests::simulate_input_termination;
-
-#[cfg(any(target_os = "macos", test))]
 use crate::engine::input::MidiTarget;
 use crate::{
     engine::input::{Port, Press, routing::Routing},
@@ -29,18 +14,7 @@ use crate::{
 };
 use blue_data::project::{MidiInputSnapshot, ProjectDocument};
 use gpui_kit::{BackgroundExecutor, Task};
-#[cfg(all(
-    target_os = "macos",
-    target_arch = "aarch64",
-    feature = "physical-midi"
-))]
 use host as backend;
-#[cfg(all(
-    target_os = "macos",
-    not(all(target_arch = "aarch64", feature = "physical-midi"))
-))]
-use macos as backend;
-#[cfg(any(target_os = "macos", test))]
 use message::Message;
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -50,35 +24,30 @@ use std::{
     },
     thread,
 };
+#[cfg(test)]
+pub(in crate::workbench) use tests::simulate_input_termination;
 
-#[cfg(target_os = "macos")]
 const TICK: std::time::Duration = std::time::Duration::from_millis(4);
-#[cfg(any(target_os = "macos", test))]
 const MAX_PENDING: usize = 512;
-#[cfg(any(target_os = "macos", test))]
 const MAX_HELD: usize = 128;
 pub(in crate::workbench) const UNSUPPORTED: &str =
-    "Physical MIDI input is currently supported only on macOS.";
+    "Physical MIDI input requires Apple Silicon, Windows or Linux.";
 
-#[cfg(target_os = "macos")]
 pub(in crate::workbench) use backend::Device;
-#[cfg(not(target_os = "macos"))]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::workbench) struct Device {
-    pub name: String,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::workbench) enum State {
     Connecting,
-    // Only the macOS worker reports this.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Listening,
     Ended(String),
 }
 
 pub(crate) fn supported() -> bool {
-    cfg!(target_os = "macos")
+    cfg!(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        target_os = "linux",
+        target_os = "windows"
+    ))
 }
 
 /// Called only in response to manual discovery or a saved startup request.
@@ -89,17 +58,10 @@ pub(in crate::workbench) fn discover(
 }
 
 fn discover_now() -> Result<Vec<Device>, String> {
-    if cfg!(test) {
-        return Err("Tests use a simulated MIDI input device.".into());
+    if !supported() {
+        return Err(UNSUPPORTED.into());
     }
-    #[cfg(target_os = "macos")]
-    {
-        backend::discover()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Err(UNSUPPORTED.into())
-    }
+    backend::discover()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,32 +91,7 @@ pub(crate) fn discover_midi_preferences(
 }
 
 pub(in crate::workbench::midi) fn preference_key(device: &Device) -> Option<MidiPreferenceKey> {
-    // Both qualified macOS namespaces read CoreMIDI UniqueID. Retain it only
-    // as a preference label across scans. A connect still validates Device.
-    #[cfg(all(
-        target_os = "macos",
-        target_arch = "aarch64",
-        feature = "physical-midi"
-    ))]
-    {
-        device
-            .id
-            .parse()
-            .ok()
-            .and_then(MidiPreferenceKey::core_midi)
-    }
-    #[cfg(all(
-        target_os = "macos",
-        not(all(target_arch = "aarch64", feature = "physical-midi"))
-    ))]
-    {
-        MidiPreferenceKey::core_midi(device.preference_id())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = device;
-        None
-    }
+    MidiPreferenceKey::from_backend(&device.id)
 }
 
 /// Ordinals describe entries in this scan only. Each menu action captures
@@ -202,11 +139,7 @@ impl Session {
         routing: Routing,
         automatic: bool,
     ) -> Result<Self, String> {
-        #[cfg(all(
-            test,
-            target_os = "macos",
-            not(all(target_arch = "aarch64", feature = "physical-midi"))
-        ))]
+        #[cfg(test)]
         if device == Device::simulated() && port.ready() {
             return Ok(Self {
                 document: document.document_id().into(),
@@ -221,12 +154,6 @@ impl Session {
         if cfg!(test) {
             return Err("Tests use a simulated MIDI input device.".into());
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (device, document, port, routing, automatic);
-            Err(UNSUPPORTED.into())
-        }
-        #[cfg(target_os = "macos")]
         {
             if !port.ready() {
                 return Err("Turn on Project Audio before enabling physical MIDI input.".into());
@@ -326,14 +253,10 @@ fn release<Held>(held: &Mutex<Voices<Held>>) {
         .unwrap_or_else(|poison| poison.into_inner())
         .clear();
 }
-
-#[cfg(any(target_os = "macos", test))]
 trait Adapter {
     /// A failed read ends this source generation and releases all its notes.
     fn drain(&mut self, messages: &mut Vec<Message>) -> Result<(), String>;
 }
-
-#[cfg(any(target_os = "macos", test))]
 trait Sink {
     type Held;
     fn ready(&self) -> bool;
@@ -345,8 +268,6 @@ trait Sink {
         velocity: f64,
     ) -> Result<Self::Held, String>;
 }
-
-#[cfg(any(target_os = "macos", test))]
 impl Sink for Port {
     type Held = Arc<Press>;
 
@@ -386,14 +307,10 @@ impl<Held> Voices<Held> {
         self.notes.clear();
         self.count = 0;
     }
-
-    #[cfg(any(target_os = "macos", test))]
     fn clear_channel(&mut self, channel: u8) {
         self.notes.retain(|(source, _), _| *source != channel);
         self.count = self.notes.values().map(VecDeque::len).sum();
     }
-
-    #[cfg(any(target_os = "macos", test))]
     fn release_note(&mut self, channel: u8, key: u8) {
         if let std::collections::btree_map::Entry::Occupied(mut entry) =
             self.notes.entry((channel, key))
@@ -407,8 +324,6 @@ impl<Held> Voices<Held> {
         }
     }
 }
-
-#[cfg(any(target_os = "macos", test))]
 fn run<S: Sink>(
     adapter: &mut impl Adapter,
     sink: &S,

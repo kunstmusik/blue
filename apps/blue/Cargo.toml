@@ -12,13 +12,13 @@ path = "src/main.rs"
 [features]
 visual-audit = ["gpui-kit/test-support"]
 zoom-probe = []
-physical-midi = ["blue-host/physical-midi"]
 
 [dependencies]
 blue-host = { path = "../../rust/crates/blue-host", default-features = false, features = [
   "code-repository",
   "javascript",
   "local-control",
+  "physical-midi",
   "unified-library",
 ] }
 blue-data = { path = "../../rust/crates/blue-data" }

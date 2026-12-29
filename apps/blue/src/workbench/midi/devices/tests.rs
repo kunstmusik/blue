@@ -1,6 +1,5 @@
 use super::{
-    Adapter, AtomicBool, Message, MidiTarget, Ordering, ProjectDocument, Sink, Voices, message,
-    revoke, run,
+    Adapter, AtomicBool, Message, MidiTarget, Ordering, ProjectDocument, Sink, Voices, revoke, run,
 };
 use std::{
     collections::VecDeque,
@@ -97,44 +96,37 @@ fn direct_channel(document: &ProjectDocument) -> u8 {
 }
 
 #[test]
-fn packed_midi_messages_preserve_channels_and_zero_velocity_releases() {
-    let mut notes = Vec::new();
-    assert!(message::parse(
-        &[
-            0x90, 60, 100, 0xf8, 0xb0, 123, 0, 0x9f, 61, 0, 0x80, 61, 7, 0xff
-        ],
-        |note| {
-            notes.push(note);
-            true
-        }
-    ));
+fn decoded_midi_messages_preserve_channels_and_zero_velocity_releases() {
     assert_eq!(
-        notes,
-        [
-            Message::NoteOn {
-                channel: 1,
-                key: 60,
-                velocity: 100,
-            },
-            Message::AllNotesOff { channel: 1 },
-            Message::NoteOff {
-                channel: 16,
-                key: 61,
-            },
-            Message::NoteOff {
-                channel: 1,
-                key: 61,
-            },
-            Message::Reset,
-        ]
+        Message::decode(0x90, &[60, 100]),
+        Some(Message::NoteOn {
+            channel: 1,
+            key: 60,
+            velocity: 100
+        })
     );
-    assert!(message::parse(
-        &[0xf0, 0x11, 0x90, 79, 10, 0xf7],
-        |_| panic!("SysEx was routed")
-    ));
-    assert!(!message::parse(&[0x91, 60], |_| unreachable!()));
-    assert!(!message::parse(&[0x91, 60, 0xff], |_| unreachable!()));
-    assert!(!message::parse(&[0x91, 60, 1], |_| false));
+    assert_eq!(
+        Message::decode(0x9f, &[61, 0]),
+        Some(Message::NoteOff {
+            channel: 16,
+            key: 61
+        })
+    );
+    assert_eq!(
+        Message::decode(0x80, &[61, 7]),
+        Some(Message::NoteOff {
+            channel: 1,
+            key: 61
+        })
+    );
+    assert_eq!(
+        Message::decode(0xbf, &[123, 0]),
+        Some(Message::AllNotesOff { channel: 16 })
+    );
+    assert_eq!(Message::decode(0xff, &[]), Some(Message::Reset));
+    assert_eq!(Message::decode(0xf0, &[1, 2]), None);
+    assert_eq!(Message::decode(0x91, &[60]), None);
+    assert_eq!(Message::decode(0x91, &[60, 0xff]), None);
 }
 
 #[test]

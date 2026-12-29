@@ -160,7 +160,7 @@ Architecture: amd64
 Maintainer: Steven Yi <stevenyi@gmail.com>
 Section: sound
 Priority: optional
-Depends: libc6, libgcc-s1, libstdc++6, libfontconfig1, libwayland-client0, libxcb1, libxkbcommon0, libxkbcommon-x11-0
+Depends: libasound2t64 | libasound2, libc6, libgcc-s1, libstdc++6, libfontconfig1, libwayland-client0, libxcb1, libxkbcommon0, libxkbcommon-x11-0
 Description: Blue music composition environment (test build)
 CONTROL
     dpkg-deb --build --root-owner-group "$deb" "$work/test.deb"

@@ -51,7 +51,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
+          sudo apt-get install -y build-essential pkg-config libasound2-dev libfontconfig-dev \
             libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
             fontconfig fonts-dejavu-core
           mkdir -p "$HOME/.local/share/fonts"

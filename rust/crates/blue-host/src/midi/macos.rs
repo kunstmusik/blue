@@ -3,14 +3,14 @@
 //! every scan and connection and invalidates it even when input is idle.
 use super::{AMBIGUOUS, Device, INCOMPLETE, MAX_PORTS, display_name, inbox, ports};
 use core_foundation::runloop::{CFRunLoop, CFRunLoopRunResult, kCFRunLoopDefaultMode};
-use coremidi::{Client, Notification, NotifyCallback, Properties, Source, Sources};
+use coremidi::{AnyObject, Client, Notification, NotifyCallback, Properties, Source, Sources};
 use midir::MidiInput;
 mod worker;
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -65,7 +65,51 @@ impl Stamp {
     }
 }
 
+// The scan epoch rejects stale selections globally. An established port has
+// a narrower lifetime: remember explicit removal even if an identical endpoint
+// is already present by the next drain. The notification thread never calls
+// native APIs under this lock. Dead entries are pruned on the next open.
+#[derive(Default)]
+struct Active(Mutex<HashMap<Source, Weak<AtomicBool>>>);
+
+impl Active {
+    fn watch(&self, source: &Source) -> Result<Arc<AtomicBool>, String> {
+        let mut sources = self.0.lock().map_err(|_| OBSERVER_STOPPED)?;
+        sources.retain(|_, state| state.strong_count() > 0);
+        if let Some(state) = sources.get(source).and_then(Weak::upgrade)
+            && !state.load(Ordering::Acquire)
+        {
+            return Ok(state);
+        }
+        let lost = Arc::new(AtomicBool::new(false));
+        sources.insert(source.clone(), Arc::downgrade(&lost));
+        Ok(lost)
+    }
+
+    fn notify(&self, notification: &Notification) -> Result<(), ()> {
+        let object = match notification {
+            Notification::ObjectRemoved(info) => Some(&info.child),
+            Notification::PropertyChanged(info) => Some(&info.object),
+            // The binding exposes a driver device but no endpoint-to-device
+            // association. Fail closed if loss cannot be attributed safely.
+            Notification::IoError(_) => None,
+            _ => return Ok(()),
+        };
+        let sources = self.0.lock().map_err(|_| ())?;
+        for (source, state) in sources.iter() {
+            if object.is_none_or(
+                |object| matches!(object, AnyObject::Source(changed) if source == changed),
+            ) && let Some(lost) = state.upgrade()
+            {
+                lost.store(true, Ordering::Release);
+            }
+        }
+        Ok(())
+    }
+}
+
 struct Monitor {
+    active: Arc<Active>,
     epoch: Arc<AtomicU64>,
     scanner: Mutex<Option<MidiInput>>,
 }
@@ -113,6 +157,8 @@ fn monitor() -> Result<Arc<Monitor>, String> {
 
     let epoch = Arc::new(AtomicU64::new(1));
     let thread_epoch = epoch.clone();
+    let active = Arc::new(Active::default());
+    let watches = active.clone();
     let (running, ready) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("blue-midi-notifications".into())
@@ -122,6 +168,9 @@ fn monitor() -> Result<Arc<Monitor>, String> {
                 "Blue MIDI Notifications",
                 NotifyCallback::by_reference(move |notification| {
                     if affects_input(notification) {
+                        if watches.notify(notification).is_err() {
+                            callback_epoch.store(0, Ordering::Release);
+                        }
                         advance(&callback_epoch);
                     }
                 }),
@@ -156,6 +205,7 @@ fn monitor() -> Result<Arc<Monitor>, String> {
         .recv_timeout(Duration::from_secs(3))
         .map_err(|_| OBSERVER_STOPPED.to_owned())??;
     let monitor = Arc::new(Monitor {
+        active,
         epoch,
         scanner: Mutex::new(None),
     });
@@ -274,6 +324,7 @@ impl Device {
 /// One opt-in connection owns its queue and retires it before port teardown.
 pub struct Connection {
     worker: worker::Worker,
+    lost: Arc<AtomicBool>,
     failed: bool,
     device: Device,
     checked_at: Instant,
@@ -301,6 +352,7 @@ impl Connection {
             return Err("This MIDI input backend requires Apple Silicon.".into());
         }
         let connection = Self {
+            lost: monitor()?.active.watch(&device.selection.source)?,
             worker: worker::Worker::start(device, expected)?,
             failed: false,
             device: device.clone(),
@@ -310,6 +362,41 @@ impl Connection {
         Ok(connection)
     }
 
+    fn check_active(&mut self) -> Result<(), String> {
+        let selection = &mut self.device.selection;
+        let now = selection.stamp.epoch.load(Ordering::Acquire);
+        if now == 0 {
+            return Err(OBSERVER_STOPPED.into());
+        }
+        if self.lost.load(Ordering::Acquire) {
+            return Err(SOURCE_CHANGED.into());
+        }
+        if now != selection.stamp.scanned_at || self.checked_at.elapsed() >= CHECK_INTERVAL {
+            let id = self.device.id.parse().map_err(|_| SOURCE_CHANGED)?;
+            if Source::from_unique_id(id).as_ref() != Some(&selection.source)
+                || offline(&selection.source)?
+            {
+                return Err(SOURCE_CHANGED.into());
+            }
+            selection.stamp.scanned_at = now;
+            self.checked_at = Instant::now();
+        }
+        Ok(())
+    }
+
+    /// Fence pending packets when the application changes the destination.
+    /// Generations must increase on each transition. Repeating one is a no-op.
+    pub fn set_generation(&mut self, generation: u64) -> Result<(), String> {
+        if self.failed {
+            return Err(SOURCE_CHANGED.into());
+        }
+        let result = self
+            .check_active()
+            .and_then(|_| self.worker.set_generation(generation));
+        self.failed = result.is_err();
+        result
+    }
+
     /// Replace `out` with the pending channel messages and padded system
     /// resets. A failed read discards the batch and permanently retires input.
     pub fn drain(&mut self, out: &mut Vec<[u8; 3]>) -> Result<(), String> {
@@ -317,16 +404,9 @@ impl Connection {
             if self.failed {
                 return Err(SOURCE_CHANGED.into());
             }
-            self.device.selection.stamp.check()?;
-            // Notification delivery and source property checks are independent.
-            // Poll only as a fallback for a source with an unavailable endpoint
-            // or Offline property, never to infer that an old source came back.
-            if self.checked_at.elapsed() >= CHECK_INTERVAL {
-                self.device.verify()?;
-                self.checked_at = Instant::now();
-            }
+            self.check_active()?;
             self.worker.drain(out)?;
-            self.device.selection.stamp.check()
+            self.check_active()
         })();
         if result.is_err() {
             // The session releases its voice guards before dropping the worker.
@@ -418,6 +498,30 @@ mod tests {
             [[0x92, 60, 100], [0x82, 60, 1], [0xb2, 123, 0], [0xff, 0, 0]]
         );
 
+        // Starting a different input must not revoke an established port.
+        let second = client.virtual_source(&format!("{name} second")).unwrap();
+        let second_id = second.unique_id().unwrap().to_string();
+        let mut second_connection = None;
+        wait_until(|| {
+            second_connection = discover()
+                .ok()
+                .and_then(|devices| devices.into_iter().find(|device| device.id == second_id))
+                .and_then(|device| Connection::open_remembered(&device).ok());
+            second_connection.is_some()
+        });
+        let mut second_connection = second_connection.unwrap();
+
+        // Queue input for the old destination before advancing the route.
+        source.received(&*packet).unwrap();
+        connection.set_generation(1).unwrap();
+        let fresh = PacketBuffer::new(0, &[0x90, 65, 90]);
+        wait_until(|| {
+            source.received(&*fresh).unwrap();
+            connection.drain(&mut output).unwrap();
+            assert!(output.iter().all(|message| *message == [0x90, 65, 90]));
+            !output.is_empty()
+        });
+
         drop(source);
         let replacement = client.virtual_source(&name).unwrap();
         replacement
@@ -426,6 +530,12 @@ mod tests {
         wait_until(|| connection.drain(&mut output).is_err());
         assert!(output.is_empty());
         assert!(Connection::open(&old).is_err());
+        second.received(&*fresh).unwrap();
+        wait_until(|| {
+            second_connection.drain(&mut output).unwrap();
+            !output.is_empty()
+        });
+        assert_eq!(output, [[0x90, 65, 90]]);
         let replacement = discover()
             .unwrap()
             .into_iter()

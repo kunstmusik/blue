@@ -39,7 +39,7 @@ These are unsigned or ad hoc signed test builds. They may trigger OS warnings. U
 | --------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Apple silicon         | DMG      | Open the disk image and copy Blue.app to a separate test folder. This build is ad hoc signed and has no notarization.                                                                                         |
 | Windows x64           | EXE      | The per-user installer creates a versioned Blue Test folder under LocalAppData/Programs and a Start menu shortcut. Delete that specific folder and shortcut to remove it or reinstall the identical revision. |
-| Linux x64             | AppImage | Make it executable and launch it. If FUSE is unavailable, run with `APPIMAGE_EXTRACT_AND_RUN=1`.                                                                                                              |
+| Linux x64             | AppImage | Install system ALSA (libasound.so.2), make it executable and launch it. If FUSE is unavailable, run with `APPIMAGE_EXTRACT_AND_RUN=1`.                                                                                                              |
 | Debian-compatible x64 | DEB      | Install with `sudo apt install ./blue-linux-x64-…deb`. The package owns /opt/blue-test. Remove with `sudo apt remove blue-test`.                                                                              |
 
 ## Build and checks

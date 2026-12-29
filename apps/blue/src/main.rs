@@ -642,11 +642,7 @@ fn main() -> std::io::Result<()> {
     if workbench::visual_audit::run_if_requested()? {
         return Ok(());
     }
-    #[cfg(all(
-        target_os = "macos",
-        feature = "physical-midi",
-        target_arch = "aarch64"
-    ))]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     if blue_host::midi::run_input_worker()? {
         return Ok(());
     }

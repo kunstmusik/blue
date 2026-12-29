@@ -1,11 +1,22 @@
 //! Opt-in physical MIDI input. The caller owns the connection on its worker
 //! thread and releases its managed voices on any read error.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
 mod inbox;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{Connection, run_input_worker};
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "windows",
+    all(test, target_os = "macos")
+))]
+mod poll;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod polled;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub use polled::Connection;
 
 use std::fmt;
 
@@ -46,32 +57,13 @@ fn ports(input: &midir::MidiInput) -> Result<Vec<midir::MidiInputPort>, String> 
     Ok(ports)
 }
 
-/// Enumerate only on explicit user request. Reject detectable incomplete scans.
-/// Linux and Windows discovery is experimental and cannot authorize a connection.
+/// Enumerate on explicit scan or approved startup. Reject detectable incomplete scans.
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 pub fn discover() -> Result<Vec<Device>, String> {
     #[cfg(target_os = "macos")]
     let mut devices = macos::discover()?;
     #[cfg(any(target_os = "linux", target_os = "windows"))]
-    let mut devices = std::panic::catch_unwind(|| -> Result<Vec<Device>, String> {
-        let input = midir::MidiInput::new("Blue MIDI Discovery")
-            .map_err(|_| "Could not access the platform MIDI input service.")?;
-        let mut ids = std::collections::HashSet::new();
-        let mut devices = Vec::new();
-        for port in ports(&input)? {
-            let id = port.id();
-            if id.trim().is_empty() || !ids.insert(id.clone()) {
-                return Err(AMBIGUOUS.into());
-            }
-            let name = input.port_name(&port).map_err(|_| INCOMPLETE.to_owned())?;
-            devices.push(Device {
-                id,
-                name: display_name(name),
-            });
-        }
-        Ok(devices)
-    })
-    .map_err(|_| INCOMPLETE)??;
+    let mut devices = polled::discover()?;
     devices.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
     Ok(devices)
 }
@@ -91,17 +83,25 @@ pub fn discover() -> Result<Vec<Device>, String> {
     Err("Physical MIDI input is unavailable on this platform.".into())
 }
 
-#[cfg(not(target_os = "macos"))]
-const UNQUALIFIED: &str = "Physical MIDI input is unavailable until this platform can report source loss and driver overruns.";
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+const UNQUALIFIED: &str = "Physical MIDI input is unavailable on this platform.";
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub struct Connection {
     _private: (),
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 impl Connection {
     pub fn open(_device: &Device) -> Result<Self, String> {
+        Err(UNQUALIFIED.into())
+    }
+
+    pub fn open_remembered(_device: &Device) -> Result<Self, String> {
+        Err(UNQUALIFIED.into())
+    }
+
+    pub fn set_generation(&mut self, _generation: u64) -> Result<(), String> {
         Err(UNQUALIFIED.into())
     }
 
@@ -111,7 +111,10 @@ impl Connection {
     }
 }
 
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(
+    test,
+    not(any(target_os = "macos", target_os = "linux", target_os = "windows"))
+))]
 #[test]
 fn unqualified_platform_cannot_start_a_connection() {
     let device = Device {

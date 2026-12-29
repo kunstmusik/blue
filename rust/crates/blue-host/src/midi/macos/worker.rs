@@ -11,6 +11,7 @@ use std::{
         unix::net::UnixDatagram,
     },
     process::{Child, Command, Stdio},
+    sync::atomic::Ordering,
     time::{Duration, Instant},
 };
 
@@ -78,11 +79,32 @@ fn serve() -> io::Result<()> {
             producer,
         )
         .map_err(|_| io::Error::other(STOPPED))?;
+    // This child owns one port for its entire process lifetime. A blocking
+    // reader on the reverse direction keeps route changes independent of MIDI
+    // traffic and of blocked packet sends. Only callback entry stamps notes.
+    socket.set_read_timeout(None)?;
+    let changes = socket.try_clone()?;
+    let generation = inbox.generation().clone();
+    std::thread::Builder::new()
+        .name("blue-midi-routes".into())
+        .spawn(move || {
+            let mut request = [0; 9];
+            while let Ok(8) = changes.recv(&mut request) {
+                generation.store(
+                    u64::from_be_bytes(request[..8].try_into().unwrap()),
+                    Ordering::Release,
+                );
+            }
+            // End the worker on a broken control channel, even when idle.
+            let _ = changes.shutdown(std::net::Shutdown::Both);
+        })?;
     socket.send(&HEARTBEAT)?;
     loop {
         match inbox.next(Duration::from_millis(100)) {
             Ok(message) => {
-                socket.send(&message.unwrap_or(HEARTBEAT))?;
+                let (stamp, bytes) = message
+                    .unwrap_or_else(|| (inbox.generation().load(Ordering::Acquire), HEARTBEAT));
+                socket.send(&frame(stamp, bytes))?;
             }
             Err(_) => {
                 // Announce loss before closing the native port, which can block.
@@ -93,10 +115,18 @@ fn serve() -> io::Result<()> {
     }
 }
 
+fn frame(generation: u64, message: [u8; 3]) -> [u8; 11] {
+    let mut frame = [0; 11];
+    frame[..8].copy_from_slice(&generation.to_be_bytes());
+    frame[8..].copy_from_slice(&message);
+    frame
+}
+
 pub(super) struct Worker {
     child: Child,
     input: UnixDatagram,
     last: Instant,
+    generation: u64,
 }
 
 impl Drop for Worker {
@@ -142,6 +172,7 @@ impl Worker {
             child,
             input,
             last: Instant::now(),
+            generation: 0,
         };
         let mut request = id.to_be_bytes().to_vec();
         if let Some(name) = expected {
@@ -157,12 +188,24 @@ impl Worker {
         Ok(worker)
     }
 
+    pub(super) fn set_generation(&mut self, generation: u64) -> Result<(), String> {
+        if generation != self.generation {
+            if generation < self.generation
+                || !matches!(self.input.send(&generation.to_be_bytes()), Ok(8))
+            {
+                return Err(STOPPED.into());
+            }
+            self.generation = generation;
+        }
+        Ok(())
+    }
+
     pub(super) fn drain(&mut self, out: &mut Vec<[u8; 3]>) -> Result<(), String> {
         out.clear();
         if self.last.elapsed() > TIMEOUT || !matches!(self.child.try_wait(), Ok(None)) {
             return Err(STOPPED.into());
         }
-        let result = read_pending(&self.input, &mut self.last, out);
+        let result = read_pending(&self.input, self.generation, &mut self.last, out);
         if result.is_err() || !matches!(self.child.try_wait(), Ok(None)) {
             out.clear();
             return Err(STOPPED.into());
@@ -173,16 +216,19 @@ impl Worker {
 
 fn read_pending(
     input: &UnixDatagram,
+    generation: u64,
     last: &mut Instant,
     out: &mut Vec<[u8; 3]>,
 ) -> Result<(), String> {
-    let mut message = [0; 4];
+    let mut message = [0; 12];
     for _ in 0..=inbox::MAX_PENDING {
         match input.recv(&mut message) {
-            Ok(3) => {
-                *last = Instant::now();
-                if message[..3] != HEARTBEAT {
-                    out.push([message[0], message[1], message[2]]);
+            Ok(11) => {
+                if message[..8] == generation.to_be_bytes() {
+                    *last = Instant::now();
+                    if message[8..11] != HEARTBEAT {
+                        out.push([message[8], message[9], message[10]]);
+                    }
                 }
             }
             Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(()),
@@ -206,11 +252,24 @@ mod tests {
     fn terminal_frame_invalidates_queued_notes_before_worker_exit() {
         let (reader, writer) = super::UnixDatagram::pair().unwrap();
         reader.set_nonblocking(true).unwrap();
-        writer.send(&[0x90, 60, 80]).unwrap();
+        writer.send(&super::frame(0, [0x90, 60, 80])).unwrap();
         writer.send(&[0]).unwrap();
         let mut batch = Vec::new();
-        assert!(super::read_pending(&reader, &mut super::Instant::now(), &mut batch).is_err());
+        assert!(super::read_pending(&reader, 0, &mut super::Instant::now(), &mut batch).is_err());
     }
+    #[test]
+    fn old_route_frames_in_the_socket_never_reach_the_new_route() {
+        let (reader, writer) = super::UnixDatagram::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        writer.send(&super::frame(0, [0x90, 60, 80])).unwrap();
+        writer.send(&super::frame(1, [0x90, 61, 80])).unwrap();
+        writer.send(&super::frame(0, [0x80, 60, 0])).unwrap();
+        writer.send(&super::frame(1, super::HEARTBEAT)).unwrap();
+        let mut batch = Vec::new();
+        super::read_pending(&reader, 1, &mut super::Instant::now(), &mut batch).unwrap();
+        assert_eq!(batch, [[0x90, 61, 80]]);
+    }
+
     #[test]
     #[ignore = "private entry point for the virtual loopback test"]
     fn worker_entry() {

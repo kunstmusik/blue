@@ -424,7 +424,7 @@ export function checkDesktopWorkflow(name, workflow) {
         [/^node --test \.\.\/\.\.\/scripts\/check-desktop-dependencies\.test\.mjs$/m],
         [/^node \.\.\/\.\.\/scripts\/rust-licenses\.mjs gpui$/m],
         [
-          /^node \.\.\/\.\.\/rust\/toolchain\.mjs gpui test --locked --features physical-midi,gpui-kit\/test-support -- workbench::midi::$/m,
+          /^node \.\.\/\.\.\/rust\/toolchain\.mjs gpui test --locked --features gpui-kit\/test-support -- workbench::midi::$/m,
         ],
         [/^node \.\.\/\.\.\/rust\/dev\.mjs ui-verify$/m],
       ],

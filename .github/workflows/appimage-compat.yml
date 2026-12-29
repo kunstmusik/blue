@@ -13,13 +13,13 @@ jobs:
         include:
           - family: debian
             image: debian:bookworm-slim
-            install: apt-get update && apt-get install -y libfontconfig1 libwayland-client0 libxcb1 libxkbcommon0 libxkbcommon-x11-0 libstdc++6 libgl1
+            install: apt-get update && apt-get install -y libasound2 libfontconfig1 libwayland-client0 libxcb1 libxkbcommon0 libxkbcommon-x11-0 libstdc++6 libgl1
           - family: arch
             image: archlinux:base
-            install: pacman -Syu --noconfirm fontconfig wayland libxcb libxkbcommon libxkbcommon-x11 libglvnd
+            install: pacman -Syu --noconfirm alsa-lib fontconfig wayland libxcb libxkbcommon libxkbcommon-x11 libglvnd
           - family: fedora
             image: fedora:latest
-            install: dnf install -y fontconfig libwayland-client libxcb libxkbcommon libxkbcommon-x11 libglvnd-glx
+            install: dnf install -y alsa-lib fontconfig libwayland-client libxcb libxkbcommon libxkbcommon-x11 libglvnd-glx
     runs-on: ubuntu-24.04
     container: ${{ matrix.image }}
     steps:
