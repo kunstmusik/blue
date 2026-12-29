@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { measureOffline } from './welcome-offline.mjs';
 import { renderPcm } from './offline-pcm.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -89,7 +90,7 @@ function measure(pcm, edited) {
 // 22,050 samples but its scheduled duration rounds up to 345 blocks.
 // Rust gates at the trim. Electron's no-fade reader sounds 30 extra frames.
 // This is an explicit difference, not a tolerance for any other region.
-function compareTail(stage, electron, rust) {
+function compareTail(stage, electron, rust, log) {
   const cutoff = Math.round(frame(3) / block) * block + frame(0.5);
   assert.equal(cutoff, 154338);
   assert.ok(
@@ -112,11 +113,12 @@ function compareTail(stage, electron, rust) {
       peak = Math.max(peak, Math.abs(value));
     }
     assert.equal(changed, channel ? 30 : 29);
-    console.log(stage, { channel, changed, peak, rms: Math.sqrt(power / (electron.length / 4)) });
+    log(stage, { channel, changed, peak, rms: Math.sqrt(power / (electron.length / 4)) });
   }
 }
 
-export function compareAudio(recording, pairs) {
+export async function compareAudio(recording, pairs, measurements) {
+  const log = measurements ? console.error : console.log;
   const engine = process.env.BLUE_ENGINE_PATH;
   assert.ok(engine && isAbsolute(engine), 'Set BLUE_ENGINE_PATH');
   assert.equal(sha(recording), approved.recording);
@@ -131,20 +133,31 @@ export function compareAudio(recording, pairs) {
     mkdirSync(join(dir, 'media'));
     writeFileSync(join(dir, 'empty.rc'), '');
     writeFileSync(join(dir, 'media', 'source.wav'), recording);
+    const env = {
+      ...process.env,
+      HOME: dir,
+      USERPROFILE: dir,
+      TMPDIR: dir,
+      TMP: dir,
+      TEMP: dir,
+      CSOUND7RC: join(dir, 'empty.rc'),
+      CSOUNDRC: join(dir, 'empty.rc'),
+      BLUE_VERIFY_USER_DATA_PATH: join(dir, 'profile'),
+      BLUE_LIBRARY_LEGACY: join(dir, 'legacy'),
+    };
+    delete env.BLUE_ENGINE_METER_REQUEST;
+    delete env.BLUE_ENGINE_REPORT_PROGRESS;
     const observations = {};
+    const expected = {};
     for (const stage of ['original', 'edited']) {
       const [electron, rust] = pairs[stage].map((csd, i) =>
-        renderPcm(engine, dir, stage + '-' + i, csd, rate, {
-          ...process.env,
-          HOME: dir,
-          USERPROFILE: dir,
-          CSOUND7RC: join(dir, 'empty.rc'),
-        }),
+        renderPcm(engine, dir, stage + '-' + i, csd, rate, env),
       );
+      expected[stage] = [sha(electron), sha(rust)];
       observations[stage] = measure(electron, stage === 'edited');
       assert.deepEqual(measure(rust, stage === 'edited'), observations[stage]);
-      compareTail(stage, electron, rust);
-      console.log(
+      compareTail(stage, electron, rust, log);
+      log(
         stage,
         electron.length / 4,
         'stereo frames',
@@ -155,6 +168,18 @@ export function compareAudio(recording, pairs) {
     }
     const gain = observations.edited[1][0].peak / observations.original[1][0].peak;
     assert.ok(gain > 1.3 && gain < 1.42, 'Master volume ratio ' + gain);
+    if (measurements) {
+      await measureOffline({
+        engine,
+        dir,
+        env,
+        expected,
+        approved,
+        projects: measurements,
+        rate,
+        sha,
+      });
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

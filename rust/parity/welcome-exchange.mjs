@@ -9,7 +9,7 @@ import { compareAudio } from './welcome-audio.mjs';
 import { data, electronReference } from './electron-reference.mjs';
 
 const stage = process.argv[2];
-assert.ok(['prepare', 'verify'].includes(stage), 'Expected prepare or verify');
+assert.ok(['prepare', 'verify', 'measure'].includes(stage), 'Expected prepare, verify or measure');
 const root = realpathSync(process.env.BLUE_WELCOME_EXCHANGE_DIR);
 assert.equal(dirname(root), realpathSync(tmpdir()));
 assert.match(basename(root), /^blue-welcome-[\w-]+$/);
@@ -224,10 +224,16 @@ async function exchange(vite) {
         assert.ok(csd.includes('"' + source + '"'));
         return csd.replace('"' + source + '"', '"' + media + '"');
       };
-      compareAudio(input(media), {
-        original: [before, relocate(rust('rust'))],
-        edited: [after, relocate(rust('rust-return'))],
-      });
+      await compareAudio(
+        input(media),
+        {
+          original: [before, relocate(rust('rust'))],
+          edited: [after, relocate(rust('rust-return'))],
+        },
+        stage === 'measure'
+          ? { original: input('rust.blue'), edited: input('rust-return.blue') }
+          : undefined,
+      );
     }
   }
 }

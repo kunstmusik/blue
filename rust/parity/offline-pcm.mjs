@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 // Compare PCM without container metadata such as creation dates.
-function pcm(wav, rate) {
+export function pcm(wav, rate) {
   assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
   assert.equal(wav.toString('ascii', 8, 12), 'WAVE');
   let stereo16 = false;
