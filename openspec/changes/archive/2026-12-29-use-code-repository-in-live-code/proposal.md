@@ -1,6 +1,6 @@
 ## Why
 
-Use Code Repository in Live Code.
+Composers need to reuse snippets while editing the Live Code draft.
 
 ## What Changes
 

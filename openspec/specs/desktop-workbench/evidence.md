@@ -1322,7 +1322,7 @@ Desktop tests cover Apply, Cancel, a fresh settings load, an old profile without
 
 Electron's LiveCodeTab uses SelectedCodeEditor with Code Repository context commands. GPUI reuses the existing Csound context menu for Live Code. Capture uses the selected text. Insertion edits the originating local draft, leaves the project revision unchanged, and has one editor undo step. Scope is checked against the original project, active panel and frame, source buffer, selection and prompt.
 
-The desktop regression inserts an exact stored snippet, proves local Undo and rejects insertion after a project revision changes while the chooser is open. The shared selection-capture regressions cover exact UTF-8, tabs, duplicate titles and cancellation. A separate action-level capture test for Live Code, matched visual capture and other editor destinations remain open. No evaluation or project playback changes are part of this slice.
+The desktop regression inserts an exact stored snippet, proves local Undo and rejects insertion after a project revision changes while the chooser is open. The shared selection-capture regressions cover exact UTF-8, tabs, duplicate titles and cancellation. The [later menu comparison](#phase-349-live-code-menus) covers Live Code. A separate action-level capture test for Live Code and other editor destinations remain open. No evaluation or project playback changes are part of this slice.
 
 ## Phase 176 File Manager SoundFont Drag
 
@@ -1628,7 +1628,7 @@ Two rounds of independent Opus 5.6 review found that clips with an external tuni
 
 The code context menu gains Blue Variables and Blue Opcodes in Global Orchestra, Global Score, Tables, instrument, UDO, effect, BlueX7 and Blue Live code. A row replaces the selection in one undo step. A menu that was opened before the text, the selection or the project changed does nothing.
 
-The operating system draws this menu, so no off-screen screenshot can show it and no test opens it. The change stays open until matched screenshots are taken from the running application. The original test compared labels, order and inserted text with `csound-editor-menu.ts`. Other tests run the row's action in each editor. GPUI now labels the command `blueMixerOut (Subchannel)` for consistency with the Mixer. Electron uses `blueMixerOut (subchannel)`. The inserted text and order are unchanged.
+The initial macOS offscreen test could not capture the system menu. See [the subsequent Linux comparison](#phase-349-live-code-menus). The original test compared labels, order and inserted text with `csound-editor-menu.ts`. Other tests run the row's action in each editor. GPUI now labels the command `blueMixerOut (Subchannel)` for consistency with the Mixer. Electron uses `blueMixerOut (subchannel)`. The inserted text and order are unchanged.
 
 Limits: Machine code, External objects, the snippet editor and read-only generated views do not have the menu. In a dialog the two Code Repository rows are missing. Open Manual and the Opcodes menu wait in `add-csound-opcode-catalog` for a decision about the terms of the opcode data.
 
@@ -1676,7 +1676,7 @@ The bundled table has 1,437 names, categories and page names from the Csound man
 
 Two rounds of independent Opus 5.6 review found old spellings of current opcodes in the menu, untested menu wiring, a notice missing from the packaging check, a silent invalid address and an untested size limit. All were fixed, and the second round had no actionable findings. The project owner asked that Rust code include no file from the Electron packages, so the Blue menu test now holds its expected rows as literals.
 
-Limits: the native context menu was not compared in matched screenshots, because it cannot be captured off-screen. The bundled fallback lists some old aliases beside current names, and `k35_hpf` and `k35_lpf` in it do not exist in Csound 7.1.0. Nothing ran on Linux or Windows.
+The initial offscreen comparison excluded the system menu. See [the subsequent Linux menu and settings comparison](#phase-349-live-code-menus). The bundled fallback lists some old aliases beside current names, and `k35_hpf` and `k35_lpf` in it do not exist in Csound 7.1.0. Nothing ran on Linux or Windows.
 
 `pnpm rust:ui:verify` passed 1,573 tests with 108 ignored. `pnpm rust:verify` passed 1,245 tests and every later stage. All 71 C++ engine tests passed. 76 opt-in engine tests passed and one fails without an older engine. `pnpm test:governance` passed.
 
@@ -4147,3 +4147,15 @@ Reviewed all 29 direct textarea constructions in the original desktop source. Ap
 Compared the [Phase 335 Electron captures](#phase-335-midi-import-grouping) and fresh GPUI previews with the same two-stream duet at 1200×900 and 900×768, macOS dark, 100% zoom, 2×. Both rows now show centered IDs and complete templates through `<VELOCITY>`. Rust keeps the earlier minimum width to avoid the narrow Electron truncation. The table, grouping, header and footer positions are unchanged. Other panels and other platforms have no new matched screenshots.
 
 Independent review identified a scaled border subtraction and a horizontal jump entering edit mode. The revised layout subtracts fixed pixels after resolving zoom. Re-review found no blockers. All 34 focused MIDI cases passed, including text row bounds for both fields on both streams at 100%, 150% and 300% and a focused inline amplitude constant. These checks use simulated input and do not exercise hardware.
+
+## Phase 349 Live Code menus
+
+At `5e5482c77` on Ubuntu x86-64, compare dark 100% at 1200×900 and 900×768 at both 1× and 2×. Run [the offline Electron renderer](../../../rust/parity/desktop-audit/csound.mjs) with a fresh output directory per scale, for example `node rust/parity/desktop-audit/csound.mjs "$output" 2`. It mounts LiveCodeTab in a 500-unit column in Playwright Chromium without Electron main, preload or repository service. ArrowRight opens each submenu with its first child highlighted. The Rust captures use a running debug Blue on private X11 displays (Xvfb, software Vulkan), fresh HOME, XDG, temporary, verification and legacy library directories. Set `GPUI_X11_SCALE_FACTOR` to the matching scale and size the display and window in device pixels.
+
+In a disposable [sine project](../../../rust/fixtures/sine.blue) add `<liveData><liveCodeText>oscili</liveCodeText></liveData>` before the closing blueData tag. Open with `--edit-project`, press Ctrl+8 and select Live Code. Put the caret inside oscili, right-click and capture the root, then hover each of the first three rows. Escape back to the editor, select all and reopen the menu. Keep Project Audio off. The narrow transport wraps, shifting the editor down by about 46 logical units.
+
+At all four sizes and densities the menus opened beside the word. Blue Variables, Opcodes and Blue Opcodes appear in that order above Open Manual. The five variable names and three Mixer choices correspond. Rust capitalizes Subchannel. The Rust category list shows Other. Both menus scroll through categories. At the narrow size the last visible row is partial in each, Real-time MIDI in GPUI and Signal Flow Graph Opcodes in Electron. GPUI's Kit menu has tighter rows, includes definition and code actions, Select All and a Shift+Insert paste hint. Electron shows Ctrl+V and a disabled Evaluate Code. Blue keeps evaluation on the editor shortcut. Electron's disconnected mount shows disabled Custom and Add. Rust places the scoped snippet chooser and Add below editing commands. Add brightened with selected text. These differences retain Kit editing commands and the scoped chooser.
+
+For Settings → General at 900×768 and 1×, use the same renderer harness with the [Project Defaults](../../../rust/parity/desktop-audit/project-defaults.mjs) entry, Linux defaults and General selected. In Blue press Ctrl+, and select General. Both show Work Directory and the same Csound Manual URL label, default and description without clipping. Electron places help above the field and Reset beside it. Rust puts help below, uses Reset Panel and exposes the separate opcode help preference. Neither run requested a manual page.
+
+This comparison covers the running Linux menu and the reference renderer. It excludes macOS system menus, Windows, physical monitors, exhaustive submenu scrolling, executing code and opening external help. See [earlier completion and help captures](#phase-335-csound-completion). No new dependencies, source imports or distributed screenshots.

@@ -894,7 +894,7 @@ Continue this work alongside the numbered phases. Record results and outstanding
 
 Start with **349–352**, then run **348** before **353–357**. Keep the phase numbers stable.
 
-- **349. Editor menus.** Compare running Electron and GPUI context menus for [Csound opcodes](changes/add-csound-opcode-catalog/tasks.md), [REPL commands](changes/expand-repl-bindings-and-csound-tools/tasks.md) and [Code Repository](changes/use-code-repository-in-live-code/tasks.md).
+- **349. Editor menus.** [Compared Linux Live Code menus](specs/desktop-workbench/evidence.md#phase-349-live-code-menus) at both sizes and densities. Keep native macOS and Windows comparisons separate.
 - **350. Panel commands.** Complete the [26-panel command and focus audit](changes/audit-populated-panel-commands/tasks.md).
 - **351. Dialogs and transient controls.** Check [typography, accessible names, focus and clipping](changes/unify-dialog-and-transient-typography/tasks.md).
 - **352. Installed recovery and rollback.** Exercise crash recovery, rollback and [render cancellation](changes/compare-exchanged-composition-audio/tasks.md) in an isolated account.

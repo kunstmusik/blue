@@ -16,7 +16,7 @@
 ## Delivery
 
 - [x] 4.1 Checks — Run the engine tests, `pnpm rust:ui:verify`, `pnpm rust:verify` and `pnpm test:governance`.
-- [ ] 4.2 Visual — Compare matched Electron and GPUI captures of the editor context menu and the setting. The setting is compared. The context menu needs a screenshot from the running application.
+- [x] 4.2 Visual — Compare matched Electron and GPUI captures of the editor context menu and the setting. The setting is compared. See [the Linux Live Code comparison](../../../specs/desktop-workbench/evidence.md#phase-349-live-code-menus).
 - [x] 4.3 Licensing — Confirm the notices and packaging checks for the table.
 - [x] 4.4 Review — Obtain an independent adversarial review, resolve findings and rerun affected tests.
 - [x] 4.5 Evidence — Update `openspec/specs/desktop-workbench/evidence.md`, `openspec/specs/host-execution/evidence.md` and the editor and manual rows in `openspec/electron-parity.md`.

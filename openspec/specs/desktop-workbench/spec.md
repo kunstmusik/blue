@@ -8086,3 +8086,60 @@ The desktop SHALL check ownership before publishing or cleaning up a staged CSD 
 
 - **WHEN** the reserved CSD output folder is moved and a different folder contains a file at the original stage path
 - **THEN** the desktop rejects publication and leaves the other writer's file intact
+
+### Requirement: Opcode manual and insertion
+
+The Csound editor context menu SHALL offer Open Manual for the opcode at the caret and insertion of opcodes by category. The opcodes SHALL come from the installed Csound when it can be asked, and otherwise from the bundled table. Opening the menu SHALL NOT wait for Csound.
+
+#### Scenario: Known opcode
+
+- **WHEN** the caret is on an opcode with a known manual page and the user chooses Open Manual
+- **THEN** that page opens in the system browser at the configured manual address
+
+#### Scenario: No opcode
+
+- **WHEN** the caret is not on an opcode with a known manual page
+- **THEN** Open Manual is disabled
+
+#### Scenario: Insert an opcode
+
+- **WHEN** a user chooses an opcode with text selected
+- **THEN** its name and argument types replace the selection in one undoable step
+
+#### Scenario: Opcode without a category
+
+- **WHEN** the installed Csound reports an opcode that the bundled table does not contain
+- **THEN** the opcode appears under Other
+
+#### Scenario: Csound cannot be asked
+
+- **WHEN** the engine is missing, too old or fails to list opcodes
+- **THEN** the menu offers the bundled names and inserts the name alone
+
+#### Scenario: Invalid manual address
+
+- **WHEN** a user enters a manual address that is not an absolute `https:` or `file:` address, or that has credentials, a query or a fragment
+- **THEN** the address is refused with a reason and the saved address is unchanged
+
+### Requirement: Blue insertion menus in the Csound editor
+
+The context menu of the Csound editors for Global Orchestra, Global Score, Tables, instrument code, UDO code, effect code and Blue Live code SHALL offer insertion of Blue variables and Blue opcodes.
+
+#### Scenario: Insert a variable
+
+- **WHEN** a user chooses a Blue variable with text selected
+- **THEN** it replaces the selection in one undoable step
+
+#### Scenario: Read-only editor
+
+- **WHEN** the editor is read-only
+- **THEN** no entry changes its text
+
+### Requirement: Use Code Repository in Live Code
+
+Blue SHALL use Code Repository in Live Code.
+
+#### Scenario: Use the scoped workspace command
+
+- **WHEN** the relevant editor or settings is active
+- **THEN** apply the scoped behavior. When the composer invokes Code Repository from the editable Live Code buffer, offer capture of the selected text and scoped insertion. A stale or canceled insertion SHALL leave the draft unchanged.
