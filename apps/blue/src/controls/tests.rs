@@ -10,7 +10,7 @@ use crate::workbench::Workbench;
 use blue_host::mcp::{self, Query, ScoreLayerLocator, ScoreObjectsQuery};
 use gpui_kit::{self as gpui, TestAppContext};
 use serde_json::{Value, json};
-use std::io::{Read as _, Write as _};
+use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::rc::Rc;
 
@@ -75,12 +75,11 @@ fn post(method: &str, params: Value, key: &str, cx: &mut TestAppContext) -> TcpS
     let port = port(Service::Mcp, cx).expect("MCP is listening");
     let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string();
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-    write!(
-        stream,
+    let request = format!(
         "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len(),
-    )
-    .unwrap();
+    );
+    stream.write_all(request.as_bytes()).unwrap();
     stream
         .set_read_timeout(Some(std::time::Duration::from_millis(1)))
         .unwrap();
@@ -90,20 +89,106 @@ fn post(method: &str, params: Value, key: &str, cx: &mut TestAppContext) -> TcpS
 /// Serve the interface until the answer has arrived.
 fn receive(mut stream: TcpStream, cx: &mut TestAppContext) -> (u16, Value) {
     let token = cx.read(|cx| cx.global::<Services>().monitor.clone().unwrap());
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let mut response = Vec::new();
-    loop {
+    let response = read_reply(|buffer| {
         cx.update(|cx| assert!(poll(&token, cx)));
         cx.run_until_parked();
-        match stream.read_to_end(&mut response) {
-            Ok(_) => break,
-            Err(error) => assert!(std::time::Instant::now() < deadline, "No answer: {error:?}"),
-        }
-    }
+        stream.read(buffer)
+    })
+    .expect("read a complete MCP test response");
     let response = String::from_utf8(response).unwrap();
     let (head, body) = response.split_once("\r\n\r\n").unwrap();
     let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
     (status, serde_json::from_str(body).unwrap_or(Value::Null))
+}
+
+// The host sends one Content-Length frame. Windows can reset the connection
+// after an early refusal, so don't wait for EOF once the reply is complete.
+fn read_reply(mut read: impl FnMut(&mut [u8]) -> io::Result<usize>) -> io::Result<Vec<u8>> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut response = Vec::new();
+    let mut buffer = [0; 8192];
+    while std::time::Instant::now() < deadline {
+        match read(&mut buffer) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    ErrorKind::UnexpectedEof,
+                    "truncated MCP reply",
+                ));
+            }
+            Ok(n) => response.extend_from_slice(&buffer[..n]),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+        let Some(end) = response.windows(4).position(|s| s == b"\r\n\r\n") else {
+            continue;
+        };
+        let length = std::str::from_utf8(&response[..end])
+            .expect("MCP response headers")
+            .lines()
+            .find_map(|line| line.strip_prefix("Content-Length: "))
+            .expect("missing MCP Content-Length")
+            .parse::<usize>()
+            .expect("invalid MCP Content-Length");
+        let received = response.len() - end - 4;
+        assert!(received <= length, "oversized MCP reply");
+        if received == length {
+            return Ok(response);
+        }
+    }
+    Err(io::Error::new(
+        ErrorKind::TimedOut,
+        "MCP reply exceeded five seconds",
+    ))
+}
+
+#[test]
+fn fragmented_mcp_reply_stops_at_its_length_and_rejects_early_disconnects() {
+    let refused = b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\nContent-Length: 0\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n";
+    let mut first_read = Some(refused.as_slice());
+    let reply = read_reply(|buffer| {
+        first_read
+            .take()
+            .expect("read past the empty 401 reply")
+            .read(buffer)
+    })
+    .unwrap();
+    assert_eq!(reply, refused);
+
+    let head = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r";
+    let mut parts = [
+        Ok(head.as_slice()),
+        Err(ErrorKind::Interrupted),
+        Err(ErrorKind::WouldBlock),
+        Ok(b"\n{"),
+        Err(ErrorKind::TimedOut),
+        Ok(b"}"),
+    ]
+    .into_iter();
+    let reply = read_reply(|buffer| {
+        let mut part = parts.next().expect("read past the complete reply")?;
+        part.read(buffer)
+    })
+    .unwrap();
+    assert_eq!(reply, [head.as_slice(), b"\n{}"].concat());
+
+    let truncated = [head.as_slice(), b"\n{"].concat();
+    for kind in [ErrorKind::UnexpectedEof, ErrorKind::ConnectionReset] {
+        let mut short = truncated.as_slice();
+        let result = read_reply(|buffer| {
+            if short.is_empty() && kind == ErrorKind::ConnectionReset {
+                return Err(kind.into());
+            }
+            short.read(buffer)
+        });
+        assert_eq!(result.unwrap_err().kind(), kind);
+    }
 }
 
 fn call(tool: &str, cx: &mut TestAppContext) -> Value {
