@@ -418,8 +418,16 @@ The data package's default configuration also excludes its tagged speed cases,
 including when invoked by root `pnpm test`.
 
 `.github/workflows/performance.yml` supports **manual dispatch only**. Use it for
-targeted cross-platform investigation when useful. It collects serial app Node/data/browser
-measurements on Windows, macOS, and Linux, plus real-engine measurements on Linux
+targeted cross-platform investigation. The default collects [six Rust desktop
+probes](../openspec/specs/rust-development/evidence.md#phase-337-workload-and-audio-diagnostics)
+on Windows, macOS and Linux. These use debug builds and simulated windows.
+Each target performs three warmups and records 20 samples per operation on dense,
+syzygyr and tapePiece projects. Download the raw logs for the selected run and
+check for incomplete results before comparing samples. No timing threshold runs
+on a hosted machine.
+
+Select `include_reference` to also collect serial Electron Node, TypeScript data
+and Chromium measurements on all three platforms, plus real-engine measurements on Linux
 with stock Csound 7.0.0. The runtime-only CI install follows the SDK-free build, so
 the job collects five core cases and records `excluded-unavailable-host`. The workflow
 uploads observations and job summaries. Node failure does not suppress browser observations.

@@ -48,6 +48,8 @@ The [hosted Rust run](https://github.com/kunstmusik/blue/actions/runs/5083596625
 
 Subsequently, [hosted Rust run 50938527945](https://github.com/kunstmusik/blue/actions/runs/50938527945) at `597ff7f7f` passed all 7 jobs: Ubuntu `parity`, macOS `gpui`, Linux and Windows desktop build and headless checks, and the three feature-gated `physical-midi` jobs. Physical audio and MIDI hardware qualification, Windows managed engine transport, and packaged release installers remain open.
 
+The [manual performance workflow](../../../.github/workflows/performance.yml) collects [headless diagnostics](evidence.md#manual-rust-desktop-diagnostics). On the first dispatch, check the revision, pinned toolchain and complete logs for all three runners. Keep these separate from controlled display and installed performance checks.
+
 ## Native conventions with alternative paths
 
 - **Menus and quit.** [AppKit](../../../apps/blue-gpui/src/macos.rs) updates Follow and Loop checkmarks and intercepts Dock Quit. The [menu row](../../../apps/blue-gpui/src/menus.rs) serves other platforms. [Application commands](../../../apps/blue-gpui/src/main.rs) and [render shutdown](../../../apps/blue-gpui/src/workbench/offline.rs) share quit handling. Exercise dirty and cancelled closes, active renders, focus changes and detached windows.

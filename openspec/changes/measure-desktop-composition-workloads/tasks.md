@@ -5,6 +5,7 @@ Extend the measurement protocol alongside rust/model-measure.mjs in openspec/spe
 - [ ] 1.1 Predeclare warmups, repetitions and cold versus warm conditions. Measure launch to interactive, project open to populated Score and save. Record memory baseline, peak and retained after close.
 - [ ] 1.2 Measure dense timeline pan, selection and drag, Piano Roll note editing and nested BSB interaction to presented frame. Compare fixed edit, undo and redo sequences with retained history memory. Validate resulting project state outside timing.
 - [ ] 1.3 Retain raw samples, distributions, failures and measurement limits. Keep deterministic workload checks in ordinary tests and all timing opt-in. Revisit sharing only if measured retention warrants it.
+- [x] 1.4 Make manual performance CI start with the six Rust headless probes, require complete results and retain the optional reference suites. Test workflow selection and the output checks independently of elapsed time.
 
 The [Phase 337 diagnostics](../../specs/rust-development/evidence.md#phase-337-workload-and-audio-diagnostics) cover headless frames and engine-only staging. Keep full app measurements open.
 

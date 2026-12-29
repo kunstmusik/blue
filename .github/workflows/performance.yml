@@ -2,6 +2,11 @@ name: Performance measurements
 
 on:
   workflow_dispatch:
+    inputs:
+      include_reference:
+        description: Also collect Electron reference and engine measurements
+        type: boolean
+        default: false
 
 concurrency:
   group: performance-${{ github.ref }}
@@ -11,7 +16,109 @@ permissions:
   contents: read
 
 jobs:
+  gpui-measurements:
+    name: Headless GPUI debug diagnostics (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: apps/blue-gpui
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: Record the revision and verify the desktop toolchain
+        id: metadata
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          out="$RUNNER_TEMP/gpui-headless"
+          mkdir -p "$out"
+          pinned=$(sed -nE 's/^channel = "([0-9.]+)".*/\1/p' rust-toolchain.toml)
+          {
+            echo "Headless debug diagnostics on $RUNNER_OS $RUNNER_ARCH"
+            echo "Run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT"
+            git rev-parse HEAD
+            cat rust-toolchain.toml
+            rustc -vV
+            cargo -V
+          } | tr -d '\r' | tee "$out/metadata.txt"
+          grep -Fx "release: $pinned" "$out/metadata.txt"
+      - name: Install Linux desktop build prerequisites
+        id: linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
+            libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            fontconfig fonts-dejavu-core
+          mkdir -p "$HOME/.local/share/fonts"
+          cp assets/fonts/*.ttf "$HOME/.local/share/fonts/"
+          fc-cache "$HOME/.local/share/fonts"
+      - name: Prepare the Metal toolchain
+        id: metal
+        if: runner.os == 'macOS'
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Measure Generated CSD and Score progress without hardware
+        id: measure
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cases=(
+            workbench::generated_test::desktop_generated_dense
+            workbench::generated_test::desktop_generated_syzygyr
+            workbench::generated_test::desktop_generated_tape_piece
+            workbench::timeline::tests::redraw::desktop_score_progress_dense
+            workbench::timeline::tests::redraw::desktop_score_progress_syzygyr
+            workbench::timeline::tests::redraw::desktop_score_progress_tape_piece
+          )
+          out="$RUNNER_TEMP/gpui-headless"
+          # Probes use stderr. Keep it separate from libtest's partial lines on stdout.
+          cargo test --locked --bin Blue -- --ignored --exact --nocapture --test-threads=1 "${cases[@]}" \
+            2> "$out/observations.log" | tr -d '\r' | tee "$out/results.log"
+          for name in "${cases[@]}"; do
+            grep -Fx "test $name ... ok" "$out/results.log"
+          done
+          grep -F 'test result: ok. 6 passed; 0 failed; 0 ignored;' "$out/results.log"
+
+          # Three warmups, then 20 samples for each action. No timing thresholds.
+          tr -d '\r' < "$out/observations.log" | awk '
+            BEGIN {
+              split("dense syzygyr tapePiece", studies)
+              split("visible=false visible=true", views)
+              split("edit undo redo", actions)
+              for (s in studies) for (i = 4; i <= 23; i++) {
+                expected[studies[s] " step=" i] = 1
+                for (v in views) for (a in actions)
+                  expected[studies[s] " " views[v] " step=" i " " actions[a]] = 1
+              }
+            }
+            /^(dense|syzygyr|tapePiece) step=[0-9]+ us=[0-9]+ / {
+              seen[$1 " " $2]++
+            }
+            /^(dense|syzygyr|tapePiece) visible=(false|true) step=[0-9]+ (edit|undo|redo) bytes=Some\([0-9]+\) command_us=[0-9]+ pane_us=[0-9]+ total_us=[0-9]+$/ {
+              seen[$1 " " $2 " " $3 " " $4]++
+            }
+            END {
+              for (key in expected) if (seen[key] != 1) {
+                print "Missing or duplicate sample: " key
+                exit 1
+              }
+            }'
+      - name: Upload the raw headless observations
+        id: observations
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gpui-headless-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gpui-headless/
+          if-no-files-found: error
+          retention-days: 14
+
   measurements:
+    if: inputs.include_reference
     name: Measurement collection (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -66,6 +173,7 @@ jobs:
         run: exit 1
 
   engine-measurements:
+    if: inputs.include_reference
     name: Engine measurements (Csound 7.0.0, Linux)
     runs-on: ubuntu-22.04
     timeout-minutes: 30
