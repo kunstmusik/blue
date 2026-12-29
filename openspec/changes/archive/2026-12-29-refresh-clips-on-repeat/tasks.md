@@ -8,7 +8,7 @@
 ## Delivery
 
 - [x] 2.1 Checks — Passed `portable fmt`, `gpui fmt`, `gpui clippy` (`default` + `zoom-probe`), `gpui build --locked`, `node scripts/rust-licenses.mjs` (portable 148, gpui 904), `pnpm test:governance` (26/26), `pnpm rust:verify`, `pnpm rust:ui:verify` (1,725 passed, 0 failed, 110 ignored), `blue-host --test clips_launcher -- --ignored` (8/8), and `engine::server::launcher::tests:: -- --ignored` (4/4, including `looping_clip_switches_pitch_at_repeat_while_other_track_and_one_shot_continue` on real `blue-engine` + `libzmq.5.dylib` + Csound 7).
-- [ ] 2.2 Visual — Compare matched Electron and GPUI captures of the Clips panel after an edit of a playing loop (deferred to manual review session).
+- [x] 2.2 Visual — Compared matched Electron and GPUI screenshots at both sizes before and after editing with simulated playback status at half a cycle. See “Playing Clip after an edit” in desktop-workbench evidence for the separate paced engine results and independent review.
 - [x] 2.3 Licensing — Confirmed no new dependency, `Cargo.lock` change, asset, or C++ source change (`rust-licenses.mjs`: portable 148, gpui 904 match).
 - [x] 2.4 Review — Completed 3-round independent adversarial review (`Gemini Neon (High)`, `59fd2a2b-d8e1-494f-bff8-a0c91d812a05`): resolved 12 Round 1 findings (4 Blockers, 6 Majors, 2 Minors) and 2 Round 2 findings (`record_applied` deferral and `SelectionEdit::ReplaceShared` exact ID); Round 3 returned `NO ACTIONABLE FINDINGS`.
 - [x] 2.5 Evidence — Updated `openspec/specs/desktop-workbench/evidence.md`, `openspec/specs/csd-generation/evidence.md`, and the Clips row in `openspec/electron-parity.md`.

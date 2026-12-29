@@ -10,6 +10,7 @@ use gpui_kit::component::{
 #[derive(Clone, Copy)]
 pub(super) enum Sample {
     Midi(midi::Case),
+    Clips(bool),
     Completion(bool),
     ProjectDefaults(bool),
     Permissions(permissions::Case),
@@ -60,6 +61,8 @@ impl Sample {
     pub(super) fn label(self) -> (&'static str, &'static str) {
         match self {
             Self::Midi(case) => case.label(),
+            Self::Clips(false) => ("Playing", "controlled-loop-440"),
+            Self::Clips(true) => ("Edited", "controlled-loop-880"),
             Self::Completion(false) => ("Completion", "osc"),
             Self::Completion(true) => ("Help", "oscili"),
             Self::ProjectDefaults(false) => ("Defaults", "project-defaults"),
@@ -140,6 +143,22 @@ impl Sample {
             activate(app, main, &shell, key)?;
         }
         match self {
+            Self::Clips(edited) => {
+                activate(app, main, &shell, PanelKey::Clips)?;
+                let panel = app.read(|cx| {
+                    shell
+                        .read(cx)
+                        .pane_for(PanelKey::Clips, cx)
+                        .unwrap()
+                        .read(cx)
+                        .content
+                        .clone()
+                        .downcast::<crate::workbench::clips::Clips>()
+                        .ok()
+                        .unwrap()
+                });
+                crate::workbench::clips::audit::capture(app, main, panel, edited)?;
+            }
             Self::OrchestraBody(edited) => {
                 activate(app, main, &shell, PanelKey::Orchestra)?;
                 orchestra_body(app, main, &shell, edited)?;

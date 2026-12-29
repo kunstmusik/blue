@@ -1,5 +1,7 @@
 //! Clips is a project-backed grid. The panel owns selection and gestures,
 //! while the shared document and project history own every authored change.
+#[cfg(all(feature = "visual-audit", target_os = "macos"))]
+pub(super) mod audit;
 mod files_drop;
 mod form;
 mod launch;

@@ -1,5 +1,10 @@
 # Rust project fixtures
 
+[clips-repeat-audit.blue](clips-repeat-audit.blue) is an original Blue
+GPL-3.0-or-later visual fixture based on Blue’s own GenericScore loop tests.
+The GPUI and historical Electron panels share one Track and one repeating
+Clip. Both audits use simulated playback status and require no audio device.
+
 [mixer-stereo-gain.blue](mixer-stereo-gain.blue) adapts the GPL-3.0-or-later
 [Mixer insert study](mixer-insert-study.blue) below. Its single Master Post
 gain has two independent knobs with the parameters serialized right first.

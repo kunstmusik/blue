@@ -46,6 +46,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
     let mut args = env::args_os().skip(1);
     let command = args.next();
     let command = command.as_deref().and_then(|value| value.to_str());
+    let clips = command == Some("--clips-repeat-audit");
     let midi = command == Some("--midi-import-audit");
     let completion = command == Some("--completion-audit");
     let defaults = command == Some("--project-defaults-audit");
@@ -56,6 +57,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         Some(
             "--permissions-audit"
             | "--project-defaults-audit"
+            | "--clips-repeat-audit"
             | "--completion-audit"
             | "--midi-import-audit"
             | "--visual-audit"
@@ -75,7 +77,12 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         return Err(io::Error::other("visual audit requires an empty directory"));
     }
     let scratch = tempfile::tempdir()?;
-    let (name, source) = if orchestra {
+    let (name, source) = if clips {
+        (
+            "clips-repeat-audit.blue",
+            include_str!("../../../../rust/fixtures/clips-repeat-audit.blue"),
+        )
+    } else if orchestra {
         (
             "scheduled-piano-roll.blue",
             include_str!("../../../../rust/fixtures/scheduled-piano-roll.blue"),
@@ -94,7 +101,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         ("wide".to_owned(), 1200, 768, 100),
         ("small".to_owned(), 900, 650, 120),
     ];
-    if permissions || defaults || completion || midi {
+    if permissions || defaults || completion || clips || midi {
         scenarios = vec![
             ("wide".into(), 1200, 900, 100),
             ("small".into(), 900, 768, 100),
@@ -200,7 +207,9 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         }
         let mut baseline_pixels = None;
         let mut visits = std::collections::BTreeSet::new();
-        let captures = if midi {
+        let captures = if clips {
+            [false, true].map(samples::Sample::Clips).to_vec()
+        } else if midi {
             midi::Case::ALL.map(samples::Sample::Midi).to_vec()
         } else if completion {
             [false, true].map(samples::Sample::Completion).to_vec()
@@ -262,7 +271,14 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                 image.pixels().any(|pixel| pixel != image.get_pixel(0, 0)),
                 "{scenario}/{name} blank"
             );
-            if extended || assignment || orchestra || permissions || defaults || completion || midi
+            if extended
+                || assignment
+                || orchestra
+                || permissions
+                || defaults
+                || completion
+                || clips
+                || midi
             {
                 match sample {
                     samples::Sample::Permissions(permissions::Case::JavaScript)
@@ -270,6 +286,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                     | samples::Sample::Midi(
                         midi::Case::Settings(false) | midi::Case::Preview(false),
                     )
+                    | samples::Sample::Clips(false)
                     | samples::Sample::Completion(false)
                     | samples::Sample::ProjectDefaults(false)
                     | samples::Sample::OrchestraBody(false)
@@ -282,6 +299,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                     | samples::Sample::Midi(
                         midi::Case::Settings(true) | midi::Case::Preview(true),
                     )
+                    | samples::Sample::Clips(true)
                     | samples::Sample::Completion(true)
                     | samples::Sample::ProjectDefaults(true)
                     | samples::Sample::OrchestraBody(true)
@@ -338,14 +356,14 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         } else if permissions {
             assert_eq!(visits.len(), permissions::Case::ALL.len());
             app.read(|cx| assert!(crate::script_permission::store::entries(cx).is_empty()));
-        } else if assignment || orchestra || defaults || completion {
+        } else if assignment || orchestra || defaults || completion || clips {
             assert_eq!(visits.len(), 2, "{scenario} paired comparison");
         } else {
             assert_eq!(visits.len(), 27, "{scenario} route count");
         }
         app.update(zoom::finish_writes);
     }
-    if orchestra {
+    if orchestra || clips {
         assert_eq!(fs::read_to_string(&fixture)?, source);
     }
     manifest.persist_noclobber(output.join("capture.tsv"))?;

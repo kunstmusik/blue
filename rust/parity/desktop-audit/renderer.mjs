@@ -16,7 +16,7 @@ const { build } = await import(require.resolve('vite'));
 const { default: tailwind } = await import(require.resolve('@tailwindcss/vite'));
 const { default: react } = await import(require.resolve('@vitejs/plugin-react'));
 const root = join(app, 'src/renderer');
-export async function captureRenderer(entry, inspect) {
+export async function captureRenderer(entry, inspect, { minify = true } = {}) {
   const { output } = await build({
     root,
     configFile: false,
@@ -35,7 +35,7 @@ export async function captureRenderer(entry, inspect) {
       tailwind(),
       react(),
     ],
-    build: { write: false, rolldownOptions: { input: join(root, 'settings.html') } },
+    build: { minify, write: false, rolldownOptions: { input: join(root, 'settings.html') } },
   });
   const assets = new Map(output.map((file) => ['/' + file.fileName, file]));
   const types = {
