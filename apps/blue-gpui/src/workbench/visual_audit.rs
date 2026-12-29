@@ -1,5 +1,6 @@
 //! Opt-in macOS capture using GPUI's native offscreen windows on the main thread.
 //! Only install in-memory application defaults and a temporary zoom profile.
+mod completion;
 mod mixer_moves;
 mod permissions;
 mod samples;
@@ -44,6 +45,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
     let mut args = env::args_os().skip(1);
     let command = args.next();
     let command = command.as_deref().and_then(|value| value.to_str());
+    let completion = command == Some("--completion-audit");
     let defaults = command == Some("--project-defaults-audit");
     let permissions = command == Some("--permissions-audit");
     let orchestra = command == Some("--orchestra-apply-audit");
@@ -52,6 +54,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         Some(
             "--permissions-audit"
             | "--project-defaults-audit"
+            | "--completion-audit"
             | "--visual-audit"
             | "--assignment-audit"
             | "--orchestra-apply-audit",
@@ -88,7 +91,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         ("wide".to_owned(), 1200, 768, 100),
         ("small".to_owned(), 900, 650, 120),
     ];
-    if permissions || defaults {
+    if permissions || defaults || completion {
         scenarios = vec![
             ("wide".into(), 1200, 900, 100),
             ("small".into(), 900, 768, 100),
@@ -194,7 +197,9 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         }
         let mut baseline_pixels = None;
         let mut visits = std::collections::BTreeSet::new();
-        let captures = if defaults {
+        let captures = if completion {
+            [false, true].map(samples::Sample::Completion).to_vec()
+        } else if defaults {
             [false, true].map(samples::Sample::ProjectDefaults).to_vec()
         } else if permissions {
             permissions::Case::ALL
@@ -252,10 +257,11 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                 image.pixels().any(|pixel| pixel != image.get_pixel(0, 0)),
                 "{scenario}/{name} blank"
             );
-            if extended || assignment || orchestra || permissions || defaults {
+            if extended || assignment || orchestra || permissions || defaults || completion {
                 match sample {
                     samples::Sample::Permissions(permissions::Case::JavaScript)
                     | samples::Sample::Panel(PanelKey::Score)
+                    | samples::Sample::Completion(false)
                     | samples::Sample::ProjectDefaults(false)
                     | samples::Sample::OrchestraBody(false)
                     | samples::Sample::Assignment(false) => {
@@ -264,6 +270,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                     samples::Sample::Permissions(_)
                     | samples::Sample::Notification
                     | samples::Sample::Recovered
+                    | samples::Sample::Completion(true)
                     | samples::Sample::ProjectDefaults(true)
                     | samples::Sample::OrchestraBody(true)
                     | samples::Sample::Assignment(true) => {
@@ -317,7 +324,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         } else if permissions {
             assert_eq!(visits.len(), permissions::Case::ALL.len());
             app.read(|cx| assert!(crate::script_permission::store::entries(cx).is_empty()));
-        } else if assignment || orchestra || defaults {
+        } else if assignment || orchestra || defaults || completion {
             assert_eq!(visits.len(), 2, "{scenario} paired comparison");
         } else {
             assert_eq!(visits.len(), 27, "{scenario} route count");
