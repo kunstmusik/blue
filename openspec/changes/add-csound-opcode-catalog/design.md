@@ -23,7 +23,7 @@ The scan starts when a Csound editor first receives focus. It runs on a backgrou
 The bundled table holds the opcode name, category and manual page name from the page metadata of the Csound manual. The manual is under the GNU Free Documentation License. The table leaves out descriptions, syntax lines and examples, and argument types come from the running Csound. These fields are factual identifiers. The notice credits the manual and records its revision and terms. The table is not copied from the Electron package or from `opcodes.xml`.
 
 - Source: `https://github.com/csound/manual`, commit `6f17ce4f9255f0f574f27d5b0ac361d0e3875318`, `docs/opcodes/*.md`
-- Destination: `apps/blue-gpui/assets/`
+- Destination: `apps/blue/assets/`
 - Regeneration: an opt-in Rust test reads a manual checkout and compares or writes the table. It adds no Node script.
 
 ### Menu

@@ -4,7 +4,7 @@ Two open windows can race a save while another draft or close request is pending
 
 ## What Changes
 
-Extend apps/blue-gpui/src/workbench/files_test.rs around ProjectFile in apps/blue-gpui/src/project/file.rs.
+Extend apps/blue/src/workbench/files_test.rs around ProjectFile in apps/blue/src/project/file.rs.
 
 ## Capabilities
 

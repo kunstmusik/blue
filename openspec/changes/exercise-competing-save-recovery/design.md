@@ -1,6 +1,6 @@
 ## Scope and ownership
 
-Extend apps/blue-gpui/src/workbench/files_test.rs around ProjectFile in apps/blue-gpui/src/project/file.rs.
+Extend apps/blue/src/workbench/files_test.rs around ProjectFile in apps/blue/src/project/file.rs.
 
 Use disposable files and deterministic barriers around staging and publication. Preserve the final disk conflict comparison and commit-before-conflict semantics. Distinguish pending text from committed unsaved changes. Use independent windows or a controlled external writer if duplicate opens are prevented.
 

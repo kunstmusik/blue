@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Use the [GPUI application](../../../apps/blue-gpui/README.md) as the desktop client of Rust BlueData and the existing Blue Engine. The [Csound progress protocol](../../../native/blue-engine/README.md#environment-variables) defines the playback clock. See [desktop assets and BSB parity evidence](evidence.md) for the supported text behavior and limits.
+Use the [GPUI application](../../../apps/blue/README.md) as the desktop client of Rust BlueData and the existing Blue Engine. The [Csound progress protocol](../../../native/blue-engine/README.md#environment-variables) defines the playback clock. See [desktop assets and BSB parity evidence](evidence.md) for the supported text behavior and limits.
 
 ## Requirements
 

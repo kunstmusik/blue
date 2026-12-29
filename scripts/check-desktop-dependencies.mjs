@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const app = 'apps/blue-gpui';
+const app = 'apps/blue';
 const artifact = /\.(?:[cm]?[jt]s|[jt]sx|asar|node)$/i;
 const artifactReference = /\.(?:[cm]?[jt]s|[jt]sx|asar)(?=$|[\s"';,)])/i;
 const nodeArtifact = /^(?:node(?:js)?(?:\.exe)?|electron(?:\.exe)?|node_modules|package\.json)$/i;
@@ -80,7 +80,7 @@ function checkLines(path, lines, problems) {
 export function checkDesktopDependencies(base = root) {
   const problems = [];
   const read = (path) => readFileSync(join(base, path), 'utf8');
-  for (const removed of ['rust/libraries', 'apps/blue-gpui/library-bundle.sh']) {
+  for (const removed of ['rust/libraries', 'apps/blue/library-bundle.sh']) {
     if (existsSync(join(base, removed))) {
       problems.push(removed + ': removed Node library helper must not exist');
     }
@@ -116,7 +116,9 @@ export function checkDesktopDependencies(base = root) {
   checkLines('rust/toolchain.mjs', read('rust/toolchain.mjs').split(/\r?\n/), problems);
 
   const desktopScripts = Object.entries(JSON.parse(read('package.json')).scripts).filter(
-    ([name, command]) => name.startsWith('rust:ui') || /apps\/blue-gpui/.test(command),
+    ([name, command]) =>
+      name.startsWith('rust:ui') ||
+      /(?:^|[\s"'=;&|<>()\\/])apps[\\/]blue(?:$|[\s"'\\/;&|<>()])/.test(command),
   );
   const scriptProblems = [];
   checkLines(

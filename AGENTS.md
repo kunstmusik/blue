@@ -1,6 +1,6 @@
 # Working on Blue 3
 
-Blue’s main app is the [Rust/GPUI desktop](apps/blue-gpui/README.md). Start new product work there. The retired Electron desktop remains available for beta maintenance, compatibility checks and visual reference. Preserve tagged release tooling until a separate release decision. Consult [the constitution](openspec/constitution.md), [maintainer guides](docs/README.md) and local AGENTS.md files first.
+Blue’s main app is the [Rust/GPUI desktop](apps/blue/README.md). Start new product work there. The retired Electron desktop remains available for beta maintenance, compatibility checks and visual reference. Preserve tagged release tooling until a separate release decision. Consult [the constitution](openspec/constitution.md), [maintainer guides](docs/README.md) and local AGENTS.md files first.
 
 ## Start a session
 
@@ -16,11 +16,11 @@ Blue’s main app is the [Rust/GPUI desktop](apps/blue-gpui/README.md). Start ne
 | WASM bindings and the JS consumer                  | `rust/crates/blue-data-wasm/` and `rust/js/`                                                                                         |
 | Native script and resource adapters                | `rust/crates/blue-host/`                                                                                                             |
 | Differential checks                                | `rust/parity/` and `rust/README.md`                                                                                                  |
-| Desktop and project sessions                       | `apps/blue-gpui/`                                                                                                                    |
+| Desktop and project sessions                       | `apps/blue/`                                                                                                                         |
 | Playback engine                                    | [GPUI playback](docs/blue-engine.md#gpui-project-playback) and [engine protocol](native/blue-engine/README.md#environment-variables) |
 | Electron maintenance and live TypeScript reference | `packages/` and the local guidance for `blue-data` and `blue-app`                                                                    |
 
-Read [Rust guidance](rust/AGENTS.md), [desktop guidance](apps/blue-gpui/AGENTS.md) or [package guidance](packages/AGENTS.md) before changing that area.
+Read [Rust guidance](rust/AGENTS.md), [desktop guidance](apps/blue/AGENTS.md) or [package guidance](packages/AGENTS.md) before changing that area.
 
 ## Changes and evidence
 

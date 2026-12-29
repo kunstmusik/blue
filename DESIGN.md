@@ -184,7 +184,7 @@ in constrained, docked and floating windows.
 
 ### Appearance and geometry
 
-Use [semantic colors and sizing](apps/blue-gpui/src/style.rs) and the
+Use [semantic colors and sizing](apps/blue/src/style.rs) and the
 [color and focus rules](docs/color-accessibility.md). Check actual composited
 foregrounds and surfaces at rest, hover, press, selection, focus and disabled
 states. Keep a visible 2-unit keyboard focus indicator. Distinguish invalid,
@@ -192,7 +192,7 @@ busy and unavailable actions with words, icons or shape as well as color.
 Check empty, failure and recovery paths alongside populated views.
 
 Use `unit` for scalable metrics and `scale` only at pixel boundaries. Apply
-[app zoom](apps/blue-gpui/src/zoom.rs) once across windows, independently of
+[app zoom](apps/blue/src/zoom.rs) once across windows, independently of
 display scale and editor or timeline magnification. Share resolved bounds
 between measurement, drawing, clipping, hit testing and scrolling. Invalidate
 stale geometry and gestures on relayout. Document fixed device hairlines.

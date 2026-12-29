@@ -1,6 +1,6 @@
 ## Implementation
 
-Compare apps/blue-gpui/src/workbench/timeline.rs score_wheel and zoom_at with Electron and document the persistence decision.
+Compare apps/blue/src/workbench/timeline.rs score_wheel and zoom_at with Electron and document the persistence decision.
 
 - [x] 1.1 Record the running Electron baseline for score gesture routing and persistence decision in design.md before implementation.
 - [x] 1.2 Simulate line and precise deltas below, at and above the threshold for both platform branches. Measure the pointer beat before and after at interior positions and clamped edges, follow state and unchanged layer heights on zoom.

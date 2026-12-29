@@ -335,6 +335,6 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 [send]: ../../../packages/blue-app/src/renderer/components/workbench/panels/mixer/MixerSendDialogs.tsx
 [interface]: ../../../packages/blue-app/src/renderer/components/effect-editor/EffectInterfacePanel.tsx
 [definition]: ../../../packages/blue-app/src/renderer/components/effect-editor/EffectEditorPanel.tsx
-[commands]: ../../../apps/blue-gpui/src/workbench/mixer/inserts.rs
-[transfer]: ../../../apps/blue-gpui/src/workbench/mixer/clipboard.rs
-[routing]: ../../../apps/blue-gpui/src/workbench/mixer/routing.rs
+[commands]: ../../../apps/blue/src/workbench/mixer/inserts.rs
+[transfer]: ../../../apps/blue/src/workbench/mixer/clipboard.rs
+[routing]: ../../../apps/blue/src/workbench/mixer/routing.rs

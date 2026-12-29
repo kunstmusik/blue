@@ -1,6 +1,6 @@
 # Inspect rendered desktop typography
 
-On macOS, use the [desktop toolchain](../README.md) with the locked dependencies cached. From `apps/blue-gpui`, first reproduce the matrix against unmodified dependencies. Use a disposable home for the executable. Each output directory must be empty.
+On macOS, use the [desktop toolchain](../README.md) with the locked dependencies cached. From `apps/blue`, first reproduce the matrix against unmodified dependencies. Use a disposable home for the executable. Each output directory must be empty.
 
 ```sh
 cargo build --frozen --features visual-audit --bin Blue

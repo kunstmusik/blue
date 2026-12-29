@@ -7,13 +7,13 @@ saves projects as `.blue` XML and generates Csound documents (`.csd`) for
 playback and audio rendering.
 
 Blue's main desktop app is written in **Rust with GPUI**. Start with the
-[desktop guide](apps/blue-gpui/README.md) for the current controls and workflows.
+[desktop guide](apps/blue/README.md) for the current controls and workflows.
 The Electron desktop is retired as the primary app. Its source remains available
 for beta support, comparisons and the existing release process.
 
 ## Try Blue
 
-- **Test the Rust desktop.** Follow the [test installer guide](apps/blue-gpui/packaging/README.md)
+- **Test the Rust desktop.** Follow the [test installer guide](apps/blue/packaging/README.md)
   to download a build for a specific commit from GitHub Actions. Choose the DMG
   for Apple silicon, EXE for Windows x64, or AppImage or DEB for Linux x64.
   These builds are unsigned or ad hoc signed. Keep your existing installation
@@ -32,28 +32,28 @@ Java 17 or later. The installed Rust app runs without Node.js.
 
 1. Choose **New Project** on Welcome or **File → Open Example Project** to
    explore an editable example. To continue an existing composition, [open a
-   copy](apps/blue-gpui/README.md#work-with-projects) and keep its relative media paths intact.
-2. [Add an instrument](apps/blue-gpui/README.md#create-and-exchange-instruments),
-   [arrange phrases](apps/blue-gpui/README.md#arrange-several-phrases), edit
-   [Piano Roll notes](apps/blue-gpui/README.md#edit-piano-roll-notes) or
-   [paint a pattern](apps/blue-gpui/README.md#paint-a-patternobject).
-3. [Mix the project](apps/blue-gpui/README.md#work-with-mixer-inserts-and-channel-gates),
+   copy](apps/blue/README.md#work-with-projects) and keep its relative media paths intact.
+2. [Add an instrument](apps/blue/README.md#create-and-exchange-instruments),
+   [arrange phrases](apps/blue/README.md#arrange-several-phrases), edit
+   [Piano Roll notes](apps/blue/README.md#edit-piano-roll-notes) or
+   [paint a pattern](apps/blue/README.md#paint-a-patternobject).
+3. [Mix the project](apps/blue/README.md#work-with-mixer-inserts-and-channel-gates),
    press **Play** to listen, then use **Render to Disk** to export audio.
-   Only play trusted files. Review [audio setup](apps/blue-gpui/README.md#play-audio)
-   and [script permissions](apps/blue-gpui/README.md#allow-project-scripts) first.
+   Only play trusted files. Review [audio setup](apps/blue/README.md#play-audio)
+   and [script permissions](apps/blue/README.md#allow-project-scripts) first.
 
 When moving a piece between versions, save under a new name, reopen it and
 check media, automation and the rendered sound before replacing your original.
 [Project loading](openspec/specs/project-xml/evidence.md#bundled-project-inventory),
 [editing](openspec/specs/project-editing/spec.md) and
 [rendering](openspec/specs/csd-generation/evidence.md#coverage-and-boundaries)
-have separate compatibility checks. See also [recovering unsaved work](apps/blue-gpui/README.md#recover-unsaved-work).
+have separate compatibility checks. See also [recovering unsaved work](apps/blue/README.md#recover-unsaved-work).
 
 ## Build from source
 
 ### Prerequisites
 
-Install rustup and the [native desktop build tools](apps/blue-gpui/README.md#run). On macOS use Xcode with
+Install rustup and the [native desktop build tools](apps/blue/README.md#run). On macOS use Xcode with
 Metal support. For Linux packages see the [desktop CI setup](.github/workflows/desktop-checks.yml).
 The desktop and [portable Rust and WASM workspace](rust/README.md#standalone-builds)
 use separate pinned toolchains.
@@ -66,10 +66,10 @@ for the filtered install, Chromium and WASM tools.
 ### Run the Rust app
 
 From the repository root, launch Welcome with Cargo. Running from the app
-directory selects its [pinned toolchain](apps/blue-gpui/rust-toolchain.toml).
+directory selects its [pinned toolchain](apps/blue/rust-toolchain.toml).
 
 ```sh
-cd apps/blue-gpui
+cd apps/blue
 cargo run --locked
 ```
 
@@ -83,17 +83,17 @@ pnpm rust:ui rust/fixtures/sine.blue
 ```
 
 For audio from a source build, [build Blue Engine](native/blue-engine/README.md#building)
-with the Csound 7 SDK and configure the [ZeroMQ client and engine paths](apps/blue-gpui/README.md#play-audio).
+with the Csound 7 SDK and configure the [ZeroMQ client and engine paths](apps/blue/README.md#play-audio).
 See [how project playback works](docs/blue-engine.md#gpui-project-playback).
 
 ## Command-line tools and integrations
 
 - Generate a disk CSD without opening a window with `Blue --compile piece.blue --output piece.csd`.
-  Choose an unused output path. See [project commands](apps/blue-gpui/README.md#work-with-projects).
+  Choose an unused output path. See [project commands](apps/blue/README.md#work-with-projects).
 - For Node.js, use the [Blue CLI](packages/blue-cli/README.md) to compile
   disk, realtime and Blue Live CSDs or the [Blue Data package](packages/blue-data/README.md)
   to inspect and edit saved projects.
-- For agent access, review [local control permissions](apps/blue-gpui/README.md#local-control-services)
+- For agent access, review [local control permissions](apps/blue/README.md#local-control-services)
   and the [blue-projects skill](skills/blue-projects/SKILL.md).
 
 ## Contributing
@@ -104,7 +104,7 @@ links to ownership, testing and release guides. Follow [OpenSpec delivery](opens
 for material changes. Check [current requirements](openspec/specs/),
 [active changes](openspec/changes/) and the [roadmap](openspec/roadmap.md).
 
-- **Desktop.** Start in [apps/blue-gpui](apps/blue-gpui/README.md#checks).
+- **Desktop.** Start in [apps/blue](apps/blue/README.md#checks).
   Run `pnpm rust:ui:test` for headless tests and `pnpm rust:ui:verify` for full desktop checks.
 - **Data and hosts.** [Rust](rust/README.md) owns the portable project model,
   XML and CSD generation, WASM bindings and native host adapters. Run

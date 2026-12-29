@@ -25,6 +25,6 @@ The project owner approved this design on 2026-12-23, including the C++ addition
 ## Impact
 
 - `native/blue-engine/src/{main.cpp,protocol}`, its tests and README
-- `rust/crates/blue-host/src/engine`, `apps/blue-gpui/src/{workbench/code_repository,about,settings}`
+- `rust/crates/blue-host/src/engine`, `apps/blue/src/{workbench/code_repository,about,settings}`
 - One data file, third-party notices and packaging checks
 - No XML, runtime dependency or Electron change

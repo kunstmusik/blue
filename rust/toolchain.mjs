@@ -7,7 +7,7 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const workspace = { portable: 'rust', gpui: 'apps/blue-gpui' };
+const workspace = { portable: 'rust', gpui: 'apps/blue' };
 const binary = (dir, cmd) => join(dir, process.platform === 'win32' ? cmd + '.exe' : cmd);
 const output = (cmd, args, env) => {
   const child = spawnSync(cmd, args, { cwd: root, encoding: 'utf8', env });

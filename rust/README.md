@@ -1,15 +1,15 @@
 # Blue project data in Rust and WebAssembly
 
-The [blue-data](crates/blue-data/src/lib.rs) crate implements [musical time](../openspec/specs/musical-time/spec.md), [project XML](../openspec/specs/project-xml/spec.md) and [CSD generation](../openspec/specs/csd-generation/spec.md). [blue-data-wasm](crates/blue-data-wasm/src/lib.rs) exposes the same Rust code to Node and browsers. The [GPUI desktop app](../apps/blue-gpui/README.md) links the native crate and plays realtime CSD through Blue Engine. The Rust desktop is the main app. The retired Electron beta and its TypeScript libraries remain the live comparison targets.
+The [blue-data](crates/blue-data/src/lib.rs) crate implements [musical time](../openspec/specs/musical-time/spec.md), [project XML](../openspec/specs/project-xml/spec.md) and [CSD generation](../openspec/specs/csd-generation/spec.md). [blue-data-wasm](crates/blue-data-wasm/src/lib.rs) exposes the same Rust code to Node and browsers. The [GPUI desktop app](../apps/blue/README.md) links the native crate and plays realtime CSD through Blue Engine. The Rust desktop is the main app. The retired Electron beta and its TypeScript libraries remain the live comparison targets.
 
 For a new development session read the [Rust instructions](AGENTS.md), [ownership map](../docs/modularization.md#rust-and-gpui-ownership) and [delivery checklist](../openspec/delivery.md).
 
 ## Run from the repository root
 
-For the main app alone, run `cargo run --locked` from [apps/blue-gpui](../apps/blue-gpui/README.md#run). To stay at the repository root, give rustup the [desktop toolchain](../apps/blue-gpui/rust-toolchain.toml) explicitly. Cargo selects a toolchain from the working directory before reading the manifest.
+For the main app alone, run `cargo run --locked` from [apps/blue](../apps/blue/README.md#run). To stay at the repository root, give rustup the [desktop toolchain](../apps/blue/rust-toolchain.toml) explicitly. Cargo selects a toolchain from the working directory before reading the manifest.
 
 ```sh
-cargo +1.101.0 run --locked --manifest-path apps/blue-gpui/Cargo.toml
+cargo +1.101.0 run --locked --manifest-path apps/blue/Cargo.toml
 ```
 
 The portable and desktop builds intentionally use independent lockfiles, profiles and toolchains. The root `package.json` coordinates comparisons, packaging, governance and the historical Electron workspace. Keep these tools available when testing compatibility.
@@ -26,17 +26,17 @@ Run `pnpm rust:verify` after setup. It checks formatting, native and WASM Clippy
 
 ### Development loop
 
-| Command from the repository root                          | Work performed                                                                                   |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `pnpm rust:check`                                         | Check the portable data crate                                                                    |
-| `pnpm rust:test --test all project4::`                    | Run one Rust integration suite. Omit the arguments for the data crate                            |
-| `pnpm rust:parity --category midi`                        | Compare the selected native cases with TypeScript                                                |
-| `pnpm rust:wasm --category midi`                          | Build development WASM and run Node for the same selection                                       |
-| `pnpm rust:parity --target all --fixture "routed source"` | Compare a name substring on native Rust, optimized Node and Chromium                             |
-| `pnpm rust:watch`                                         | Serialize data checks on edits. Ctrl+C stops the watcher                                         |
-| `pnpm rust:ui` and `pnpm rust:ui:test`                    | Launch or test the separate [GPUI workbench](../apps/blue-gpui/README.md) with the shell's Cargo |
-| `pnpm rust:corpus`                                        | Check original and normalized example XML on native Rust and Node WASM without starting audio    |
-| `pnpm rust:verify`                                        | Run the complete portable and host checks without filters                                        |
+| Command from the repository root                          | Work performed                                                                                |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `pnpm rust:check`                                         | Check the portable data crate                                                                 |
+| `pnpm rust:test --test all project4::`                    | Run one Rust integration suite. Omit the arguments for the data crate                         |
+| `pnpm rust:parity --category midi`                        | Compare the selected native cases with TypeScript                                             |
+| `pnpm rust:wasm --category midi`                          | Build development WASM and run Node for the same selection                                    |
+| `pnpm rust:parity --target all --fixture "routed source"` | Compare a name substring on native Rust, optimized Node and Chromium                          |
+| `pnpm rust:watch`                                         | Serialize data checks on edits. Ctrl+C stops the watcher                                      |
+| `pnpm rust:ui` and `pnpm rust:ui:test`                    | Launch or test the separate [GPUI workbench](../apps/blue/README.md) with the shell's Cargo   |
+| `pnpm rust:corpus`                                        | Check original and normalized example XML on native Rust and Node WASM without starting audio |
+| `pnpm rust:verify`                                        | Run the complete portable and host checks without filters                                     |
 
 Use `--target native|node|chromium|all` with `rust:parity`. Categories are `all`, `timing`, `project`, `midi`, `score`, `orchestra`, `blue-x7`, `playback` and `resources`. The project category covers base project cases. MIDI matches names across categories. A case-insensitive `--fixture` narrows the selection. Unknown categories and empty results fail. The watcher never starts the app or audio. It polls the source directories every 500 ms if native file notifications are unavailable.
 
@@ -103,7 +103,7 @@ try {
 
 ### Editing commands and target identity
 
-Use the [typed document operations](crates/blue-data/src/project/operation.rs) when implementing a desktop editor. Bind a draft to its document, revision and opaque target at the start of the edit. Display names and row numbers are insufficient. A move preserves a placement key, while duplicating a placement creates a fresh key. [History](../apps/blue-gpui/src/history.rs) uses `submit(ProjectOperation)`, stores the returned inverse for a changed command, calls `replay` on that record for undo and compares `history_state()` with the saved state. A new revision can revisit a clean history state. Do not rewrite the revision of a stale request.
+Use the [typed document operations](crates/blue-data/src/project/operation.rs) when implementing a desktop editor. Bind a draft to its document, revision and opaque target at the start of the edit. Display names and row numbers are insufficient. A move preserves a placement key, while duplicating a placement creates a fresh key. [History](../apps/blue/src/history.rs) uses `submit(ProjectOperation)`, stores the returned inverse for a changed command, calls `replay` on that record for undo and compares `history_state()` with the saved state. A new revision can revisit a clean history state. Do not rewrite the revision of a stale request.
 
 | Operation                            | Native request                | JS calls on the detached project wrapper                           |
 | ------------------------------------ | ----------------------------- | ------------------------------------------------------------------ |
@@ -123,7 +123,7 @@ an in-process loopback HTTP server), then exercise both clients against
 the same disposable profiles. The comparison uses Node and the installed
 workspace packages to run the Electron beta repository and XML codec.
 The Rust application needs neither at runtime. For just the native tests,
-run `cargo test --locked --manifest-path rust/Cargo.toml -p blue-host --features unified-library --test libraries`. The [desktop guide](../apps/blue-gpui/README.md#library-storage)
+run `cargo test --locked --manifest-path rust/Cargo.toml -p blue-host --features unified-library --test libraries`. The [desktop guide](../apps/blue/README.md#library-storage)
 describes profile overrides and recovery.
 
 #### Rehearse project and library rollback
@@ -229,7 +229,7 @@ pnpm rust:host --audio-root /path/to/assets /path/to/trusted.blue > trusted.csd
 
 The command prints CSD to stdout. Diagnostics go to stderr. JavaScript and local WAV metadata require separate flags. The audio root resolves relative paths and limits the files available for metadata. The CLI does not invoke Csound or offer an external-command score runner. With a separate engine, Csound runs with the host user's permissions.
 
-Browser and Node consumers can use the private [JS wrapper and type declarations](js/README.md), including stable, revision-bound [project UDO edits](js/README.md#project-udos). Hosts can supply script execution or resource lookup through an abortable session. Run `pnpm rust:measure-js` after `pnpm rust:verify` for load, save, compile, copying and disposal diagnostics. See [GPUI project opening and editing](../apps/blue-gpui/README.md#preview-and-edit-blue-projects).
+Browser and Node consumers can use the private [JS wrapper and type declarations](js/README.md), including stable, revision-bound [project UDO edits](js/README.md#project-udos). Hosts can supply script execution or resource lookup through an abortable session. Run `pnpm rust:measure-js` after `pnpm rust:verify` for load, save, compile, copying and disposal diagnostics. See [GPUI project opening and editing](../apps/blue/README.md#preview-and-edit-blue-projects).
 
 ### Trusted Java projects
 
@@ -281,7 +281,7 @@ for the code it ships.
 ## Standalone builds
 
 The portable and desktop workspaces keep separate Cargo locks, targets and
-[compiler](rust-toolchain.toml) [pins](../apps/blue-gpui/rust-toolchain.toml).
+[compiler](rust-toolchain.toml) [pins](../apps/blue/rust-toolchain.toml).
 Install the toolchains used in CI without changing the rustup global default.
 
 ```sh
@@ -321,7 +321,7 @@ another volume.
 
 ```sh
 (cd rust && cargo fetch --locked)
-(cd apps/blue-gpui && cargo fetch --locked)
+(cd apps/blue && cargo fetch --locked)
 pnpm --filter @blue/engine-native verify
 tools="$(mktemp -d)"
 cp rust/target/tools/bin/wasm-bindgen "$tools/"

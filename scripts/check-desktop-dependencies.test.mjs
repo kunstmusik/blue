@@ -6,7 +6,7 @@ import test from 'node:test';
 
 import { checkBundleContents, checkDesktopDependencies } from './check-desktop-dependencies.mjs';
 
-const app = 'apps/blue-gpui';
+const app = 'apps/blue';
 const host = 'rust/crates/blue-host';
 
 function sourceFixture(t) {
@@ -59,10 +59,10 @@ test('new desktop and host launch sites fail', (t) => {
 test('reintroducing rust/libraries or library-bundle.sh fails', (t) => {
   const { write, problems } = sourceFixture(t);
   write('rust/libraries/helper.ts', '');
-  write('apps/blue-gpui/library-bundle.sh', '#!/bin/sh\n');
+  write('apps/blue/library-bundle.sh', '#!/bin/sh\n');
   assert.deepEqual(problems(), [
     'rust/libraries: removed Node library helper must not exist',
-    'apps/blue-gpui/library-bundle.sh: removed Node library helper must not exist',
+    'apps/blue/library-bundle.sh: removed Node library helper must not exist',
   ]);
 });
 
@@ -85,6 +85,27 @@ test('the developer Java distribution allowance is exact and scoped', (t) => {
   write(app + '/src/script_permission/helper.rs', jar.replace('.jar', '.js'));
   write(app + '/src/other.rs', jar);
   assert.equal(problems().length, 2);
+});
+
+test('desktop package commands match the exact app directory across path separators', (t) => {
+  const { write, problems } = sourceFixture(t);
+  const scripts = {
+    build: 'node apps/blue/build.mjs',
+    windows: 'node ".\\apps\\blue\\assets.mjs"',
+    root: 'node helper.mjs --root=apps/blue',
+    output: 'node tools/build.mjs >apps/blue/assets/catalog.json',
+    input: 'node tools/prep.mjs <apps/blue/Cargo.toml',
+    grouped: 'node tools/build.mjs && (apps/blue)',
+    sibling: 'node apps/blue-tools/build.mjs',
+    unrelated: 'node otherapps/blue/build.mjs',
+  };
+  write('package.json', JSON.stringify({ scripts }));
+  assert.deepEqual(
+    problems().map((problem) => problem.split(': desktop')[0]),
+    ['build', 'windows', 'root', 'output', 'input', 'grouped'].map(
+      (name) => 'package.json scripts.' + name,
+    ),
+  );
 });
 
 test('a build-only Node dependency fails even without a shipped script', (t) => {

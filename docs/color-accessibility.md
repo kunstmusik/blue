@@ -8,7 +8,7 @@ Blue maintains an intentional, strict boundary between **application-owned chrom
 
 1. **Application-Owned Chrome**:
    - Navigation bars, toolbars, panel headers, settings, dialogs, status surfaces, standard form inputs, menus, and toasts.
-   - Use semantic colors from the [local GPUI theme and palette](../apps/blue-gpui/src/style.rs) in Rust. The [Electron stylesheet](../packages/blue-app/src/renderer/styles/index.css) owns Electron tokens.
+   - Use semantic colors from the [local GPUI theme and palette](../apps/blue/src/style.rs) in Rust. The [Electron stylesheet](../packages/blue-app/src/renderer/styles/index.css) owns Electron tokens.
    - Must conform to the WCAG 2.2 AA contrast and focus thresholds defined in this document.
 
 2. **Project-Authored Content**:

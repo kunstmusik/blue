@@ -1,6 +1,6 @@
 ## Scope and ownership
 
-Compare apps/blue-gpui/src/workbench/timeline.rs score_wheel and zoom_at with Electron and document the persistence decision.
+Compare apps/blue/src/workbench/timeline.rs score_wheel and zoom_at with Electron and document the persistence decision.
 
 Electron checks height before horizontal zoom. GPUI distinguishes precise Ctrl deltas on non-Mac platforms around 50 px. Test the actual ordering including direction reversals, Shift, Alt and layer resize. Keep current transient behavior during qualification. Any persistence change needs a separate typed ProjectHistory delta, undo, redo, savepoint, compatibility and bidirectional reopen tests.
 

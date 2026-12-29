@@ -369,7 +369,7 @@ test('Windows packaging tests the installed pair after EXE upload', () => {
 test('Rust loopback keeps the reviewed client, probe, test and cleanup linked', () => {
   const job = (draft) => draft.jobs.acoustic;
   for (const fragment of [
-    'bash apps/blue-gpui/packaging/zmq.sh "$CLIENT_ID"',
+    'bash apps/blue/packaging/zmq.sh "$CLIENT_ID"',
     '--probe-csound --json',
     'native/blue-engine/dist/$TARGET_ID/blue-engine',
   ]) {
@@ -594,12 +594,12 @@ test('retain the macOS deployment target and isolate caches when runner images c
 test('installer caches exclude project products and invalidate both native triplets and Cargo inputs', () => {
   requireCommand(packages, 'DESKTOP_DEPENDENCY_CACHE', packageJob, 'VCPKG_BINARY_SOURCES');
   for (const input of [
-    'apps/blue-gpui/packaging/zmq.sh',
+    'apps/blue/packaging/zmq.sh',
     'native/blue-engine/triplets/*',
     'native/blue-engine/vcpkg.json',
     'native/blue-engine/vcpkg-configuration.json',
-    'apps/blue-gpui/rust-toolchain.toml',
-    'apps/blue-gpui/Cargo.lock',
+    'apps/blue/rust-toolchain.toml',
+    'apps/blue/Cargo.lock',
     'rust/crates/blue-host/Cargo.toml',
     'rust/crates/blue-data/Cargo.toml',
   ]) {
@@ -641,7 +641,7 @@ test(
   (t) => {
     const root = mkdtempSync(join(tmpdir(), 'blue-image-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
-    const packaging = new URL('../apps/blue-gpui/packaging/', import.meta.url);
+    const packaging = new URL('../apps/blue/packaging/', import.meta.url);
     const installer = readFileSync(new URL('installers.sh', packaging), 'utf8');
     const launcher = installer.match(/"\$app\/AppRun" <<'RUN'\n([\s\S]+?)\nRUN\n/)[1];
     const image = join(root, 'blue-linux-x64-1.2.3-0123456789ab.AppImage');
@@ -744,7 +744,7 @@ test('only the AppImage input step receives the read-only token for GitHub asset
   const steps = packageJob(workflow(packages)).steps;
   assert.deepEqual(
     steps.filter((step) => step.env?.GH_TOKEN).map((step) => [step.run, step.env.GH_TOKEN]),
-    [['bash apps/blue-gpui/packaging/appimage-tools.sh', '${{ github.token }}']],
+    [['bash apps/blue/packaging/appimage-tools.sh', '${{ github.token }}']],
   );
 });
 

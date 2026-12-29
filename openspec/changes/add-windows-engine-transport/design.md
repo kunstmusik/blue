@@ -30,7 +30,7 @@ Electron's `packages/blue-app/src/main/engine-endpoints.ts` and `engine-session.
 - Strip Windows `\\?\` verbatim prefixes from `Private::dir` after `canonicalize()` so staged `.orc`/`.probe` and `m*.wav` paths open cleanly in Csound/libsndfile.
 - Gate Unix-only `DirBuilderExt::mode(0o700)` and `OpenOptionsExt::mode(0o400)` so private Track media staging compiles cleanly on Windows and removes copied files after child reaping.
 
-### Desktop `libzmq` discovery (`apps/blue-gpui/src/engine/server.rs`)
+### Desktop `libzmq` discovery (`apps/blue/src/engine/server.rs`)
 
 - Enable `Endpoint::discover` on macOS, Linux, and Windows.
 - Check `BLUE_ZMQ_LIBRARY` first, then macOS/Linux system paths, and on Windows check the running executable directory and resolved `blue-engine.exe` directory for `libzmq.dll`, `libzmq-mt-4_3_5.dll`, `libzmq-v143-mt-4_3_5.dll`, and `zmq.dll`.

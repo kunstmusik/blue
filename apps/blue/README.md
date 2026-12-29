@@ -10,7 +10,7 @@ and [Rust data library](../../rust/README.md) for supported behavior.
 
 ## Run
 
-With rustup first on your PATH, run Cargo in `apps/blue-gpui` to select the
+With rustup first on your PATH, run Cargo in `apps/blue` to select the
 [pinned desktop toolchain](rust-toolchain.toml). The desktop build needs a C
 compiler for QuickJS and native GPUI tools. On macOS install Xcode with Metal
 support. On Windows use the MSVC toolchain and Windows SDK. On Linux see the
@@ -44,7 +44,7 @@ On macOS with an active graphical session, use the pinned toolchain from the rep
 ```sh
 node rust/toolchain.mjs gpui build --locked --features visual-audit --bin Blue
 capture=$(mktemp -d /private/tmp/blue-views.XXXXXXXX)
-HOME=$(mktemp -d /private/tmp/blue-home.XXXXXXXX) apps/blue-gpui/target/debug/Blue --visual-audit "$capture"
+HOME=$(mktemp -d /private/tmp/blue-home.XXXXXXXX) apps/blue/target/debug/Blue --visual-audit "$capture"
 wc -l "$capture/capture.tsv"
 node rust/toolchain.mjs gpui build --locked --bin Blue
 ```
@@ -2057,7 +2057,7 @@ child process and its own log.
 
 To test a real loop and render a new instrument to a temporary WAV without
 opening an audio device, set `BLUE_ENGINE_PATH` to the newly built executable
-and run these tests from `apps/blue-gpui`.
+and run these tests from `apps/blue`.
 
 ```sh
 cargo test --locked offline_project_repeats_one_snapshot_and_stops -- --ignored

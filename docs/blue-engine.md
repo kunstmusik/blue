@@ -2,7 +2,7 @@
 
 ## GPUI project playback
 
-The [GPUI workbench](../apps/blue-gpui/README.md#play-audio) plays a committed
+The [GPUI workbench](../apps/blue/README.md#play-audio) plays a committed
 project through an ordinary Blue Engine server. The project session captures
 the document, revision, range, directory and grants. One cancellable
 [host compilation](../rust/crates/blue-host/src/lib.rs) produces the Score,
@@ -12,7 +12,7 @@ independent project grants. Only use `--javascript` with trusted projects. The
 native host runs a bounded QuickJS VM on a worker, without Node or host APIs.
 This in-process VM shares the application process.
 
-1. [Player](../apps/blue-gpui/src/engine.rs) owns the run. Its background
+1. [Player](../apps/blue/src/engine.rs) owns the run. Its background
    worker uses the [native host adapter](../rust/crates/blue-host/src/engine.rs)
    to launch a separate process, verify the private peer and negotiate
    [qualified ordinary startup](../native/blue-engine/README.md#qualified-ordinary-startup).
@@ -41,7 +41,7 @@ control, gate, panner or meter bindings. Other startup failures surface in
 Output. Standalone playback and disk generation have separate entry points.
 
 Run the [native engine tests](../native/blue-engine/README.md#testing) and
-[desktop checks](../apps/blue-gpui/README.md#checks) for lifecycle or wire
+[desktop checks](../apps/blue/README.md#checks) for lifecycle or wire
 changes. Run actual audio-device checks separately. Shared audio and live
 updates below describe Electron.
 

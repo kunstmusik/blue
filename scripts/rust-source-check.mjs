@@ -34,7 +34,7 @@ const exportInputs = [
   'LICENSING.md',
   'LICENSES/',
   'THIRD_PARTY_NOTICES.md',
-  'apps/blue-gpui/',
+  'apps/blue/',
   'examples/',
   'fixtures/java-blue-automation-parity/v1/',
   'native/blue-engine/LICENSE.txt',
@@ -128,7 +128,7 @@ function exportSource(source) {
     'rust/toolchain.mjs',
     'rust/bindings.mjs',
     'rust/rust-toolchain.toml',
-    'apps/blue-gpui/rust-toolchain.toml',
+    'apps/blue/rust-toolchain.toml',
   ]) {
     if (!indexed.has(required))
       throw new Error('Missing source export input from the Git index: ' + required);
@@ -304,17 +304,17 @@ function verifyEngine(work, isolated) {
 
 function verifyDesktop(work, source, engine, isolated) {
   isolated.command(process.execPath, ['rust/dev.mjs', 'ui-verify']);
-  const script = 'apps/blue-gpui/macos.sh';
+  const script = 'apps/blue/macos.sh';
   const absent = join(work, 'inputs', 'missing-engine');
   isolated.expectFailure('/bin/sh', [script], 'Missing executable ' + absent, {
     BLUE_ENGINE_PATH: absent,
   });
   isolated.command('/bin/sh', [script], { BLUE_ENGINE_PATH: engine });
 
-  const app = join(source, 'apps/blue-gpui/target/Blue.app/Contents');
+  const app = join(source, 'apps/blue/target/Blue.app/Contents');
   const boundaryProblems = checkBundleContents(app);
   if (boundaryProblems.length) throw new Error(boundaryProblems.join('\n'));
-  const target = join(source, 'apps/blue-gpui/target/debug');
+  const target = join(source, 'apps/blue/target/debug');
   const plist = join(app, 'Info.plist');
   const plistValues = {
     CFBundleIdentifier: 'com.kunstmusik.blue',
@@ -330,7 +330,7 @@ function verifyDesktop(work, source, engine, isolated) {
     [join(app, 'MacOS/Blue'), join(target, 'Blue'), true],
     [join(app, 'MacOS/blue-engine'), engine, true],
     [join(target, 'blue-engine'), engine, true],
-    [join(app, 'Resources/blue.icns'), join(source, 'apps/blue-gpui/assets/blue.icns'), false],
+    [join(app, 'Resources/blue.icns'), join(source, 'apps/blue/assets/blue.icns'), false],
   ]) {
     accessSync(actual, executable ? constants.X_OK : constants.R_OK);
     const staged = readFileSync(actual);
@@ -339,7 +339,7 @@ function verifyDesktop(work, source, engine, isolated) {
       throw new Error('Missing or changed bundle input: ' + actual);
   }
   const notices = join(app, 'Resources/licenses');
-  const check = ['apps/blue-gpui/notices.sh', 'check', notices];
+  const check = ['apps/blue/notices.sh', 'check', notices];
   isolated.command('/bin/sh', check);
   const notice = join(notices, 'GPL-3.0.txt');
   const original = readFileSync(notice);

@@ -3,7 +3,7 @@
 Use this index when changing Blue. Start with the repository's [agent guidance](../AGENTS.md),
 [constitution](../openspec/constitution.md), and [licensing rules](../LICENSING.md).
 
-Blue's main app is the [Rust desktop](../apps/blue-gpui/README.md). Start with
+Blue's main app is the [Rust desktop](../apps/blue/README.md). Start with
 [build and launch instructions](../README.md#build-from-source), the
 [ownership map](modularization.md#rust-and-gpui-ownership) and
 [delivery checks](../openspec/delivery.md#verification-scope). Compare
@@ -13,15 +13,15 @@ with [planned work](../openspec/roadmap.md).
 
 ## Rust desktop and shared components
 
-| When changing                                | Read                                                                                                                                                  |
-| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Models, native hosts, WASM and compatibility | [Rust setup and tests](../rust/README.md) and [project XML](../openspec/specs/project-xml/spec.md)                                                    |
-| Editors, project sessions and history        | [Desktop checks](../apps/blue-gpui/README.md#checks), [project editing](../openspec/specs/project-editing/spec.md) and [ownership](modularization.md) |
-| Layout, controls and input                   | [Design standard](../DESIGN.md#gpui-ports), [typography](typography.md) and [color accessibility](color-accessibility.md)                             |
-| Playback and live edits                      | [Blue Engine](blue-engine.md#gpui-project-playback) and [native build](../native/blue-engine/README.md#building)                                      |
-| Performance and platform support             | [Performance testing](performance-testing.md) and [platform checks](../openspec/specs/rust-development/platforms.md)                                  |
-| Test installers, dependencies and assets     | [Packaging checks](../apps/blue-gpui/packaging/README.md) and [bundle review](../LICENSING.md#rust-dependency-and-bundle-review)                      |
-| Release notes and documentation              | [Changelog](changelog.md), [manual](manual/README.md) and [hosted editions](site/README.md)                                                           |
+| When changing                                | Read                                                                                                                                             |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Models, native hosts, WASM and compatibility | [Rust setup and tests](../rust/README.md) and [project XML](../openspec/specs/project-xml/spec.md)                                               |
+| Editors, project sessions and history        | [Desktop checks](../apps/blue/README.md#checks), [project editing](../openspec/specs/project-editing/spec.md) and [ownership](modularization.md) |
+| Layout, controls and input                   | [Design standard](../DESIGN.md#gpui-ports), [typography](typography.md) and [color accessibility](color-accessibility.md)                        |
+| Playback and live edits                      | [Blue Engine](blue-engine.md#gpui-project-playback) and [native build](../native/blue-engine/README.md#building)                                 |
+| Performance and platform support             | [Performance testing](performance-testing.md) and [platform checks](../openspec/specs/rust-development/platforms.md)                             |
+| Test installers, dependencies and assets     | [Packaging checks](../apps/blue/packaging/README.md) and [bundle review](../LICENSING.md#rust-dependency-and-bundle-review)                      |
+| Release notes and documentation              | [Changelog](changelog.md), [manual](manual/README.md) and [hosted editions](site/README.md)                                                      |
 
 ## Electron beta support and reference tools
 

@@ -1,6 +1,6 @@
 ## Scope and ownership
 
-Use the 211a copies in apps/blue-gpui/src/workbench/offline/tests/authoring.rs and the corresponding Electron Render to Disk workflow.
+Use the 211a copies in apps/blue/src/workbench/offline/tests/authoring.rs and the corresponding Electron Render to Disk workflow.
 
 Pin the engine, sample rate, channel count, format and render bounds. Derive expected onsets, pitch, relative levels, silence and tail from the authored score before measuring. Compare both applications to those expectations and each other. Preserve unmatched inputs as blockers.
 

@@ -31,7 +31,7 @@ jobs:
           node scripts/validate-release-workflows.mjs
           node --test scripts/validate-release-workflows.test.mjs
       - name: Test the desktop typography report
-        run: python3 -B -m unittest discover -s apps/blue-gpui/audit
+        run: python3 -B -m unittest discover -s apps/blue/audit
       - name: Validate current, proposed and archived specifications
         run: pnpm spec:check
         env:
@@ -139,7 +139,7 @@ jobs:
     timeout-minutes: 45
     defaults:
       run:
-        working-directory: apps/blue-gpui
+        working-directory: apps/blue
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -161,7 +161,7 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-          key: ${{ runner.os }}-${{ runner.arch }}-gpui-registry-${{ hashFiles('apps/blue-gpui/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-gpui-registry-${{ hashFiles('apps/blue/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-gpui-registry-
       - name: Cache desktop dependency builds for this toolchain and dependency graph
@@ -169,11 +169,11 @@ jobs:
         with:
           # Cargo 1.100 stores each crate's outputs and fingerprint under build/<crate>/.
           path: |
-            apps/blue-gpui/target/debug/build/*
-            !apps/blue-gpui/target/debug/build/blue-data
-            !apps/blue-gpui/target/debug/build/blue-gpui
-            !apps/blue-gpui/target/debug/build/blue-host
-          key: ${{ runner.os }}-${{ runner.arch }}-gpui-build-macos-26-${{ hashFiles('apps/blue-gpui/rust-toolchain.toml', 'apps/blue-gpui/Cargo.toml', 'apps/blue-gpui/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/blue-*/Cargo.toml') }}
+            apps/blue/target/debug/build/*
+            !apps/blue/target/debug/build/blue-data
+            !apps/blue/target/debug/build/blue-gpui
+            !apps/blue/target/debug/build/blue-host
+          key: ${{ runner.os }}-${{ runner.arch }}-gpui-build-macos-26-${{ hashFiles('apps/blue/rust-toolchain.toml', 'apps/blue/Cargo.toml', 'apps/blue/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/blue-*/Cargo.toml') }}
       - name: Check the independent desktop dependency inventory
         run: node ../../scripts/rust-licenses.mjs gpui
       - name: Check desktop assets and font notices
@@ -198,7 +198,7 @@ jobs:
     timeout-minutes: ${{ matrix.os == 'windows-2022' && 60 || 45 }}
     defaults:
       run:
-        working-directory: apps/blue-gpui
+        working-directory: apps/blue
         shell: bash
     steps:
       - uses: actions/checkout@v5
@@ -222,7 +222,7 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-          key: ${{ runner.os }}-${{ runner.arch }}-gpui-registry-${{ hashFiles('apps/blue-gpui/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-gpui-registry-${{ hashFiles('apps/blue/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-gpui-registry-
       - name: Cache desktop dependency builds for this toolchain and dependency graph
@@ -230,11 +230,11 @@ jobs:
         with:
           # Cargo 1.100 stores each crate's outputs and fingerprint under build/<crate>/.
           path: |
-            apps/blue-gpui/target/debug/build/*
-            !apps/blue-gpui/target/debug/build/blue-data
-            !apps/blue-gpui/target/debug/build/blue-gpui
-            !apps/blue-gpui/target/debug/build/blue-host
-          key: ${{ runner.os }}-${{ runner.arch }}-gpui-build-${{ hashFiles('apps/blue-gpui/rust-toolchain.toml', 'apps/blue-gpui/Cargo.toml', 'apps/blue-gpui/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/blue-*/Cargo.toml') }}
+            apps/blue/target/debug/build/*
+            !apps/blue/target/debug/build/blue-data
+            !apps/blue/target/debug/build/blue-gpui
+            !apps/blue/target/debug/build/blue-host
+          key: ${{ runner.os }}-${{ runner.arch }}-gpui-build-${{ hashFiles('apps/blue/rust-toolchain.toml', 'apps/blue/Cargo.toml', 'apps/blue/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/blue-*/Cargo.toml') }}
       # On Windows, the renderer uses fxc.exe from the runner's Windows SDK.
       - name: Build the desktop binary
         id: desktop_build

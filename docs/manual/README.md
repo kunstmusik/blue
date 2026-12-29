@@ -2,7 +2,7 @@
 
 This manual describes the Blue 3 Electron betas. The Rust desktop packages
 also include it. For the current controls, project recovery, audio setup and
-permissions, use the [Rust desktop guide](../../apps/blue-gpui/README.md).
+permissions, use the [Rust desktop guide](../../apps/blue/README.md).
 
 Build the book from the repository root.
 

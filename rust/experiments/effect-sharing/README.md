@@ -93,8 +93,9 @@ same quiet machine. Retain raw JSONL and report the median and spread. The
 modules do not invoke Csound or schedule a desktop paint.
 
 For the GPUI probe, copy the current
-`apps/blue-gpui/src/workbench/{effects/definition.rs,mixer/view.rs,mixer_test/paint_measurement.rs}`
-into the same relative locations in each baseline export. In the baseline
+`apps/blue/src/workbench/{effects/definition.rs,mixer/view.rs,mixer_test/paint_measurement.rs}`
+into the corresponding paths under `apps/blue-gpui/src/workbench/` in each
+`f4017b047` export. In the baseline
 `mixer_test.rs`, insert `pub(super) mod paint_measurement;` after
 `mod number;`. Keep its original study include. Use the desktop compiler
 and a separate desktop target. Enable the ignored test explicitly.

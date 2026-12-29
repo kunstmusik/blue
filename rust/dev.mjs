@@ -70,14 +70,14 @@ switch (task) {
     run(node, 'rust/parity/library-interop.mjs');
     break;
   case 'ui':
-    run('cargo', 'run', '--locked', '--manifest-path', 'apps/blue-gpui/Cargo.toml', '--', ...args);
+    run('cargo', 'run', '--locked', '--manifest-path', 'apps/blue/Cargo.toml', '--', ...args);
     break;
   case 'ui-test':
-    run('cargo', 'test', '--locked', '--manifest-path', 'apps/blue-gpui/Cargo.toml', ...args);
+    run('cargo', 'test', '--locked', '--manifest-path', 'apps/blue/Cargo.toml', ...args);
     break;
   case 'ui-verify': {
     if (args.length) throw new Error('Desktop verification does not accept filters');
-    const manifest = ['--manifest-path', 'apps/blue-gpui/Cargo.toml'];
+    const manifest = ['--manifest-path', 'apps/blue/Cargo.toml'];
     run('cargo', 'fmt', ...manifest, '--all', '--check');
     run('cargo', 'test', ...manifest, '--locked');
     run('cargo', 'clippy', ...manifest, '--locked', '--all-targets', '--', '-D', 'warnings');

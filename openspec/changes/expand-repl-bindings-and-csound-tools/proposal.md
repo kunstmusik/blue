@@ -22,5 +22,5 @@ Clojure project dependencies are not part of this change, because they download 
 
 ## Impact
 
-- `rust/crates/blue-host/src/{javascript,java}/console.rs`, `apps/blue-gpui/src/workbench/{console,code_repository}` and tests
+- `rust/crates/blue-host/src/{javascript,java}/console.rs`, `apps/blue/src/workbench/{console,code_repository}` and tests
 - No C++, XML or dependency change and no new permission.

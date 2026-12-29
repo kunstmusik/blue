@@ -10,7 +10,7 @@ import { toolchain } from '../rust/toolchain.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const manifests = new Map([
   ['portable', 'rust/Cargo.toml'],
-  ['gpui', 'apps/blue-gpui/Cargo.toml'],
+  ['gpui', 'apps/blue/Cargo.toml'],
 ]);
 const cratesIo = 'registry+https://github.com/rust-lang/crates.io-index';
 

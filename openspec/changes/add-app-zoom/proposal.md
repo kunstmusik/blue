@@ -15,4 +15,4 @@ Blue users need to enlarge the whole workbench without changing a composition or
 
 ## Impact
 
-Standalone Rust shell, window roots, preferences and UI tests in `apps/blue-gpui/`. No project format, engine or dependency changes. The implementation and tests use original code under the repository license. See the [verification record](evidence.md).
+Standalone Rust shell, window roots, preferences and UI tests in `apps/blue/`. No project format, engine or dependency changes. The implementation and tests use original code under the repository license. See the [verification record](evidence.md).

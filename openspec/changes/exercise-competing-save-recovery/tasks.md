@@ -1,6 +1,6 @@
 ## Implementation
 
-Extend apps/blue-gpui/src/workbench/files_test.rs around ProjectFile in apps/blue-gpui/src/project/file.rs.
+Extend apps/blue/src/workbench/files_test.rs around ProjectFile in apps/blue/src/project/file.rs.
 
 - [x] 1.1 Record the running Electron baseline for competing saves and draft recovery in design.md before implementation.
 - [x] 1.2 Save a competing edit after staging and before final comparison. Check competing bytes, staging cleanup, dirty state, undo and recovery by Save As. Inject staging failure and retry.

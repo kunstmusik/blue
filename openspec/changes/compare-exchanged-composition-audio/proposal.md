@@ -4,7 +4,7 @@ Matching saved data does not demonstrate that a composer will hear the same resu
 
 ## What Changes
 
-Use the 211a copies in apps/blue-gpui/src/workbench/offline/tests/authoring.rs and the corresponding Electron Render to Disk workflow.
+Use the 211a copies in apps/blue/src/workbench/offline/tests/authoring.rs and the corresponding Electron Render to Disk workflow.
 
 ## Capabilities
 

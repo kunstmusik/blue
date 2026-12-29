@@ -26,7 +26,7 @@ jobs:
     timeout-minutes: 60
     defaults:
       run:
-        working-directory: apps/blue-gpui
+        working-directory: apps/blue
         shell: bash
     steps:
       - uses: actions/checkout@v5

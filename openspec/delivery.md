@@ -33,7 +33,7 @@ For macOS, Linux and Windows, describe the supported path, fallback or explicit 
 
 Identify file owners and independent checks before parallel work. Integrate before adversarial review. Reviewers should try stale input, failure and cancellation, undo across savepoints, XML retention, platform gaps and any new license obligations. Resolve issues and rerun checks. Record findings and any unavailable checks. A self-review must be labeled and cannot stand in for an independent review before a phase commit.
 
-For Rust and GPUI, include the affected boundaries in the existing Checks and Review items. Use [Rust guidance](../rust/AGENTS.md) for typed rejection, wire compatibility and inverse replay. Use [desktop guidance](../apps/blue-gpui/AGENTS.md) for render updates, zoom, input ownership, file ordering and callback failure. Reuse focused tests that exercise the contract. For new behavior, add coverage where a regression would first become observable. Use deterministic competing events or work counts for scheduling and render checks.
+For Rust and GPUI, include the affected boundaries in the existing Checks and Review items. Use [Rust guidance](../rust/AGENTS.md) for typed rejection, wire compatibility and inverse replay. Use [desktop guidance](../apps/blue/AGENTS.md) for render updates, zoom, input ownership, file ordering and callback failure. Reuse focused tests that exercise the contract. For new behavior, add coverage where a regression would first become observable. Use deterministic competing events or work counts for scheduling and render checks.
 
 Add a final section to `tasks.md` following this example. Keep the labels and em dash, adapt the numbers and commands, and omit Visual only for a nonvisual change. Always name the actual affected evidence file. Check off work as it is verified.
 
@@ -58,15 +58,15 @@ Choose checks by the affected behavior. A full command can cover an earlier step
 
 When comparing verification costs, record revision, machine or runner, toolchains, commands, coverage, cache state and repeated outcomes including failures. Separate clean builds, warm repeats, one-line edits, filtered tests and full runs. Report disk use, wall time and summed CI job time separately. Use existing CI records or explicit opt-in measurements. Timing does not determine correctness.
 
-| Affected area                    | Checks from the repository root                                                                                                                                                 |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Portable model, bindings, parity | Focused [Rust tests](../rust/README.md#development-loop), then `pnpm rust:verify`. Compare native, Node WASM and Chromium with live TypeScript where applicable.                |
-| Native Libraries and Blue Share  | `pnpm rust:libraries:test` includes live Electron interoperability beyond `pnpm rust:verify`.                                                                                   |
-| Project editing                  | Verify commit, undo, redo, branching, identity, pending drafts, failed saves and playback invalidation. Check original, saved and reloaded projects and CSD independently.      |
-| GPUI                             | `pnpm rust:ui:verify` (includes headless tests, format, Clippy and build) and [manual checks](../apps/blue-gpui/README.md#checks). Record matched captures for visible changes. |
-| Dependencies and bundles         | `pnpm rust:licenses` and [packaged notice verification](../LICENSING.md#rust-dependency-and-bundle-review).                                                                     |
-| Workflow and shared code         | `pnpm test:governance` for these checks. For shared behavior or cross-package work also run `pnpm test` and `pnpm lint`.                                                        |
-| All changes                      | `pnpm spec:check`, `git diff --check` and inspection of untracked files. Keep performance, device audio and project scripts opt-in.                                             |
+| Affected area                    | Checks from the repository root                                                                                                                                            |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Portable model, bindings, parity | Focused [Rust tests](../rust/README.md#development-loop), then `pnpm rust:verify`. Compare native, Node WASM and Chromium with live TypeScript where applicable.           |
+| Native Libraries and Blue Share  | `pnpm rust:libraries:test` includes live Electron interoperability beyond `pnpm rust:verify`.                                                                              |
+| Project editing                  | Verify commit, undo, redo, branching, identity, pending drafts, failed saves and playback invalidation. Check original, saved and reloaded projects and CSD independently. |
+| GPUI                             | `pnpm rust:ui:verify` (includes headless tests, format, Clippy and build) and [manual checks](../apps/blue/README.md#checks). Record matched captures for visible changes. |
+| Dependencies and bundles         | `pnpm rust:licenses` and [packaged notice verification](../LICENSING.md#rust-dependency-and-bundle-review).                                                                |
+| Workflow and shared code         | `pnpm test:governance` for these checks. For shared behavior or cross-package work also run `pnpm test` and `pnpm lint`.                                                   |
+| All changes                      | `pnpm spec:check`, `git diff --check` and inspection of untracked files. Keep performance, device audio and project scripts opt-in.                                        |
 
 ## Finish
 

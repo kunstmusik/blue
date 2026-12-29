@@ -86,7 +86,7 @@ test(
   (t) => {
     const folder = mkdtempSync(join(tmpdir(), 'blue notices '));
     t.after(() => rmSync(folder, { recursive: true, force: true }));
-    const script = fileURLToPath(new URL('../apps/blue-gpui/notices.sh', import.meta.url));
+    const script = fileURLToPath(new URL('../apps/blue/notices.sh', import.meta.url));
     const run = (mode) => execFileSync('sh', [script, mode, folder], { stdio: 'pipe' });
     run('stage');
     run('check');
@@ -105,11 +105,11 @@ test(
       [blueX7 + '/provenance.json', 'BlueX7-provenance.json'],
       [blueX7 + '/LICENSES/Apache-2.0.txt', 'LICENSES/Apache-2.0.txt'],
       [blueX7 + '/LICENSES/MIT.txt', 'Blue-data-MIT.txt'],
-      ['apps/blue-gpui/assets/fonts/NOTICE.txt', 'Roboto-NOTICE.txt'],
-      ['apps/blue-gpui/assets/fonts/Roboto-SemiBold-OFL.txt', 'Roboto-SemiBold-OFL.txt'],
-      ['apps/blue-gpui/assets/tree-sitter-MIT.txt', 'tree-sitter-MIT.txt'],
-      ['apps/blue-gpui/assets/tree-sitter-csound-MIT.txt', 'tree-sitter-csound-MIT.txt'],
-      ['apps/blue-gpui/assets/csound-opcodes-NOTICE.txt', 'Csound-opcodes-NOTICE.txt'],
+      ['apps/blue/assets/fonts/NOTICE.txt', 'Roboto-NOTICE.txt'],
+      ['apps/blue/assets/fonts/Roboto-SemiBold-OFL.txt', 'Roboto-SemiBold-OFL.txt'],
+      ['apps/blue/assets/tree-sitter-MIT.txt', 'tree-sitter-MIT.txt'],
+      ['apps/blue/assets/tree-sitter-csound-MIT.txt', 'tree-sitter-csound-MIT.txt'],
+      ['apps/blue/assets/csound-opcodes-NOTICE.txt', 'Csound-opcodes-NOTICE.txt'],
       ['examples/THIRD_PARTY_NOTICES.md', 'Examples-THIRD-PARTY-NOTICES.md'],
     ]) {
       assert.deepEqual(
@@ -137,9 +137,9 @@ test(
     const folder = mkdtempSync(join(tmpdir(), 'blue examples '));
     t.after(() => rmSync(folder, { recursive: true, force: true }));
     const root = fileURLToPath(new URL('..', import.meta.url));
-    const script = join(root, 'apps/blue-gpui/examples-bundle.sh');
+    const script = join(root, 'apps/blue/examples-bundle.sh');
     execFileSync('sh', [script, join(root, 'examples'), folder], { stdio: 'pipe' });
-    const catalog = readFileSync(join(root, 'apps/blue-gpui/assets/examples.txt'), 'utf8')
+    const catalog = readFileSync(join(root, 'apps/blue/assets/examples.txt'), 'utf8')
       .split('\n')
       .filter((line) => line.length > 0);
     assert.equal(catalog.length, 107);

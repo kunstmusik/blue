@@ -4,7 +4,7 @@ Electron writes zoomIterations. Treating every modified wheel event as Score zoo
 
 ## What Changes
 
-Compare apps/blue-gpui/src/workbench/timeline.rs score_wheel and zoom_at with Electron and document the persistence decision.
+Compare apps/blue/src/workbench/timeline.rs score_wheel and zoom_at with Electron and document the persistence decision.
 
 ## Capabilities
 

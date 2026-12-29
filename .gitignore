@@ -2,6 +2,8 @@
 dist/
 build/
 /rust/target/
+/apps/blue/target/
+# Existing checkouts may retain ignored Cargo outputs after the desktop move.
 /apps/blue-gpui/target/
 .worktrees/
 docs/manual/_build/

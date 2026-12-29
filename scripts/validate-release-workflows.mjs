@@ -296,7 +296,7 @@ export function checkDesktopWorkflow(name, workflow) {
         !job.defaults?.run?.['working-directory'] &&
         steps[client].env?.CLIENT_ID === '${{ matrix.client-id }}' &&
         steps[client].run ===
-          'GITHUB_ENV="$GITHUB_OUTPUT" bash apps/blue-gpui/packaging/zmq.sh "$CLIENT_ID"' &&
+          'GITHUB_ENV="$GITHUB_OUTPUT" bash apps/blue/packaging/zmq.sh "$CLIENT_ID"' &&
         [probe, unix].every(
           (idx) =>
             steps[idx]?.env?.BLUE_ZMQ_LIBRARY === library &&
@@ -434,7 +434,7 @@ export function checkDesktopWorkflow(name, workflow) {
     const desktop = workflow.jobs?.['gpui-cross-platform'];
     check(
       'DESKTOP_CHECKS',
-      desktop?.defaults?.run?.['working-directory'] === 'apps/blue-gpui' &&
+      desktop?.defaults?.run?.['working-directory'] === 'apps/blue' &&
         desktop.defaults.run.shell === 'bash' &&
         desktop.steps?.every(
           (step, index, steps) =>
@@ -559,7 +559,7 @@ export function checkDesktopWorkflow(name, workflow) {
       step.with.key.includes('${{ env.BUILD_IMAGE }}-${{ hashFiles(') &&
       inputs.every((input) => step.with.key.includes(`'${input}'`)) &&
       isDeepStrictEqual(step.with.path?.trim().split('\n'), paths);
-    const target = 'apps/blue-gpui/target/release/';
+    const target = 'apps/blue/target/release/';
     check(
       'DESKTOP_DEPENDENCY_CACHE',
       configure > setup &&
@@ -575,7 +575,7 @@ export function checkDesktopWorkflow(name, workflow) {
             'native/blue-engine/vcpkg.json',
             'native/blue-engine/vcpkg-configuration.json',
             'native/blue-engine/triplets/*',
-            'apps/blue-gpui/packaging/zmq.sh',
+            'apps/blue/packaging/zmq.sh',
           ],
           ['${{ env.VCPKG_DEFAULT_BINARY_CACHE }}'],
         ) &&
@@ -583,9 +583,9 @@ export function checkDesktopWorkflow(name, workflow) {
           release,
           [
             '.github/workflows/desktop-packages.yml',
-            'apps/blue-gpui/rust-toolchain.toml',
-            'apps/blue-gpui/Cargo.toml',
-            'apps/blue-gpui/Cargo.lock',
+            'apps/blue/rust-toolchain.toml',
+            'apps/blue/Cargo.toml',
+            'apps/blue/Cargo.lock',
             'rust/Cargo.toml',
             'rust/crates/blue-data/Cargo.toml',
             'rust/crates/blue-host/Cargo.toml',
@@ -605,7 +605,7 @@ export function checkDesktopWorkflow(name, workflow) {
     const manual = commandIndex(steps, /^quarto render docs\/manual --to html$/m);
     const appImage = commandIndex(
       steps,
-      /^bash apps\/blue-gpui\/packaging\/appimage-tools\.sh$/m,
+      /^bash apps\/blue\/packaging\/appimage-tools\.sh$/m,
       linux,
     );
     const engineBuild = commandIndex(steps, /^pnpm --filter @blue\/engine-native build$/m);
@@ -614,9 +614,9 @@ export function checkDesktopWorkflow(name, workflow) {
       steps,
       /^node rust\/toolchain\.mjs gpui build --locked --release --bin Blue$/m,
     );
-    const zmq = commandIndex(steps, /^bash apps\/blue-gpui\/packaging\/zmq\.sh /m);
-    const stage = commandIndex(steps, /^bash apps\/blue-gpui\/packaging\/stage\.sh /m);
-    const verify = commandIndex(steps, /^bash apps\/blue-gpui\/packaging\/installers\.sh /m);
+    const zmq = commandIndex(steps, /^bash apps\/blue\/packaging\/zmq\.sh /m);
+    const stage = commandIndex(steps, /^bash apps\/blue\/packaging\/stage\.sh /m);
+    const verify = commandIndex(steps, /^bash apps\/blue\/packaging\/installers\.sh /m);
     const identity = steps.find(
       (step) => step.env?.PR_NUMBER === '${{ github.event.pull_request.number }}',
     );
@@ -625,7 +625,7 @@ export function checkDesktopWorkflow(name, workflow) {
       identity &&
         identity.if == null &&
         !identity['continue-on-error'] &&
-        identity.run?.includes('apps/blue-gpui/Cargo.toml') &&
+        identity.run?.includes('apps/blue/Cargo.toml') &&
         identity.run.includes('git rev-parse --short') &&
         identity.run.includes('suffix="pr$PR_NUMBER-$suffix"') &&
         steps[verify]?.run?.includes('"$BLUE_VERSION" "$BLUE_SUFFIX"'),

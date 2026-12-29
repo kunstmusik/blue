@@ -26,7 +26,7 @@ test('manual diagnostics default to Rust with independent reference jobs', () =>
   assert.equal(job.strategy['fail-fast'], false);
   assert.deepEqual(job.strategy.matrix, { os: ['macos-26', 'ubuntu-24.04', 'windows-2022'] });
   assert.equal(job['runs-on'], '${{ matrix.os }}');
-  assert.equal(job.defaults.run['working-directory'], 'apps/blue-gpui');
+  assert.equal(job.defaults.run['working-directory'], 'apps/blue');
   assert.equal(job.defaults.run.shell, 'bash');
   assert.equal(step('measure').if, undefined);
   assert.ok(!job['continue-on-error'] && !step('measure')['continue-on-error']);

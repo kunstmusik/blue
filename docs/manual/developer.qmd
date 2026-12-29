@@ -1,7 +1,7 @@
 # Building and extending Blue 3
 
 This chapter covers the maintained Electron release. New development targets
-the Rust application in `apps/blue-gpui/`. The Electron release uses a
+the Rust application in `apps/blue/`. The Electron release uses a
 platform-neutral `@blue/data` project model, a Java-runtime helper,
 and a native Blue Engine. The archived Java manual's Maven and
 NetBeans-module instructions apply to the older application, not this

@@ -69,19 +69,19 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            apps/blue-gpui/target/release/build/*
-            !apps/blue-gpui/target/release/build/blue-*
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.runs-on }}-blue-test-release-${{ env.BUILD_IMAGE }}-${{ hashFiles('.github/workflows/desktop-packages.yml', 'apps/blue-gpui/rust-toolchain.toml', 'apps/blue-gpui/Cargo.toml', 'apps/blue-gpui/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/blue-data/Cargo.toml', 'rust/crates/blue-host/Cargo.toml', 'rust/crates/blue-retained-derive/Cargo.toml') }}
+            apps/blue/target/release/build/*
+            !apps/blue/target/release/build/blue-*
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.runs-on }}-blue-test-release-${{ env.BUILD_IMAGE }}-${{ hashFiles('.github/workflows/desktop-packages.yml', 'apps/blue/rust-toolchain.toml', 'apps/blue/Cargo.toml', 'apps/blue/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/blue-data/Cargo.toml', 'rust/crates/blue-host/Cargo.toml', 'rust/crates/blue-retained-derive/Cargo.toml') }}
       - name: Cache native archives for the engine and isolated client
         uses: actions/cache@v5
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.runs-on }}-blue-installer-vcpkg-${{ env.BUILD_IMAGE }}-${{ hashFiles('.github/actions/setup-blue-build/action.yml', '.github/workflows/desktop-packages.yml', 'native/blue-engine/vcpkg.json', 'native/blue-engine/vcpkg-configuration.json', 'native/blue-engine/triplets/*', 'apps/blue-gpui/packaging/zmq.sh') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ matrix.runs-on }}-blue-installer-vcpkg-${{ env.BUILD_IMAGE }}-${{ hashFiles('.github/actions/setup-blue-build/action.yml', '.github/workflows/desktop-packages.yml', 'native/blue-engine/vcpkg.json', 'native/blue-engine/vcpkg-configuration.json', 'native/blue-engine/triplets/*', 'apps/blue/packaging/zmq.sh') }}
       - name: Identify the Rust version and test revision
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          version=$(awk -F '"' '/^version = / {print $2; exit}' apps/blue-gpui/Cargo.toml)
+          version=$(awk -F '"' '/^version = / {print $2; exit}' apps/blue/Cargo.toml)
           suffix=$(git rev-parse --short=12 HEAD)
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then suffix="pr$PR_NUMBER-$suffix"; fi
           echo "BLUE_VERSION=$version" >> "$GITHUB_ENV"
@@ -91,7 +91,7 @@ jobs:
           pnpm --filter @blue/engine-native build
           pnpm --filter @blue/engine-native verify
       - name: Build the isolated client library
-        run: bash apps/blue-gpui/packaging/zmq.sh "$TARGET_ID"
+        run: bash apps/blue/packaging/zmq.sh "$TARGET_ID"
       - name: Build the standalone Java distribution and manual
         run: |
           mvn -q -f packages/blue-java/pom.xml clean verify
@@ -101,7 +101,7 @@ jobs:
       - name: Stage and verify native payload
         run: |
           mkdir -p dist/testers
-          bash apps/blue-gpui/packaging/stage.sh "$TARGET_ID" "$PWD/dist/payload" "$BLUE_VERSION"
+          bash apps/blue/packaging/stage.sh "$TARGET_ID" "$PWD/dist/payload" "$BLUE_VERSION"
           bundle=dist/payload
           if [[ "$RUNNER_OS" == macOS ]]; then bundle="$bundle/Blue.app/Contents"; fi
           node scripts/check-desktop-dependencies.mjs --bundle-contents "$bundle"
@@ -109,11 +109,11 @@ jobs:
         if: runner.os == 'Linux'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash apps/blue-gpui/packaging/appimage-tools.sh
+        run: bash apps/blue/packaging/appimage-tools.sh
       - name: Build and verify installers
         env:
           BLUE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        run: bash apps/blue-gpui/packaging/installers.sh "$TARGET_ID" "$PWD/dist/payload" "$PWD/dist/testers" "$BLUE_VERSION" "$BLUE_SUFFIX"
+        run: bash apps/blue/packaging/installers.sh "$TARGET_ID" "$PWD/dist/payload" "$PWD/dist/testers" "$BLUE_VERSION" "$BLUE_SUFFIX"
       - name: Upload dmg
         if: matrix.target-id == 'macos-arm64'
         uses: actions/upload-artifact@v7

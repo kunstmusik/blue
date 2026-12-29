@@ -1,6 +1,6 @@
 //! Single entry point for native open/save dialogs via `rfd`.
 //!
-//! No other production file in `apps/blue-gpui/src/` calls GPUI's path prompts
+//! No other production file in `apps/blue/src/` calls GPUI's path prompts
 //! or mentions `rfd`. In `#[cfg(test)]`, requests delegate to GPUI's simulated
 //! prompts and are recorded for descriptor assertions.
 

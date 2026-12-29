@@ -1,7 +1,7 @@
 # Blue Release Guide
 
-Blue's main desktop uses Rust and GPUI. The [test installers](../apps/blue-gpui/packaging/README.md)
-and [local macOS app](../apps/blue-gpui/README.md#local-macos-bundle) are available for testing.
+Blue's main desktop uses Rust and GPUI. The [test installers](../apps/blue/packaging/README.md)
+and [local macOS app](../apps/blue/README.md#local-macos-bundle) are available for testing.
 A Rust release requires a separate decision, [platform qualification](../openspec/specs/rust-development/platforms.md)
 and [distribution review](../LICENSING.md#rust-dependency-and-bundle-review).
 
@@ -144,7 +144,7 @@ The PR and develop workflows must not reference the `release` Environment. Pull 
 
 1. Choose a run for the intended commit on `develop`, `main` or `codex/rust-gpui`.
    Check the desktop verification and installer jobs separately.
-2. Follow the [Rust test installer instructions](../apps/blue-gpui/packaging/README.md)
+2. Follow the [Rust test installer instructions](../apps/blue/packaging/README.md)
    for the matching platform. The filenames include the desktop crate version
    and abbreviated revision. PR builds also include the PR number.
 3. Check the packaged probes, resources and notices. Record interactive

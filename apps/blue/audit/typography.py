@@ -1,4 +1,4 @@
-"""Developer-only macOS paint trace. Run from apps/blue-gpui with cached dependencies."""
+"""Developer-only macOS paint trace. Run from apps/blue with cached dependencies."""
 import argparse
 import csv
 import hashlib

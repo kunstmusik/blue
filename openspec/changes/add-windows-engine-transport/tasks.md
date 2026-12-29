@@ -4,7 +4,7 @@
 
 ## 2. Desktop Windows discovery
 
-- [x] 2.1 Enable Windows managed transport discovery and `libzmq` DLL search in `apps/blue-gpui/src/engine/server.rs`, update `UnsupportedPlatform` wording, and add unit tests.
+- [x] 2.1 Enable Windows managed transport discovery and `libzmq` DLL search in `apps/blue/src/engine/server.rs`, update `UnsupportedPlatform` wording, and add unit tests.
 
 ## Authenticated TCP
 

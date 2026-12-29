@@ -1,6 +1,6 @@
 ## Implementation
 
-Use the 211a copies in apps/blue-gpui/src/workbench/offline/tests/authoring.rs and the corresponding Electron Render to Disk workflow.
+Use the 211a copies in apps/blue/src/workbench/offline/tests/authoring.rs and the corresponding Electron Render to Disk workflow.
 
 - [x] 1.1 Record the running Electron baseline for exchanged composition audio in design.md before implementation.
 - [x] 1.2 Record engine versions and both disk CSDs. Define frame and amplitude tolerances from the sample and control rates and format. Check WAV shape and windows across tempo, automation and Track entry.

@@ -306,7 +306,7 @@ jobs:
           CLIENT_ID: ${{ matrix.client-id }}
         shell: bash
         # Keep the packaging script's BLUE_ZMQ_LIBRARY assignment local to loopback.
-        run: GITHUB_ENV="$GITHUB_OUTPUT" bash apps/blue-gpui/packaging/zmq.sh "$CLIENT_ID"
+        run: GITHUB_ENV="$GITHUB_OUTPUT" bash apps/blue/packaging/zmq.sh "$CLIENT_ID"
       - name: Probe the Windows Csound engine for Rust loopback
         id: loopback_probe
         if: ${{ !cancelled() && matrix.target-id == 'win32-x64' && steps.loopback_client.outcome == 'success' }}

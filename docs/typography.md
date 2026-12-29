@@ -46,9 +46,9 @@ The utility and CSS columns identify Electron equivalents.
 
 ### Applying roles in GPUI
 
-Use [bundled Roboto](../apps/blue-gpui/src/fonts.rs) for controls and the
+Use [bundled Roboto](../apps/blue/src/fonts.rs) for controls and the
 monospace family for code and technical readouts. Apply the role's size,
-weight and line height together. Use [unit](../apps/blue-gpui/src/style.rs)
+weight and line height together. Use [unit](../apps/blue/src/style.rs)
 for scalable dimensions, including the line box. At pixel-only drawing
 boundaries use the same resolved font, baseline and advances for layout,
 paint and input. Check fallback faces and actual weight selection.
