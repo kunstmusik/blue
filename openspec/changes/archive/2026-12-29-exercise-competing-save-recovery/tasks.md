@@ -12,4 +12,4 @@ Extend apps/blue/src/workbench/files_test.rs around ProjectFile in apps/blue/src
 - [x] 2.2 Licensing — Verify provenance, notices and unchanged distribution inventories against design.md.
 - [x] 2.3 Review — Obtain independent adversarial review of failures, scope, evidence, new Node requirements and expanded helper responsibilities. Resolve findings and rerun affected checks.
 - [x] 2.4 Evidence — Update `openspec/specs/desktop-workbench/evidence.md`, electron-parity.md and the roadmap with results and limits. Run `pnpm spec:ready exercise-competing-save-recovery` before archive.
-- [ ] 2.5 Visual — Compare matched Electron and GPUI screenshots at both sizes and record differences and unavailable states.
+- [x] 2.5 Visual — Compare matched Electron and GPUI screenshots at both sizes and record differences and unavailable states.

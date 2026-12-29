@@ -46,7 +46,7 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Score wheel and layer resize](specs/desktop-workbench/evidence.md#phase-213-simulated-macos-score-gestures) have simulated anchor and Follow checks. Physical device events and persisted Score zoom remain open.
 
-[Competing saves](specs/desktop-workbench/evidence.md#phase-214a-competing-saves-and-recovery) preserve an external writer’s bytes in Rust. Electron overwrote the disposable competing file.
+[Competing saves](specs/desktop-workbench/evidence.md#phase-214a-competing-saves-and-recovery) preserve an external writer’s bytes in Rust. Electron overwrote the disposable competing file. [Paired application views](specs/desktop-workbench/evidence.md#phase-344-competing-save-comparison) cover cancellation, conflict and recovery at two sizes.
 
 [Player, library and Blue Share retirement](specs/desktop-workbench/evidence.md#phase-214b-player-and-library-retirement) covers delayed replies and a separate silent engine run. [Stalled SQLite and loopback work](specs/desktop-workbench/evidence.md#phase-337-drain-stalled-library-work) drained without retry.
 

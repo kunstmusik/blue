@@ -8039,3 +8039,17 @@ A clip edit, undo or redo SHALL be heard while clips play, without stopping them
 - **WHEN** the active launcher accepts a new pitch before the first repeat of a block-aligned loop while a second Track and an edited one-shot are still sounding
 - **THEN** the loop SHALL switch at the repeat frame on its original activation clock
 - **AND** the other Track and the already sounding one-shot SHALL continue their previous waveforms across that frame
+
+### Requirement: Competing saves and draft recovery
+
+Blue SHALL protect recoverable edits and competing disk changes.
+
+#### Scenario: Conflict
+
+- **WHEN** the disk differs at final comparison
+- **THEN** the competing bytes survive and local edits remain recoverable
+
+#### Scenario: Quit veto
+
+- **WHEN** a pending save fails or is cancelled
+- **THEN** the affected project stays open with its draft or committed unsaved edit

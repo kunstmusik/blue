@@ -18,7 +18,7 @@ Electron showed `Blue - shared.blue - [modified]` before and after cancellation.
 
 Dark mode, 2× display. At 1200×768 and 100%, the measured viewport was 1200×768 CSS pixels. At 900×650 and 120%, it was 750×541 CSS pixels with a device pixel ratio of 2.4. The transport's position and selection readouts moved above the icon row at the smaller size. Both sizes showed Score, Project Properties and the active Global Score tab above a focused line-numbered editor in 13px SFMono-Regular with 18.2px line height. The Play triangle and other transport controls preceded the dim Stop square. Save and Save as... were enabled. A lower-right checkmark confirmed success. Native titles were recorded separately from the renderer images. No GPUI styling changes are planned.
 
-The reference captures cover dirty text, cancellation, competing Save and recovery. The two dirty-window Quit sequence is a separate GPUI check. Its prompt offers Cancel or Discard, so recovery uses Cancel followed by explicit Save.
+The reference captures cover dirty text, cancellation, competing Save and recovery. The two dirty-window Quit sequence is a separate GPUI check. The original prompt offered Cancel or Discard. The current coordinator offers Save, Don’t Save and Cancel. The recovery check cancels before an explicit Save.
 
 ## Constitution and license review
 
