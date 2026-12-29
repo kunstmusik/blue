@@ -5,7 +5,7 @@ import { join, toNamespacedPath } from 'node:path';
 // PCM16 silence with a fixed sample rate and a caller-controlled length.
 // The legacy reference embeds the source path
 // directly, so give every compiler the same resolved file in this fixture.
-function silentWav(directory, name, channels, frames = 16000) {
+export function silentWav(directory, name, channels, frames = 16000) {
   const sampleRate = 8000;
   const block = channels * 2;
   const wav = Buffer.alloc(44 + frames * block);

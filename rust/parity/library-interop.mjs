@@ -10,6 +10,8 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync, backup } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { toolchain } from '../toolchain.mjs';
+import { rehearseRollback } from './rollback.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const { build } = createRequire(join(root, 'packages/blue-cli/package.json'))('esbuild');
@@ -21,30 +23,49 @@ const instruments = project.match(
 assert.equal(instruments.length, 2);
 assert.notEqual(instruments[0], instruments[1]);
 
-// Ask Cargo for this build's test binary, never pick a stale hash from target/.
-const artifacts = execFileSync(
-  'cargo',
-  [
-    'test',
-    '--locked',
-    '--manifest-path',
-    'rust/Cargo.toml',
-    '-p',
-    'blue-host',
-    '--features',
-    'unified-library',
-    '--test',
-    'library_interop',
-    '--no-run',
-    '--message-format=json-render-diagnostics',
-  ],
-  { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] },
+const unsupportedSound =
+  '<soundObject type="future.Sound"><name>Archive</name><!--keep-->' +
+  '<data><![CDATA[a < b]]></data></soundObject>';
+
+const focused = process.argv[2] === '--rollback';
+assert.equal(process.argv.length, focused ? 3 : 2, 'Expected no arguments or --rollback');
+const cargoEnv = focused
+  ? { ...toolchain('portable', { job: 'rollback' }).env, CARGO_NET_OFFLINE: 'true' }
+  : process.env;
+
+// Ask Cargo for this build's binary, never pick a stale hash from target/.
+function artifact(command, name, ...args) {
+  const artifacts = execFileSync(
+    'cargo',
+    [
+      command,
+      '--locked',
+      '--manifest-path',
+      'rust/Cargo.toml',
+      ...args,
+      '--message-format=json-render-diagnostics',
+    ],
+    { cwd: root, env: cargoEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] },
+  );
+  return artifacts
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+    .find((record) => record.target?.name === name && record.executable).executable;
+}
+
+const executable = artifact(
+  'test',
+  'library_interop',
+  '-p',
+  'blue-host',
+  '--features',
+  'unified-library',
+  '--test',
+  'library_interop',
+  '--no-run',
 );
-const { executable } = artifacts
-  .trim()
-  .split('\n')
-  .map((line) => JSON.parse(line))
-  .find((record) => record.target?.name === 'library_interop' && record.executable);
+const corpus = artifact('build', 'corpus', '-p', 'blue-data', '--example', 'corpus');
 
 const directory = mkdtempSync(join(tmpdir(), 'blue-library-interop-'));
 try {
@@ -83,18 +104,33 @@ try {
   assert.ok(loaded.ok, JSON.stringify(loaded.diagnostics));
   const saved = loaded.value.saveToString();
   for (const xml of instruments) assert.ok(saved.includes(xml), 'changed nested instrument XML');
-  await electronFirst(electron);
-  await rustFirst(electron);
-  await legacy(electron);
-  await nestedSoundObjects(electron);
-  await historicalResources(electron);
-  await libraryPianoRoll(electron);
-  await libraryVoice(electron);
-  await libraryVoice(electron, 'edit_library_knob');
-  await libraryVoice(electron, 'edit_library_knob_and_opcode');
-  await migration(electron);
-  await unknown(electron);
-  console.log('Live Electron ↔ Rust SQLite comparison passed');
+  if (!focused) {
+    await electronFirst(electron);
+    await rustFirst(electron);
+    await legacy(electron);
+    await nestedSoundObjects(electron);
+    await historicalResources(electron);
+    await libraryPianoRoll(electron);
+    await libraryVoice(electron);
+    await libraryVoice(electron, 'edit_library_knob');
+    await libraryVoice(electron, 'edit_library_knob_and_opcode');
+    await migration(electron);
+    await unknown(electron);
+    console.log('Live Electron ↔ Rust SQLite comparison passed');
+  }
+  await rehearseRollback({
+    electron,
+    corpus,
+    project,
+    instruments,
+    profile: () => instrumentProfile(electron),
+    open: (paths) => open(electron, paths),
+    run,
+    snapshot,
+    database,
+    checkItem: (client, id) => checkPayload(electron, client, id, 0, 'Nested Synth'),
+    archive: soundObjectTree(['category', 'category', 'category']),
+  });
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }
@@ -303,26 +339,25 @@ async function legacy(electron) {
 }
 
 // Compare the mixed XML order separately from the desktop's folder-first browser.
-async function nestedSoundObjects(electron) {
+function soundObjectTree(tags) {
   const score = (name) =>
     `<soundObject type="blue.soundObject.GenericScore"><name>${name}</name>` +
     '<subjectiveDuration>2</subjectiveDuration><score>i1 0 2</score></soundObject>';
-  const archive =
-    '<soundObject type="future.Sound"><name>Archive</name><!--keep-->' +
-    '<data><![CDATA[a < b]]></data></soundObject>';
   const folder = (tag, name, body) => `<${tag} categoryName="${name}">${body}</${tag}>`;
-  const tree = (tags) => {
-    const inner = folder(tags[2], 'Inner', archive);
-    const branch = folder(tags[0], 'A &amp; B', folder(tags[1], 'Inside', inner));
-    const body = score('Intro') + branch + score('Outro') + folder('category', 'After', '');
-    return (
-      '<soundObjectLibrary>' +
-      folder('category', 'SoundObject Library', body) +
-      '</soundObjectLibrary>'
-    );
-  };
-  const original = tree(['instrumentCategory', 'effectCategory', 'udoCategory']);
-  const canonical = tree(['category', 'category', 'category']);
+
+  const inner = folder(tags[2], 'Inner', unsupportedSound);
+  const branch = folder(tags[0], 'A &amp; B', folder(tags[1], 'Inside', inner));
+  const body = score('Intro') + branch + score('Outro') + folder('category', 'After', '');
+  return (
+    '<soundObjectLibrary>' +
+    folder('category', 'SoundObject Library', body) +
+    '</soundObjectLibrary>'
+  );
+}
+
+async function nestedSoundObjects(electron) {
+  const original = soundObjectTree(['instrumentCategory', 'effectCategory', 'udoCategory']);
+  const canonical = soundObjectTree(['category', 'category', 'category']);
   assert.throws(() => electron.parseLegacyLibraryDocument(original));
 
   function rustTransfer(xml, paths = profile()) {
@@ -352,7 +387,7 @@ async function nestedSoundObjects(electron) {
     assert.equal(before.length, 7);
     assert.equal(new Set(before.map((row) => row.id)).size, 7);
     const archived = before.find((row) => row.displayName === 'Archive');
-    assert.equal((await peer.getItemPayload(archived.id)).payloadXml, archive);
+    assert.equal((await peer.getItemPayload(archived.id)).payloadXml, unsupportedSound);
     const revision = (await peer.getSnapshot()).contentRevision;
     run(shared, 'export_sound_objects');
     assert.deepEqual(await treeRows(root.id), before);

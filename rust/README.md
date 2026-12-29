@@ -118,6 +118,25 @@ The Rust application needs neither at runtime. For just the native tests,
 run `cargo test --locked --manifest-path rust/Cargo.toml -p blue-host --features unified-library --test libraries`. The [desktop guide](../apps/blue-gpui/README.md#library-storage)
 describes profile overrides and recovery.
 
+#### Rehearse project and library rollback
+
+The library comparison includes a [disposable rollback rehearsal](parity/rollback.mjs).
+With workspace packages and the pinned portable Cargo dependencies cached, run just this
+case from the repository root with `node rust/parity/library-interop.mjs --rollback`.
+It uses the native project reader and SQLite test client plus the current Electron
+TypeScript reader and repository worker. It sets `BLUE_VERIFY_USER_DATA_PATH` and
+`BLUE_LIBRARY_LEGACY` to fresh test directories. No profile path or project argument
+is accepted. The harness removes its temporary tree on exit.
+
+Both clients close before backup and restore. The test preserves the original and
+failed trial separately, checks the SQLite backup, and restores it with the matching
+migration state, synthetic settings, legacy libraries, project copies, recovery copy
+and referenced stereo WAV. It verifies hashes, duplicate nested instruments, unresolved
+library XML and import history. Stale WAL and SHM sentinels stay with the failed trial.
+The rehearsal covers data recovery. Installed upgrade and downgrade, real OS profiles,
+native prompts, playback, performance and physical hardware still require the
+[release checks](../openspec/specs/rust-development/migration-readiness.md#evaluation-and-rollback).
+
 ### Standalone resources
 
 Call `read_resource_xml(xml, &source)` with a `ResourceSource`. On success, `ResourceLoad.value` holds a detached resource with `save_xml()` and optional `opcode_csd()`. WASM exports `readResourceXml(xml, JSON.stringify(source))` and returns a JSON string with the report and, on success, `xml` and optional `opcodeCsd`. For example, use `{ kind: 'udo', origin: 'blueShare', label: 'Gain', idPrefix: crypto.randomUUID() }`. Origins are `disk`, `library` and `blueShare`. Each call accepts one instrument, effect, soundObject, udo or preset payload, including a preset group. The host supplies the item and handles file or network access.

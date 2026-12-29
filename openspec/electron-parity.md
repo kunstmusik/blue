@@ -64,7 +64,7 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Playback retirement](specs/desktop-workbench/evidence.md#phase-214e2-playback-retirement) covers isolated queues and stale transport replies with separate silent engine checks.
 
-[Paired offline samples](specs/rust-development/evidence.md#phase-215-desktop-measurement-protocol) verify the exchanged study and fixed control using prepared CSDs. [Welcome render and cancellation samples](specs/rust-development/evidence.md#phase-337-workload-and-audio-diagnostics) exercise diagnostic staging. Desktop timings, full rollback and [release gates](specs/rust-development/migration-readiness.md#phase-215c-release-gates) remain open.
+[Paired offline samples](specs/rust-development/evidence.md#phase-215-desktop-measurement-protocol) verify the exchanged study and fixed control using prepared CSDs. [Welcome render and cancellation samples](specs/rust-development/evidence.md#phase-337-workload-and-audio-diagnostics) exercise diagnostic staging. [Disposable component rollback](specs/rust-development/evidence.md#phase-338-disposable-rollback-rehearsal) passed. Desktop timings, installed rollback and [release gates](specs/rust-development/migration-readiness.md#phase-215c-release-gates) remain open.
 
 ## Window panels
 
