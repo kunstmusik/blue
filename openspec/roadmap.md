@@ -896,7 +896,7 @@ Start with **349–352**, then run **348** before **353–357**. Keep the phase 
 
 - **349. Editor menus.** [Compared Linux Live Code menus](specs/desktop-workbench/evidence.md#phase-349-live-code-menus) at both sizes and densities. Keep native macOS and Windows comparisons separate.
 - **350. Panel commands.** [26 panel commands](specs/desktop-workbench/visual-audit.md#phase-350-window-commands) passed hidden and closed tests. Continue [populated and native checks](changes/audit-populated-panel-commands/tasks.md).
-- **351. Dialogs and transient controls.** Check [typography, accessible names, focus and clipping](changes/unify-dialog-and-transient-typography/tasks.md).
+- **351. Dialogs and transient controls.** [Permission and offline actions](specs/desktop-workbench/evidence.md#phase-351-constrained-dialogs) passed. Continue [title, clipping, transient and native checks](changes/unify-dialog-and-transient-typography/tasks.md).
 - **352. Installed recovery and rollback.** Exercise crash recovery, rollback and [render cancellation](changes/compare-exchanged-composition-audio/tasks.md) in an isolated account.
 - **348. Windows storage.** After 352, verify new renders, competing destinations and cleanup on disposable exFAT storage.
 - **353–357.** Continue with the cross-platform launcher, audio lifecycle measurements, composition workloads, real-project exchange and release readiness, in that order.

@@ -148,6 +148,17 @@ pub(crate) fn open_score(
     editable: bool,
 ) -> (tempfile::TempDir, Entity<Workbench>, VisualTestContext) {
     init(cx);
+    open_score_in_app(cx, xml, editable)
+}
+
+/// Use after a fixture has already configured the app. Reinitializing Kit
+/// notifies its existing theme observer, reloading the stock palette over
+/// Blue's colors. It would also replace the fixture's fake credential store.
+pub(crate) fn open_score_in_app(
+    cx: &mut TestAppContext,
+    xml: &str,
+    editable: bool,
+) -> (tempfile::TempDir, Entity<Workbench>, VisualTestContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("score.blue");
     std::fs::write(&path, xml).unwrap();

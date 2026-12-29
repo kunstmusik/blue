@@ -45,3 +45,15 @@ At 9950f67e1 the MIDI Import preview at 1200×900 and 900×768 (macOS, dark, 100
 ## Opcode list category fit
 
 The [Phase 335 editor comparison](../../specs/desktop-workbench/evidence.md#phase-335-csound-completion) and a new dark GPUI 2× capture show the fixed-width completion list clipping the meaningful end of Signal Generators:Basic Oscillators. Preserve the label and monospace role. Prefer the specific category in the compact list and retain the full hierarchy in documentation and hover. For unusually long labels preserve the opcode and avoid displaying a misleading partial category. Keep matching, ordering, selection, edits, documentation and all non-opcode completions intact. No new assets or dependencies.
+
+## Phase 351 permission and offline dialog actions
+
+The focused macOS GPUI run at `5e5482c77` plus the pending checks passed all four dialog cases. The combined run included other panel and MCP cases, with 40 passed and two ignored. Use `pnpm rust:ui:test` with each filter below. The tests use disposable projects, a counted continuation for script requests, a local MCP client with a fake credential store and simulated offline workers.
+
+- At 480×420, `nothing_runs_until_the_user_allows_it` and `nothing_happens_before_yes_and_each_choice_lasts_as_it_says` check the accessible dialog name, Body messages and all three action labels. Only Don't Allow starts focused. Enter and Escape refuse, and pointer choices retain their existing scope.
+- At 900×420, `freeze_progress_cancel_waits_for_the_worker_before_dismissal` checks the Freeze item status and Cancel action. A click requests cancellation. The dialog stays open through Escape until the worker answers.
+- At 900×420, `render_and_csd_export_keep_cancel_visible_and_restore_focus_after_close` checks Render to Disk and Generate CSD to File. Escape requests cancellation, Cancel reports disabled while waiting, Close appears after the worker responds and Escape returns focus to Output. No output file is published.
+
+The shared probe checks the accessible button role and name, visible nonempty control bounds inside the dialog and viewport, and the nested Body 13/16 Regular label with Roboto and the intended foreground. The first MCP run exposed a fixture error. Initializing Kit twice let the registry observer restore its stock colors. Opening the project in the configured test app preserves Blue's palette and fake credential store. Production permission handling and styling are unchanged.
+
+A control inside the viewport can still truncate text. The checks leave full glyph and long-message visibility, Kit's plain title metrics, screen reader speech, Linux prompts and matched cross-platform screenshots at each zoom and display density open. See the [earlier permission captures](../../specs/desktop-workbench/evidence.md#phase-335-permission-surfaces) and [custom heading checks](../../specs/desktop-workbench/evidence.md#phase-344-dialog-headings).

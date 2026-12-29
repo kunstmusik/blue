@@ -68,6 +68,8 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 ## Window panels
 
+[Constrained dialogs](specs/desktop-workbench/evidence.md#phase-351-constrained-dialogs) have simulated control and focus checks. Full label fit and screen reader output remain open.
+
 [Window command checks](specs/desktop-workbench/visual-audit.md#phase-350-window-commands) cover all 26 shared commands in the simulated dispatch tree, including Libraries with unavailable storage. Native menu and populated comparisons remain partial.
 
 The [Electron Window registry](../packages/blue-app/src/shared/workbench-menu.ts) and [panel dispatcher](../packages/blue-app/src/renderer/components/workbench/WorkbenchPanelContent.tsx) define these 26 entries. Compare [GPUI panel identities](../apps/blue/src/workbench/registry.rs), [panel construction](../apps/blue/src/workbench.rs) and the [shortcut plan](roadmap.md#workbench-windows-before-orchestra). Seven identifiers matched at the historical baseline. Phase 104 matched 17 of 26 Electron IDs. Phase 122 matched 20 of 26. Phase 123 matched 23 of 26. Phase 125 registers all 26 IDs. The JavaScript console is diagnostic only. Each workflow needs separate evidence. [Phase 121.5](specs/desktop-workbench/evidence.md#phase-1215-workspace-cleanup) retired Project details and Syntax. GPUI keeps Generated CSD for project inspection and Source for standalone files. A matching title or related tab alone leaves the workflow unverified.

@@ -2,6 +2,7 @@ use super::*;
 use crate::controls::permission::{allowed, set};
 use crate::engine::{LauncherStatus, TestJob};
 use crate::script_permission::store;
+use crate::test_support::open_score_in_app;
 use blue_data::project::{
     ArrangementEdit, PianoRollEdit, ProjectDocument, ProjectOperation, ScriptKind,
 };
@@ -28,7 +29,7 @@ fn fixture(cx: &mut TestAppContext, xml: &str) -> Fixture {
     let (_settings, _, _) = prepare(cx);
     enable(Service::Mcp, cx);
     let key = key(cx);
-    let (dir, shell, mut view) = open_score(cx, xml, true);
+    let (dir, shell, mut view) = open_score_in_app(cx, xml, true);
     activate(&shell, &mut view);
     Fixture {
         _settings,
@@ -381,6 +382,9 @@ fn body(text: &str) -> Value {
 #[gpui::test]
 fn nothing_happens_before_yes_and_each_choice_lasts_as_it_says(cx: &mut TestAppContext) {
     let mut f = fixture(cx, SINE);
+    f.view
+        .simulate_resize(gpui::size(gpui::px(480.), gpui::px(420.)));
+    f.view.run_until_parked();
     let title = f.summary()["title"].clone();
 
     let probe = crate::style::probe::Probe::start();
@@ -388,6 +392,7 @@ fn nothing_happens_before_yes_and_each_choice_lasts_as_it_says(cx: &mut TestAppC
     f.prompted();
     f.view
         .update(|window, _| probe.assert_dialog(window, "Allow MCP Client?", "permission-message"));
+    probe.assert_permission_choices(&mut f.view, [DENY, ONCE, ALWAYS], "Allow Until MCP Stops");
     drop(probe);
     assert_eq!(f.summary()["title"], title);
     assert_eq!(f.undo_label(), None);
@@ -496,7 +501,7 @@ fn silence_a_leaving_client_and_an_ended_run_or_project_refuse(cx: &mut TestAppC
     f.allow(Permission::Playback);
     let call = f.title("Switched");
     f.prompted();
-    let (_dir, other, mut view) = open_score(&mut f.view.cx, TARGETS, true);
+    let (_dir, other, mut view) = open_score_in_app(&mut f.view.cx, TARGETS, true);
     activate(&other, &mut view);
     assert_eq!(f.code(call), "ACCESS_DENIED");
     assert!(!f.open());
@@ -1332,7 +1337,7 @@ fn play_that_loses_its_permission_or_project_does_not_start(cx: &mut TestAppCont
     for end in ["withdraw", "stop", "switch"] {
         // Opening parks, which would finish a preparation.
         let mut switched = (end == "switch").then(|| {
-            let opened = open_score(&mut f.view.cx, TARGETS, true);
+            let opened = open_score_in_app(&mut f.view.cx, TARGETS, true);
             let shell = f.shell.clone();
             activate(&shell, &mut f.view);
             opened
@@ -1385,7 +1390,7 @@ fn a_render_that_loses_its_permission_or_project_publishes_nothing(cx: &mut Test
         if end == "withdraw" {
             f.view.cx.update(|cx| set(Permission::Render, false, cx));
         } else {
-            let (_dir, other, mut view) = open_score(&mut f.view.cx, TARGETS, true);
+            let (_dir, other, mut view) = open_score_in_app(&mut f.view.cx, TARGETS, true);
             activate(&other, &mut view);
         }
         drop(release);
@@ -1581,7 +1586,7 @@ fn a_waiting_join_is_given_up_with_its_permission(cx: &mut TestAppContext) {
     for end in ["withdraw", "stop", "switch", "leave"] {
         // Opening parks, which would let the call run on.
         let mut other = (end == "switch").then(|| {
-            let opened = open_score(&mut f.view.cx, TARGETS, true);
+            let opened = open_score_in_app(&mut f.view.cx, TARGETS, true);
             let shell = f.shell.clone();
             activate(&shell, &mut f.view);
             opened

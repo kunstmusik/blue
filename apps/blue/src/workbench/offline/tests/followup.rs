@@ -54,6 +54,58 @@ fn wait_for_completion(cx: &TestAppContext, view: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn render_and_csd_export_keep_cancel_visible_and_restore_focus_after_close(
+    cx: &mut TestAppContext,
+) {
+    use crate::style::{palette, probe::Probe};
+
+    let (dir, shell, mut view) = open_score(cx, SINE, true);
+    view.simulate_resize(gpui::size(gpui::px(900.), gpui::px(420.)));
+    view.dispatch_action(crate::ShowOutput);
+    view.run_until_parked();
+    let origin = view.update(|window, cx| window.focused(cx).unwrap());
+    for (export, name, title) in [
+        (Export::Wave, "test.wav", "Render to Disk"),
+        (Export::Csd, "test.csd", "Generate CSD to File"),
+    ] {
+        let path = dir.path().join(name);
+        let complete = start(&shell, &mut view, export, &path);
+        let job = cx.read(|cx| shell.read(cx).offline.as_ref().unwrap().clone());
+        let check_action = |view: &mut VisualTestContext, label| {
+            let probe = Probe::start();
+            view.update(|window, cx| {
+                assert!(!origin.is_focused(window));
+                window.refresh();
+                window.draw(cx).clear(cx);
+                probe.assert_dialog(window, title, "export-progress");
+            });
+            let button =
+                probe.assert_dialog_button(view, "offline-dismiss", label, palette::BRIGHT);
+            assert_ne!(button.disabled(), Some(true));
+        };
+        check_action(&mut view, "Cancel");
+        crate::test_support::press_key(&mut view, "escape");
+        assert!(job.cancellation().cancelled());
+        view.update(|window, _| {
+            let pending =
+                gpui::base::test_support::find(window, &[], &"offline-dismiss".into()).unwrap();
+            assert_eq!(pending.label(), Some("Cancel"));
+            assert_eq!(pending.disabled(), Some(true));
+        });
+        assert!(complete.send(Err("Cancelled".into())).is_ok());
+        wait_for_completion(cx, &mut view);
+        check_action(&mut view, "Close");
+        crate::test_support::press_key(&mut view, "escape");
+        view.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx));
+            assert!(origin.is_focused(window));
+            assert!(shell.read(cx).offline.is_none());
+        });
+        assert!(!path.exists());
+    }
+}
+
+#[gpui::test]
 fn readonly_project_keeps_export_without_missing_audio_player(cx: &mut TestAppContext) {
     let (_dir, shell, mut view) = open_score(cx, SINE, false);
     view.update(|window, cx| {

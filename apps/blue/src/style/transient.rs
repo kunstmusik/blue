@@ -52,6 +52,56 @@ pub(crate) fn hint(text: impl Into<Text>) -> Tooltip {
 
 #[cfg(test)]
 impl super::probe::Probe {
+    /// Check the actual Kit control and its innermost label. The modal may
+    /// scroll, so presence in the accessibility tree alone is insufficient.
+    pub(crate) fn assert_dialog_button(
+        &self,
+        view: &mut gpui_kit::VisualTestContext,
+        id: &'static str,
+        label: &str,
+        color: u32,
+    ) -> gpui_kit::base::test_support::ElementSnapshot {
+        use gpui_kit::{Role, base::test_support::find, px, rgb};
+        let dialog = view.debug_bounds("dialog-0").unwrap();
+        let button = view.update(|window, _| {
+            let button = find(window, &[], &id.into()).unwrap_or_else(|| panic!("missing {id}"));
+            assert_eq!(button.role(), Some(Role::Button), "{id}");
+            assert_eq!(button.label(), Some(label), "{id}");
+            let bounds = button.bounds();
+            let viewport = window.viewport_size();
+            assert!(
+                button.visible()
+                    && !bounds.is_empty()
+                    && bounds.top() >= dialog.top().max(px(0.))
+                    && bounds.left() >= dialog.left().max(px(0.))
+                    && bounds.bottom() <= dialog.bottom().min(viewport.height)
+                    && bounds.right() <= dialog.right().min(viewport.width),
+                "{id}: {bounds:?} in {dialog:?}, viewport {viewport:?}"
+            );
+            button
+        });
+        self.assert_label(label, TextRole::Body, rgb(color).into());
+        button
+    }
+
+    pub(crate) fn assert_permission_choices(
+        &self,
+        view: &mut gpui_kit::VisualTestContext,
+        [deny, once, remember]: [&'static str; 3],
+        scope: &str,
+    ) {
+        use super::palette::{BRIGHT, ON_PRIMARY};
+        for (id, label, color) in [
+            (deny, "Don't Allow", ON_PRIMARY),
+            (once, "Allow Once", BRIGHT),
+            (remember, scope, BRIGHT),
+        ] {
+            let button = self.assert_dialog_button(view, id, label, color);
+            assert_eq!(button.focused(), Some(id == deny), "{id}");
+            assert_ne!(button.disabled(), Some(true), "{id}");
+        }
+    }
+
     pub(crate) fn assert_dialog(&self, window: &gpui_kit::Window, title: &str, message: &str) {
         use gpui_kit::{Role, base::test_support::snapshots, rgb};
         assert!(

@@ -2,6 +2,7 @@
 
 - [x] 1.1 Record current Electron and pre-change GPUI captures and measurements in the design. Recheck source and role assignments.
 - [ ] 1.2 Probe script and MCP permissions, render, freeze, export, forms, discard and Linux prompts. Verify visible and accessible titles and default and cancel actions.
+- [x] 1.2a Check [permission and offline dialog actions](design.md#phase-351-permission-and-offline-dialog-actions) in constrained simulated windows, including default refusal, cancellation and return to the invoking pane.
 - [x] 1.3 Apply shared content treatment and test Generated CSD loading, failure and content transitions with synthetic state and no host execution.
 - [ ] 1.4 Check previews, tooltips, notifications, completion matches and documentation, dropdown values, focus restoration and cancellation.
 

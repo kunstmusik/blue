@@ -331,6 +331,8 @@ fn freeze_progress_cancel_waits_for_the_worker_before_dismissal(cx: &mut TestApp
     job.start_freeze(&doc, &items);
     job.staged_item(0);
     job.render_progress(1.25);
+    view.simulate_resize(gpui::size(gpui::px(900.), gpui::px(420.)));
+    view.run_until_parked();
     let probe = crate::style::probe::Probe::start();
     let (complete, result) = mpsc::channel();
     let worker = thread::spawn(move || result.recv_timeout(Duration::from_secs(5)).unwrap());
@@ -352,6 +354,12 @@ fn freeze_progress_cancel_waits_for_the_worker_before_dismissal(cx: &mut TestApp
     });
     view.run_until_parked();
     view.update(|window, _| probe.assert_dialog(window, title, "freeze-item-status"));
+    probe.assert_dialog_button(
+        &mut view,
+        "offline-dismiss",
+        "Cancel",
+        crate::style::palette::BRIGHT,
+    );
     click_transport(&mut view, "offline-dismiss");
     assert!(job.cancellation().cancelled());
     assert!(
