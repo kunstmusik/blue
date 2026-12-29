@@ -12,6 +12,7 @@ pub struct PreparedAutomatedLauncher {
     plan: Arc<EnginePlan>,
     routing: Arc<LiveMixerRoutingStartup>,
     state: Arc<EngineLiveState>,
+    targets: Vec<DynamicMixerTarget>,
     curves: Vec<(DynamicMixerTarget, EngineAutomation)>,
 }
 
@@ -27,6 +28,10 @@ impl PreparedAutomatedLauncher {
     }
     pub fn state(&self) -> &Arc<EngineLiveState> {
         &self.state
+    }
+    /// Full admission receipt, including independently manual Sends.
+    pub fn targets(&self) -> &[DynamicMixerTarget] {
+        &self.targets
     }
     /// All required owners in native receipt order. Always nonempty.
     pub fn curves(&self) -> &[(DynamicMixerTarget, EngineAutomation)] {
@@ -177,9 +182,7 @@ impl ProjectDocument {
         let project = self.compilable()?;
         let sends: Vec<_> = project.mixer.sources.iter().flat_map(fixed_sends).collect();
         if !(1..=2).contains(&sends.len())
-            || sends
-                .iter()
-                .any(|s| !s.enabled || !s.automation.enabled || s.id.is_empty())
+            || sends.iter().any(|s| !s.enabled || s.id.is_empty())
             || project.mixer.subs.len() != 1
             || project
                 .mixer
@@ -193,9 +196,11 @@ impl ProjectDocument {
         let snapshot = self.automation_snapshot();
         let sub = &project.mixer.subs[0];
         let level = sub.automation[LEVEL_INDEX].enabled;
-        if (level && sends.len() != 2)
+        let automated = sends.iter().filter(|s| s.automation.enabled).count();
+        if automated == 0
+            || (level && sends.len() != 2)
             || snapshot.parameters.iter().filter(|p| p.enabled).count()
-                != sends.len() + usize::from(level)
+                != automated + usize::from(level)
         {
             return Err(unsupported());
         }
@@ -204,7 +209,7 @@ impl ProjectDocument {
             let mut parameters = snapshot.parameters.iter().filter(|p| p.id == send.id);
             let lane = parameters
                 .next()
-                .filter(|p| p.enabled && p.eligible)
+                .filter(|p| p.enabled == send.automation.enabled && p.eligible)
                 .ok_or_else(unsupported)?;
             let mut assignments = snapshot.layers.iter().flat_map(|layer| {
                 layer
@@ -215,7 +220,7 @@ impl ProjectDocument {
             });
             if parameters.next().is_some()
                 || project.other_automation_reference(&send.id)
-                || !assignments.next().is_some_and(|layer| layer.accepts(lane))
+                || (lane.enabled && !assignments.next().is_some_and(|layer| layer.accepts(lane)))
                 || assignments.next().is_some()
                 || lanes.insert(&send.id, (lane, send.level)).is_some()
             {
@@ -348,12 +353,12 @@ impl ProjectDocument {
             routing.graph.sends.len(),
         )?;
         if proposal.graph() != &routing.graph
-            || checked.required_automation() != initial.controls()
+            || checked.controls() != initial.controls()
             || initial.controls().len() != lanes.len()
         {
             return Err(unsupported());
         }
-        let mut curves = Vec::with_capacity(lanes.len());
+        let mut curves = Vec::with_capacity(automated);
         for target in initial.controls() {
             let (lane, amount) = lanes.remove(&target.parameter_id).ok_or_else(unsupported)?;
             if target.kind != DynamicMixerKind::Send
@@ -363,12 +368,23 @@ impl ProjectDocument {
             {
                 return Err(unsupported());
             }
+            if !lane.enabled {
+                continue;
+            }
             let curve = state
                 .enabled_dynamic_automation(target)
                 .map_err(|_| unsupported())?;
             curves.push((target.clone(), curve));
         }
+        if curves
+            .iter()
+            .map(|(target, _)| target)
+            .ne(checked.required_automation())
+        {
+            return Err(unsupported());
+        }
         Ok(PreparedAutomatedLauncher {
+            targets: initial.controls().to_vec(),
             score,
             plan: Arc::new(plan),
             routing: Arc::new(routing),

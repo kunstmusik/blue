@@ -492,7 +492,7 @@ The [typed Clip refresh](specs/csd-generation/evidence.md#phase-316k-refresh-aut
 
 [Blue Live, keyboard and preview gestures](specs/desktop-workbench/evidence.md#phase-318-keep-shared-performance-gestures-on-the-confirmed-mixer) have controlled audio evidence through the shared launcher. The MIDI endpoint is simulated. Hardware and mixed-media scenes are unverified.
 
-[Paired automated Sends](specs/csd-generation/evidence.md#phase-319-reopen-independent-shared-routing-curves) reopen together. Both must be enabled and assigned at startup. One can be released and restored independently during a performance.
+[Paired automated Sends](specs/csd-generation/evidence.md#phase-319-reopen-independent-shared-routing-curves) reopen together. [One manual and one automated Send](specs/csd-generation/evidence.md#phase-334-reopen-a-mixed-send-pair) also reopen together. Both must be enabled. One can be released and restored independently during a performance.
 
 [Mixed startup automation](specs/host-execution/evidence.md#phase-319b-bind-saved-subchannel-level-to-the-shared-clock) admits one compiled Subchannel level with two dynamic Sends on a compatible engine. The compiled owner remains locked during playback. Shared audition is unavailable in this mode.
 

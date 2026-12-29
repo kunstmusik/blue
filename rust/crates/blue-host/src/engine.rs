@@ -1664,6 +1664,7 @@ impl EngineSession {
         )?
         .install_saved_sends(
             prepared.score().revision,
+            prepared.targets(),
             prepared
                 .curves()
                 .iter()
@@ -1686,6 +1687,7 @@ impl EngineSession {
     fn install_saved_sends(
         mut self,
         revision: u32,
+        targets: &[blue_data::project::DynamicMixerTarget],
         curves: Vec<(&blue_data::project::DynamicMixerTarget, Curve)>,
         cancelled: &AtomicBool,
     ) -> Result<Self, EngineError> {
@@ -1694,13 +1696,7 @@ impl EngineSession {
             .ok_or(EngineError::Protocol("Missing saved Send receipt"))?;
         // Validate every receipt before installing the first curve. The
         // worker is still private and is retired on any partial failure.
-        if curves.is_empty()
-            || controls.len() != curves.len()
-            || controls
-                .iter()
-                .zip(&curves)
-                .any(|(send, (target, _))| send.target() != *target)
-        {
+        if curves.is_empty() || controls.iter().map(|send| send.target()).ne(targets) {
             return Err(EngineError::Protocol("Mismatched saved Send receipt"));
         }
         let check_parked = |session: &mut Self| {
@@ -1725,7 +1721,12 @@ impl EngineSession {
             Ok(())
         };
         check_parked(&mut self)?;
-        for (send, (_, curve)) in controls.iter().zip(curves) {
+        // A manual Pre Send may precede the first assigned writer.
+        let mut receipts = controls.iter();
+        for (target, curve) in curves {
+            let send = receipts
+                .find(|send| send.target() == target)
+                .ok_or(EngineError::Protocol("Missing assigned Send receipt"))?;
             self.set_dynamic_mixer_automation(send, Some(curve))
                 .map_err(|error| match error {
                     DeliveryError::Unresolved(error) => error,

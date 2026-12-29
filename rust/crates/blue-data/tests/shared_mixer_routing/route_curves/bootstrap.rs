@@ -147,7 +147,6 @@ fn automated_launch_rejects_disabled_attachments_extra_routes_and_non_send_lanes
             target: send.clone(),
             enabled: false,
         },
-        MixerEdit::DuplicateSend { target: send },
     ] {
         let mut altered = doc.clone();
         mix(&mut altered, change);
@@ -156,6 +155,17 @@ fn automated_launch_rejects_disabled_attachments_extra_routes_and_non_send_lanes
                 .prepare_automated_launcher(false, Default::default())
                 .is_err()
         );
+    }
+    let mut duplicated = doc.clone();
+    for count in [2, 3] {
+        mix(
+            &mut duplicated,
+            MixerEdit::DuplicateSend {
+                target: send.clone(),
+            },
+        );
+        let prepared = duplicated.prepare_automated_launcher(false, Default::default());
+        assert_eq!(prepared.is_ok(), count == 2);
     }
     let mut extra = doc.clone();
     let master = extra.mixer_snapshot().channels.last().unwrap().id.clone();
@@ -312,10 +322,11 @@ fn paired_saved_sends_retain_distinct_sites_through_release_and_undo() {
         },
     );
     assert!(!launch.matches(&doc));
-    assert!(
-        doc.prepare_automated_launcher(false, Default::default())
-            .is_err()
-    );
+    let mixed = doc
+        .prepare_automated_launcher(false, Default::default())
+        .unwrap();
+    assert_eq!(mixed.targets(), launch.targets());
+    assert_eq!(mixed.curves(), &launch.curves()[1..]);
     let after = launch
         .routing()
         .installed_controls(launch.plan(), &doc)
@@ -334,6 +345,52 @@ fn paired_saved_sends_retain_distinct_sites_through_release_and_undo() {
         launch.score().automated_launch(),
         restored.score().automated_launch()
     );
+}
+
+#[test]
+fn mixed_saved_sends_preserve_the_manual_tap_and_the_surviving_curve_in_either_order() {
+    for manual in [0, 1] {
+        let mut doc = paired_document();
+        let both = doc
+            .prepare_automated_launcher(false, Default::default())
+            .unwrap();
+        let target = &both.targets()[manual];
+        let release = edit(
+            &mut doc,
+            AutomationEdit::Remove {
+                owner: target.owner.clone(),
+                id: target.parameter_id.clone(),
+            },
+        );
+        let xml = doc.project().unwrap().checked_save_xml().unwrap();
+        let reopened = load(&xml);
+        let prepared = reopened
+            .prepare_automated_launcher(true, Default::default())
+            .unwrap();
+        assert!(prepared.matches(&reopened));
+        assert_eq!(xml, reopened.project().unwrap().checked_save_xml().unwrap());
+        assert_eq!(prepared.targets().len(), 2);
+        let survivor = 1 - manual;
+        assert_eq!(prepared.curves().len(), 1);
+        assert_eq!(prepared.target(), &prepared.targets()[survivor]);
+        assert_eq!(prepared.curve().points, both.curves()[survivor].1.points);
+        for (index, send) in prepared.targets().iter().enumerate() {
+            assert_eq!(send.parameter_id, both.targets()[index].parameter_id);
+            assert_eq!(send.amount, both.targets()[index].amount);
+            assert_eq!(
+                prepared
+                    .state()
+                    .dynamic_preview(&send.owner, &send.parameter_id, 0.5),
+                index == manual
+            );
+        }
+        assert!(reopened.prepare_clips(false, Default::default()).is_err());
+        doc.replay(&release.inverse).unwrap();
+        let restored = doc
+            .prepare_automated_launcher(false, Default::default())
+            .unwrap();
+        assert_eq!(restored.curves(), both.curves());
+    }
 }
 
 #[test]

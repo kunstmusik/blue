@@ -318,13 +318,13 @@ fn a_sounding_loop_accepts_only_its_own_refresh_before_and_after_release() {
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
 fn paired_saved_sends_follow_seek_wrap_release_and_relaunch_from_the_first_block() {
-    paired_clock(false);
+    paired_clock(false, false);
 }
 
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
 fn compiled_subchannel_and_two_sends_share_the_clock_through_refresh() {
-    paired_clock(true);
+    paired_clock(true, false);
 }
 
 fn parked_note(session: &mut EngineSession) -> u64 {
@@ -356,7 +356,19 @@ fn parked_note(session: &mut EngineSession) -> u64 {
     }
 }
 
-fn paired_clock(with_level: bool) {
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn mixed_saved_sends_keep_the_post_writer_and_restore_pre_on_the_held_clip() {
+    paired_clock(false, true);
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn mixed_saved_sends_keep_the_compiled_subchannel_level_on_its_clock() {
+    paired_clock(true, true);
+}
+
+fn paired_clock(with_level: bool, manual_pre: bool) {
     use blue_host::engine::Curve;
     let mut doc = automated_document();
     add_path(&mut doc, MixerTap::Pre);
@@ -431,6 +443,21 @@ fn paired_clock(with_level: bool) {
             });
         }
     }
+    let original = doc
+        .prepare_automated_launcher(false, Default::default())
+        .unwrap();
+    if manual_pre {
+        let patch = doc.automation_patch(
+            layer,
+            AutomationEdit::Remove {
+                owner: pre.id,
+                id: id.clone(),
+            },
+        );
+        doc.submit(ProjectOperation::Automation(patch))
+            .unwrap()
+            .unwrap();
+    }
     let doc = reopen(&doc);
     let prepared = doc
         .prepare_automated_launcher(false, Default::default())
@@ -458,8 +485,10 @@ fn paired_clock(with_level: bool) {
         panic!("expected two Send receipts")
     };
     assert_eq!(first.target().parameter_id, id);
-    assert_eq!(first.target(), &prepared.curves()[0].0);
-    assert_eq!(second.target(), &prepared.curves()[1].0);
+    assert_eq!(first.target(), &prepared.targets()[0]);
+    assert_eq!(second.target(), &prepared.targets()[1]);
+    assert_eq!(prepared.curves().len(), if manual_pre { 1 } else { 2 });
+    assert_eq!(second.target(), &prepared.curves().last().unwrap().0);
     let low = prepared
         .score()
         .clips
@@ -522,10 +551,15 @@ fn paired_clock(with_level: bool) {
 
     // Release only the Pre writer. Post must keep its current project-beat
     // value throughout. Reinstall Pre while well past its final point.
-    session.set_dynamic_mixer_automation(first, None).unwrap();
-    session
-        .write_dynamic_mixer_control(first, first.target().amount)
-        .unwrap();
+    if !manual_pre {
+        session.set_dynamic_mixer_automation(first, None).unwrap();
+    }
+    let manual = if manual_pre {
+        0.875
+    } else {
+        first.target().amount
+    };
+    session.write_dynamic_mixer_control(first, manual).unwrap();
     assert!(matches!(
         session.write_dynamic_mixer_control(second, 0.0),
         Err(DeliveryError::Rejected(_))
@@ -533,7 +567,7 @@ fn paired_clock(with_level: bool) {
     let released = session.clips_state().unwrap().frame + 2400;
     state_after(&mut session, released + 4800);
     session
-        .set_dynamic_mixer_automation(first, Some(Curve::projected(&prepared.curves()[0].1, "-1")))
+        .set_dynamic_mixer_automation(first, Some(Curve::projected(&original.curves()[0].1, "-1")))
         .unwrap();
     let restored = session.clips_state().unwrap().frame + 2400;
     assert!(restored + 4800 < wrap + 72_000);
@@ -573,10 +607,15 @@ fn paired_clock(with_level: bool) {
             }
         }
     };
+    let (early, late) = if manual_pre {
+        (0.625, 0.625)
+    } else {
+        (0.5, 0.25)
+    };
     if let (Some(first), Some(last)) = (before_launch, after_park) {
         // Eleven periods of the isolated input voice. Input receipts locate
         // the block but do not assert oscillator phase.
-        for (onset, room, pre, post) in [(first, -3., 0.5, 0.125), (last, -12., 0.25, 0.75)] {
+        for (onset, room, pre, post) in [(first, -3., early, 0.125), (last, -12., 0.25, 0.75)] {
             let level = 0.12 * db(-6.) * (db(-3.) + db(room) * (pre + db(-3.) * post));
             let from = (onset + 2 * BLOCK) as usize;
             for (lane, scale) in [(0, 1.), (8, 0.5)] {
@@ -595,11 +634,11 @@ fn paired_clock(with_level: bool) {
             }
         }
     }
-    measure(start, start, 0.5, 0.125);
-    measure(start, sought + 2 * BLOCK, 0.25, 0.75);
-    measure(start, wrap + 2 * BLOCK, 0.5, 0.125);
-    measure(start, wrap + 26_000, 0.25, 0.75);
-    measure(start, released, 0.625, 0.75);
+    measure(start, start, early, 0.125);
+    measure(start, sought + 2 * BLOCK, late, 0.75);
+    measure(start, wrap + 2 * BLOCK, early, 0.125);
+    measure(start, wrap + 26_000, late, 0.75);
+    measure(start, released, manual, 0.75);
     measure(start, restored, 0.25, 0.75);
     assert!(
         pcm[(quiet + 2 * BLOCK) as usize..(quiet + 4800) as usize]
@@ -612,7 +651,7 @@ fn paired_clock(with_level: bool) {
     );
     measure(again, again, 0.5, 0.125);
     if with_level {
-        measure(start, start + 26_000, 0.25, 0.75);
+        measure(start, start + 26_000, late, 0.75);
         measure(again, again + 26_000, 0.25, 0.75);
     }
 }

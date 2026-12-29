@@ -1414,17 +1414,17 @@ If the transport is parked, the curve stays at the parked beat. Remove the
 assignment to restore the stored value.
 
 You can also power on with one or two saved Sends already automated.
-Enable every Send and assign each its own line. Route them to the same
-empty Subchannel. With two automated Sends, the Subchannel level can
+Enable both Sends to use a pair and route them to the same empty
+Subchannel. Assign a separate line to either or both. With two Sends
+and at least one assignment, the Subchannel level can
 also have a line on engines supporting shared launcher automation. Edits
 to that level line take effect when you restart Project Audio. Shared
 audition is unavailable in that configuration. Keep other automation
 off. Both the Score and Clips need playable notes. This shared setup uses no audio bins or
-scripts. Blue installs both curves at the parked beat before it lets a
-Clip sound. You can release one line during playback. If you save with
-one manual and one automated Send, use ordinary Score playback when
-you reopen the project. Power may offer live input alone when the Score
-and Clips cannot share the engine.
+scripts. Blue installs assigned curves at the parked beat before a Clip
+sounds. You can release one line during playback, save and reopen.
+The released Send stays manual and the other keeps following its curve.
+Power may offer live input alone if Score and Clips cannot share the engine.
 
 There’s also a Clips-first setup for a saved delay. Use one or two
 Orchestra sources, one enabled Post Send, and one Subchannel. Put a

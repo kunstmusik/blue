@@ -492,11 +492,7 @@ impl Delivery {
         let mut desired = queue.desired()?;
         if desired.epoch != 0
             || desired.dynamic_lanes.has_writers()
-            || desired
-                .dynamic_lanes
-                .known
-                .iter()
-                .ne(curves.iter().map(|(target, _)| target))
+            || desired.dynamic_lanes.known != prepared.targets()
             || !self.confirmed_dynamic.is_empty()
         {
             return Err("The engine did not confirm the saved Send owners.".into());

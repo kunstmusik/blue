@@ -1927,3 +1927,9 @@ The shared Mixer SHALL establish all supported saved routing controls at the cur
 
 - **WHEN** one binding is missing or belongs to another generation
 - **THEN** a partial graph cannot begin performing with manual values substituted for required automation
+
+#### Scenario: Reopen one manual and one assigned Send
+
+- **WHEN** two eligible enabled source Sends feed the same empty Subchannel and exactly one retains its assignment after saving and reopening
+- **THEN** the launcher SHALL verify both receipts in route order before sounding, apply the assigned curve at its own tap from the first block and leave the other amount independently manual
+- **AND** restoring the released assignment SHALL preserve its peer and restore both writers on the next eligible launch

@@ -264,11 +264,17 @@ fn unsupported_saved_send_powers_input_only_and_keeps_the_automated_amount_locke
             .ok
     );
     let target = doc.mixer_snapshot().channels[0].post[0].id.clone();
-    doc.submit(ProjectOperation::Mixer(
-        doc.mixer_patch(MixerEdit::DuplicateSend { target }),
-    ))
-    .unwrap()
-    .unwrap();
+    // A single duplicate now qualifies as a manual companion. Three
+    // Sends remain outside the supported automated startup shape.
+    for _ in 0..2 {
+        doc.submit(ProjectOperation::Mixer(doc.mixer_patch(
+            MixerEdit::DuplicateSend {
+                target: target.clone(),
+            },
+        )))
+        .unwrap()
+        .unwrap();
+    }
     let (dir, _, input) = editable(&doc.project().unwrap().checked_save_xml().unwrap());
     let (shell, cx) = open_input(cx, input);
     let pcm = dir.path().join("powered-input.pcm");
@@ -413,6 +419,91 @@ fn paired_saved_send_curves_release_and_undo_one_writer_at_a_time(cx: &mut TestA
         assert!(!cx.update(|_, cx| project.read(cx).history().unwrap().dirty()));
     }
     check_attacks(&pcm, &mut cursor, 0, gain(0.25, 0.125));
+    click_transport(cx, "blue-audio");
+    witness.await_retirement(cx, &lease);
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine shared routing, managed input and paced null PCM"]
+fn mixed_saved_sends_preserve_post_automation_during_manual_pre_edits(cx: &mut TestAppContext) {
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&saved_curve(), "mixed.blue", "before-save").ok);
+    crate::test_support::add_automated_pre_send(&mut doc);
+    let entry = &doc.mixer_snapshot().channels[0].pre[0];
+    let layer = doc
+        .automation_snapshot()
+        .layers
+        .into_iter()
+        .find(|l| !l.track)
+        .unwrap();
+    let patch = doc.automation_patch(
+        layer.id,
+        AutomationEdit::Remove {
+            owner: entry.id.clone(),
+            id: entry.send.as_ref().unwrap().parameter_id.clone(),
+        },
+    );
+    doc.submit(ProjectOperation::Automation(patch))
+        .unwrap()
+        .unwrap();
+    let (dir, _, input) = editable(&doc.project().unwrap().checked_save_xml().unwrap());
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("mixed-saved.pcm");
+    let player = capture(&shell, cx, &pcm);
+    power_and_launch(&shell, &player, cx);
+    let mut witness = Witness::new(cx, &pcm, &player, true);
+    let (project, lease) = cx.update(|_, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("editable")
+        };
+        (
+            project.clone(),
+            player
+                .read(cx)
+                .clips_status()
+                .unwrap()
+                .input
+                .lease()
+                .unwrap(),
+        )
+    });
+    let gain = |pre, post| paired_gain(pre, post, -6.);
+    let mix = |pre, post| {
+        let level = 0.12 * gain(pre, post);
+        [level, level, 0., 0., 0., 0.]
+    };
+    witness.measure(cx, "manual Pre at startup", mix(0.625, 0.875));
+    check_attack_block(&pcm, gain(0.625, 0.875));
+    let mut cursor = 0;
+    check_attacks(&pcm, &mut cursor, 2, gain(0.625, 0.875));
+    wait_for_post_plateau(cx, &player);
+    witness.measure(cx, "only Post follows the line", mix(0.625, 0.125));
+    let pre = cx.update(|_, cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        let source = &doc.mixer_snapshot().channels[0];
+        for (entry, manual) in [(&source.pre[0], true), (&source.post[0], false)] {
+            let send = entry.send.as_ref().unwrap();
+            let preview = player.read(cx).preview(
+                doc.document_id(),
+                doc.revision(),
+                vec![(entry.id.clone(), send.parameter_id.clone(), send.amount)],
+            );
+            assert_eq!(preview.is_some(), manual);
+        }
+        source.pre[0].id.clone()
+    });
+    apply(&shell, cx, |doc| {
+        ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetSendAmount {
+            target: pre,
+            amount: 0.25,
+        }))
+        .into()
+    });
+    witness.measure(cx, "manual Pre edit", mix(0.25, 0.125));
+    apply(&shell, cx, |_| Command::Undo);
+    witness.measure(cx, "manual Pre Undo", mix(0.625, 0.125));
+    assert!(!cx.update(|_, cx| project.read(cx).history().unwrap().dirty()));
+    check_attacks(&pcm, &mut cursor, 0, gain(0.625, 0.125));
     click_transport(cx, "blue-audio");
     witness.await_retirement(cx, &lease);
 }

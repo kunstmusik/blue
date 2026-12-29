@@ -310,7 +310,7 @@ Phase 307g — [One private writer through curve edits](../host-execution/eviden
 
 [Held live and preview sources](../desktop-workbench/evidence.md#phase-318-keep-shared-performance-gestures-on-the-confirmed-mixer) use a transient Send preview, Undo and Redo, Notes Off, device termination and event, audio, solo and Master gates. A committed project edit cancels the Piano Roll gesture.
 
-[Pre and Post Send automation](../csd-generation/evidence.md#phase-319-reopen-independent-shared-routing-curves) follows the parked, sought and wrapped clock. A mixed manual and automated pair at startup remains outside this path.
+[Pre and Post Send automation](../csd-generation/evidence.md#phase-319-reopen-independent-shared-routing-curves) follows the parked, sought and wrapped clock. [One manual and one automated Send](../csd-generation/evidence.md#phase-334-reopen-a-mixed-send-pair) now reopen together. Both must be enabled. The held Clip check changes the manual amount through history and undoes it.
 
 [One saved level with two Sends](../host-execution/evidence.md#phase-319b-bind-saved-subchannel-level-to-the-shared-clock) uses a negotiated clock for the compiled lane. The dynamic controls keep their separate bindings. Unsupported or unmarked clients keep their previous behavior.
 

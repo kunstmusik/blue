@@ -2269,7 +2269,12 @@ mod tests {
             let dropped = session.dropped.clone();
             drop(rx); // A poll would produce Worker instead of Protocol.
             assert!(matches!(
-                session.install_saved_sends(1, vec![(&target, curve())], &AtomicBool::new(false)),
+                session.install_saved_sends(
+                    1,
+                    std::slice::from_ref(&target),
+                    vec![(&target, curve())],
+                    &AtomicBool::new(false)
+                ),
                 Err(EngineError::Protocol(_))
             ));
             assert!(dropped.load(Ordering::Acquire));
@@ -2309,8 +2314,13 @@ mod tests {
             let mut controls = vec![handle.clone()];
             if matches!(fault, Fault::SecondRejected) {
                 curves.insert(0, (&first, curve()));
+            }
+            // Rejected has an independently manual first receipt. The
+            // attempted write must still name the second receipt below.
+            if matches!(fault, Fault::Rejected | Fault::SecondRejected) {
                 controls.insert(0, DynamicMixerControl(Arc::new(first.clone())));
             }
+            let targets: Vec<_> = controls.iter().map(|c| c.target().clone()).collect();
             session.dynamic_controls = Some(controls.into());
             let worker = thread::spawn(move || {
                 let state = |playing: bool, stale: bool| {
@@ -2370,7 +2380,7 @@ mod tests {
                 assert!(rx.recv().is_err(), "unexpected command after failure");
             });
             let error = session
-                .install_saved_sends(1, curves, &cancelled)
+                .install_saved_sends(1, &targets, curves, &cancelled)
                 .err()
                 .unwrap();
             assert!(dropped.load(Ordering::Acquire));
