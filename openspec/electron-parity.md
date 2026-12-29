@@ -66,6 +66,8 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Paired offline samples](specs/rust-development/evidence.md#phase-215-desktop-measurement-protocol) verify the exchanged study and fixed control using prepared CSDs. [Welcome render and cancellation samples](specs/rust-development/evidence.md#phase-337-workload-and-audio-diagnostics) exercise diagnostic staging. [Disposable component rollback](specs/rust-development/evidence.md#phase-338-disposable-rollback-rehearsal) passed. Desktop timings, installed rollback and [release gates](specs/rust-development/migration-readiness.md#phase-215c-release-gates) remain open.
 
+[Packaged Linux recovery](specs/desktop-workbench/evidence.md#phase-352-packaged-linux-recovery) preserved a marker through a crash, Save As and a previous Rust build. The paired Electron render control remains open.
+
 ## Window panels
 
 [Constrained dialogs](specs/desktop-workbench/evidence.md#phase-351-constrained-dialogs) have simulated control and focus checks. Full label fit and screen reader output remain open.
