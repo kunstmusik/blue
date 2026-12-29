@@ -11,6 +11,8 @@ The [Phase 337 diagnostics](../../specs/rust-development/evidence.md#phase-337-w
 
 See the [measurement protocol and current results](../../specs/rust-development/evidence.md#phase-215-desktop-measurement-protocol). Run the remaining application comparisons in an isolated account. A userData override alone does not redirect native home discovery.
 
+- [x] 1.4 Repeat the [paced null trial on Linux](../../specs/rust-development/evidence.md#phase-354-linux-stop-and-replay) with the packaged engine and preserve the raw samples.
+
 ## Delivery
 
 - [ ] 2.1 Checks — Run `pnpm rust:ui:verify`, `pnpm spec:check` and `git diff --check`. Separate simulated, runtime and physical results on macOS, Linux and Windows. Keep unavailable checks open with a next step in platforms.md.

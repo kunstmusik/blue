@@ -68,6 +68,8 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Packaged Linux recovery](specs/desktop-workbench/evidence.md#phase-352-packaged-linux-recovery) preserved a marker through a crash, Save As and a previous Rust build. The paired Electron render control remains open.
 
+[Linux replay](specs/rust-development/evidence.md#phase-354-linux-stop-and-replay) confirms the same first note in 46 paced null captures. Physical latency remains unmeasured.
+
 ## Window panels
 
 [Constrained dialogs](specs/desktop-workbench/evidence.md#phase-351-constrained-dialogs) have simulated control and focus checks. Full label fit and screen reader output remain open.
