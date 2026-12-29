@@ -184,7 +184,7 @@ Phase 127 compared Electron’s AudioClip editor and delivered a lower waveform,
 
 [Checks and remaining differences](specs/desktop-workbench/evidence.md#phase-1135-native-midi-adapter)
 
-Start after AudioClip stretching and before Phase 114. Keep [Phase 103.5](specs/desktop-workbench/evidence.md#phase-1035-managed-midi-input) as the baseline. Match Electron’s [MIDI Input panel](../packages/blue-app/src/renderer/components/workbench/panels/MidiInputPanel.tsx) and [permissions](../packages/blue-app/src/main/midi-permission.ts). Deliver the following in independently reviewed changes.
+**Original evaluation plan.** The [application MIDI decision](changes/simplify-midi-input/design.md) supersedes the original comparison gate, reader choice, panel lifetime and discovery policy below. The owner approved midir after testing the Apple silicon trial. Retain the outstanding physical checks. Keep [Phase 103.5](specs/desktop-workbench/evidence.md#phase-1035-managed-midi-input) as the baseline. Match Electron’s [MIDI Input panel](../packages/blue-app/src/renderer/components/workbench/panels/MidiInputPanel.tsx) and [permissions](../packages/blue-app/src/main/midi-permission.ts). Deliver the following in independently reviewed changes.
 
 An isolated API probe using midir 0.11.2 (MIT) compiled on Apple Silicon with Rust 1.91.0, with the feature on and off. Target dependency trees selected CoreMIDI on macOS, ALSA on Linux and Windows bindings on Windows. No devices were opened. The integrated host and its tests now type-check on both targets. Native test runs and device qualification remain open. The [ALSA backend](https://github.com/Boddlnagg/midir/blob/be0ece30b93568ce8632c6dd1f6d4a68d7e6dd27/src/backend/alsa/mod.rs#L830-L869) logs input overruns and consumes unsubscribe events internally. A bounded Blue queue cannot detect those losses. Supplement or replace that backend if it cannot report loss independently of incoming notes.
 
@@ -850,7 +850,7 @@ Continue this work alongside the numbered phases. Record results and outstanding
 
 1. Check the [configured Linux and Windows jobs](../.github/workflows/desktop-checks.yml) early. Fix build failures and verify the selected tests actually run on each system.
 2. Prioritize Windows managed engine loopback TCP using the [engine references](#engine-references). Qualify startup, loss, stop/replay, child teardown, controls, meters and scheduling.
-3. Connect loss-aware Linux and Windows MIDI input in GPUI. Optional host discovery alone does not enable input. Check disconnect, rapid replug, held-note release and explicit reconnect. Compare the current macOS backend with `midir` on real hardware before retiring handwritten CoreMIDI.
+3. Qualify the integrated midir desktop path on physical devices. Check disconnect, rapid replug, held-note release, driver overrun and explicit reconnection through Rescan.
 4. Qualify Linux and Windows packaging separately. Track libzmq qualification, Windows file identity, native BSB fonts and geometry, and window management independently.
 5. Record physical audio and MIDI, [zoom latency](changes/add-app-zoom/tasks.md) and multi-display checks per device and platform as hardware becomes available.
 
@@ -889,6 +889,21 @@ Continue this work alongside the numbered phases. Record results and outstanding
 - **347. Candidate reassessment.** [Continue testing](specs/rust-development/migration-readiness.md#phase-347-candidate-assessment). Repeated local rollback, SQLite exchange and recovery. The [hosted desktop, installer and audio checks](specs/rust-development/evidence.md#phase-347-hosted-verification) passed after the move. Qualify installed recovery, Rust client rejection, physical audio and MIDI on one candidate. Release promotion and archival require their own decisions.
 
 ## Remaining automation
+
+### Planned order for Phases 348–357
+
+Start with **349–352**, then run **348** before **353–357**. Keep the phase numbers stable.
+
+- **349. Editor menus.** Compare running Electron and GPUI context menus for [Csound opcodes](changes/add-csound-opcode-catalog/tasks.md), [REPL commands](changes/expand-repl-bindings-and-csound-tools/tasks.md) and [Code Repository](changes/use-code-repository-in-live-code/tasks.md).
+- **350. Panel commands.** Complete the [26-panel command and focus audit](changes/audit-populated-panel-commands/tasks.md).
+- **351. Dialogs and transient controls.** Check [typography, accessible names, focus and clipping](changes/unify-dialog-and-transient-typography/tasks.md).
+- **352. Installed recovery and rollback.** Exercise crash recovery, rollback and [render cancellation](changes/compare-exchanged-composition-audio/tasks.md) in an isolated account.
+- **348. Windows storage.** After 352, verify new renders, competing destinations and cleanup on disposable exFAT storage.
+- **353–357.** Continue with the cross-platform launcher, audio lifecycle measurements, composition workloads, real-project exchange and release readiness, in that order.
+
+The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.
+
+### Verification notes
 
 - **Render safety.** The [direct output control](changes/compare-exchanged-composition-audio/tasks.md) passed with disposable profiles. Keep the isolated account and paired progress views open.
 - **Windows storage.** On a disposable exFAT volume, test Rust publication of a new audio file and preservation of a competing destination created after staging. Track Electron’s hard-link refusal separately. See [file identity checks](specs/rust-development/platforms.md#file-identity-checks-to-qualify-on-windows).
