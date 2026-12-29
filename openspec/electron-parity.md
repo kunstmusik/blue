@@ -492,6 +492,8 @@ The [typed Clip refresh](specs/csd-generation/evidence.md#phase-316k-refresh-aut
 
 [Blue Live, keyboard and preview gestures](specs/desktop-workbench/evidence.md#phase-318-keep-shared-performance-gestures-on-the-confirmed-mixer) have controlled audio evidence through the shared launcher. The MIDI endpoint is simulated. Hardware and mixed-media scenes are unverified.
 
+[Stop and replay diagnostics](specs/rust-development/evidence.md#phase-345-stop-and-replay-diagnostics) verify the first note on paced null output. Installed latency and worker exit remain open.
+
 [Paired automated Sends](specs/csd-generation/evidence.md#phase-319-reopen-independent-shared-routing-curves) reopen together. [One manual and one automated Send](specs/csd-generation/evidence.md#phase-334-reopen-a-mixed-send-pair) also reopen together. Both must be enabled. One can be released and restored independently during a performance. [Edit and Undo frames](specs/csd-generation/evidence.md#phase-343-mixed-send-frames) and [loop refresh frames](specs/desktop-workbench/evidence.md#phase-343-clip-repeat-frames) have paced null evidence.
 
 [Moving an inserted manual gain](specs/host-execution/evidence.md#phase-343-installed-manual-gain-placement) has host evidence for both taps on a compatible stereo Score, including crossing a Post Send and Undo.

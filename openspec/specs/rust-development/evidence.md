@@ -885,3 +885,20 @@ Independent review caught two regressions. The old Cargo output directory must r
 The Apple silicon optimized build staged with the local Homebrew libzmq and external libsodium, the release engine from `9132966a6`, Java helper and manual. Staged notices, the Node dependency boundary, startup probe, metadata, open/save/reopen and incompatible engine checks passed. This local rehearsal leaves distribution linking and other platforms to hosted verification.
 
 After the move the isolated export again copied 1,878 files, passed 2,125 portable and host tests and 2,922 desktop tests (305 and 281 ignored), both WASM builds, desktop Clippy and build, debug bundle and missing fixture, engine and notice checks. The full workspace tests, lint, license checks, 119 workflow contracts, 26 workflow tests, 38 governance tests, seven typography tests, parity inventory and OpenSpec checks passed. Compare Mixer measurements with the same capture harness revision because its source participates in the exporter hash.
+
+## Phase 345 Stop and replay diagnostics
+
+Ran the [opt-in desktop test](../../../apps/blue/src/workbench/offline/tests/authoring/exchange/lifecycle.rs) on Apple silicon, macOS 27.0.1 with the Rust 1.101.0 test profile at `2b5734e24` plus the probe. The [211b study](../../../rust/fixtures/exchange-study.blue) had SHA-256 `3714d0da65fa3d98469181c953836308c18520992209e9323ba305eca49f3b73` before the receiver edits. The release engine digest was `ac131ac21595f5199f22ed7aa7e7f1f50c0ce387d37f4fb1f048bb735c15c7b4` with Csound 7.1 and stereo paced null output at 48 kHz, 64 frames per block. Use the usual silent engine environment with a temporary home, empty CSOUNDRC and temporary working files. Run `node rust/toolchain.mjs gpui test --locked --bin Blue -- desktop_exchange_stop_and_replay --ignored --test-threads=1 --nocapture`.
+
+The [raw observations](exchange-stop-macos-arm64.csv) cover three warmup and twenty measured pairs on the same saved Workbench. All 46 starts reached the first note at frame 12033 using the 215b threshold. Both lanes matched during the first note, with a 440 Hz crossing count and peak near 0.06. Three deterministic tests cover the onset calculation, a one-block capture tolerance against reported progress, excess truncation and nonfinite stereo data.
+
+Stop to observed availability for another Play, milliseconds, with nearest-rank p95
+
+| Attempt       | Observed |          Range |  Median |     p95 |
+| ------------- | -------: | -------------: | ------: | ------: |
+| First in pair |    20/20 | 48.645–158.429 | 114.759 | 140.049 |
+| Replay        |    20/20 | 95.804–160.208 | 118.474 | 145.802 |
+
+The test requests Stop at the first observed position of at least 0.60 seconds. It uses 10 ms real polling with simulated GPUI advancement, then includes click handling, frame draining and roughly 1 ms polling of the generation mutex. Timestamps are monotonic microseconds from the start of the series. PCM streams to temporary storage during the run. After each pass the test requires Stopped, an available generation and valid PCM before starting again. Review tightened the capture length check and corrected the interpretation of the mutex.
+
+This diagnostic does not establish successful process or thread exit, command-to-compile time, wall-clock sample onset, physical latency, concurrent restart or installed app performance. Machine load and power state were uncontrolled. The larger workload, isolated installed comparison, Linux, Windows and device checks remain open under [the controlled protocol](#phase-215-desktop-measurement-protocol). No timing gate or new dependency.

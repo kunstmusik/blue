@@ -9,6 +9,7 @@
 
 - [x] 2.1 Assess independent Score warming by source and record lifetime requirements.
 - [x] 2.2 Run focused model and host checks, then measure held stereo through acknowledged moves, rejection and Undo/Redo on the silent engine.
+
 ## Delivery
 
 - [x] 3.1 Checks — Run focused native model, private gain and stereo tests, `pnpm rust:verify`, `pnpm rust:ui:verify`, `pnpm spec:check` and `git diff --check`. Keep device and platform checks separate.

@@ -1,5 +1,7 @@
 //! Desktop half of the exchange study. The paired Electron run is recorded
 //! separately. Never open external project paths in this ordinary test.
+mod lifecycle;
+
 use super::{
     Entity, Path, PatternCell, PatternGridEdit, ProjectDocument, ProjectEditor, ProjectOperation,
     StructureEdit, TestAppContext, VisualTestContext, Workbench, fs, gpui, move_note, read,
