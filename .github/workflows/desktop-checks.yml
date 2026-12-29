@@ -304,6 +304,19 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           if (( result != 0 )); then exit "$result"; fi
           grep -E '^test result: ok\. [1-9][0-9]* passed; 0 failed; [0-9]+ ignored; 0 measured; 0 filtered out;' "$log"
+      - name: Exercise the offline launcher on the warmed Windows desktop
+        if: runner.os == 'Windows'
+        run: |
+          set -o pipefail
+          mkdir -p ../../rust/target
+          rustc --edition=2024 ../../rust/blue-dev.rs -o ../../rust/target/blue-dev.exe
+          rustc --edition=2024 --test ../../rust/blue-dev.rs -o ../../rust/target/blue-dev-tests.exe
+          ../../rust/target/blue-dev-tests.exe
+          case_name=launch::tests::reject_ambiguous_grants_and_compile_options_before_loading
+          log="$RUNNER_TEMP/blue-dev-gpui.log"
+          ../../rust/target/blue-dev.exe gpui test "$case_name" | tr -d '\r' | tee "$log"
+          grep -Fx "test $case_name ... ok" "$log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log" >> "$GITHUB_STEP_SUMMARY"
 
   reference:
     name: Reference workspace (${{ matrix.os }})

@@ -448,6 +448,34 @@ export function checkDesktopWorkflow(name, workflow) {
         ),
       'Build the Windows desktop in its own workspace before running Windows checks',
     );
+    const desktopSteps = desktop?.steps ?? [];
+    const fullWindowsTest = /^cargo test --locked --bin Blue \| tee "\$log" \|\| result=\$\?$/m;
+    const fullIndex = commandIndex(desktopSteps, fullWindowsTest, windowsBuilt);
+    const launcher = desktopSteps.findIndex((step) => step.run?.includes('blue-dev.exe'));
+    const trial = desktopSteps[launcher];
+    check(
+      'DESKTOP_CHECKS',
+      fullIndex >= 0 &&
+        launcher > fullIndex &&
+        required(trial, windows) &&
+        (trial.shell ?? desktop.defaults?.run?.shell) === 'bash' &&
+        (trial['working-directory'] ?? desktop.defaults?.run?.['working-directory']) ===
+          'apps/blue' &&
+        trial.run.trim() ===
+          [
+            'set -o pipefail',
+            'mkdir -p ../../rust/target',
+            'rustc --edition=2024 ../../rust/blue-dev.rs -o ../../rust/target/blue-dev.exe',
+            'rustc --edition=2024 --test ../../rust/blue-dev.rs -o ../../rust/target/blue-dev-tests.exe',
+            '../../rust/target/blue-dev-tests.exe',
+            'case_name=launch::tests::reject_ambiguous_grants_and_compile_options_before_loading',
+            'log="$RUNNER_TEMP/blue-dev-gpui.log"',
+            String.raw`../../rust/target/blue-dev.exe gpui test "$case_name" | tr -d '\r' | tee "$log"`,
+            'grep -Fx "test $case_name ... ok" "$log" >> "$GITHUB_STEP_SUMMARY"',
+            `grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log" >> "$GITHUB_STEP_SUMMARY"`,
+          ].join('\n'),
+      'Exercise the Windows offline launcher after the full suite and require a named pass',
+    );
     requireChecks(
       'gpui-cross-platform',
       ['ubuntu', 'windows'],
@@ -464,7 +492,7 @@ export function checkDesktopWorkflow(name, workflow) {
           /^cargo clippy --locked --bin Blue --features zoom-probe,gpui-kit\/test-support -- -D warnings$/m,
           windowsBuilt,
         ],
-        [/^cargo test --locked --bin Blue \| tee "\$log" \|\| result=\$\?$/m, windowsBuilt],
+        [fullWindowsTest, windowsBuilt],
         [
           /^cargo test --locked --bin Blue --features gpui-kit\/test-support -- --exact \\$/m,
           windows,

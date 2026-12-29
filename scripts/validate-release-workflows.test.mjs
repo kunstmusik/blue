@@ -289,6 +289,36 @@ test('Windows lint and headless steps cannot be dropped or made optional', () =>
   }
 });
 
+test('the offline Windows launcher requires a warm desktop and one named test pass', () => {
+  const desktop = (draft) => draft.jobs['gpui-cross-platform'];
+  const name = 'launch::tests::reject_ambiguous_grants_and_compile_options_before_loading';
+  const launcher = (draft) => desktop(draft).steps.find((step) => step.run?.includes(name));
+  for (const fragment of [
+    'rustc --edition=2024 --test',
+    '../../rust/target/blue-dev-tests.exe\n',
+    name,
+    'blue-dev.exe gpui test',
+    'grep -Fx "test $case_name ... ok"',
+    'test result: ok. 1 passed',
+  ])
+    requireCommand(checks, 'DESKTOP_CHECKS', desktop, fragment);
+  rejected(checks, 'DESKTOP_CHECKS', (draft) => {
+    const { steps } = desktop(draft);
+    const full = steps.findIndex((step) => step.run?.includes('desktop-full.log'));
+    steps.splice(full, 0, ...steps.splice(steps.indexOf(launcher(draft)), 1));
+  });
+  // Exercise only the result pipeline with the stub, never write outside its scratch directory.
+  const step = launcher(workflow(checks));
+  step.run = step.run
+    .slice(step.run.indexOf('case_name='))
+    .replace('../../rust/target/blue-dev.exe', 'cargo');
+  const passed = 'test ' + name + ' ... ok\r\ntest result: ok. 1 passed; 0 failed; 0 ignored;';
+  assert.equal(cargoResult(step, passed, 0, {}, ['gpui', 'test', name]), 0);
+  assert.notEqual(cargoResult(step, passed, 1), 0);
+  assert.notEqual(cargoResult(step, passed.replace(name, 'other')), 0);
+  assert.notEqual(cargoResult(step, passed.replace('1 passed', '0 passed')), 0);
+});
+
 test('the Linux legacy Score negotiation case requires a runner and private Unix IPC', () => {
   const job = (draft) => draft.jobs.acoustic;
   rejected(audio, 'LEGACY_SCORE_IPC', (draft) => {
