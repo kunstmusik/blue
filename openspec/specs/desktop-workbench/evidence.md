@@ -1326,9 +1326,9 @@ The desktop regression inserts an exact stored snippet, proves local Undo and re
 
 ## Phase 176 File Manager SoundFont Drag
 
-Electron's File Manager opens SF2 files and its SoundFont Viewer accepts file drops on the header. GPUI adds a typed File Manager row-to-header transfer, preserving the existing OS file drop. The bounded viewer queue revalidates the listed file immediately before inspection. A replaced or removed path is refused. Closing the inspector or starting another open supersedes an outstanding result.
+Electron's File Manager opens SF2 files and its SoundFont Viewer accepts file drops on the header. GPUI adds a typed File Manager row-to-header transfer, preserving the existing OS file drop. The bounded viewer queue revalidates the listed file immediately before inspection. A missing entry or a change of canonical path or file kind is refused. A regular file replaced at the same canonical path is inspected as it exists at drop time. Closing the inspector or starting another open supersedes an outstanding result.
 
-The desktop gesture test drags a File Manager row to the header, and the worker regression separately checks parsed metadata, a removed file and a superseding request. Track audio drops, additional audio formats, updated pane captures and keyboard-only qualification remain open.
+The desktop gesture test drags a File Manager row to the header, and the worker regression separately checks parsed metadata, a removed file and a superseding request. See the [matched pane check](#phase-335-soundfont-inspection). Track audio drops, additional audio formats and keyboard-only qualification remain open.
 
 ## Phase 177 Competing Project Saves
 
@@ -3984,3 +3984,9 @@ Electron’s project audio coordinator separates the user's manual Power hold fr
 On macOS, the ordinary launcher and mode cases covered late confirmation, deferred requests, Stop, setting failure and the explicit Power boundary. All five opt-in `project_audio_mode_` cases passed with the local Blue Engine and paced null output. These included a running Clip, parked Score replay, scheduled Orchestra Apply and a stock Score stopped, replayed and allowed to finish. No hardware or Windows/Linux playback result is inferred.
 
 Review caught a duplicate initialization risk. The host consumes its independent stock performer on Stop or completion. Automatically preparing another orchestra could repeat authored initialization before the next Play. Stock playback therefore retires, with warming deferred until a reusable output can preserve explicit startup and current authorization. No changes to licensing, assets, dependencies or project history.
+
+## Phase 335 SoundFont inspection
+
+Compared File Manager and SoundFont Viewer in the retained macOS dark Sine captures for Electron `ecbd0b403` and GPUI `ef0444983`, 2×, 1200×768 at 100% and 900×650 at 120%. Both show File Manager below with navigation, folder rows and refresh. The right viewer presents the chooser and empty Instruments and Presets lists with counts. GPUI allows more width for the single-line heading and drop hint and keeps the narrow empty message readable where Electron clips it. Differences in tab separators and settings controls follow Blue's compact workbench. These comparisons cover the drop destination and empty state only.
+
+In the current headless workflow `soundfont_row_drag_reaches_viewer` drops a listed SF2 and checks parsed Piano metadata. `listed_drop_revalidates_and_newer_open_supersedes_it` separately checks disappearance and supersession. The macOS desktop run passed 2,920 tests with 280 ignored. Independent review confirmed the path revalidation boundary. Loaded-row pixels, system drag, physical keyboard, Linux and Windows remain independent checks. No new assets or dependencies.

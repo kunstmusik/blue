@@ -19,7 +19,7 @@ fn viewer(cx: &mut TestAppContext) -> (Entity<SoundFontViewer>, VisualTestContex
     (viewer.unwrap(), view)
 }
 
-fn metadata_file(dir: &std::path::Path, filename: &str) -> PathBuf {
+pub(in crate::workbench) fn metadata_file(dir: &std::path::Path, filename: &str) -> PathBuf {
     fn block(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
         [kind, &(body.len() as u32).to_le_bytes(), body].concat()
     }
@@ -40,6 +40,16 @@ fn metadata_file(dir: &std::path::Path, filename: &str) -> PathBuf {
     let path = dir.join(filename);
     fs::write(&path, block(b"RIFF", &riff)).unwrap();
     path
+}
+
+pub(in crate::workbench) fn check_piano(panel: &SoundFontViewer) {
+    assert!(!panel.reading);
+    assert!(panel.error.is_none());
+    let info = panel.info.as_ref().unwrap();
+    assert_eq!(info.instruments[0].name, "Piano");
+    assert_eq!(info.presets[0].name, "Grand Piano");
+    assert_eq!(info.presets[0].bank, 3);
+    assert_eq!(info.presets[0].program, 17);
 }
 
 fn click(view: &mut VisualTestContext, id: &'static str) {
@@ -76,12 +86,7 @@ fn picker_copy_and_cancel_keep_the_read_only_result(cx: &mut TestAppContext) {
     cx.read(|cx| {
         let panel = viewer.read(cx);
         assert_eq!(panel.path.as_deref(), Some(path.as_path()));
-        let info = panel.info.as_ref().unwrap();
-        assert_eq!(info.instruments[0].name, "Piano");
-        assert_eq!(info.presets[0].name, "Grand Piano");
-        assert_eq!(info.presets[0].bank, 3);
-        assert_eq!(info.presets[0].program, 17);
-        assert!(!panel.reading);
+        check_piano(panel);
     });
     click(&mut view, "soundfont-copy-path");
     let copied = cx.read(|cx| cx.read_from_clipboard().unwrap().text().unwrap());
@@ -213,7 +218,11 @@ fn listed_drop_revalidates_and_newer_open_supersedes_it(cx: &mut TestAppContext)
     let (viewer, view) = viewer(cx);
     cx.update(|cx| viewer.update(cx, |panel, cx| panel.drop_listed(entry.clone(), cx)));
     view.run_until_parked();
-    cx.read(|cx| assert_eq!(viewer.read(cx).path.as_ref(), Some(&first)));
+    cx.read(|cx| {
+        let panel = viewer.read(cx);
+        assert_eq!(panel.path.as_ref(), Some(&first));
+        check_piano(panel);
+    });
 
     fs::remove_file(&first).unwrap();
     cx.update(|cx| viewer.update(cx, |panel, cx| panel.drop_listed(entry.clone(), cx)));

@@ -7,7 +7,7 @@ use gpui_kit::*;
 use std::{path::PathBuf, sync::Arc};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 struct Inspection {
     generation: u64,

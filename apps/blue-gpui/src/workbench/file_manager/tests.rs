@@ -235,7 +235,10 @@ fn latest_file_activation_uses_validated_target_and_close_discards_the_queue(
 
 #[gpui::test]
 fn soundfont_row_drag_reaches_viewer(cx: &mut TestAppContext) {
-    use crate::workbench::soundfont_viewer::SoundFontViewer;
+    use crate::workbench::soundfont_viewer::{
+        SoundFontViewer,
+        tests::{check_piano, metadata_file},
+    };
     use gpui_kit::{
         Context, Entity, IntoElement, Modifiers, MouseButton, Render, Window, div, prelude::*,
     };
@@ -251,8 +254,7 @@ fn soundfont_row_drag_reaches_viewer(cx: &mut TestAppContext) {
     }
     cx.update(gpui_kit::component::init);
     let home = tempfile::tempdir().unwrap();
-    let bank = home.path().join("bank.sf2");
-    fs::write(&bank, b"fixture").unwrap();
+    let bank = metadata_file(home.path(), "bank.sf2");
     let mut browser = None;
     let mut inspector = None;
     let handle = cx.open_window(size(px(900.), px(500.)), |window, cx| {
@@ -296,6 +298,7 @@ fn soundfont_row_drag_reaches_viewer(cx: &mut TestAppContext) {
         assert_eq!(
             inspector.read(cx).requested_path(),
             Some(&bank.canonicalize().unwrap())
-        )
+        );
+        check_piano(inspector.read(cx));
     });
 }

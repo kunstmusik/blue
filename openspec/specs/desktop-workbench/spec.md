@@ -7852,3 +7852,12 @@ The desktop SHALL apply Always On to an already playing or paused shared Score o
 - **WHEN** the composer stops an independent stock Score or the pass completes with Always On selected
 - **THEN** retire the single-use stock performer without implicitly initializing another project orchestra
 - **AND** allow the composer to request a new performance directly through Play, preserving independent live editing where available
+
+### Requirement: Inspect listed SoundFonts by drag
+
+Blue SHALL inspect listed SoundFonts by drag.
+
+#### Scenario: Use the scoped workspace command
+
+- **WHEN** the relevant editor or settings is active
+- **THEN** apply the scoped behavior. When the composer drops a listed SF2 on SoundFont Viewer, resolve the same listed file and show its metadata without editing the project. The newest open SHALL win and a vanished entry SHALL produce a diagnostic.
