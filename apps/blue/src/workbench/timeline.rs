@@ -323,6 +323,7 @@ struct ScorePaint<'a> {
     axis: Axis,
     rem: Pixels,
     layout: &'a ScoreLayout,
+    object_window: Option<(Pixels, Pixels)>,
     selection: &'a Rc<[String]>,
     highlighted: &'a HashSet<&'a str>,
     guides: &'a Rc<guides::Guides>,
@@ -340,6 +341,7 @@ struct BarPlacement {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct TimelineWork {
     renders: usize,
+    object_controls: std::cell::Cell<usize>,
     project_notifications: usize,
     player_notifications: usize,
     score_changes: usize,
@@ -942,6 +944,10 @@ impl Timeline {
         placement_enabled: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        #[cfg(test)]
+        self.work
+            .object_controls
+            .set(self.work.object_controls.get() + 1);
         let BarPlacement {
             location: Location(g, l, i),
             bounds,
@@ -1320,11 +1326,21 @@ impl Timeline {
                         .collect(),
                 ),
             )
-            .children(objects.iter().enumerate().map(|(i, item)| {
+            // Keep every lane and marquee hit above. Only skip the absolute
+            // control, preserving the original index and any copy focus owner.
+            .children(objects.iter().enumerate().filter_map(|(i, item)| {
+                let bounds = bounds(object_bounds(item), lanes[i]);
+                if let Some((left, right)) = paint.object_window
+                    && (bounds.right() < left || bounds.left() > right)
+                    && !(self.track_copy_target.is_some()
+                        && self.is_track_copy_target(&item.key.to_opaque_id(), cx))
+                {
+                    return None;
+                }
                 let block = self.block(
                     BarPlacement {
                         location: Location(g, l, i),
-                        bounds: bounds(object_bounds(item), lanes[i]),
+                        bounds,
                         layer: layer.accepts_new_phrase.then(|| layer.key.clone()),
                     },
                     item,
@@ -1339,7 +1355,7 @@ impl Timeline {
                 } else {
                     block
                 };
-                match &scope {
+                Some(match &scope {
                     Some(scope)
                         if item.target.is_some()
                             || layer.accepts_new_phrase
@@ -1360,7 +1376,7 @@ impl Timeline {
                         )
                     }
                     _ => block.into_any_element(),
-                }
+                })
             }))
             .children(clips.iter().enumerate().map(|(i, (clip, authored))| {
                 let id = clip.key.to_opaque_id();
@@ -1698,7 +1714,19 @@ impl Render for Timeline {
             #[cfg(test)]
             self.guide_probe.clone(),
         ));
+        // Sample after follow/reveal. Allow half a viewport either side for
+        // scrolling and partial bars. Keep gesture and popup owners mounted.
+        let scroll_x = self.scroll.offset().x;
+        let object_window = (viewport_ready
+            && self.placement.is_none()
+            && !self.multi.active()
+            && menu_axis.is_none())
+        .then(|| {
+            let width = self.scroll.bounds().size.width;
+            (-scroll_x - width * 0.5, -scroll_x + width * 1.5)
+        });
         let paint = ScorePaint {
+            object_window,
             guides: &guides,
             host: window.window_handle(),
             root: crate::window_content_id(window, cx),
@@ -1986,7 +2014,12 @@ impl Render for Timeline {
                                     header_scroll.set_offset(point(clamped.x, px(0.)));
                                 }
                                 synced_scroll.set(clamped);
-                                if (measured > 0. && measured != viewport_rem) || drift {
+                                // A narrower axis can clamp both scrollers together,
+                                // leaving no drift but a different set of visible bars.
+                                if (measured > 0. && measured != viewport_rem)
+                                    || drift
+                                    || (object_window.is_some() && clamped.x != scroll_x)
+                                {
                                     cx.defer(move |cx| {
                                         let _ = timeline.update(cx, |_, cx| cx.notify());
                                     });

@@ -123,6 +123,7 @@ fn timeline_redraw_baseline(cx: &mut TestAppContext) {
             project_notifications: 1,
             player_notifications: 1,
             score_changes: 1,
+            ..TimelineWork::default()
         },
     );
     assert_eq!(
@@ -671,4 +672,155 @@ fn playhead_stays_inside_short_score_pane(cx: &mut TestAppContext) {
         head.left(),
         view.debug_bounds("timeline-playhead").unwrap().left()
     );
+}
+
+#[gpui::test]
+fn dense_range_history_builds_only_nearby_controls_and_reveals_editable_bars(
+    cx: &mut TestAppContext,
+) {
+    use crate::workbench::{Command, ProjectOperation};
+
+    let (_dir, shell, project, mut view) = setup(cx, &crate::test_support::composition::dense());
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let first = view.debug_bounds(FIRST).unwrap();
+    let scroll = cx.read(|cx| timeline.read(cx).scroll.clone());
+    let mut patch = cx.read(|cx| project.read(cx).transport().unwrap().patch.clone());
+    patch.range.start = 0.25;
+    let middle = "timeline-block-0-0-24";
+    work(&timeline, &mut view);
+    for command in [
+        Command::from(ProjectOperation::Transport(patch)),
+        Command::Undo,
+        Command::Redo,
+    ] {
+        view.update(|window, cx| {
+            assert!(project.update(cx, |p, cx| p.command(command, |_| {}, window, cx)));
+        });
+        let actual = work(&timeline, &mut view);
+        assert_eq!(actual.score_changes, 0);
+        // Each of the 40 rows covers 50 bars. Allow two viewports plus
+        // partially intersecting neighbors in every rendered frame.
+        let per_row = (2. * (scroll.bounds().size.width / first.size.width)).ceil() as usize + 2;
+        assert!(per_row < 50);
+        assert!(actual.object_controls.get() > 0);
+        assert!(
+            actual.object_controls.get() <= 40 * per_row * actual.renders,
+            "{actual:?}"
+        );
+        assert_eq!(view.debug_bounds(FIRST).unwrap(), first);
+        assert!(view.debug_bounds(middle).is_none());
+    }
+
+    // Scroll from the ruler. A partial bar must still receive pointer input.
+    view.update(|_, cx| {
+        timeline.update(cx, |t, cx| {
+            t.header_scroll
+                .set_offset(point(first.size.width * -24.75, px(0.)));
+            cx.notify();
+        })
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds(FIRST).is_none());
+    let partial = view.debug_bounds(middle).unwrap();
+    assert!(partial.left() < scroll.bounds().left() && partial.right() > scroll.bounds().left());
+    let from = point(
+        partial.right() - first.size.width * 0.125,
+        partial.center().y,
+    );
+    let to = from + point(first.size.width, px(0.));
+    let mods = Modifiers::default();
+    view.simulate_mouse_move(from, None, mods);
+    view.simulate_mouse_down(from, Left, mods);
+    view.simulate_mouse_move(to, Left, mods);
+    view.simulate_mouse_up(to, Left, mods);
+    view.run_until_parked();
+    let start = |cx: &App| timeline.read(cx).groups[0].layers[0].objects[24].start_beat;
+    assert_eq!(cx.read(start), 50.);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(start), 48.);
+    assert_eq!(view.debug_bounds(middle).unwrap(), partial);
+}
+
+#[gpui::test]
+fn offscreen_bars_remain_in_the_marquee_snapshot(cx: &mut TestAppContext) {
+    let xml = TARGETS.replacen(
+        "<startTime type=\"BEATS\"><csoundBeats>2</csoundBeats>",
+        "<startTime type=\"BEATS\"><csoundBeats>50</csoundBeats>",
+        1,
+    );
+    let (_dir, shell, project, mut view) = setup(cx, &xml);
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let first = view.debug_bounds(FIRST).unwrap();
+    assert!(view.debug_bounds(SECOND).is_none());
+    let from = point(first.right() + px(20.), first.top() + px(2.));
+    let mods = Modifiers::default();
+    view.simulate_mouse_move(from, None, mods);
+    view.simulate_mouse_down(from, Left, mods);
+    view.update(|_, cx| {
+        timeline.update(cx, |t, cx| {
+            t.scroll.set_offset(point(first.size.width * -24., px(0.)));
+            cx.notify();
+        })
+    });
+    view.run_until_parked();
+    let to = view.debug_bounds(SECOND).unwrap().center();
+    view.simulate_mouse_move(to, Left, mods);
+    view.simulate_mouse_up(to, Left, mods);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let selected = project.read(cx).score_selection();
+        let object = &timeline.read(cx).groups[0].layers[0].objects[1];
+        assert_eq!(
+            selected,
+            [super::super::selection::object_selection_target(object)]
+        );
+    });
+    // Even when both scroll handles clamp together during prepaint, the
+    // previously omitted controls must return at the settled offset.
+    view.update(|_, cx| {
+        timeline.update(cx, |t, cx| {
+            t.scroll.set_offset(point(px(10_000.), px(0.)));
+            cx.notify();
+        })
+    });
+    view.run_until_parked();
+    assert_eq!(view.debug_bounds(FIRST).unwrap(), first);
+    assert!(view.debug_bounds(SECOND).is_none());
+}
+
+#[gpui::test]
+fn resize_and_zoom_restore_edge_controls_and_keep_copy_focus(cx: &mut TestAppContext) {
+    let xml = TARGETS.replacen(
+        "<startTime type=\"BEATS\"><csoundBeats>2</csoundBeats>",
+        "<startTime type=\"BEATS\"><csoundBeats>16</csoundBeats>",
+        1,
+    );
+    let (_dir, shell, _, mut view) = setup(cx, &xml);
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let scroll = cx.read(|cx| timeline.read(cx).scroll.clone());
+    view.simulate_resize(size(px(900.), px(920.)));
+    view.run_until_parked();
+    assert!(view.debug_bounds(SECOND).is_none());
+    let width = view.debug_bounds(FIRST).unwrap().size.width;
+    let wider = px(900.) + width * 8.5 - scroll.bounds().size.width;
+    view.simulate_resize(size(wider, px(920.)));
+    view.run_until_parked();
+    let edge = view.debug_bounds(SECOND).unwrap();
+    assert!(edge.left() < scroll.bounds().right() && edge.right() > scroll.bounds().right());
+    zoom_score(&mut view, true);
+    assert!(view.debug_bounds(SECOND).is_none());
+    zoom_score(&mut view, false);
+    assert_eq!(view.debug_bounds(SECOND).unwrap(), edge);
+
+    view.update(|window, cx| {
+        timeline.update(cx, |t, cx| {
+            let key = t.groups[0].layers[0].objects[1].key.to_opaque_id();
+            t.focus_track_copy(key, window, cx);
+        })
+    });
+    view.simulate_resize(size(px(900.), px(920.)));
+    view.run_until_parked();
+    assert!(view.debug_bounds(SECOND).unwrap().left() > scroll.bounds().right());
+    view.update(|window, cx| assert!(timeline.read(cx).track_copy_focus.is_focused(window)));
 }

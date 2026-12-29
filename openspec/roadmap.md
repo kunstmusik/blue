@@ -890,9 +890,9 @@ Continue this work alongside the numbered phases. Record results and outstanding
 
 ## Remaining automation
 
-### Phases 348–357 and remaining checks
+### Phases 348–358 and remaining checks
 
-The Windows desktop launcher passed on `da39aa7cc`. Repeat the installed recovery exercise with settings and library journals in an isolated account. In parallel, profile a dense Score in a release build. Keep physical checks separate.
+The Windows desktop launcher passed on `da39aa7cc`. Repeat the installed recovery exercise with settings and library journals in an isolated account. Use the [optimized Score comparison](specs/desktop-workbench/evidence.md#phase-358b-dense-score-controls) as a baseline for installed presentation checks. Keep physical checks separate.
 
 - **349. Editor menus.** [Compared Linux Live Code menus](specs/desktop-workbench/evidence.md#phase-349-live-code-menus) at both sizes and densities. Keep native macOS and Windows comparisons separate.
 - **350. Panel commands.** [26 panel commands](specs/desktop-workbench/visual-audit.md#phase-350-window-commands) passed hidden and closed tests. Continue [populated and native checks](changes/audit-populated-panel-commands/tasks.md).
@@ -901,9 +901,10 @@ The Windows desktop launcher passed on `da39aa7cc`. Repeat the installed recover
 - **348. Windows storage.** The [publication test](specs/rust-development/platforms.md#phase-348-wav-publication-on-disposable-storage) passed on APFS. Run it on disposable Windows exFAT storage to qualify new files, competing destinations and cleanup.
 - **353. Offline launcher.** [Linux frozen commands](specs/rust-development/evidence.md#phase-353-frozen-launcher-on-linux) passed. The [Windows desktop trial](specs/rust-development/evidence.md#phase-353-windows-launcher-verification) also passed. Trace the repeat compilation and verify the portable Windows graph separately.
 - **354. Audio lifecycle.** [Linux Stop and replay](specs/rust-development/evidence.md#phase-354-linux-stop-and-replay) passed with paced null output. Continue [controlled lifecycle measurements](changes/measure-desktop-audio-lifecycle/tasks.md).
-- **355. Composition workloads.** [Linux diagnostics](specs/rust-development/evidence.md#phase-355-linux-composition-diagnostics) cover six headless probes. Profile dense Score edits in a release build and measure presentation and retained memory.
+- **355. Composition workloads.** [Linux diagnostics](specs/rust-development/evidence.md#phase-355-linux-composition-diagnostics) cover six headless probes. Measure installed presentation and retained memory.
 - **356. Real projects.** [Two Linux desktop and exchange cases](specs/desktop-workbench/evidence.md#phase-356-linux-project-exchange) passed. Continue case-by-case review of the [remaining projects](specs/rust-development/bundled-project-compatibility.md).
 - **357. Release readiness.** [Continue tester builds](specs/rust-development/migration-readiness.md#phase-357-candidate-assessment). Reassess promotion after the remaining checks pass on a single candidate.
+- **358. Automated follow-ups.** [Constrained prompts](specs/desktop-workbench/evidence.md#phase-358a-discard-and-fallback-prompt-checks) and [dense Score controls](specs/desktop-workbench/evidence.md#phase-358b-dense-score-controls) passed simulated checks. Repeat the optimized comparison on Linux and Windows and check scroll and menu behavior on physical displays.
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.
 

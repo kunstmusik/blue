@@ -92,6 +92,13 @@ pub(super) struct OpenMenu {
     _dismiss: Subscription,
 }
 
+#[cfg(test)]
+impl OpenMenu {
+    pub(super) fn previous_focus(&self) -> Option<&FocusHandle> {
+        self.previous.as_ref()
+    }
+}
+
 impl Timeline {
     pub(super) fn structure_host_changed(
         &mut self,
@@ -144,7 +151,8 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) -> Option<Axis> {
         let open = self.structure_popup.as_ref()?;
-        if open.popup.upgrade().is_some()
+        let popup = open.popup.upgrade();
+        if popup.is_some()
             && self.structure_current(&open.scope, window, cx)
             && open.rem == window.rem_size()
             && open.bounds == self.scroll.bounds()
@@ -154,15 +162,17 @@ impl Timeline {
         }
         let open = self.structure_popup.take()?;
         self.advance_structure_generation();
-        window.defer(cx, move |window, cx| {
-            let _ = open.popup.update(cx, |menu, cx| {
-                if menu.focus_handle(cx).contains_focused(window, cx)
-                    && let Some(previous) = open.previous
-                {
-                    window.focus(&previous, cx);
-                }
-                cx.emit(DismissEvent);
-            });
+        // Restore while the previous frame still contains the menu's focus
+        // path. Unmounting its trigger invokes the window's lost-focus
+        // fallback before deferred work can inspect that path.
+        let popup = popup?;
+        if popup.focus_handle(cx).contains_focused(window, cx)
+            && let Some(previous) = open.previous
+        {
+            window.focus(&previous, cx);
+        }
+        window.defer(cx, move |_, cx| {
+            popup.update(cx, |_, cx| cx.emit(DismissEvent));
         });
         None
     }

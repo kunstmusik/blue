@@ -697,6 +697,7 @@ fn clock_ticks_at_high_project_magnification_use_the_drawable_horizon(cx: &mut T
 fn range_extending_past_the_score_keeps_the_axis_in_place(cx: &mut TestAppContext) {
     let (_dir, shell, p, mut view) = setup(cx, TARGETS);
     let timeline = magnified(&shell, &mut view);
+    let first = view.debug_bounds(FIRST).unwrap();
     let scroll = cx.read(|cx| timeline.read(cx).scroll.clone());
     view.update(|_, cx| {
         timeline.update(cx, |_, cx| {
@@ -705,7 +706,8 @@ fn range_extending_past_the_score_keeps_the_axis_in_place(cx: &mut TestAppContex
         });
     });
     view.run_until_parked();
-    let old = view.debug_bounds(FIRST).unwrap();
+    assert!(view.debug_bounds(FIRST).is_none());
+    let origin = view.debug_bounds("timeline-tick-0").unwrap();
     let position = ruler_point(&mut view, 9. * 3200.);
     view.simulate_click(
         position,
@@ -719,11 +721,19 @@ fn range_extending_past_the_score_keeps_the_axis_in_place(cx: &mut TestAppContex
         cx.read(|cx| p.read(cx).transport().unwrap().patch.range.start),
         9.
     );
-    assert_eq!(view.debug_bounds(FIRST).unwrap(), old);
+    assert_eq!(view.debug_bounds("timeline-tick-0").unwrap(), origin);
     assert_eq!(
         view.debug_bounds("timeline-start").unwrap().left(),
         position.x
     );
+    view.update(|_, cx| {
+        timeline.update(cx, |_, cx| {
+            scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        })
+    });
+    view.run_until_parked();
+    assert_eq!(view.debug_bounds(FIRST).unwrap(), first);
 }
 
 #[gpui::test]

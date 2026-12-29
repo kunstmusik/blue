@@ -340,19 +340,46 @@ fn scrolling_away_from_a_menu_revokes_it_even_after_scrolling_back(cx: &mut Test
     let (_dir, shell, p, mut view) = setup(cx, TARGETS);
     let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
     let block = view.debug_bounds(FIRST).unwrap();
-    right_click(&mut view, block.center());
-    for offset in [-600., 0.] {
-        view.update(|_, cx| {
-            timeline.update(cx, |t, cx| {
-                t.scroll.set_offset(point(px(offset), px(0.)));
-                cx.notify();
-            })
+    let focus = cx.read(|cx| timeline.read(cx).surface_focus());
+    for submenu in [false, true] {
+        view.update(|window, cx| window.focus(&focus, cx));
+        let position = if submenu {
+            let second = view.debug_bounds(SECOND).unwrap();
+            point(second.right() + px(12.), second.center().y)
+        } else {
+            block.center()
+        };
+        right_click(&mut view, position);
+        cx.read(|cx| {
+            let menu = timeline.read(cx).structure_popup.as_ref().unwrap();
+            assert_eq!(menu.previous_focus(), Some(&focus));
         });
-        view.run_until_parked();
-        assert!(cx.read(|cx| timeline.read(cx).structure_popup.is_none()));
+        let root = view.update(|window, cx| window.focused(cx).unwrap());
+        assert_ne!(root, focus);
+        if submenu {
+            choose(&mut view, "down right");
+            view.update(|window, cx| {
+                assert!(timeline.read(cx).structure_popup.is_some());
+                let active = window.focused(cx).unwrap();
+                assert_ne!(active, root);
+                assert_ne!(active, focus);
+            });
+        }
+        for offset in [-3600., 0.] {
+            view.update(|_, cx| {
+                timeline.update(cx, |t, cx| {
+                    t.scroll.set_offset(point(px(offset), px(0.)));
+                    cx.notify();
+                })
+            });
+            view.run_until_parked();
+            assert!(cx.read(|cx| timeline.read(cx).structure_popup.is_none()));
+            view.update(|window, _| assert!(focus.is_focused(window)));
+            assert_eq!(view.debug_bounds(FIRST).is_some(), offset == 0.);
+        }
+        choose(&mut view, "down enter");
+        assert!(!cx.read(|cx| p.read(cx).history().unwrap().dirty()));
     }
-    choose(&mut view, "down enter");
-    assert!(!cx.read(|cx| p.read(cx).history().unwrap().dirty()));
 }
 
 #[gpui::test]
