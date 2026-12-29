@@ -2,7 +2,9 @@
 
 Use [current capabilities](specs/) for behavior, [active changes](changes/) for scope and [delivery](delivery.md) for the workflow. Review this page when a capability lands or priorities change. Keep detailed plans in their changes and verification in capability evidence. The sequence below is provisional and never authorizes edits or commits by itself.
 
-**Migration goal.** A composer can open an existing Electron composition in Rust, continue editing, save, reopen in either application and produce equivalent audio without losing authored data. Keep Electron as the release default until a separate decision.
+**Current direction.** [Blue for Rust/GPUI](../apps/blue-gpui/README.md) is the main desktop app. The Electron beta is retired as the development target. Keep it available for compatibility checks, beta maintenance and the existing tag workflow. See the [current assessment](specs/rust-development/migration-readiness.md#phase-339-candidate-assessment) and [remaining work](#remaining-automation).
+
+**Migration goal.** A composer can open an existing Electron composition in Rust, continue editing, save, reopen in either application and produce equivalent audio without losing authored data. Release promotion and physical archival require separate decisions.
 
 See [Phases 161–165](#next-acceptance-checks), [parity tracking and CI](#parity-tracking-and-ci-by-phase-165), [provisional Phases 166–180](#provisional-phases-166180) and [parallel platform work](#parallel-platform-work).
 
@@ -870,3 +872,11 @@ Continue this work alongside the numbered phases. Record results and outstanding
 - Keep external execution and audio explicit. Revisit broader project permissions after the workbench reaches Electron parity. Reassess WASM replay limits with a real consumer. Replacing Electron release jobs requires a separate decision and [distribution review](../LICENSING.md#rust-dependency-and-bundle-review).
 - **After Electron feature parity**, revisit removing Node.js and pnpm from desktop development and releases. Evaluate Cargo aliases and a small `xtask` for orchestration, license checks and packaging. Keep CMake and Maven for the engine and Java helper. Try a pinned standalone OpenSpec CLI with Blue’s delivery checks. Verify a clean desktop build, test run and package with Node and pnpm absent. Decide which JavaScript tooling to retain separately for WASM consumers, browser tests, reference comparisons and documentation.
 - **After Electron feature parity**, update the [changelog](../CHANGELOG.md) by [its guide](../docs/changelog.md) and update the READMEs, starting with the [root](../README.md), [desktop](../apps/blue-gpui/README.md), [Rust](../rust/README.md) and [engine](../native/blue-engine/README.md) ones. Cover what users of the Electron application will notice, new permissions and settings, and intentional differences. Remove statements about unfinished work that no longer hold.
+
+## Remaining automation
+
+- **Render safety.** [Verify cancellation](changes/compare-exchanged-composition-audio/tasks.md) with existing and absent output files, an interrupted worker and a successful retry. Keep the separate check for the final 30 frames of the [recording](specs/desktop-workbench/evidence.md#phase-332-exchange-the-welcome-composition).
+- **Windows storage.** Exercise destination and parent replacement, open handles, sharing violations and stale cleanup in a disposable directory on native Windows CI. See [file identity checks](specs/rust-development/platforms.md#file-identity-checks-to-qualify-on-windows).
+- **Editing during playback.** Compare the Clips panel before and after a loop edit. Extend [Mixer verification](specs/desktop-workbench/live-mixer-gestures.md) to automated Pre with manual Post and compare both stereo lanes across Undo and replay.
+- **Presentation.** Exercise long opcode categories and MIDI templates at constrained widths. Keep the existing visual checks separate from real keyboard, device and display qualification.
+- **Build entry points.** Keep both Cargo projects independent. Evaluate a root launcher against the [standalone check](../rust/README.md#standalone-builds) before changing pins, moving manifests or deleting pnpm commands. Preserve comparison fixtures, documentation builds, CLI, release checks and packaging until each has a tested replacement.

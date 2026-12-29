@@ -1,7 +1,8 @@
 # Blue desktop workbench
 
-Use Blue to create and edit Blue projects, work on standalone Csound text,
-and play either through Blue Engine.
+This is the main Blue application, built with Rust and GPUI. Use it to edit
+projects and standalone Csound text and play either through Blue Engine.
+For a prebuilt version see [test installers](packaging/README.md).
 See the [desktop workbench specification](../../openspec/specs/desktop-workbench/spec.md)
 and [Rust data library](../../rust/README.md) for supported behavior.
 
@@ -9,22 +10,29 @@ and [Rust data library](../../rust/README.md) for supported behavior.
 
 ## Run
 
-Use the [pinned desktop toolchain](rust-toolchain.toml) and native GPUI build tools.
-See [standalone setup](../../rust/README.md#standalone-builds) for mixed rustup and Homebrew installations. On macOS, install Xcode
-with Metal support. From the repository root, run any of these commands.
-
-```sh
-pnpm rust:ui
-pnpm rust:ui rust/fixtures/sine.blue
-pnpm rust:ui /path/to/piece.csd
-```
-
-From this directory, use Cargo directly.
+With rustup first on your PATH, run Cargo in `apps/blue-gpui` to select the
+[pinned desktop toolchain](rust-toolchain.toml). The desktop build needs a C
+compiler for QuickJS and native GPUI tools. On macOS install Xcode with Metal
+support. On Windows use the MSVC toolchain and Windows SDK. On Linux see the
+[desktop CI packages](../../.github/workflows/desktop-checks.yml), including
+Fontconfig, Wayland, XCB and xkbcommon development headers.
 
 ```sh
 cargo run --locked
 cargo run --locked -- ../../rust/fixtures/sine.blue
 cargo run --locked -- --edit-project /path/to/study.blue
+```
+
+These commands launch Welcome, open a read-only example or edit a project,
+respectively. See [Play audio](#play-audio) for the separate engine setup.
+The app itself builds without pnpm. For [cross-workspace checks](../../rust/README.md#run-from-the-repository-root)
+and mixed rustup and Homebrew installations, the root scripts also select
+the matching toolchain.
+
+```sh
+pnpm rust:ui
+pnpm rust:ui rust/fixtures/sine.blue
+pnpm rust:ui /path/to/piece.csd
 ```
 
 ## Repeat desktop visual checks
@@ -55,7 +63,7 @@ Use **Manage** to sign in for this app session. **Export** prepares a saved user
 
 ## Library storage
 
-In an editable project use **Window → Properties → Libraries** for the shared user tree. Search or filter by type and select an item to inspect it. Open **Project SoundObjects** with **F4** to inspect definitions stored in that project. Both panels can float. Opening the user panel starts the storage helper and can trigger migration. Opening Project SoundObjects alone does not start it.
+In an editable project use **Window → Properties → Libraries** for the shared user tree. Search or filter by type and select an item to inspect it. Open **Project SoundObjects** with **F4** to inspect definitions stored in that project. Both panels can float. Opening the user panel starts the native library service and can trigger migration. Opening Project SoundObjects alone does not start it.
 
 Select a direct PianoRoll in Project SoundObjects to edit its notes in Library Item. Undo and Redo operate on the roll while you edit. **Next Draft** returns to a parked edit. **Save** in Library Item updates all linked Instances together as one project action. Independent copies keep their own notes. Save the project separately to write the file. Changes to linked Score phrases are heard on the next Play.
 
@@ -616,7 +624,7 @@ Toggle **Follow playback by scrolling score** with Cmd+Shift+F on Mac or Ctrl+Sh
 
 ### Test or audition a Score Object
 
-Choose **Test** in GenericScore, PianoRoll, PatternObject, PolyObject, Machine, JMask or Tracker to inspect generated score text without starting playback. GenericScore and JMask also accept **Cmd/Ctrl+T**. Tracker keeps its Tie shortcut. Scripted objects need their authorized runtimes. External Test reports that commands are unavailable.
+Choose **Test** in GenericScore, PianoRoll, PatternObject, PolyObject, Machine, JMask or Tracker to inspect generated score text without starting playback. GenericScore and JMask also accept **Cmd/Ctrl+T**. Tracker keeps its Tie shortcut. Scripted objects need their authorized runtimes. For External objects, apply changes to the command or input text before choosing **Test**. Review the [separate command permission](#allow-project-scripts) first.
 
 Select SoundObjects in the Score and choose **Project → Audition ScoreObjects** or **Cmd/Ctrl+Shift+A**. This plays a temporary selection once. Press a Score object or the empty canvas to stop an active standalone audition and start editing with the same press. The ruler and popups do not interrupt it. A selection inside a scaled or repeated parent keeps its timeline timing. Stop active playback and release live input first. If Project Audio is idle, you can choose **Render separately** to let audition use the device. Project Audio resumes after the audition finishes if the project is still current. **Stop** keeps it off. A single Track AudioClip can also be auditioned with an authorized recording. Pattern layer sources remain unavailable for this command.
 
@@ -1897,11 +1905,13 @@ use ordinary playback.
 
 ## Allow project scripts
 
-Opening a project runs no script. When you Play, render, freeze, Test, trigger, launch a clip or enter a console command that needs a script, Blue asks first. **Allow Once** lasts until you close the window. **Always Allow** (saved projects only) remembers the file and a fingerprint of its scripts; Blue asks again if another program changes them. Saving your own edits in Blue keeps it. **Don't Allow** is the default. Play asks only for scripts in the Score; a scripted clip asks when you launch it from silence. Turning on **Project Audio** still starts input if you refuse; a launch then says why clips were left out, and turning it off and on tries again. JavaScript and Python/Clojure are separate permissions. External commands stay refused.
+Opening a project runs no script. When you Play, render, freeze, Test, trigger, launch a clip or enter a console command that needs a script, Blue asks first. **Allow Once** lasts until you close the window. **Always Allow** (saved projects only) remembers the file and a fingerprint of its scripts; Blue asks again if another program changes them. Saving your own edits in Blue keeps it. **Don't Allow** is the default. Play asks only for scripts in the Score; a scripted clip asks when you launch it from silence. Turning on **Project Audio** still starts input if you refuse; a launch then says why clips were left out, and turning it off and on tries again. JavaScript and Python/Clojure are separate permissions. Downloading a project's Clojure libraries also requires approval of the listed libraries, versions and repositories.
+
+**External commands** require separate permission. An External SoundObject or a Machine with External score generation can run shell commands with your account’s access to files and the network. Check the command preview and input text before allowing execution. Choose **Don't Allow** if you do not trust them. **Always Allow** requires a saved project with no unsaved External edits. Changing a command or its input text invalidates that permission. Editing a running clip never executes its new command at the loop boundary.
 
 Allowed scripts run with no further question. Python and Clojure have your user permissions, including filesystem and network access, and can load other files, which the fingerprint does not cover. Allow only projects you trust. OSC and MCP never ask this; they report that the project must be allowed first. An MCP permission to edit, play or render gives no permission to run scripts.
 
-**Settings → Scripts** lists remembered projects, with **Remove**, and holds the path of the Java helper. Project Properties shows the open project's permission and can withdraw it. A script or playback already running is not stopped.
+**Settings → Scripts** lists remembered projects, with **Remove**, and holds the path of the Java helper. Project Properties shows the open project's permission and can withdraw it. Withdrawing External permission cancels pending and running External work. Audio already sent to the engine can continue playing.
 
 In **Settings → Scripts**, you can enter an absolute path to a trusted Python
 library folder. Apply the change and reopen the project. Packaged top-level

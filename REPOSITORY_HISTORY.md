@@ -1,7 +1,8 @@
 # Blue Repository History
 
-This repository contains the current Blue 3 TypeScript/Electron line and the
-preserved history of the original Java/NetBeans application.
+Blue 3 now uses [Rust and GPUI](apps/blue-gpui/README.md) for its main desktop app.
+This record describes the earlier transition from Java/NetBeans to
+TypeScript/Electron. Both histories remain in this repository.
 
 ## Repository transition
 

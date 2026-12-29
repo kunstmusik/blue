@@ -1,10 +1,17 @@
 # Blue Release Guide
 
-This guide defines the maintainer procedure and security boundary for Electron desktop packages. GPUI currently provides a [local unsigned macOS app](../apps/blue-gpui/README.md#local-macos-bundle). See [Rust distribution checks](../LICENSING.md#rust-dependency-and-bundle-review) before preparing any Rust release.
+Blue's main desktop uses Rust and GPUI. The [test installers](../apps/blue-gpui/packaging/README.md)
+and [local macOS app](../apps/blue-gpui/README.md#local-macos-bundle) are available for testing.
+A Rust release requires a separate decision, [platform qualification](../openspec/specs/rust-development/platforms.md)
+and [distribution review](../LICENSING.md#rust-dependency-and-bundle-review).
+
+The [tagged desktop workflow](../.github/workflows/release.yml) still packages
+Electron. This guide covers that workflow for beta maintenance. Its version
+checks, signing policy and publication instructions apply to Electron.
 
 For standalone npm packages (`@kunstmusik/blue-data` and `@kunstmusik/blue-cli`) and the tagged `blue-projects` agent skill, see the [npm tooling release guide](npm-release-guide.md). Desktop `v*.*.*` releases and npm/skill `npm-v*` releases are independent, with separate versions, tags, GitHub Environments (`release` vs. `npm-release`), and release workflows.
 
-Blue's packaged release supports macOS arm64, Windows x64, and Linux x64. It
+The Electron package targets macOS arm64, Windows x64, and Linux x64. It
 ships Blue, its Java helper, and a revision-matched Blue Engine sidecar. Csound
 7 remains an optional runtime installation required for playback/rendering,
 and users need a Java runtime for Java-backed features. Blue can start,
@@ -12,28 +19,26 @@ open/edit/save projects, and report Csound diagnostics without Csound.
 
 ## Signing Policy
 
-Contributor builds, CI package checks, develop-branch artifacts, prereleases, and stable releases are unsigned. They must not require Apple Developer ID credentials, notarization credentials, Azure Trusted Signing values, or GitHub OIDC signing permissions.
+Electron packages and tagged releases are unsigned. They must not require Apple Developer ID credentials, notarization credentials, Azure Trusted Signing values, or GitHub OIDC signing permissions.
 
 The GitHub `release` Environment is still used as the tagged-release publisher boundary and future signing-credential scope. Because Blue currently has one maintainer, it does not require a second-person reviewer: pushing the immutable version tag is the maintainer's explicit publication decision. Signing and notarization are future work because the project does not currently fund the required signing programs and keys. `pnpm release:preflight` remains as an advisory future-readiness check and is not part of the current tagged-release gate.
 
 ## Release Channels
 
-| Channel            | Trigger                              | Signing  | Publication                                                |
-| ------------------ | ------------------------------------ | -------- | ---------------------------------------------------------- |
-| PR verification    | Pull requests to `develop` or `main` | Unsigned | Versioned GitHub Actions artifacts only; no GitHub Release |
-| Develop build      | Pushes to `develop`                  | Unsigned | Versioned GitHub Actions artifacts only; no GitHub Release |
-| Prerelease release | Immutable `vX.Y.Z-<prerelease>` tag  | Unsigned | One public GitHub prerelease after complete verification   |
-| Stable release     | Immutable `vX.Y.Z` tag               | Unsigned | One public GitHub Release after complete verification      |
+[Pull requests](../.github/workflows/pr.yml) and [pushes](../.github/workflows/develop.yml)
+on the configured branches use the [Rust package workflow](../.github/workflows/desktop-packages.yml).
+They upload commit-specific test installers without publishing a GitHub Release.
 
-Do not create a tagged release from an untagged commit, a branch name, or a tag whose version does not match `packages/blue-app/package.json`.
+The Electron workflow publishes a prerelease for an immutable
+`vX.Y.Z-<prerelease>` tag or a stable release for `vX.Y.Z`. The tag must
+match `packages/blue-app/package.json`. Never publish from an untagged commit
+or branch name.
 
 ### Implemented commands
 
-| Workflow        | Implemented commands                                                                                                                                                                             |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| PR verification | Package input checks, tests, lint, target packaging, and packaged-app smoke checks; directly uploads `blue-{os}-{cputype}-{version}-pr{number}.{ext}` Actions artifacts                          |
-| Develop build   | The same package checks on pushes to `develop`; directly uploads `blue-{os}-{cputype}-{version}-{short-sha}.{ext}` Actions artifacts and creates no GitHub Release                               |
-| Tagged release  | Tag/version validation, unsigned native-package staging, verified manifest consolidation, draft creation, and final `gh release edit --draft=false` from the `release` Environment publisher job |
+The tagged workflow validates the version, stages unsigned native packages,
+verifies the consolidated manifest and creates a draft. Only the publisher
+job in the `release` Environment may run `gh release edit --draft=false`.
 
 ## Local Prerequisites
 
@@ -59,7 +64,8 @@ pnpm test
 pnpm lint
 ```
 
-The implemented host-platform package and smoke commands are:
+For an interactive comparison run `pnpm --filter @blue/app dev` after the build.
+Use the following commands to check the unpacked Electron application.
 
 ```bash
 pnpm --filter @blue/app rebuild:native
@@ -78,7 +84,7 @@ pnpm --filter @blue/app release:metadata
 pnpm verify:package-inputs
 ```
 
-`release:metadata` defaults to the `development` channel. PR and develop jobs explicitly use that channel, while tagged-release package jobs derive `BLUE_RELEASE_CHANNEL` from the version: a hyphenated version uses `prerelease`, and a plain `X.Y.Z` version uses `stable`. The generated, ignored `packages/blue-app/release-metadata.json` records the application version, build time, full source revision, channel, release version, name, and notes. `electron-builder` embeds it in the ASAR for the About Blue window.
+Local Electron packaging defaults to the `development` channel. Tagged Electron jobs derive `BLUE_RELEASE_CHANNEL` from the version. A hyphenated version uses `prerelease`, and a plain `X.Y.Z` version uses `stable`. Rust test installers use their Cargo version and commit ID independently. The generated, ignored `packages/blue-app/release-metadata.json` records the application version, build time, full source revision, channel, release version, name, and notes. `electron-builder` embeds it in the ASAR for the About Blue window.
 
 `verify:package-inputs` runs from the repository root and validates that metadata, including its version, timestamp, full revision, required release fields, and expected channel. It also checks that the Java helper JAR, Python library, built Electron entries (including shared runtime modules), externalized workspace packages, pinned Electron version, ZeroMQ native binary, Vite externals contract, and exactly one revision/protocol/target/hash-matched Blue Engine are present before packaging. Every `package:*` script invokes it automatically after generating metadata.
 
@@ -131,22 +137,21 @@ The PR and develop workflows must not reference the `release` Environment. Pull 
 
 ## Develop Actions Artifact Procedure
 
-1. Push the intended source revision to `develop`.
-2. Wait for the macOS arm64, Windows x64, and Linux x64 jobs in `.github/workflows/develop.yml`.
-3. Confirm the Actions artifacts use these exact forms:
-   - `blue-macos-arm64-{version}-{short-sha}.dmg`
-   - `blue-windows-x64-{version}-{short-sha}.exe`
-   - `blue-linux-x64-{version}-{short-sha}.AppImage`
-   - `blue-linux-x64-{version}-{short-sha}.deb`
-4. Download at least one artifact on its matching platform and run the packaged-app smoke validation:
-   ```bash
-   pnpm --filter @blue/app verify:packaged-app -- --package-dir <unpacked-dir>
-   ```
-5. Confirm the workflow created no GitHub Release and used no production credentials.
+1. Choose a run for the intended commit on `develop`, `main` or `codex/rust-gpui`.
+   Check the desktop verification and installer jobs separately.
+2. Follow the [Rust test installer instructions](../apps/blue-gpui/packaging/README.md)
+   for the matching platform. The filenames include the desktop crate version
+   and abbreviated revision. PR builds also include the PR number.
+3. Check the packaged probes, resources and notices. Record interactive
+   testing and physical audio results separately. The Electron smoke commands
+   above apply only to a separate Electron build.
 
-Develop artifacts are retained by GitHub Actions for 30 days. They are not release assets and are never promoted in place; every prerelease or stable tag always triggers a fresh build.
+Test installers expire after 14 days. Every tagged release builds fresh packages.
 
 ## Blue 3.0.0 desktop acceptance
+
+These checks belong to the existing Electron tag procedure. A green Rust
+installer job gives no evidence about the Electron package.
 
 Before creating the immutable stable tag, run the same local preflight used
 by the tagged workflow. To check the outstanding sign-offs before the version bump, run

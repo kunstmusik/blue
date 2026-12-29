@@ -1,6 +1,6 @@
 # Working on Blue 3
 
-New development targets Rust and GPUI. Maintain Electron for defects, compatibility, releases and comparison. Keep existing release defaults until an explicit migration decision. Consult [the constitution](openspec/constitution.md), [maintainer guides](docs/README.md) and local AGENTS.md files first.
+Blue’s main app is the [Rust/GPUI desktop](apps/blue-gpui/README.md). Start new product work there. The retired Electron desktop remains available for beta maintenance, compatibility checks and visual reference. Preserve tagged release tooling until a separate release decision. Consult [the constitution](openspec/constitution.md), [maintainer guides](docs/README.md) and local AGENTS.md files first.
 
 ## Start a session
 

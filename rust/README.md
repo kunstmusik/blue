@@ -1,12 +1,20 @@
 # Blue project data in Rust and WebAssembly
 
-The [blue-data](crates/blue-data/src/lib.rs) crate implements [musical time](../openspec/specs/musical-time/spec.md), [project XML](../openspec/specs/project-xml/spec.md) and [CSD generation](../openspec/specs/csd-generation/spec.md). [blue-data-wasm](crates/blue-data-wasm/src/lib.rs) exposes the same Rust code to Node and browsers. The [GPUI desktop app](../apps/blue-gpui/README.md) links the native crate and plays realtime CSD through Blue Engine. TypeScript remains the live reference.
+The [blue-data](crates/blue-data/src/lib.rs) crate implements [musical time](../openspec/specs/musical-time/spec.md), [project XML](../openspec/specs/project-xml/spec.md) and [CSD generation](../openspec/specs/csd-generation/spec.md). [blue-data-wasm](crates/blue-data-wasm/src/lib.rs) exposes the same Rust code to Node and browsers. The [GPUI desktop app](../apps/blue-gpui/README.md) links the native crate and plays realtime CSD through Blue Engine. The Rust desktop is the main app. The retired Electron beta and its TypeScript libraries remain the live comparison targets.
 
 For a new development session read the [Rust instructions](AGENTS.md), [ownership map](../docs/modularization.md#rust-and-gpui-ownership) and [delivery checklist](../openspec/delivery.md).
 
 ## Run from the repository root
 
-Use the [pinned Rust toolchain](#standalone-builds), Node 22.20+ or 24.11+ and the repository's pinned pnpm. For a fresh checkout, install the dependencies used by the reference build and Playwright. The setup command installs the WASM target and the matching CLI under `rust/target/tools`.
+For the main app alone, run `cargo run --locked` from [apps/blue-gpui](../apps/blue-gpui/README.md#run). To stay at the repository root, give rustup the [desktop toolchain](../apps/blue-gpui/rust-toolchain.toml) explicitly. Cargo selects a toolchain from the working directory before reading the manifest.
+
+```sh
+cargo +1.101.0 run --locked --manifest-path apps/blue-gpui/Cargo.toml
+```
+
+The portable and desktop builds intentionally use independent lockfiles, profiles and toolchains. The root `package.json` coordinates comparisons, packaging, governance and the historical Electron workspace. Keep these tools available when testing compatibility.
+
+For full verification use the [pinned Rust toolchain](#standalone-builds), Node 22.20+ or 24.11+ and the repository's pinned pnpm. For a fresh checkout, install the dependencies used by the reference build and Playwright. The setup command installs the WASM target and the matching CLI under `rust/target/tools`.
 
 ```sh
 pnpm --filter blue-workspace --filter @blue/data --filter @blue/engine-client --filter @blue/app --filter blue-cli install --frozen-lockfile --ignore-scripts

@@ -159,7 +159,8 @@ components:
 ## GPUI ports
 
 This is the canonical desktop design standard for new and changed Rust/GPUI
-surfaces. Electron remains the shipped default and the visual reference. Use
+surfaces. Blue’s main app is the Rust desktop. The retired Electron beta
+provides a visual reference. Use
 its running UI for composition, control order, copy, icons and interaction.
 Where a detail conflicts with this standard, follow the standard and record
 why the result differs. These targets do not certify existing views.
