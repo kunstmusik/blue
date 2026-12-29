@@ -134,8 +134,7 @@ fn review_cancel_choose_and_reject_superseded_reply(cx: &mut TestAppContext) {
     assert!(view.debug_bounds("sysex-slot-31").unwrap().top() > list.bottom());
     view.simulate_keystrokes("end");
     assert_last_visible(&mut view);
-    view.simulate_keystrokes("enter");
-    view.run_until_parked();
+    crate::test_support::press_key(&mut view, "enter");
     assert_eq!(voice(cx).controls[0].value, 32);
     view.simulate_resize(original);
     view.run_until_parked();

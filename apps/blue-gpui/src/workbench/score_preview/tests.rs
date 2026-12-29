@@ -22,6 +22,57 @@ fn click(view: &mut VisualTestContext, id: &'static str) {
 }
 
 #[gpui::test]
+fn generic_test_rejects_marked_text_and_preserves_the_local_undo_step(cx: &mut TestAppContext) {
+    use gpui_kit::{EntityInputHandler, Focusable};
+    let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+    view.update(|window, _| window.activate_window());
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
+    click(&mut view, "project-score");
+    let (project, input, original) = view.update(|window, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!("expected a project");
+        };
+        let project = project.clone();
+        let input = project.read(cx).draft.as_ref().unwrap().score.clone();
+        let original = input.read(cx).value();
+        input.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "五", None, window, cx);
+        });
+        (project, input, original)
+    });
+    view.run_until_parked();
+    click(&mut view, "generic-score-test");
+    assert!(view.debug_bounds("score-composition-warning").is_some());
+    view.update(|window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        assert!(input.focus_handle(cx).is_focused(window));
+        assert!(input.read(cx).is_composing());
+        assert!(
+            shell
+                .read(cx)
+                .score_panel()
+                .unwrap()
+                .score_test
+                .running
+                .borrow()
+                .is_none()
+        );
+        assert!(!project.read(cx).history().unwrap().dirty());
+        input.update(cx, |input, cx| input.unmark_text(window, cx));
+    });
+    view.run_until_parked();
+    assert_ne!(cx.read(|cx| input.read(cx).value()), original);
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    assert_eq!(cx.read(|cx| input.read(cx).value()), original);
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
 fn testing_pending_generic_score_leaves_history_and_player_alone(cx: &mut TestAppContext) {
     let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
     view.dispatch_action(crate::ShowScoreEditor);

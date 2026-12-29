@@ -307,7 +307,11 @@ fn rendered_window_body_sets_inherited_text_on_each_frame(cx: &mut TestAppContex
     }
     crate::test_support::init(cx);
     let probe = Probe::start();
-    let handle = cx.open_window(gpui::size(px(760.), px(590.)), |_, _| Content);
+    // Match the desktop root so the client frame can observe modal layers.
+    let handle = cx.open_window(gpui::size(px(760.), px(590.)), |window, cx| {
+        let content = cx.new(|_| Content);
+        gpui::component::Root::new(content, window, cx)
+    });
     cx.run_until_parked();
     probe.assert_label(
         "Window body",

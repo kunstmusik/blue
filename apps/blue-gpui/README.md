@@ -2135,9 +2135,9 @@ The app uses the following components.
 - [gpui_platform_apple 0.3.0](https://crates.io/crates/gpui_platform_apple/0.3.0), Apache-2.0, Copyright 2022–2025 Zed Industries, Inc. The native macOS font test uses the same Apple text backend as the app.
 - [blue-data](../../rust/README.md#provenance), the local GPL-3.0-or-later
   project reader and compiler with the [Blue MIT notice](../../rust/LICENSE-blue-data-MIT).
-- [GPUI Kit 1.0.0](https://github.com/longbridge/gpui-kit/tree/9c586e3a6ee147841a75aed97a33dcc8f47a870f)
+- [GPUI Kit 1.2.0](https://github.com/longbridge/gpui-kit/tree/418ca9386eed10fc33e1d2bf778fb987180366b5)
   and [GPUI 0.3.0](https://crates.io/crates/gpui/0.3.0), Apache-2.0.
-  Kit's bundled icons have a [local copy](assets/LICENSE-LUCIDE) of the [Lucide ISC and Feather MIT notices](https://github.com/longbridge/gpui-kit/blob/9c586e3a6ee147841a75aed97a33dcc8f47a870f/crates/assets/LICENSE-LUCIDE).
+  Kit's bundled icons have a [local copy](assets/LICENSE-LUCIDE) of the [Lucide ISC and Feather MIT notices](https://github.com/longbridge/gpui-kit/blob/418ca9386eed10fc33e1d2bf778fb987180366b5/crates/assets/LICENSE-LUCIDE).
 - [tempfile 3.27.0](https://crates.io/crates/tempfile/3.27.0), MIT or Apache-2.0, for CSD snapshots, staged project saves, zoom and recent file preferences, and isolated probes.
 - [same-file 1.0.6](https://crates.io/crates/same-file/1.0.6), Copyright 2017 Andrew Gallant, under the [MIT option](../../rust/licenses/same-file-MIT.txt). The desktop uses this existing transitive dependency directly to verify file and directory identity during Track media import.
 - [rfd 0.18.0](https://crates.io/crates/rfd/0.18.0), Copyright (c) 2022 Bartłomiej Maryńczak, [MIT](../../rust/licenses/rfd-MIT.txt). The desktop uses `rfd` (`default-features = false`, `xdg-portal`, `wayland`; no GTK) through `src/file_dialog.rs` for native open/save dialogs with type filters and starting folders.

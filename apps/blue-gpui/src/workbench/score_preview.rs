@@ -391,7 +391,9 @@ impl Workbench {
         let draft = match self.preview_draft(request, cx) {
             Ok(draft) => draft,
             Err(error) => {
-                show(Err(error), state, window, cx);
+                if !super::drafts::warn_if_composing(&error, window, cx) {
+                    show(Err(error), state, window, cx);
+                }
                 return None;
             }
         };

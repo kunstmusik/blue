@@ -176,7 +176,8 @@ fn script_test_leaves_marked_text_uncommitted(cx: &mut TestAppContext) {
     view.run_until_parked();
     click(&mut view, "score-script-test");
     view.update(|window, cx| {
-        assert!(window.has_active_dialog(cx));
+        assert!(!window.has_active_dialog(cx));
+        assert!(gpui_kit::Focusable::focus_handle(&input, cx).is_focused(window));
         assert!(input.read(cx).is_composing());
         assert!(
             editor
@@ -187,6 +188,7 @@ fn script_test_leaves_marked_text_uncommitted(cx: &mut TestAppContext) {
         );
         assert!(!editor.read(cx).score_test.object_running());
     });
+    assert!(view.debug_bounds("score-composition-warning").is_some());
 }
 
 #[gpui::test]

@@ -64,6 +64,19 @@ fn write_constant_wave(path: &std::path::Path, frame: &[i16], seconds: u32) {
     std::fs::write(path, bytes).unwrap();
 }
 
+/// GPUI's simulate_keystrokes sends only key-down. A focused Kit button
+/// activates on release, including Enter inside a dialog.
+pub(crate) fn press_key(view: &mut VisualTestContext, key: &'static str) {
+    let keystroke = gpui_kit::Keystroke::parse(key).unwrap();
+    view.simulate_event(gpui_kit::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    view.simulate_event(gpui_kit::KeyUpEvent { keystroke });
+    view.run_until_parked();
+}
+
 pub(crate) fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
         crate::configure(cx);

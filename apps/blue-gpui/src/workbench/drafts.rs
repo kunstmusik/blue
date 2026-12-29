@@ -6,6 +6,48 @@ use gpui_kit::*;
 
 const MANAGER_PENDING: &str = "Finish the Score Manager rename or press Escape in its field first.";
 
+// Kit commits a marked range on blur. Reject the request in place while
+// the issuing window still owns the IME, before showing any modal.
+pub(super) fn warn_if_composing(message: &str, window: &mut Window, cx: &mut App) -> bool {
+    use crate::style::{BlueTypography, TextRole};
+    use gpui_kit::component::{
+        WindowExt,
+        input::AnyInputState,
+        notification::{Notification, NotificationType},
+    };
+    let composing = match window.focused_input(cx) {
+        Some(AnyInputState::Input(input)) => input.read(cx).is_composing(),
+        Some(AnyInputState::Textarea(input)) => input.read(cx).is_composing(),
+        Some(AnyInputState::Editor(input)) => input.read(cx).is_composing(),
+        Some(AnyInputState::Otp(_)) | None => false,
+    };
+    if !composing {
+        return false;
+    }
+    struct CompositionWarning;
+    let message = SharedString::from(message.to_owned());
+    window.push_notification(
+        Notification::new()
+            .id::<CompositionWarning>()
+            .with_type(NotificationType::Warning)
+            .content(move |_, _, _| {
+                div()
+                    .debug_selector(|| "score-composition-warning".into())
+                    .blue_text(TextRole::Body)
+                    .child(crate::style::measured(message.clone()))
+                    .into_any_element()
+            }),
+        cx,
+    );
+    true
+}
+
+pub(super) fn report_draft_error(message: &str, window: &mut Window, cx: &mut App) {
+    if !warn_if_composing(message, window, cx) {
+        files::alert(message, window, cx);
+    }
+}
+
 impl Workbench {
     fn live_dirty(&self, cx: &App) -> bool {
         self.blue_live
@@ -84,7 +126,7 @@ impl Workbench {
             return true;
         };
         if project.read(cx).project_code_composing(cx) {
-            files::alert("Finish composing text before continuing.", window, cx);
+            report_draft_error("Finish composing text before continuing.", window, cx);
             return false;
         }
         if !project.read(cx).pending(cx) {

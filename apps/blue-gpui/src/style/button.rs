@@ -102,11 +102,9 @@ mod tests {
         let (_, view) = cx.add_window_view(|_, _| Labels);
         view.update(|window, cx| window.draw(cx).clear(cx));
         probe.assert_label("Snap", TextRole::Body, rgb(palette::FOREGROUND).into());
-        probe.assert_label(
-            "Override",
-            TextRole::Body,
-            rgb(palette::CONTROL_MUTED).into(),
-        );
+        // Kit 1.2 fades the entire disabled label container. Its nested
+        // text inherits the normal foreground before opacity is applied.
+        probe.assert_label("Override", TextRole::Body, rgb(palette::FOREGROUND).into());
         probe.assert_label("Save", TextRole::Body, rgb(palette::BRIGHT).into());
         probe.assert_label("+", TextRole::Callout, rgb(palette::BRIGHT).into());
         view.update(|window, _| {

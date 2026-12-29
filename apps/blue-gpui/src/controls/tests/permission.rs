@@ -407,7 +407,7 @@ fn nothing_happens_before_yes_and_each_choice_lasts_as_it_says(cx: &mut TestAppC
 
     let call = f.title("Three");
     f.prompted();
-    f.view.simulate_keystrokes("enter");
+    crate::test_support::press_key(&mut f.view, "enter");
     assert_eq!(f.code(call), "ACCESS_DENIED");
     f.pass(30);
 

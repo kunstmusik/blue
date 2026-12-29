@@ -820,8 +820,8 @@ The [Phase 217 audit](specs/rust-development/evidence.md#phase-217-engineering-a
 
 ### Before Phase 331 — Dependency maintenance
 
-1. Refresh the Csound editor grammar, HTTP client and build dependencies. Keep the current TLS provider.
-2. Qualify GPUI Kit 1.2 with particular attention to prompt defaults, keyboard navigation, composition and draft ownership.
+1. [Refreshed the Csound editor grammar, HTTP client and build dependencies](specs/rust-development/evidence.md#pre-331-dependency-patches) with the existing TLS provider.
+2. [Qualified GPUI Kit 1.2](specs/rust-development/evidence.md#pre-331-gpui-kit-12) locally for prompt defaults, keyboard navigation, composition and draft ownership.
 3. Coordinate WASM tooling and native library updates. Verify live SQLite interoperability and backup, Unicode search, randomness and browser parity before moving to Phase 331.
 
 ### Parallel platform work

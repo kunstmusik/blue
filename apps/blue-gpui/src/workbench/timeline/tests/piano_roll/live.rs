@@ -474,6 +474,10 @@ fn live_roll_unconfirmed_note_composition_keeps_the_trigger_owner(cx: &mut TestA
     view.run_until_parked();
     assert!(cx.read(|cx| input.read(cx).is_composing()));
     click(&mut view, TWO);
+    view.update(|window, cx| {
+        assert!(gpui_kit::Focusable::focus_handle(&input, cx).is_focused(window));
+        assert!(input.read(cx).is_composing());
+    });
     assert_eq!(cx.read(|cx| selected(&shell, cx)).as_deref(), Some("one"));
     assert_eq!(cx.read(|cx| binding(&project, cx)), original);
     assert!(cx.read(|cx| roll.read(cx).has_property_error()));

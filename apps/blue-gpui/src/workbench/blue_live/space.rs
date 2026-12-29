@@ -438,7 +438,11 @@ impl BlueLive {
             .justify_center()
             .px(unit(4.))
             .child(div().truncate().child(title))
+            // Kit commits a marked range on blur. Let select settle the
+            // inspected editor before it explicitly moves focus to this grid.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                window.prevent_default();
                 selected_scope.set(None);
                 if let Some(panel) = right.upgrade()
                     && Self::select(&panel, &mouse_scope, &right_target, window, cx)

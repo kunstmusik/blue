@@ -41,6 +41,32 @@ fn shortcut(child: &mut VisualTestContext) {
     child.run_until_parked();
 }
 
+// The detached editor offers both catalog opcodes and local variables.
+// Enter belongs to that popup until the composer dismisses it.
+fn dismiss_completion_before_apply(
+    study: &Study,
+    child: &mut VisualTestContext,
+    cx: &TestAppContext,
+) {
+    let input = cx.read(|cx| {
+        study
+            .project
+            .read(cx)
+            .editor_of(&study.track, InstrumentTab::Body)
+            .unwrap()
+            .clone()
+    });
+    let before = xml(study, cx);
+    let draft = text(study, cx, InstrumentTab::Body);
+    assert!(cx.read(|cx| input.read(cx).completion_menu_state().open));
+    shortcut(child);
+    assert_eq!(status(study, cx), Status::Current);
+    assert_eq!(xml(study, cx), before);
+    child.simulate_keystrokes("escape");
+    assert!(!cx.read(|cx| input.read(cx).completion_menu_state().open));
+    assert_eq!(text(study, cx, InstrumentTab::Body), draft);
+}
+
 const MODIFIED: &str = "track-apply-modified";
 const APPLYING: &str = "track-apply-applying";
 const FAILED: &str = "track-apply-failed";
@@ -114,6 +140,7 @@ fn track_apply_busy_and_refusal_belong_to_the_submitted_body(cx: &mut TestAppCon
     let (study, _main, mut child, player) = scheduled(cx);
     let initial = text(&study, cx, InstrumentTab::Body);
     type_body(&mut child, "bad opcode");
+    dismiss_completion_before_apply(&study, &mut child, cx);
     shortcut(&mut child);
     badge(&mut child, Some(APPLYING));
     let token = cx.read(|cx| player.read(cx).test_track_token());
@@ -151,6 +178,7 @@ fn track_apply_accepts_only_the_queued_version_then_tracks_rollback(cx: &mut Tes
     let initial = text(&study, cx, InstrumentTab::Body);
     let submitted = initial.replace(", p4", ", p4 + 110");
     type_body(&mut child, &submitted);
+    dismiss_completion_before_apply(&study, &mut child, cx);
     shortcut(&mut child);
     badge(&mut child, Some(APPLYING));
     let committed = xml(&study, cx);

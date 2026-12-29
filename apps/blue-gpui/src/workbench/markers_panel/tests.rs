@@ -155,7 +155,7 @@ fn reselecting_the_same_base_validates_pending_time(cx: &mut TestAppContext) {
     for (text, expected, invalid) in [("2.5", 2.5, false), ("unfinished", 2.5, true)] {
         field(&mut window, &panel, "markers-time-0", text);
         click(&mut window, "markers-base-0");
-        window.simulate_keystrokes("down enter");
+        window.simulate_keystrokes("enter");
         window.run_until_parked();
         cx.read(|cx| {
             let p = project.read(cx);
@@ -180,7 +180,7 @@ fn markers_combined_format_change_validates_old_field_and_ignores_a_stale_reques
         panel.draft.as_ref().unwrap().target.clone()
     });
     click(&mut window, "markers-base-0");
-    window.simulate_keystrokes("down down enter");
+    window.simulate_keystrokes("down enter");
     window.run_until_parked();
     window.update(|_, cx| {
         panel.update(cx, |_, cx| cx.emit(super::Intent::Delete(target)));
@@ -211,7 +211,7 @@ fn markers_smpte_display_edits_frames_without_persisting_the_format(cx: &mut Tes
     let (_dir, panel, project, mut window) = open(cx, true);
     // First select SMPTE on a BEATS marker. Its serialized base becomes TIME.
     click(&mut window, "markers-base-0");
-    window.simulate_keystrokes("down down down down down down down enter");
+    window.simulate_keystrokes("end up enter");
     window.run_until_parked();
     let time_revision = cx.read(|cx| {
         let p = project.read(cx);
@@ -223,11 +223,8 @@ fn markers_smpte_display_edits_frames_without_persisting_the_format(cx: &mut Tes
 
     // Switching between the two presentations on a TIME marker is local.
     for (keys, base) in [
-        ("down down down down down enter", ObjectTimeBase::Time),
-        (
-            "down down down down down down down enter",
-            ObjectTimeBase::Smpte,
-        ),
+        ("up up enter", ObjectTimeBase::Time),
+        ("down down enter", ObjectTimeBase::Smpte),
     ] {
         click(&mut window, "markers-base-0");
         window.simulate_keystrokes(keys);

@@ -865,7 +865,7 @@ impl Workbench {
         let patch = match view.read(cx).prepare_draft(cx) {
             Ok(patch) => patch,
             Err(error) => {
-                files::alert(&error, window, cx);
+                super::drafts::report_draft_error(&error, window, cx);
                 return false;
             }
         };

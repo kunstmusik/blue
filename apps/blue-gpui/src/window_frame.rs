@@ -4,7 +4,9 @@
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
-    component::{ActiveTheme as _, TITLE_BAR_HEIGHT, Theme, TitleBar, window_paddings},
+    component::{
+        ActiveTheme as _, TITLE_BAR_HEIGHT, Theme, TitleBar, WindowExt as _, window_paddings,
+    },
     prelude::FluentBuilder as _,
     *,
 };
@@ -15,8 +17,15 @@ const TITLE_BAR: f32 = 34.;
 const RESIZE_BAND: Pixels = px(4.);
 /// The toolkit's frame border.
 const BORDER: Pixels = px(1.);
-/// Above the toolkit's dialogs and notifications, below its menus.
-const BAR_PRIORITY: usize = 90;
+/// Ordinary menus may extend over the bar. Kit stacks modal backdrops above
+/// those menus, so keep client-side window controls reachable during a dialog.
+fn bar_priority(window: &mut Window, cx: &mut App) -> usize {
+    if window.has_active_dialog(cx) {
+        base::TOP_PRIORITY - 1
+    } else {
+        base::POPUP_PRIORITY - 1
+    }
+}
 
 // GPUI cannot read a title back on Linux, so keep what each window was given.
 #[derive(Default)]
@@ -135,7 +144,7 @@ pub(crate) fn frame(
                         .child(title_text(title(window, cx))),
                 ),
             )
-            .with_priority(BAR_PRIORITY),
+            .with_priority(bar_priority(window, cx)),
         )
         .child(
             div()

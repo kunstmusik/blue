@@ -1291,12 +1291,12 @@ fn snap_controls_update_ruler_grid_and_hide_the_marker_row(cx: &mut TestAppConte
     );
 
     click(&mut view, "timeline-snap-menu");
-    view.simulate_keystrokes("up enter");
+    view.simulate_keystrokes("end enter");
     view.run_until_parked();
     assert_eq!(cx.read(state).snap_value, "AUTO");
 
     click(&mut view, "timeline-ruler-menu");
-    view.simulate_keystrokes("down enter");
+    view.simulate_keystrokes("enter");
     view.run_until_parked();
     assert!(!cx.read(state).markers_visible);
     assert!(view.debug_bounds("timeline-marker-row").is_none());

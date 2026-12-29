@@ -176,9 +176,22 @@ fn opening_ruler_settles_pending_note_template_and_enter_applies_a_separate_edit
         authored.roll.note_details[0].note_template.as_deref(),
         Some(override_text)
     );
-    click(&mut view, GLOBAL);
-    view.simulate_keystrokes("enter");
-    view.run_until_parked();
+    // Kit gives Enter to the focused global checkbox. It changes the
+    // draft, disables the local settings and leaves the dialog open.
+    crate::test_support::press_key(&mut view, "enter");
+    assert!(view.debug_bounds(DIALOG).is_some());
+    assert_eq!(view.read(|cx| binding(&project, cx)), authored);
+    view.simulate_keystrokes("tab");
+    view.update(|window, cx| {
+        assert!(
+            roll.read(cx)
+                .ruler_cancel_focus(cx)
+                .unwrap()
+                .is_focused(window)
+        );
+    });
+    view.simulate_keystrokes("tab");
+    crate::test_support::press_key(&mut view, "enter");
     assert!(view.debug_bounds(DIALOG).is_none());
     let confirmed = view.read(|cx| binding(&project, cx));
     assert_eq!(confirmed.revision, authored.revision + 1);
@@ -275,8 +288,7 @@ fn enter_on_cancel_discards_the_ruler_and_returns_grid_focus(cx: &mut TestAppCon
         window.focus(&cancel, cx);
     });
     view.run_until_parked();
-    view.simulate_keystrokes("enter");
-    view.run_until_parked();
+    crate::test_support::press_key(&mut view, "enter");
     assert!(view.debug_bounds(DIALOG).is_none());
     assert!(Rc::ptr_eq(&initial, &view.read(|cx| binding(&project, cx))));
     assert!(view.update(|window, cx| editor.read(cx).focus_handle().is_focused(window)));

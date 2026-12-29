@@ -39,11 +39,11 @@ fn score_toolbar_keyboard_order_and_activation(cx: &mut TestAppContext) {
     assert_ne!(before.snap_enabled, state().snap_enabled);
     view.simulate_keystrokes("tab");
     activate(&mut view, "enter");
-    view.simulate_keystrokes("up enter");
+    view.simulate_keystrokes("end enter");
     assert_eq!(state().snap_value, "AUTO");
     view.simulate_keystrokes("tab");
     activate(&mut view, "enter");
-    view.simulate_keystrokes("down enter");
+    view.simulate_keystrokes("enter");
     assert_ne!(state().markers_visible, before.markers_visible);
 }
 

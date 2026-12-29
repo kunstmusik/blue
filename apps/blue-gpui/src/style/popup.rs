@@ -197,7 +197,8 @@ mod tests {
             TextRole::Body,
             rgb(palette::CONTROL_MUTED).into(),
         );
-        probe.assert_label("Active", TextRole::Body, rgb(palette::FOREGROUND).into());
+        // The checked item opens highlighted in Kit 1.2.
+        probe.assert_label("Active", TextRole::Body, rgb(palette::BRIGHT).into());
         probe.assert_label("Delete…", TextRole::Body, rgb(palette::POPUP_DANGER).into());
         view.update(|window, _| {
             let row = |index: usize| find(window, &[], &index.into()).unwrap();
@@ -214,7 +215,7 @@ mod tests {
         let width = view.debug_bounds("long-command").unwrap().size.width;
         assert!(width > px(0.) && width <= px(200.), "label width {width:?}");
         // Skip the disabled row, enter the submenu, activate its first command.
-        view.simulate_keystrokes("down down down down down down enter enter");
+        view.simulate_keystrokes("home down down down down down enter enter");
         view.run_until_parked();
         assert_eq!(count.get(), 1);
     }

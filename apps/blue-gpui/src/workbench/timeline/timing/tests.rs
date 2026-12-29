@@ -236,10 +236,10 @@ fn smpte_ruler_draft_is_local_until_confirmed_and_survives_save_and_replay(
         click(view, "timeline-ruler-menu");
         click(view, "timeline-configure-ruler");
         click(view, "score-ruler-primary");
-        view.simulate_keystrokes("up up up enter");
+        view.simulate_keystrokes("end up up enter");
         view.run_until_parked();
         click(view, "score-ruler-smpte");
-        view.simulate_keystrokes("up up enter");
+        view.simulate_keystrokes("end up enter");
         view.run_until_parked();
     };
     choose(&mut view);

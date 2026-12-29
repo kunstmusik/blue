@@ -129,7 +129,7 @@ fn field_type_menu_handles_keyboard_selection_and_returns_focus_to_trigger(
     view.simulate_keystrokes("tab enter");
     view.run_until_parked();
     assert!(view.debug_bounds(DISCRETE).is_some());
-    view.simulate_keystrokes("down down enter");
+    view.simulate_keystrokes("down enter");
     view.run_until_parked();
     assert!(view.debug_bounds(DISCRETE).is_none());
     assert_eq!(

@@ -10,8 +10,8 @@ use blue_data::project::{
 };
 use blue_host::osc;
 use gpui_kit::{
-    self as gpui, Action, AppContext as _, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
-    MouseButton, TestAppContext, VisualTestContext, component::WindowExt as _,
+    self as gpui, Action, AppContext as _, Entity, Keystroke, Modifiers, MouseButton,
+    TestAppContext, VisualTestContext, component::WindowExt as _,
 };
 use std::{
     cell::Cell,
@@ -93,18 +93,6 @@ impl Fixture {
     fn click(&mut self, id: &'static str) {
         let at = self.view.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
         self.view.simulate_click(at.center(), Modifiers::default());
-        self.view.run_until_parked();
-    }
-
-    /// A whole key press: Space clicks on release.
-    fn press(&mut self, key: &'static str) {
-        let keystroke = Keystroke::parse(key).unwrap();
-        self.view.simulate_event(KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: false,
-            prefer_character_input: false,
-        });
-        self.view.simulate_event(KeyUpEvent { keystroke });
         self.view.run_until_parked();
     }
 
@@ -194,7 +182,7 @@ fn nothing_runs_until_the_user_allows_it(cx: &mut TestAppContext) {
         if refuse == "click" {
             f.click("scripts-deny");
         } else {
-            f.keys(refuse);
+            crate::test_support::press_key(&mut f.view, refuse);
         }
         assert!(!f.asking(), "{refuse}");
         assert_eq!(f.runs.get(), 0, "{refuse}");
@@ -651,10 +639,16 @@ fn a_cancelled_prompt_ignores_a_late_answer(cx: &mut TestAppContext) {
     assert!(!f.request());
     f.keys("tab");
     let project = f.project.clone();
-    // The dialog is still on screen while it is being closed.
+    // The focused Allow Once button arms on press and fires on release.
+    // Cancel before release while the closing dialog is still on screen.
     f.view.update(|window, cx| {
+        let keystroke = Keystroke::parse("enter").unwrap();
+        window.dispatch_keystroke(keystroke.clone(), cx);
         cancel(&project, cx);
-        window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+        window.dispatch_event(
+            gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+            cx,
+        );
     });
     f.view.run_until_parked();
     assert_eq!(f.runs.get(), 0);
@@ -681,7 +675,7 @@ fn the_keyboard_chooses_every_answer_and_stays_in_the_prompt(cx: &mut TestAppCon
         if !keys.is_empty() {
             f.keys(keys);
         }
-        f.press(last);
+        crate::test_support::press_key(&mut f.view, last);
         assert!(!f.asking(), "{keys} {last}");
         assert_eq!(f.grant(ScriptKind::JavaScript), grant, "{keys} {last}");
         let project = f.project.clone();
@@ -1073,7 +1067,7 @@ fn clojure_libraries_combined_and_library_only_prompts_and_three_choices(cx: &mu
         if refuse == "click" {
             f.click("scripts-deny");
         } else {
-            f.keys(refuse);
+            crate::test_support::press_key(&mut f.view, refuse);
         }
         assert!(!f.asking());
         assert_eq!(f.runs.get(), 0);

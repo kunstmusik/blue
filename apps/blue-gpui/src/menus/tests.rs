@@ -91,10 +91,12 @@ fn keyboard_first(cx: &mut TestAppContext) {
         assert!(window.is_action_available(&crate::PreviousMarker, cx));
         assert!(!window.is_action_available(&crate::NextMarker, cx));
     });
-    view.simulate_keystrokes("enter up up up up up up up enter");
+    // The compact menu opens on checked Follow Playback. With the trigger
+    // focused, the nearest available commands are Zoom In and Previous Marker.
+    view.simulate_keystrokes("enter up enter");
     view.run_until_parked();
     assert!(zoom.get());
-    view.simulate_keystrokes("space up up up up up up enter");
+    view.simulate_keystrokes("space down enter");
     view.run_until_parked();
     view.update(|_, cx| assert!(host.read(cx).previous));
 }
@@ -108,38 +110,15 @@ fn exercise(cx: &mut TestAppContext, width: f32, compact: bool) {
     if let Some(bounds) = help {
         assert!(bounds.right() <= px(width));
     }
-    for (id, keys) in [
-        (
-            "blue-view",
-            if compact {
-                "up up up up up up up up enter"
-            } else {
-                "down enter"
-            },
-        ),
-        (
-            "blue-project",
-            if compact {
-                "up up up up up up up enter"
-            } else {
-                "down enter"
-            },
-        ),
-        (
-            "blue-tools",
-            if compact {
-                "up up up up up enter"
-            } else {
-                "down enter"
-            },
-        ),
+    // The editor also enables Next Marker directly below the checked option.
+    for (id, compact_keys, separate_keys) in [
+        ("blue-view", "up enter", "home enter"),
+        ("blue-project", "down enter", "home enter"),
+        ("blue-tools", "end up up up up enter", "home enter"),
         (
             "blue-window",
-            if compact {
-                "up up up up enter enter"
-            } else {
-                "down enter enter"
-            },
+            "end up up up enter enter",
+            "home enter enter",
         ),
     ] {
         let button = view
@@ -148,7 +127,7 @@ fn exercise(cx: &mut TestAppContext, width: f32, compact: bool) {
         assert!(button.right() <= px(width));
         view.simulate_click(button.center(), Modifiers::default());
         view.run_until_parked();
-        view.simulate_keystrokes(keys);
+        view.simulate_keystrokes(if compact { compact_keys } else { separate_keys });
         view.run_until_parked();
         assert_eq!(zoom.get(), id == "blue-view");
         zoom.set(false);

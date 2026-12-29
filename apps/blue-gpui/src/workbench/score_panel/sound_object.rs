@@ -2,7 +2,7 @@
 use super::super::{
     Playback, ProjectOperation, Workbench,
     bsb::{BsbSurface, MachineOperation},
-    files,
+    drafts::report_draft_error,
     orchestra::FinishField,
     sound_object_editor::{Request, Scope, SoundObjectEditor, machine::Action},
 };
@@ -76,7 +76,7 @@ impl Workbench {
                     || self.discard_sound_object(window, cx);
             }
             Err(error) => {
-                files::alert(&error, window, cx);
+                report_draft_error(&error, window, cx);
                 return false;
             }
         };

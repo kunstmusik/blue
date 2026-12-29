@@ -157,6 +157,10 @@ fn live_pattern_composing_row_stays_with_the_original_cell(cx: &mut TestAppConte
     view.run_until_parked();
     assert!(cx.read(|cx| input.read(cx).is_composing()));
     click(&mut view, TWO);
+    view.update(|window, cx| {
+        assert!(gpui_kit::Focusable::focus_handle(&input, cx).is_focused(window));
+        assert!(input.read(cx).is_composing());
+    });
     assert_eq!(
         cx.read(|cx| project
             .read(cx)
