@@ -74,7 +74,7 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Linux project exchange](specs/desktop-workbench/evidence.md#phase-356-linux-project-exchange) verified two bundled examples after a Master edit and compared separate native and Node exchange renders with TypeScript.
 
-[Offscreen Score controls](specs/desktop-workbench/evidence.md#phase-358b-dense-score-controls) retain full marquee and placement geometry. Simulated coverage includes focus after a menu scrolls out of view and dragging newly visible objects.
+[Offscreen Score controls](specs/desktop-workbench/evidence.md#phase-358b-dense-score-controls) retain full marquee and placement geometry. Simulated coverage includes focus after a menu scrolls out of view and dragging newly visible objects. [Optimized Linux and Windows measurements](specs/rust-development/evidence.md#phase-358e-optimized-score-comparison) cover range edits, Undo and Redo. Installed input-to-display comparisons remain open.
 
 ## Window panels
 

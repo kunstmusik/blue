@@ -46,7 +46,7 @@ The [hosted Rust run](https://github.com/kunstmusik/blue/actions/runs/5083596625
 
 Subsequently, [hosted Rust run 50938527945](https://github.com/kunstmusik/blue/actions/runs/50938527945) at `597ff7f7f` passed all 7 jobs: Ubuntu `parity`, macOS `gpui`, Linux and Windows desktop build and headless checks, and the three feature-gated `physical-midi` jobs. Physical audio and MIDI hardware qualification, Windows managed engine transport, and packaged release installers remain open.
 
-The [manual performance workflow](../../../.github/workflows/performance.yml) collects [headless diagnostics](evidence.md#manual-rust-desktop-diagnostics). On the first dispatch, check the revision, pinned toolchain and complete logs for all three runners. Keep these separate from controlled display and installed performance checks.
+The [manual performance workflow](../../../.github/workflows/performance.yml) collects [headless diagnostics](evidence.md#manual-rust-desktop-diagnostics). The [Windows paired release comparison](evidence.md#windows-server-2022-x86-64) passed. Repeat the Generated CSD and small-project controls on a dedicated Windows machine. For a default debug dispatch, check the revision, pinned toolchain and complete logs for all three runners. Keep these separate from controlled display and installed performance checks.
 
 ## Native conventions with alternative paths
 

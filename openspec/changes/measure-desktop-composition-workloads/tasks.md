@@ -15,7 +15,7 @@ See the [measurement protocol and current results](../../specs/rust-development/
 
 - [x] 1.6 Compare optimized dense Score edits and history in both run orders and retain [paired samples](../../specs/desktop-workbench/evidence.md#phase-358b-dense-score-controls). Keep installed presentation and retention measurements separate.
 
-- [ ] 1.7 Run the optimized headless Score comparison on Linux and Windows with identical pinned revisions, both run orders and complete raw sample checks. Record timing limits and preserve the existing manual debug workflow.
+- [x] 1.7 Compare the [optimized headless Score workload](../../specs/rust-development/evidence.md#phase-358e-optimized-score-comparison) on Linux and Windows with identical pinned revisions, both run orders and complete raw sample checks. Record timing limits and preserve the existing manual debug workflow.
 
 ## Delivery
 

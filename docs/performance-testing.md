@@ -426,6 +426,17 @@ syzygyr and tapePiece projects. Download the raw logs for the selected run and
 check for incomplete results before comparing samples. No timing threshold runs
 on a hosted machine.
 
+Select `windows_score_comparison` to replace the debug matrix with a single
+Windows Server 2022 job. It builds two pinned revisions with the release profile,
+then runs the same three Generated CSD cases in before, after, after, before order.
+Keep `include_reference` off for this comparison alone. The [driver](../scripts/performance/score-comparison.py)
+records toolchain and executable identities, per-process logs and a paired
+`results.csv` in the Score comparison artifact. Check the job result before
+using the artifact. A failed run may have partial logs. Compare the same panel,
+study and action within each pair. Times are in microseconds and include
+simulated frame work in the total. See the [Score study](../openspec/specs/rust-development/evidence.md#phase-358e-optimized-score-comparison)
+for the pinned inputs and limitations.
+
 Select `include_reference` to also collect serial Electron Node, TypeScript data
 and Chromium measurements on all three platforms, plus real-engine measurements on Linux
 with stock Csound 7.0.0. The runtime-only CI install follows the SDK-free build, so
