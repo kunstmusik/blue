@@ -13,7 +13,7 @@ use blue_data::project::{EffectEdit, EffectSnapshot};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme, Icon, IconName, Sizable, Size as InputSize,
+        ActiveTheme, Icon, IconName,
         button::{Button, ButtonVariants},
         input::{Editor, EditorState, GutterStyle, InputEvent, TabSize, Textarea, TextareaState},
         menu::{DropdownMenu, PopupMenuItem},
@@ -754,21 +754,17 @@ fn header_input(input: &Entity<TextareaState>, id: &'static str, label: &'static
         .debug_selector(move || id.into())
         .min_w_0()
         .h(unit(26.))
-        .child(
+        .child(crate::style::compact_textarea(
             Textarea::new(input)
-                .with_size(InputSize::XSmall)
                 .appearance(false)
-                .h(unit(26.))
-                .px(unit(6.))
-                .py_0()
-                .blue_text(TextRole::Body)
                 .rounded(unit(4.))
                 .bg(rgb(INPUT_FILL))
                 .border_1()
                 .border_color(rgb(palette::SURFACE_EDGE))
                 .text_color(rgb(palette::BRIGHT))
                 .aria_label(label),
-        )
+            26.,
+        ))
 }
 
 fn code_label(id: &'static str, text: SharedString, cx: &App) -> Stateful<Div> {

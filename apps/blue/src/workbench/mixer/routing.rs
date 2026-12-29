@@ -9,7 +9,6 @@ use gpui_kit::{
     component::{
         Icon, IconName,
         button::Button,
-        input::Textarea,
         menu::{ContextMenuExt, PopupMenuItem},
     },
     prelude::FluentBuilder,
@@ -130,17 +129,15 @@ impl MixerPanel {
                     .debug_selector(move || format!("mixer-subchannel-name-input-{index}"))
                     .w_full()
                     .h(unit(22.))
+                    .flex()
+                    .items_center()
                     .rounded(unit(2.))
                     .border_1()
                     .border_color(rgb(palette::FOCUS))
                     .bg(rgb(INPUT))
                     .child(
-                        Textarea::new(input)
+                        crate::style::inline_textarea(input, 20.)
                             .px_0()
-                            .py_0()
-                            .appearance(false)
-                            .h(unit(20.))
-                            .blue_text(TextRole::Body)
                             .text_center()
                             .aria_label("Subchannel name"),
                     ),

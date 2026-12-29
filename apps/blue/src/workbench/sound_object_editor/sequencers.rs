@@ -441,12 +441,13 @@ fn toolbar() -> Div {
         .text_color(rgb(palette::MUTED))
 }
 
-fn input(field: &DraftField, label: &'static str, editable: bool) -> Textarea {
-    Textarea::new(&field.input)
-        .readonly(!editable)
-        .h(unit(23.))
-        .aria_label(label)
-        .blue_text(TextRole::Body)
+fn input(field: &DraftField, label: &'static str, editable: bool) -> crate::style::CompactTextarea {
+    crate::style::compact_textarea(
+        Textarea::new(&field.input)
+            .readonly(!editable)
+            .aria_label(label),
+        23.,
+    )
 }
 
 fn control(

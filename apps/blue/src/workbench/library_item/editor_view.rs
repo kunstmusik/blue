@@ -13,7 +13,7 @@ use gpui_kit::{
         Icon, IconName,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
-        input::{self, Editor, GutterStyle, Textarea},
+        input::{self, Editor, GutterStyle},
         menu::{DropdownMenu, PopupMenuItem},
     },
     prelude::FluentBuilder,
@@ -851,14 +851,10 @@ fn input(
         input_chrome(state.focus_handle(cx).is_focused(window))
             .debug_selector(move || format!("library-editor-{id}"))
             .child(
-                Textarea::new(state)
-                    .h(relative(1.))
+                crate::style::inline_textarea(state, 24.)
                     .w_full()
                     .readonly(readonly)
-                    .appearance(false)
-                    .bordered(false)
-                    .aria_label(name)
-                    .blue_text(TextRole::Body),
+                    .aria_label(name),
             ),
     )
 }

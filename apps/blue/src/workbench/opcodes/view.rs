@@ -8,7 +8,7 @@ use gpui_kit::{
     base::{Tab, Tabs},
     component::{
         ActiveTheme,
-        input::{Copy, Cut, Editor, EditorState, GutterStyle, Paste, Textarea, TextareaState},
+        input::{Copy, Cut, Editor, EditorState, GutterStyle, Paste, TextareaState},
     },
     prelude::FluentBuilder,
     *,
@@ -589,13 +589,10 @@ fn editable_field(
             .debug_selector(move || selector.into())
             .overflow_hidden()
             .child(
-                Textarea::new(input)
-                    .h(relative(1.))
+                crate::style::inline_textarea(input, 24.)
                     .w_full()
-                    .appearance(false)
-                    .bordered(false)
-                    .aria_label(label)
-                    .blue_text(TextRole::Body),
+                    .px(crate::style::textarea_inset(window.rem_size()))
+                    .aria_label(label),
             ),
     )
 }

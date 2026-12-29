@@ -6,9 +6,8 @@ use crate::style::{palette, unit};
 use gpui_kit::{
     base::Disableable,
     component::{
-        Icon, IconName,
+        ActiveTheme, Icon, IconName,
         button::{Button, ButtonCustomVariant, ButtonVariants},
-        input::Textarea,
         menu::DropdownMenu as _,
     },
     prelude::FluentBuilder,
@@ -269,13 +268,10 @@ impl MarkersPanel {
             )
             .bg(rgb(palette::SURFACE).opacity(0.8));
         if let Some(draft) = draft {
-            return field_box.child(
-                Textarea::new(&draft.input)
-                    .appearance(false)
-                    .bordered(false)
-                    .size_full()
-                    .px(unit(8.))
-                    .blue_text(TextRole::Body)
+            return field_box.flex().items_center().child(
+                crate::style::inline_textarea(&draft.input, 24.)
+                    .w_full()
+                    .px(crate::style::textarea_inset(cx.theme().font_size))
                     .aria_label(label),
             );
         }

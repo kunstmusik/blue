@@ -311,25 +311,23 @@ impl MidiImportDialog {
             });
         let instrument = div()
             .debug_selector(move || format!("midi-import-instrument-{index}"))
-            .child(
+            .child(crate::style::compact_textarea(
                 Textarea::new(&fields.instrument)
-                    .blue_text(TextRole::Body)
                     .aria_label(format!("Instrument ID for {}", stream.stream_key))
                     .disabled(disabled || !row.selected)
-                    .w_full()
-                    .h(unit(26.)),
-            );
+                    .w_full(),
+                26.,
+            ));
         let template = div()
             .debug_selector(move || format!("midi-import-template-{index}"))
-            .child(
+            .child(crate::style::compact_textarea(
                 Textarea::new(&fields.template)
-                    .blue_text(TextRole::Body)
                     .aria_label(format!("Note template for {}", stream.stream_key))
                     .disabled(disabled || !row.selected)
                     .w_full()
-                    .h(unit(26.))
                     .font_family(cx.theme().mono_font_family.clone()),
-            );
+                26.,
+            ));
         let trim = div().flex().justify_center().child(
             Checkbox::new(("midi-import-trim", index))
                 .debug_selector(move || format!("midi-import-trim-{index}"))

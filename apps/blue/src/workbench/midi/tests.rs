@@ -93,10 +93,14 @@ fn save_settles_the_focused_constant_before_writing(cx: &mut TestAppContext) {
     view.dispatch_action(gpui::component::input::SelectAll);
     view.simulate_input("0.125");
     view.run_until_parked();
+    let frame = view.debug_bounds("midi-input-amp-constant").unwrap();
     view.update(|window, cx| {
         let panel = owner.read(cx).midi.clone().unwrap();
         panel.update(cx, |panel, cx| {
-            let id = panel.field.as_ref().unwrap().input.entity_id();
+            let input = &panel.field.as_ref().unwrap().input;
+            let line = input.read(cx).row_bounds(0).unwrap();
+            assert!((line.center().y - frame.center().y).abs() <= gpui::px(1.));
+            let id = input.entity_id();
             let scope = panel.scope(window, cx).unwrap();
             panel.open_constant(super::Constant::Pitch, &scope, window, cx);
             assert_eq!(panel.field.as_ref().unwrap().input.entity_id(), id);

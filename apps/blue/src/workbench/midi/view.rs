@@ -7,9 +7,8 @@ use crate::workbench::keyboard::RoutingSelector;
 use blue_data::project::{MidiInputScale, MidiKeyMapping, MidiVelocityMapping};
 use gpui_kit::{
     component::{
-        Disableable, Icon, IconName,
+        ActiveTheme, Disableable, Icon, IconName,
         button::{Button, ButtonVariants},
-        input::Textarea,
         menu::{ContextMenuExt, DropdownMenu},
     },
     prelude::FluentBuilder,
@@ -150,12 +149,9 @@ impl Midi {
             .filter(|field| field.kind == kind && &field.scope == scope)
         {
             return control.child(
-                Textarea::new(&field.input)
-                    .h(unit(24.))
-                    .aria_label(label)
-                    .appearance(false)
-                    .bordered(false)
-                    .blue_text(TextRole::Body),
+                crate::style::inline_textarea(&field.input, 24.)
+                    .px(crate::style::textarea_inset(cx.theme().font_size))
+                    .aria_label(label),
             );
         }
         let scope = scope.clone();

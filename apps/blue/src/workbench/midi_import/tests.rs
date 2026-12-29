@@ -430,17 +430,27 @@ fn detached_midi_import_keeps_the_preview_in_the_picker_window(cx: &mut TestAppC
 #[gpui::test]
 fn midi_default_templates_fit_both_rows_and_scroll_at_zoom(cx: &mut TestAppContext) {
     use gpui::{ScrollDelta, ScrollEvent, point, px, size};
+    use std::{cell::Cell, rc::Rc};
+
     init(cx);
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("two.mid");
     fs::write(&source, midi(2)).unwrap();
     let project = cx.read(ProjectEditor::new_project);
     let (_shell, mut view) = open(cx, project.into());
-    for (width, zoom) in [(900., 100), (1200., 100), (900., 150)] {
+    let current = Rc::new(Cell::new(None));
+    let capture = current.clone();
+    let _observer = cx.update(|cx| {
+        cx.observe_new::<super::MidiImportDialog>(move |_, _, cx| {
+            capture.set(Some(cx.weak_entity()));
+        })
+    });
+    for (width, zoom) in [(900., 100), (1200., 100), (900., 150), (2700., 300)] {
+        view.dispatch_action(crate::zoom::ActualSize);
         for _ in 0..(zoom - 100) / 10 {
             view.dispatch_action(crate::zoom::ZoomIn);
         }
-        view.simulate_resize(size(px(width), px(768.)));
+        view.simulate_resize(size(px(width), px(if zoom == 300 { 2304. } else { 768. })));
         view.run_until_parked();
         assert_eq!(view.read(crate::zoom::percent), zoom);
         view.dispatch_action(ImportMidiFile);
@@ -448,7 +458,8 @@ fn midi_default_templates_fit_both_rows_and_scroll_at_zoom(cx: &mut TestAppConte
         view.run_until_parked();
         let table = view.debug_bounds("midi-import-stream-scroll").unwrap();
         let scale = f32::from(zoom) / 100.;
-        for [include, instrument, template, trim] in [
+        let dialog = current.take().unwrap().upgrade().unwrap();
+        for (index, [include, instrument, template, trim]) in [
             [
                 "midi-import-include-0",
                 "midi-import-instrument-0",
@@ -461,10 +472,30 @@ fn midi_default_templates_fit_both_rows_and_scroll_at_zoom(cx: &mut TestAppConte
                 "midi-import-template-1",
                 "midi-import-trim-1",
             ],
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let include = view.debug_bounds(include).unwrap();
             let instrument = view.debug_bounds(instrument).unwrap();
             let template = view.debug_bounds(template).unwrap();
+            cx.read(|cx| {
+                let fields = &dialog.read(cx).fields[index];
+                for (name, input, field) in [
+                    ("Instrument ID", &fields.instrument, instrument),
+                    ("Note template", &fields.template, template),
+                ] {
+                    // Measure the painted text row, including its offset inside the textarea.
+                    let line = input.read(cx).row_bounds(0).expect(name);
+                    assert!(
+                        line.size.height > px(0.)
+                            && line.top() >= field.top()
+                            && line.bottom() <= field.bottom()
+                            && (line.center().y - field.center().y).abs() <= px(1.),
+                        "{name} row {index} at {width}@{zoom}: {line:?} in {field:?}"
+                    );
+                }
+            });
             assert!(include.left() >= table.left() && include.right() <= instrument.left());
             assert!(
                 instrument.size.width >= px(89. * scale) && instrument.right() < template.left()
@@ -480,7 +511,7 @@ fn midi_default_templates_fit_both_rows_and_scroll_at_zoom(cx: &mut TestAppConte
                 assert!(template.right() < trim.left() && trim.right() <= table.right());
             }
         }
-        if zoom > 100 {
+        if zoom == 150 {
             let position = table.center();
             view.simulate_mouse_move(position, None, Modifiers::default());
             view.simulate_event(ScrollEvent {
@@ -492,6 +523,7 @@ fn midi_default_templates_fit_both_rows_and_scroll_at_zoom(cx: &mut TestAppConte
             let trim = view.debug_bounds("midi-import-trim-0").unwrap();
             assert!(trim.right() <= table.right() && trim.left() > table.left());
         }
+        drop(dialog);
         click(&mut view, "midi-import-cancel");
     }
 }

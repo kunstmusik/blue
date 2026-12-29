@@ -4,9 +4,8 @@ use crate::style::{BlueTypography, TextRole};
 use gpui_kit::{
     base::{Radio, RadioGroup},
     component::{
-        Sizable, Size as InputSize,
         button::{Button, ButtonVariants},
-        input::{Input, Textarea},
+        input::Input,
     },
     prelude::FluentBuilder,
 };
@@ -307,12 +306,8 @@ impl PianoRollEditor {
     ) -> Div {
         let input = &draft.inputs[field as usize];
         let element = match &input.state {
-            DraftState::Text(text) => Textarea::new(text)
-                .with_size(InputSize::XSmall)
-                .h(unit(24.))
-                .px(unit(8.).to_pixels(window.rem_size()) - InputSize::XSmall.input_px())
-                .blue_text(TextRole::Body)
-                .appearance(false)
+            DraftState::Text(text) => crate::style::inline_textarea(text, 24.)
+                .px(crate::style::textarea_inset(window.rem_size()))
                 .aria_label(field.label())
                 .disabled(disabled)
                 .when(field == Field::Template, |el| {

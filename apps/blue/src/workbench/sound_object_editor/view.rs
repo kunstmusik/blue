@@ -102,13 +102,12 @@ impl Render for SoundObjectEditor {
                                 .debug_selector(|| "sound-object-command".into())
                                 .flex_1()
                                 .min_w_0()
-                                .child(
+                                .child(crate::style::compact_textarea(
                                     Textarea::new(command)
                                         .readonly(readonly)
-                                        .h(unit(26.))
-                                        .aria_label("Command Line")
-                                        .blue_text(TextRole::Body),
-                                ),
+                                        .aria_label("Command Line"),
+                                    26.,
+                                )),
                         );
                 }
                 let can_test = draft.command.as_ref().is_some_and(|command| {

@@ -14,10 +14,56 @@ mod typography;
 mod typography_audit;
 
 use gpui_kit::{
-    component::{Theme, ThemeToken},
+    component::{
+        Sizable, Size as InputSize, Theme, ThemeToken,
+        input::{Textarea, TextareaState},
+    },
     *,
 };
 pub(crate) use typography::{BlueTypography, TextRole};
+
+/// Kit adds eight fixed pixels above and below even one-row textareas.
+/// Keep their tab-preserving paste behavior, but center a Body line instead.
+#[derive(IntoElement)]
+pub(crate) struct CompactTextarea {
+    input: Textarea,
+    height: f32,
+}
+
+pub(crate) fn compact_textarea(input: Textarea, height: f32) -> CompactTextarea {
+    CompactTextarea { input, height }
+}
+
+impl RenderOnce for CompactTextarea {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        // The frame stays one pixel wide at every zoom level.
+        let inset = unit((self.height - TextRole::Body.line_height()) / 2.)
+            .to_pixels(window.rem_size())
+            - px(1.);
+        self.input
+            .with_size(InputSize::XSmall)
+            .blue_text(TextRole::Body)
+            .h(unit(self.height))
+            .px(textarea_inset(window.rem_size()))
+            .pt(inset)
+    }
+}
+
+/// Match the eight-unit inset of a read-only value when editing starts.
+pub(crate) fn textarea_inset(rem: Pixels) -> Pixels {
+    (unit(8.).to_pixels(rem) - InputSize::XSmall.input_px()).max(px(0.))
+}
+
+/// The caller paints the frame and supplies the available interior height.
+pub(crate) fn inline_textarea(state: &Entity<TextareaState>, height: f32) -> Textarea {
+    Textarea::new(state)
+        .with_size(InputSize::XSmall)
+        .appearance(false)
+        .bordered(false)
+        .blue_text(TextRole::Body)
+        .h(unit(height))
+        .pt(unit((height - TextRole::Body.line_height()) / 2.))
+}
 
 /// Identify a label at its innermost layout boundary in rendered tests.
 /// Pass a fixed name for dynamic content. Release builds return the child unchanged.

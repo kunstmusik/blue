@@ -414,12 +414,10 @@ impl Row {
                     .flex_1()
                     .min_w_0()
                     .debug_selector(move || key.selector().into())
-                    .child(
-                        Textarea::new(&field.input)
-                            .h(unit(23.))
-                            .aria_label(key.name())
-                            .blue_text(TextRole::Body),
-                    ),
+                    .child(crate::style::compact_textarea(
+                        Textarea::new(&field.input).aria_label(key.name()),
+                        23.,
+                    )),
             ));
         }
         if let Some(ratios) = &self.ratios {

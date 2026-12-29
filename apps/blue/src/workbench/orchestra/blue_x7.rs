@@ -20,7 +20,7 @@ use gpui_kit::{
     component::{
         Icon, IconName,
         button::{Button, ButtonRounded},
-        input::{Editor as TextEditor, Textarea},
+        input::Editor as TextEditor,
         menu::{DropdownMenu, PopupMenu},
         scroll::ScrollableElement,
     },
@@ -708,14 +708,10 @@ impl View<'_, '_> {
             .debug_selector(move || selector.clone());
         if let Some(input) = input {
             return frame.border_color(rgb(palette::PRIMARY)).child(
-                Textarea::new(input)
+                crate::style::inline_textarea(input, 24.)
                     .aria_label(name.to_owned())
-                    .h(unit(24.))
                     .w_full()
-                    .px_0()
-                    .py_0()
-                    .blue_text(TextRole::Body)
-                    .appearance(false),
+                    .px_0(),
             );
         }
         frame

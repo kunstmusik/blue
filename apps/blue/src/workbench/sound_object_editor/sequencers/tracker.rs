@@ -2,7 +2,6 @@ mod columns;
 mod keyboard;
 
 use crate::style::popup;
-use crate::style::{BlueTypography, TextRole};
 pub(in crate::workbench) use columns::TrackerColumns;
 pub(super) use keyboard::KeyboardState;
 
@@ -529,13 +528,12 @@ fn row(
                     .debug_selector(move || debug_id.clone());
                 let direct = notes && keyboard::is_pitch(col);
                 if let Some((_, field)) = active.as_ref().filter(|(active, _)| *active == key) {
-                    return cell.child(
+                    return cell.child(crate::style::compact_textarea(
                         Textarea::new(field)
                             .readonly(!editable)
-                            .h(unit(ROW_HEIGHT))
-                            .aria_label(col.name.clone())
-                            .blue_text(TextRole::Body),
-                    );
+                            .aria_label(col.name.clone()),
+                        ROW_HEIGHT,
+                    ));
                 }
                 let value = note.cells.get(column).map_or("", String::as_str);
                 let display = if note.off {

@@ -8,17 +8,18 @@ pub(super) fn input(
     height: f32,
     disabled: bool,
 ) -> Div {
-    div().debug_selector(move || id.into()).child(
-        Textarea::new(&input.state)
-            .aria_label(label)
-            .h(unit(height))
-            .w_full()
-            .disabled(disabled)
-            .blue_text(TextRole::Body),
-    )
+    div()
+        .debug_selector(move || id.into())
+        .child(crate::style::compact_textarea(
+            Textarea::new(&input.state)
+                .aria_label(label)
+                .w_full()
+                .disabled(disabled),
+            height,
+        ))
 }
 
-fn field(id: &'static str, label: &'static str, text: &Text, height: f32) -> Div {
+fn field(label: &'static str, control: Div) -> Div {
     div()
         .flex()
         .flex_col()
@@ -26,7 +27,7 @@ fn field(id: &'static str, label: &'static str, text: &Text, height: f32) -> Div
         .min_w_0()
         .gap(unit(3.))
         .child(div().text_color(rgb(palette::MUTED)).child(label))
-        .child(input(id, label, text, height, false))
+        .child(control)
 }
 
 impl TrackerColumns {
@@ -96,14 +97,13 @@ impl TrackerColumns {
         let key = slot.key;
         let enabled = !self.saving && self.configuration.is_none();
         let name = match &slot.name {
-            Some(name) => div().child(
+            Some(name) => div().child(crate::style::compact_textarea(
                 Textarea::new(&name.state)
                     .aria_label("Column name")
-                    .h(unit(26.))
                     .w_full()
-                    .readonly(!enabled)
-                    .blue_text(TextRole::Body),
-            ),
+                    .readonly(!enabled),
+                26.,
+            )),
             None => div().child(
                 button(("tracker-column-name", key), slot.column.name.clone())
                     .w_full()
@@ -215,19 +215,30 @@ impl Render for TrackerColumns {
                         div()
                             .flex()
                             .gap(unit(8.))
-                            .child(field("tracker-track-name", "Name", &self.name, 28.))
                             .child(field(
-                                "tracker-instrument",
+                                "Name",
+                                input("tracker-track-name", "Name", &self.name, 28., false),
+                            ))
+                            .child(field(
                                 "Instrument ID",
-                                &self.instrument,
-                                28.,
+                                input(
+                                    "tracker-instrument",
+                                    "Instrument ID",
+                                    &self.instrument,
+                                    28.,
+                                    false,
+                                ),
                             )),
                     )
                     .child(field(
-                        "tracker-template",
                         "Note Template",
-                        &self.template,
-                        64.,
+                        div().debug_selector(|| "tracker-template".into()).child(
+                            Textarea::new(&self.template.state)
+                                .aria_label("Note Template")
+                                .h(unit(64.))
+                                .w_full()
+                                .blue_text(TextRole::Body),
+                        ),
                     ))
                     .child(self.column_list(cx)),
             )

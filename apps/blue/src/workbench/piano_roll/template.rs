@@ -2,13 +2,12 @@
 //! next pointer press. Never obtain the edit target from the new selection.
 use super::*;
 use crate::style::BlueButton;
-use crate::style::{BlueTypography, TextRole};
 use gpui_kit::{
     base::Disableable,
     component::{
         Sizable, Size as InputSize,
         checkbox::Checkbox,
-        input::{InputEvent, Rope, Textarea, TextareaState},
+        input::{InputEvent, Rope, TextareaState},
     },
     prelude::FluentBuilder,
 };
@@ -313,15 +312,9 @@ impl PianoRollEditor {
             .border_color(rgb(border))
             .font_family(cx.theme().mono_font_family.clone());
         if let Some(draft) = draft.filter(|d| d.checked) {
-            let size = InputSize::XSmall;
             text = text.child(
-                Textarea::new(&draft.input)
-                    .with_size(size)
-                    .h(unit(20.))
-                    .px(unit(8.).to_pixels(cx.theme().font_size) - size.input_px())
-                    .py_0()
-                    .blue_text(TextRole::Body)
-                    .appearance(false)
+                crate::style::inline_textarea(&draft.input, 20.)
+                    .px(crate::style::textarea_inset(cx.theme().font_size))
                     .aria_label("Note template override")
                     .disabled(!enabled),
             );

@@ -460,6 +460,14 @@ impl ProjectProperties {
                 move || selector.clone()
             });
         if let Some(draft) = draft {
+            if field.rows() == 1 {
+                return box_view.child(
+                    crate::style::inline_textarea(&draft.input, 24.)
+                        .px(crate::style::textarea_inset(window.rem_size()))
+                        .aria_label(field.label())
+                        .w_full(),
+                );
+            }
             return box_view.child(
                 Textarea::new(&draft.input)
                     .with_size(Size::Small)

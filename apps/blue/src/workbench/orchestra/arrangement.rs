@@ -5,7 +5,7 @@ use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::InstrumentTarget;
 use gpui_kit::{
-    component::{ActiveTheme, Icon, IconName, Sizable, Size as InputSize, input::Textarea},
+    component::{ActiveTheme, Icon, IconName},
     prelude::FluentBuilder,
     *,
 };
@@ -257,14 +257,9 @@ impl Orchestra {
                 .border_color(rgb(palette::PRIMARY))
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(
-                    Textarea::new(input)
-                        .with_size(InputSize::XSmall)
-                        .h(unit(20.))
+                    crate::style::inline_textarea(input, 20.)
                         .w_full()
                         .px_0()
-                        .py_0()
-                        .blue_text(TextRole::Body)
-                        .appearance(false)
                         .aria_label(label)
                         .when(kind == FieldKind::Id, |input| {
                             input.font_family(cx.theme().mono_font_family.clone())
