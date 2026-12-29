@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { BlueData } from '@blue/data';
+import { BlueData, Element } from '@blue/data';
 import {
   loadProgramSettings,
   saveProgramSettings,
@@ -744,10 +744,24 @@ describe('updatePlaybackPreferences', () => {
       settings.mcp = MCP_EXPLICIT;
       const data = new BlueData();
 
+      // This valid parameter identity contains the configured port as a substring.
+      const panId = 'param-d4637150-0e4b-418b-8b1b-d90004de055d';
+      data.getMixer().getMaster().getPanParameter().setUniqueId(panId);
       applyProgramSettingsToNewProject(data, settings);
 
       const xml = data.saveToString();
-      expect(xml).not.toContain('9000');
+      const values = new Set<string>();
+      function inspect(element: Element) {
+        values.add(element.getTextString().trim());
+        for (const name of element.getAttributeNames()) {
+          values.add(element.getAttribute(name, '').trim());
+        }
+        for (const child of element.getElements()) inspect(child);
+      }
+      inspect(Element.parse(xml));
+      expect(values).toContain(panId);
+      expect(values).not.toContain(String(MCP_EXPLICIT.preferredPort));
+      expect(xml).not.toContain('preferredPort');
       expect(xml).not.toContain('accessMode');
       expect(xml).not.toContain('read-write');
     });

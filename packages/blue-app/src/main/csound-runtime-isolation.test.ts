@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, onTestFinished } from 'vite-plus/test';
 import { developmentEnginePath, EngineRuntimeService } from './engine-runtime';
 
 const readyReport = JSON.stringify({
@@ -32,6 +32,7 @@ const readyReport = JSON.stringify({
 describe('Csound runtime operation isolation', () => {
   it('cancels one offline child without affecting a concurrent child', async () => {
     const repoRoot = await mkdtemp(path.join(tmpdir(), 'blue-runtime-isolation-'));
+    onTestFinished(() => rm(repoRoot, { recursive: true, force: true }));
     const enginePath = developmentEnginePath(repoRoot, 'darwin', 'arm64');
     await mkdir(path.dirname(enginePath), { recursive: true });
     const bytes = Buffer.from('workspace engine');

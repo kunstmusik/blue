@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vite-plus/test';
+import { createDeferred } from '../project-history-test-support';
 import { UnifiedLibraryRepositoryClient } from './repository-client';
 import { UnifiedLibraryRepository } from './repository';
 import { UnifiedLibraryService } from './service';
@@ -254,8 +255,8 @@ describe('library service recovery', () => {
       databasePath,
       UnifiedLibraryRepositoryClient.openForTesting,
     );
-    const entered = Promise.withResolvers<void>();
-    const resume = Promise.withResolvers<void>();
+    const entered = createDeferred<void>();
+    const resume = createDeferred<void>();
     const opening = openUnifiedLibraryRepository(databasePath, {}, (filePath) => {
       const client = UnifiedLibraryRepositoryClient.openInline(filePath);
       void client.runForTesting(async () => {
