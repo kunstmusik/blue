@@ -68,7 +68,12 @@ function sha256(data: string | Buffer | Uint8Array): string {
 }
 
 function gitOutput(repositoryRoot: string, args: string[]): string {
-  return execFileSync('git', ['-C', repositoryRoot, ...args], { encoding: 'utf8' }).trim();
+  // A directory move can put the full tracked diff above Node's default 1 MiB.
+  // Keep a bound and fail on overflow instead of hashing a partial diff.
+  return execFileSync('git', ['-C', repositoryRoot, ...args], {
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+  }).trim();
 }
 
 function repositoryRoot(): string {
