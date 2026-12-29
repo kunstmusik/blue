@@ -18,4 +18,4 @@ Original GPL-3.0-or-later verification within Blue. Preserve fixture provenance 
 
 ## Recorded reference
 
-Electron at 19980003b opened Welcome and File → New Project in dark mode with muted output and the engine disabled. The 2× comparison used 1200 × 768 at 100% and 900 × 650 at 120%, the latter with a 750 × 541 CSS viewport. Verification used temporary project and profile paths. Native home isolation was not proven. The [exchange results](../../specs/desktop-workbench/evidence.md#phase-211a-authored-composition-exchange) distinguish the prepared composition from the New Project observation.
+Electron at 19980003b opened Welcome and File → New Project in dark mode with muted output and the engine disabled. The 2× comparison used 1200 × 768 at 100% and 900 × 650 at 120%, the latter with a 750 × 541 CSS viewport. Verification used temporary project and profile paths. Native home isolation was not proven. The [exchange results](../../../specs/desktop-workbench/evidence.md#phase-211a-authored-composition-exchange) distinguish the prepared composition from the New Project observation.

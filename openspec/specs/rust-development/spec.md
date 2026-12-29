@@ -397,3 +397,17 @@ Contributor guidance SHALL distinguish focused, component, full integration and 
 - **WHEN** maintainers compare local builds and existing CI runs
 - **THEN** they can distinguish clean, unchanged and edited builds, storage use, elapsed time and summed runner time
 - **AND** failed or missing observations remain visible and timing alone cannot establish equivalent coverage
+
+### Requirement: Migration evidence reconciliation
+
+Blue SHALL publish a traceable candidate assessment without selecting a release.
+
+#### Scenario: Evidence gap
+
+- **WHEN** an applicable check is missing or simulated only
+- **THEN** the report names the remaining check, priority and consequence for release
+
+#### Scenario: Rollback
+
+- **WHEN** a return to Electron is evaluated
+- **THEN** verified recovery steps and unsupported cases are listed separately
