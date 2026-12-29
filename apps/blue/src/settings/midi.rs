@@ -1,10 +1,11 @@
-//! Saved eligibility and the latest explicit discovery are independent.
-//! Port connections belong to the project MIDI Input pane.
+//! One explicit device choice grants connection at Apply and on future launches.
+//! Discovery only updates the settings draft. The application owns the ports.
 use super::{Section, Settings, view::action};
 use crate::{
     style::{palette, unit},
     workbench::{
-        MidiDeviceSummary, device_labels, discover_midi_preferences, midi_discovery_supported,
+        MidiDeviceSummary, MidiState, device_labels, discover_midi_preferences,
+        midi_discovery_supported, midi_state, retry_midi,
     },
 };
 use gpui_kit::{
@@ -60,6 +61,8 @@ impl MidiPreferenceKey {
 struct Choice {
     name: String,
     enabled: bool,
+    // Version 1 profiles enabled all discovered devices by default. Only an
+    // explicit startup choice grants permission to listen. Keep wire compatibility.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     startup: bool,
 }
@@ -100,23 +103,20 @@ fn unique_devices<'de, D: serde::Deserializer<'de>>(
 }
 
 impl MidiPreferences {
-    pub(crate) fn startup_label(name: &str) -> bool {
+    pub(crate) fn eligible_label(name: &str) -> bool {
         !name.eq_ignore_ascii_case("MIDI Input") && device_name(name) == name
     }
 
-    // Bound simultaneous workers to the existing CoreMIDI callback capacity.
-    const MAX_STARTUP: usize = 8;
+    // Bound simultaneous native workers.
+    pub(crate) const MAX_ENABLED: usize = 8;
 
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if self.startup().count() > Self::MAX_STARTUP {
-            return Err(format!(
-                "Choose at most {} MIDI inputs for startup.",
-                Self::MAX_STARTUP
-            ));
+        if self.enabled().count() > Self::MAX_ENABLED {
+            return Err(format!("Choose at most {} MIDI inputs.", Self::MAX_ENABLED));
         }
         if self.0.iter().all(|(key, choice)| {
             key.valid()
-                && (!choice.startup || (choice.enabled && Self::startup_label(&choice.name)))
+                && (!choice.startup || (choice.enabled && Self::eligible_label(&choice.name)))
                 && !choice.name.trim().is_empty()
                 && !choice.name.contains(char::is_control)
         }) {
@@ -126,16 +126,11 @@ impl MidiPreferences {
         }
     }
 
-    pub(crate) fn startup(&self) -> impl Iterator<Item = (&MidiPreferenceKey, &str)> {
+    pub(crate) fn enabled(&self) -> impl Iterator<Item = (&MidiPreferenceKey, &str)> {
         self.0
             .iter()
             .filter(|(_, choice)| choice.enabled && choice.startup)
             .map(|(key, choice)| (key, choice.name.as_str()))
-    }
-
-    pub(crate) fn allows(&self, key: Option<&MidiPreferenceKey>) -> bool {
-        key.and_then(|key| self.0.get(key))
-            .is_none_or(|choice| choice.enabled)
     }
 }
 
@@ -152,7 +147,6 @@ struct Row {
     label: String,
     enabled: bool,
     available: bool,
-    startup: bool,
     selectable: bool,
 }
 
@@ -188,7 +182,6 @@ impl MidiFields {
 
     fn begin_scan(&mut self) {
         self.discovery = Discovery::Scanning;
-        self.refresh_rows();
     }
 
     fn finish_scan(&mut self, result: Result<Vec<MidiDeviceSummary>, String>) {
@@ -213,7 +206,7 @@ impl MidiFields {
         let Some(row) = self.rows.iter().find(|row| row.key == key) else {
             return;
         };
-        if row.enabled == enabled {
+        if row.enabled == enabled || (enabled && !row.selectable) {
             return;
         }
         self.preferences.0.insert(
@@ -221,31 +214,9 @@ impl MidiFields {
             Choice {
                 name: row.name.clone(),
                 enabled,
-                startup: false,
+                startup: enabled,
             },
         );
-        self.refresh_rows();
-    }
-
-    fn set_startup(&mut self, key: MidiPreferenceKey, startup: bool) {
-        let Some(row) = self.rows.iter().find(|row| row.key == key) else {
-            return;
-        };
-        if row.startup == startup || (startup && (!row.enabled || !row.selectable)) {
-            return;
-        }
-        if startup {
-            self.preferences.0.insert(
-                key,
-                Choice {
-                    name: row.name.clone(),
-                    enabled: true,
-                    startup: true,
-                },
-            );
-        } else if let Some(choice) = self.preferences.0.get_mut(&key) {
-            choice.startup = false;
-        }
         self.refresh_rows();
     }
 
@@ -261,11 +232,10 @@ impl MidiFields {
             let name = device_name(&device.name);
             rows.push(Row {
                 key: device.key.clone(),
-                selectable: MidiPreferences::startup_label(&device.name),
+                selectable: MidiPreferences::eligible_label(&device.name),
                 name,
                 label: String::new(),
-                startup: saved.as_ref().is_some_and(|choice| choice.startup),
-                enabled: saved.is_none_or(|choice| choice.enabled),
+                enabled: saved.is_some_and(|choice| choice.enabled && choice.startup),
                 available: true,
             });
         }
@@ -274,9 +244,8 @@ impl MidiFields {
                 key,
                 name: choice.name,
                 label: String::new(),
-                enabled: choice.enabled,
+                enabled: choice.enabled && choice.startup,
                 available: false,
-                startup: choice.startup,
                 selectable: false,
             });
         }
@@ -297,30 +266,61 @@ impl MidiFields {
             _ if !midi_discovery_supported() => {
                 ("MIDI discovery is unavailable on this platform.", false)
             }
-            _ => (
-                "Connect to an enabled device from the project’s MIDI Input panel.",
+            _ if cfg!(target_os = "linux") => (
+                "Apply to remember ALSA ports by address and name. An identical device can reuse a port.",
                 false,
             ),
+            _ => (
+                "Choose up to eight inputs. Apply to connect and remember them.",
+                false,
+            ),
+        }
+    }
+
+    fn row_status(
+        &self,
+        row: &Row,
+        state: Option<MidiState>,
+        committed: &MidiPreferences,
+    ) -> String {
+        if row.available
+            && row.enabled
+            && self
+                .preferences
+                .0
+                .get(&row.key)
+                .is_some_and(|choice| choice.name != row.name)
+        {
+            return "Name changed. Disable and reselect.".into();
+        }
+        if row.available
+            && committed
+                .enabled()
+                .any(|(key, name)| key == &row.key && name != row.name)
+        {
+            return if row.enabled {
+                "Apply to connect".into()
+            } else {
+                "Apply to disconnect".into()
+            };
+        }
+        match state {
+            Some(MidiState::Listening) => "Connected".into(),
+            Some(MidiState::Connecting) => "Connecting…".into(),
+            Some(MidiState::Rejected(error)) => format!("Connected. {error}"),
+            Some(MidiState::Ended(error)) => error,
+            None => self.availability(row).into(),
         }
     }
 
     fn availability(&self, row: &Row) -> &'static str {
         if row.available {
             if !row.selectable {
-                return "Manual connection only";
-            }
-            if row.startup
-                && self
-                    .preferences
-                    .0
-                    .get(&row.key)
-                    .is_none_or(|choice| choice.name != row.name)
-            {
-                return "Name changed — reselect for startup";
+                return "Check device name";
             }
             "Available"
         } else if matches!(self.discovery, Discovery::Available(_)) {
-            "Unavailable"
+            "Disconnected"
         } else {
             "Awaiting scan"
         }
@@ -342,11 +342,16 @@ fn device_name(name: &str) -> String {
 }
 
 impl Settings {
-    fn rescan_midi(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn discover_midi(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.midi.discovery, Discovery::Unscanned) {
+            self.scan_midi(window, cx);
+        }
+    }
+
+    fn scan_midi(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.section != Section::Midi || self.midi.scanning() || !midi_discovery_supported() {
             return;
         }
-        super::take_midi_startup(cx);
         self.midi.begin_scan();
         let task = discover_midi_preferences(cx.background_executor());
         cx.spawn_in(window, async move |settings, cx| {
@@ -383,7 +388,22 @@ impl Settings {
             .child(status.to_owned());
         let rescan = action("settings-midi-rescan", "Rescan", false, can_scan)
             .when(can_scan, |button| {
-                button.on_click(cx.listener(|this, _, window, cx| this.rescan_midi(window, cx)))
+                button.on_click(cx.listener(|this, _, window, cx| {
+                    // Retry only failures present at the explicit press. A
+                    // later discovery result has no authority to reopen ports.
+                    for (key, name) in super::midi_preferences(cx).enabled() {
+                        if this
+                            .midi
+                            .preferences
+                            .enabled()
+                            .any(|grant| grant == (key, name))
+                            && matches!(midi_state(key, cx), Some(MidiState::Ended(_)))
+                        {
+                            retry_midi(key.clone(), cx);
+                        }
+                    }
+                    this.scan_midi(window, cx);
+                }))
             })
             .a11y_disabled(!can_scan);
         let table_row = || {
@@ -400,52 +420,61 @@ impl Settings {
                 .flex_none()
                 .text_color(rgb(palette::MUTED))
         };
-        let startup_column = || div().w(unit(128.)).flex_none();
         let heading = table_row()
             .bg(rgb(palette::SURFACE))
             .text_color(rgb(palette::MUTED))
             .font_weight(FontWeight::MEDIUM)
             .child(div().flex_1().child("Enabled device"))
-            .child(status_column().child("Status"))
-            .child(startup_column().child("Connect at startup"));
-        let full = self.midi.preferences.startup().count() >= MidiPreferences::MAX_STARTUP;
+            .child(
+                status_column()
+                    .flex()
+                    .items_center()
+                    .gap(unit(6.))
+                    .child("Status")
+                    .child(div().size(unit(7.)).rounded_full().bg(rgb(
+                        if crate::workbench::midi_activity(cx) {
+                            palette::SYNTAX_VALID
+                        } else {
+                            palette::BORDER
+                        },
+                    ))),
+            );
+        let full = self.midi.preferences.enabled().count() >= MidiPreferences::MAX_ENABLED;
         let rows = self.midi.rows.iter().enumerate().map(|(index, row)| {
             let key = row.key.clone();
-            let startup_key = key.clone();
-            let startup = Checkbox::new(("settings-midi-startup", index))
-                .debug_selector(move || format!("settings-midi-startup-{index}"))
-                .accessibility_label(format!("Connect {} at startup", row.label))
-                .checked(row.startup)
-                .disabled(!row.startup && (full || !row.enabled || !row.selectable))
-                .focus_visible(|style| style.bg(rgba(palette::SELECTION)))
-                .when(!wide, |button| button.child("Connect at startup"))
-                .on_click(cx.listener(move |settings, checked, _, cx| {
-                    settings.midi.set_startup(startup_key.clone(), *checked);
-                    settings.changed(cx);
-                }));
+            let name = row.name.clone();
             let enabled = Checkbox::new(("settings-midi-enabled", index))
                 .debug_selector(move || format!("settings-midi-enabled-{index}"))
                 .accessibility_label(format!("Enable {}", row.label))
                 .checked(row.enabled)
+                .disabled(!row.enabled && (full || !row.selectable))
                 .focus_visible(|style| style.bg(rgba(palette::SELECTION)))
                 .child(div().min_w_0().truncate().child(row.label.clone()))
                 .on_click(cx.listener(move |settings, enabled, _, cx| {
+                    if !settings
+                        .midi
+                        .rows
+                        .iter()
+                        .any(|r| r.key == key && r.name == name)
+                    {
+                        return;
+                    }
                     settings.midi.set_enabled(key.clone(), *enabled);
                     settings.changed(cx);
                 }));
-            let status = self.midi.availability(row);
+            let status = self
+                .midi
+                .row_status(row, midi_state(&row.key, cx), &self.saved.midi);
             let line = table_row().border_t_1().border_color(rgb(palette::BORDER));
             if wide {
                 line.child(div().flex_1().min_w_0().overflow_hidden().child(enabled))
                     .child(status_column().child(status))
-                    .child(startup_column().child(startup))
             } else {
                 line.flex_col()
                     .items_start()
                     .gap(unit(6.))
                     .child(enabled)
                     .child(div().text_color(rgb(palette::MUTED)).child(status))
-                    .child(startup)
             }
         });
         div()
@@ -474,9 +503,7 @@ impl Settings {
                         .bg(rgb(palette::LIST_BACKGROUND))
                         .when(wide, |table| table.child(heading))
                         .children(rows),
-                ).child(div().text_color(rgb(palette::MUTED)).child(
-                    format!("Choose up to {} inputs. Only the first project with MIDI Input active and Project Audio ready connects, once per launch across all windows. A manual scan cancels automatic connection for this launch. Reconnect manually after a disconnect.", MidiPreferences::MAX_STARTUP)
-                ))
+                )
             })
     }
 }
@@ -502,17 +529,20 @@ mod tests {
         fields.finish_scan(Ok(vec![first.clone(), second.clone()]));
         assert_ne!(fields.rows[0].label, fields.rows[1].label);
         assert_eq!(fields.value(), MidiPreferences::default());
-        fields.set_enabled(first.key.clone(), false);
+        assert!(fields.rows.iter().all(|row| !row.enabled));
+        fields.set_enabled(first.key.clone(), true);
         let preferences = fields.value();
-        assert!(!preferences.allows(Some(&first.key)));
-        assert!(preferences.allows(Some(&second.key)));
+        assert_eq!(
+            preferences.enabled().collect::<Vec<_>>(),
+            [(&first.key, "Piano")]
+        );
         assert_eq!(fields.availability(&fields.rows[0]), "Available");
 
         fields.begin_scan();
-        assert_eq!(fields.availability(&fields.rows[0]), "Awaiting scan");
+        assert_eq!(fields.availability(&fields.rows[0]), "Available");
         fields.finish_scan(Ok(vec![second.clone()]));
-        assert_eq!(fields.availability(&fields.rows[1]), "Unavailable");
-        assert!(!fields.rows[1].enabled);
+        assert_eq!(fields.availability(&fields.rows[1]), "Disconnected");
+        assert!(fields.rows[1].enabled);
         assert_eq!(fields.value(), preferences);
         fields.begin_scan();
         fields.finish_scan(Err("Access denied".into()));
@@ -522,9 +552,9 @@ mod tests {
 
         fields.begin_scan();
         fields.finish_scan(Ok(vec![second, first]));
-        assert!(!fields.rows[1].enabled);
+        assert!(fields.rows[1].enabled);
         fields.reset(&MidiPreferences::default());
-        assert!(fields.rows.iter().all(|row| row.enabled));
+        assert!(fields.rows.iter().all(|row| !row.enabled));
         assert!(fields.rows.iter().all(|row| row.available));
     }
 
@@ -554,34 +584,73 @@ mod tests {
                 settings.section = Section::Midi;
                 settings.midi.begin_scan();
                 settings.midi.finish_scan(Ok(vec![controller.clone()]));
-                settings.midi.set_enabled(key.clone(), false);
-                assert!(!settings.draft(cx).midi.allows(Some(&key)));
-                assert!(super::super::current(cx).midi.allows(Some(&key)));
+                settings.midi.set_enabled(key.clone(), true);
+                assert!(settings.draft(cx).midi.enabled().next().is_some());
+                assert!(super::super::current(cx).midi.enabled().next().is_none());
                 settings.cancel(window, cx);
-                assert!(settings.draft(cx).midi.allows(Some(&key)));
+                assert!(settings.draft(cx).midi.enabled().next().is_none());
                 assert!(settings.midi.rows[0].available);
 
-                settings.midi.set_enabled(key.clone(), false);
+                settings.midi.set_enabled(key.clone(), true);
                 assert!(settings.apply(window, cx));
-                assert!(!super::super::current(cx).midi.allows(Some(&key)));
+                assert!(super::super::current(cx).midi.enabled().next().is_some());
             });
         });
 
         let mut competing = std::fs::read(&path).unwrap();
         cx.update(|cx| super::super::store::install_at(path.clone(), cx));
-        cx.read(|cx| assert!(!super::super::current(cx).midi.allows(Some(&key))));
+        cx.read(|cx| assert!(super::super::current(cx).midi.enabled().next().is_some()));
         competing.push(b'\n');
         std::fs::write(&path, competing).unwrap();
         view.update(|window, cx| {
             settings.update(cx, |settings, cx| {
-                settings.midi.set_enabled(key.clone(), true);
+                settings.midi.set_enabled(key.clone(), false);
                 assert!(!settings.apply(window, cx));
-                assert!(settings.draft(cx).midi.allows(Some(&key)));
-                assert!(!super::super::current(cx).midi.allows(Some(&key)));
+                assert!(settings.draft(cx).midi.enabled().next().is_none());
+                assert!(super::super::current(cx).midi.enabled().next().is_some());
                 settings.cancel(window, cx);
-                assert!(!settings.draft(cx).midi.allows(Some(&key)));
+                assert!(settings.draft(cx).midi.enabled().next().is_some());
             });
         });
+    }
+
+    #[gpui::test]
+    fn apply_starts_one_service_input_without_a_project_and_disable_retires_it(
+        cx: &mut TestAppContext,
+    ) {
+        crate::test_support::init(cx);
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            super::super::store::install_at(dir.path().join("settings.json"), cx);
+            crate::workbench::install_midi(cx);
+        });
+        let (mut view, settings) = super::super::tests::open(cx);
+        let source = device(12);
+        let key = source.key.clone();
+        view.update(|window, cx| {
+            settings.update(cx, |s, cx| {
+                s.section = Section::Midi;
+                s.midi.finish_scan(Ok(vec![source]));
+                s.midi.set_enabled(key.clone(), true);
+                assert!(midi_state(&key, cx).is_none());
+                assert!(s.apply(window, cx));
+            });
+        });
+        view.run_until_parked();
+        // Test builds never access hardware. The application has nevertheless
+        // created the input from the published settings without a MIDI panel.
+        assert!(cx.read(|cx| midi_state(&key, cx).is_some()));
+        assert!(view.debug_bounds("settings-midi-enabled-0").is_some());
+        assert!(view.debug_bounds("settings-midi-startup-0").is_none());
+        view.update(|window, cx| {
+            settings.update(cx, |s, cx| {
+                s.midi.set_enabled(key.clone(), false);
+                assert!(midi_state(&key, cx).is_some());
+                assert!(s.apply(window, cx));
+            });
+        });
+        view.run_until_parked();
+        assert!(cx.read(|cx| midi_state(&key, cx).is_none()));
     }
 
     #[test]
@@ -590,13 +659,12 @@ mod tests {
         let device = device(u32::MAX);
         fields.begin_scan();
         fields.finish_scan(Ok(vec![device.clone()]));
-        fields.set_enabled(device.key.clone(), false);
+        fields.set_enabled(device.key.clone(), true);
         let stored = serde_json::to_string(&fields.value()).unwrap();
         let reopened: MidiPreferences = serde_json::from_str(&stored).unwrap();
         assert_eq!(reopened, fields.value());
         assert!(reopened.validate().is_ok());
-        assert!(!reopened.allows(Some(&device.key)));
-        assert!(reopened.allows(None));
+        assert_eq!(reopened.enabled().count(), 1);
 
         let invalid = stored.replace("coremidi:4294967295", "coremidi:0");
         let invalid: MidiPreferences = serde_json::from_str(&invalid).unwrap();
@@ -604,73 +672,21 @@ mod tests {
     }
 
     #[test]
-    fn startup_consent_requires_an_enabled_unambiguous_scan_and_can_be_revoked_offline() {
+    fn consent_requires_a_unique_scan_and_can_be_revoked_offline() {
         let mut fields = MidiFields::new(&MidiPreferences::default());
         let source = device(12);
         let key = source.key.clone();
         fields.finish_scan(Ok(vec![source.clone(), source.clone()]));
         assert!(fields.status().1);
-        fields.set_startup(key.clone(), true);
-        assert_eq!(fields.value(), MidiPreferences::default());
-        fields.finish_scan(Ok(vec![source.clone()]));
-        fields.set_enabled(key.clone(), false);
-        fields.set_startup(key.clone(), true);
-        assert_eq!(fields.value().startup().count(), 0);
         fields.set_enabled(key.clone(), true);
-        assert_eq!(fields.value().startup().count(), 0);
-        fields.set_startup(key.clone(), true);
-        assert_eq!(fields.value().startup().count(), 1);
-        fields.finish_scan(Err("Denied".into()));
-        fields.set_startup(key.clone(), false);
-        fields.set_startup(key.clone(), true);
-        assert_eq!(fields.value().startup().count(), 0);
+        assert_eq!(fields.value(), MidiPreferences::default());
         fields.finish_scan(Ok(vec![source]));
-        fields.set_startup(key.clone(), true);
+        fields.set_enabled(key.clone(), true);
+        assert_eq!(fields.value().enabled().count(), 1);
+        fields.finish_scan(Err("Denied".into()));
         fields.set_enabled(key.clone(), false);
         fields.set_enabled(key, true);
-        assert_eq!(fields.value().startup().count(), 0);
-    }
-
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    #[gpui::test]
-    fn failed_manual_settings_rescan_consumes_startup(cx: &mut TestAppContext) {
-        crate::test_support::init(cx);
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.json");
-        cx.update(|cx| {
-            super::super::store::install_at(path.clone(), cx);
-            let mut defaults = super::super::current(cx);
-            defaults.midi = serde_json::from_str(
-                r#"{"coremidi:12":{"name":"Piano","enabled":true,"startup":true}}"#,
-            )
-            .unwrap();
-            super::super::store::save(&defaults, cx).unwrap();
-            super::super::store::install_at(path, cx);
-            super::super::show(cx);
-        });
-        cx.run_until_parked();
-        let handle = cx.read(|cx| cx.global::<super::super::SettingsWindow>().0.unwrap());
-        let mut view = VisualTestContext::from_window(handle, cx);
-        let settings = view.update(|window, cx| {
-            let root = window
-                .root::<gpui_kit::component::Root>()
-                .flatten()
-                .unwrap();
-            let settings = root.read(cx).view().clone().downcast::<Settings>().unwrap();
-            settings.update(cx, |settings, cx| {
-                settings.section = Section::Midi;
-                assert!(super::super::midi_startup_pending(cx));
-                settings.rescan_midi(window, cx);
-                assert!(!super::super::midi_startup_pending(cx));
-            });
-            settings
-        });
-        view.run_until_parked();
-        view.read(|cx| {
-            assert!(settings.read(cx).midi.status().1);
-            assert!(!super::super::midi_startup_pending(cx));
-            assert_eq!(super::super::current(cx).midi.startup().count(), 1);
-        });
+        assert_eq!(fields.value().enabled().count(), 0);
     }
 
     #[test]
@@ -687,7 +703,7 @@ mod tests {
             );
         }
         for label in ["", "  ", "MIDI input", "MIDI Input"] {
-            assert!(!MidiPreferences::startup_label(label));
+            assert!(!MidiPreferences::eligible_label(label));
         }
     }
 
@@ -696,42 +712,59 @@ mod tests {
         let mut fields = MidiFields::new(&MidiPreferences::default());
         fields.finish_scan(Ok((1..=9).map(device).collect()));
         for id in 1..=8 {
-            fields.set_startup(device(id).key, true);
+            fields.set_enabled(device(id).key, true);
         }
         assert!(fields.value().validate().is_ok());
-        fields.set_startup(device(9).key, true);
+        fields.set_enabled(device(9).key, true);
         assert!(fields.value().validate().is_err());
     }
 
-    #[gpui::test]
-    fn only_a_restarted_profile_arms_one_request_for_all_windows(cx: &mut TestAppContext) {
-        use super::super::store::*;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("desktop-settings.json");
-        cx.update(|cx| {
-            install_at(path.clone(), cx);
-            let mut defaults = current(cx);
-            defaults.midi =
-                serde_json::from_str(r#"{"coremidi:12":{"name":"Piano","enabled":true}}"#).unwrap();
-            save(&defaults, cx).unwrap();
-            install_at(path.clone(), cx);
-            assert!(!midi_startup_pending(cx));
-            let mut fields = MidiFields::new(&defaults.midi);
-            fields.finish_scan(Ok(vec![device(12)]));
-            fields.set_startup(device(12).key, true);
-            defaults.midi = fields.value();
-            save(&defaults, cx).unwrap();
-            assert!(!midi_startup_pending(cx));
-            install_at(path.clone(), cx);
-            assert!(take_midi_startup(cx));
-            assert!(!take_midi_startup(cx));
-            install_at(path, cx);
-            defaults.author = "Other".into();
-            save(&defaults, cx).unwrap();
-            assert!(midi_startup_pending(cx));
-            defaults.midi = Default::default();
-            save(&defaults, cx).unwrap();
-            assert!(!take_midi_startup(cx));
-        });
+    #[test]
+    fn a_renamed_input_cannot_inherit_connected_status_or_consent() {
+        let mut fields = MidiFields::new(&MidiPreferences::default());
+        let mut input = device(1);
+        fields.finish_scan(Ok(vec![input.clone()]));
+        fields.set_enabled(input.key.clone(), true);
+        let committed = fields.value();
+        assert_eq!(
+            fields.row_status(&fields.rows[0], Some(MidiState::Listening), &committed),
+            "Connected"
+        );
+        input.name = "Other".into();
+        fields.finish_scan(Ok(vec![input.clone()]));
+        assert!(
+            fields
+                .row_status(&fields.rows[0], Some(MidiState::Listening), &committed)
+                .contains("Name changed")
+        );
+        assert_eq!(fields.value().enabled().next().unwrap().1, "Piano");
+        fields.set_enabled(input.key.clone(), false);
+        fields.set_enabled(input.key, true);
+        assert_eq!(fields.value().enabled().next().unwrap().1, "Other");
+        assert_eq!(
+            fields.row_status(&fields.rows[0], Some(MidiState::Listening), &committed),
+            "Apply to connect"
+        );
+    }
+
+    #[test]
+    fn only_explicit_legacy_startup_choices_authorize_input() {
+        let preferences: MidiPreferences = serde_json::from_str(
+            r#"{
+            "coremidi:12":{"name":"Piano","enabled":true},
+            "coremidi:13":{"name":"Piano","enabled":true,"startup":true},
+            "coremidi:14":{"name":"Piano","enabled":false}
+        }"#,
+        )
+        .unwrap();
+        let fields = MidiFields::new(&preferences);
+        assert_eq!(
+            fields.preferences.enabled().collect::<Vec<_>>(),
+            [(&device(13).key, "Piano")]
+        );
+        assert_eq!(
+            fields.rows.iter().map(|r| r.enabled).collect::<Vec<_>>(),
+            [false, true, false]
+        );
     }
 }

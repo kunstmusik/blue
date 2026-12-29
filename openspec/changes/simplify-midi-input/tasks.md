@@ -4,7 +4,7 @@
 
 ## 2. Application lifetime
 
-- [ ] 2.1 Keep inputs alive independently of panels, windows and audio. Test active project, routing, panic and stale events.
+- [x] 2.1 Keep inputs alive independently of panels, windows and audio. Test active project, routing, panic and stale events.
 
 ## 3. Device choices and mapping
 

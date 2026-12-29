@@ -681,6 +681,7 @@ fn main() -> std::io::Result<()> {
             recents::install(cx);
             recovery::install(cx);
             settings::install(cx);
+            workbench::install_midi(cx);
             workbench::install_opcode_scan(cx);
             window_layout::install(cx);
             workbench::preferences::install(cx);

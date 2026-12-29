@@ -64,7 +64,8 @@ mod markers_panel;
 mod media_tools;
 mod midi;
 pub(crate) use midi::{
-    MidiDeviceSummary, device_labels, discover_midi_preferences, midi_discovery_supported,
+    MidiDeviceSummary, MidiState, device_labels, discover_midi_preferences, install_midi,
+    midi_activity, midi_discovery_supported, midi_state, observe_midi_service, retry_midi,
 };
 mod midi_import;
 mod missing_audio;
@@ -422,6 +423,7 @@ impl Workbench {
                     .is_err()
             {
                 // A player can outlive its owning view.
+                midi::retire(control_id, cx);
                 crate::controls::retire(control_id, cx);
                 let _ = closing_player.update(cx, |player, _| player.stop());
             }
@@ -988,6 +990,7 @@ impl Workbench {
         if std::mem::replace(&mut self.retired, true) {
             return;
         }
+        midi::retire(owner, cx);
         crate::controls::retire(owner, cx);
         self.player.update(cx, |player, _| player.stop());
         self.cancel_pending_score_test();

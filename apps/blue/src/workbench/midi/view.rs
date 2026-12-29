@@ -101,7 +101,17 @@ impl Render for Midi {
                     "Constant",
                     self.constant(Constant::Amplitude, values, &scope, enabled, cx),
                 ))
-                .child(self.physical_input_view(&scope, enabled, cx))
+                .when_some(self.physical_routing_status.clone(), |form, message| {
+                    form.child(
+                        div()
+                            .id("midi-physical-routing-status")
+                            .role(Role::Status)
+                            .debug_selector(|| "midi-physical-routing-status".into())
+                            .text_color(rgb(palette::MUTED))
+                            .blue_text(TextRole::Callout)
+                            .child(message),
+                    )
+                })
                 .when_some(self.error.as_ref(), |form, error| {
                     form.child(
                         div()

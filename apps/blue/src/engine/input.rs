@@ -444,6 +444,11 @@ impl Port {
             .map(|pending| (pending.language, pending.source))
     }
 
+    #[cfg(test)]
+    pub(crate) fn consume_test_panic(&self) {
+        assert!(std::mem::take(&mut self.0.lock().unwrap().panic));
+    }
+
     pub(crate) fn all_notes_off(&self) {
         if let Ok(mut queue) = self.0.lock()
             && self.accepts(&queue)

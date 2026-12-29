@@ -22,9 +22,9 @@ pub(crate) use store::install_at;
 pub(crate) use store::install_disk_output;
 pub(crate) use store::{
     AudioMode, Control, Defaults, SavedKey, audio_mode, current, default_udo_style,
-    follow_preferences, install, manual_url, midi_preferences, midi_startup_pending,
-    observe_audio_mode, observe_follow, observe_midi, read_opcode_help_from_manual,
-    runtime_preferences, save_audio_mode, save_control, save_follow, take_midi_startup,
+    follow_preferences, install, manual_url, midi_preferences, observe_audio_mode, observe_follow,
+    observe_midi, read_opcode_help_from_manual, runtime_preferences, save_audio_mode, save_control,
+    save_follow,
 };
 
 use controls::ControlFields;
@@ -338,6 +338,14 @@ impl Settings {
             })
         }));
         inputs.push(observe_follow(cx, Self::refresh_saved));
+        inputs.push(crate::workbench::observe_midi_service(
+            cx,
+            |settings: &mut Settings, cx| {
+                if settings.section == Section::Midi {
+                    cx.notify();
+                }
+            },
+        ));
         inputs.push(
             cx.observe_global::<crate::script_permission::store::Revision>(|settings, cx| {
                 settings.allowed = crate::script_permission::store::entries(cx);

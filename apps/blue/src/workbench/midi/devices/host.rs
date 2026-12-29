@@ -33,25 +33,25 @@ pub(super) struct Connection {
 }
 
 impl Connection {
-    pub(super) fn open(device: &Device, automatic: bool) -> Result<Self, String> {
+    pub(super) fn open(device: &Device) -> Result<Self, String> {
         #[cfg(test)]
         {
-            let _ = (automatic, device, MAX_PENDING);
+            let _ = (device, MAX_PENDING);
             Err("Tests use a simulated MIDI input device.".into())
         }
         #[cfg(not(test))]
         Ok(Self {
-            input: if automatic {
-                blue_host::midi::Connection::open_remembered(device)?
-            } else {
-                blue_host::midi::Connection::open(device)?
-            },
+            input: blue_host::midi::Connection::open_remembered(device)?,
             bytes: Vec::with_capacity(MAX_PENDING),
         })
     }
 }
 
 impl Adapter for Connection {
+    fn set_generation(&mut self, generation: u64) -> Result<(), String> {
+        self.input.set_generation(generation)
+    }
+
     fn drain(&mut self, messages: &mut Vec<Message>) -> Result<(), String> {
         self.input.drain(&mut self.bytes)?;
         messages.extend(

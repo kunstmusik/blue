@@ -1,11 +1,16 @@
 //! The MIDI Input pane publishes finalized field changes through project history.
 //! Menus, temporary inputs and Scala requests are bound to their presentation.
 mod devices;
+pub(super) use devices::service::{activate, deselect, retire};
 #[cfg(test)]
 pub(in crate::workbench) use devices::simulate_input_termination;
 pub(crate) use devices::{
     MidiDeviceSummary, device_labels, discover_midi_preferences,
     supported as midi_discovery_supported,
+};
+pub(crate) use devices::{
+    State as MidiState,
+    service::{install_midi, midi_activity, midi_state, observe_midi_service, retry_midi},
 };
 mod scale;
 
@@ -93,11 +98,9 @@ pub(super) struct Midi {
     error: Option<String>,
     pick: Option<(u64, Scope)>,
     last_pick: u64,
-    devices: devices::Panel,
     physical_routing_status: Option<String>,
     _project: Subscription,
     _player: Subscription,
-    _device_preferences: Subscription,
 }
 
 fn describe_physical_routing(
@@ -129,7 +132,6 @@ impl Midi {
             let player = player.clone();
             move |view, _, cx| {
                 let stamp = Stamp::read(view.project.read(cx));
-                view.reconcile_physical_input(stamp.as_ref(), &player, cx);
                 view.physical_routing_status =
                     describe_physical_routing(view.project.read(cx), player.read(cx));
                 if stamp != view.stamp {
@@ -137,20 +139,15 @@ impl Midi {
                     view.field = None;
                     view.error = None;
                     view.pick = None;
-                    view.schedule_midi_startup(cx);
                 }
                 cx.notify();
             }
         });
         let player_subscription = cx.observe(&player, |view, player, cx| {
-            view.schedule_midi_startup(cx);
             view.physical_routing_status =
                 describe_physical_routing(view.project.read(cx), player.read(cx));
             cx.notify();
         });
-        let preferences = crate::settings::midi_preferences(cx);
-        let device_preferences =
-            crate::settings::observe_midi(cx, Self::refresh_device_preferences);
         Self {
             project,
             owner,
@@ -160,11 +157,9 @@ impl Midi {
             error: None,
             pick: None,
             last_pick: 0,
-            devices: devices::Panel::new(preferences),
             physical_routing_status,
             _project: subscription,
             _player: player_subscription,
-            _device_preferences: device_preferences,
         }
     }
 
@@ -203,7 +198,6 @@ impl Midi {
         host: Option<AnyWindowHandle>,
         cx: &mut Context<Self>,
     ) {
-        self.reconcile_device_host(host, cx);
         if self
             .pick
             .as_ref()

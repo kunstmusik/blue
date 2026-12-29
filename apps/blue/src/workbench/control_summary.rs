@@ -9,10 +9,16 @@ use serde_json::Value;
 
 impl Workbench {
     pub(crate) fn select_for_control(&self, source: AnyWindowHandle, cx: &mut Context<Self>) {
-        if matches!(&self.playback,Playback::Project(editor) if editor.read(cx).history().is_some())
+        if self.retired {
+            return;
+        }
+        if let Playback::Project(editor) = &self.playback
+            && editor.read(cx).history().is_some()
         {
+            super::midi::activate(cx.entity_id(), editor, &self.player, cx);
             crate::controls::select(cx.weak_entity(), self.main_window, source, cx);
         } else {
+            super::midi::deselect(None, cx);
             crate::controls::deselect(cx);
         }
     }

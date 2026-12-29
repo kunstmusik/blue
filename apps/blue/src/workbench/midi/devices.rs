@@ -1,10 +1,8 @@
-//! Opt-in physical MIDI 1.0 input. A connection owns one source and one
-//! document mapping and engine lease. The UI drops it when its host loses
-//! eligibility. The worker drops all voice guards before closing the source.
-mod message;
-mod panel;
-pub(super) use panel::Panel;
+//! The application owns physical MIDI 1.0 inputs. Each worker keeps
+//! reading its device even when there is no eligible audio destination.
 mod host;
+mod message;
+pub(super) mod service;
 #[cfg(test)]
 mod tests;
 use crate::engine::input::MidiTarget;
@@ -36,9 +34,10 @@ pub(in crate::workbench) const UNSUPPORTED: &str =
 pub(in crate::workbench) use backend::Device;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::workbench) enum State {
+pub(crate) enum State {
     Connecting,
     Listening,
+    Rejected(String),
     Ended(String),
 }
 
@@ -48,13 +47,6 @@ pub(crate) fn supported() -> bool {
         target_os = "linux",
         target_os = "windows"
     ))
-}
-
-/// Called only in response to manual discovery or a saved startup request.
-pub(in crate::workbench) fn discover(
-    executor: &BackgroundExecutor,
-) -> Task<Result<Vec<Device>, String>> {
-    executor.spawn(async move { discover_now() })
 }
 
 fn discover_now() -> Result<Vec<Device>, String> {
@@ -94,8 +86,7 @@ pub(in crate::workbench::midi) fn preference_key(device: &Device) -> Option<Midi
     MidiPreferenceKey::from_backend(&device.id)
 }
 
-/// Ordinals describe entries in this scan only. Each menu action captures
-/// the actual backend device and scan generation separately.
+/// Ordinals describe entries in this scan only. They never authorize input.
 pub(crate) fn device_labels<'a>(names: impl Iterator<Item = &'a str> + Clone) -> Vec<String> {
     let mut counts = HashMap::new();
     for name in names.clone() {
@@ -119,147 +110,235 @@ pub(crate) fn device_labels<'a>(names: impl Iterator<Item = &'a str> + Clone) ->
         .collect()
 }
 
-pub(in crate::workbench) struct Session {
-    document: String,
+// One immutable mapping for the active audio lease. Routing itself remains
+// live, so focus and mode affect new attacks without retargeting releases.
+struct Route {
+    document: ProjectDocument,
     mapping: MidiInputSnapshot,
     port: Port,
-    state: Arc<Mutex<State>>,
+    routing: Routing,
+}
+
+struct Input {
+    state: State,
+    route: Option<Arc<Route>>,
+    generation: u64,
+    voices: Voices<Arc<Press>>,
+    activity: bool,
+}
+
+impl Input {
+    fn replace_route(&mut self, route: Option<Arc<Route>>) {
+        self.voices.clear();
+        if matches!(self.state, State::Rejected(_)) {
+            self.state = State::Listening;
+        }
+        self.generation += 1;
+        self.route = route;
+    }
+
+    fn deliver(&mut self, generation: u64, message: Message) -> Result<(), String> {
+        if generation != self.generation {
+            return Ok(());
+        }
+        self.activity = true;
+        let Some(route) = &self.route else {
+            return Ok(());
+        };
+        if !route.port.ready() {
+            self.voices.clear();
+            return Ok(());
+        }
+        let result = self
+            .voices
+            .receive(message, &route.port, &route.document, |channel| {
+                route
+                    .routing
+                    .resolve_active(&route.document, &route.port, channel)
+                    .ok()
+            });
+        // A panic or audio retirement between resolving and enqueueing is
+        // an invalidated lease, not a source failure.
+        if result.is_err() && !route.port.ready() {
+            self.voices.clear();
+            return Ok(());
+        }
+        match result? {
+            Outcome::Rejected(message) => self.state = State::Rejected(message),
+            Outcome::Accepted => self.state = State::Listening,
+            Outcome::Ignored => {}
+        }
+        Ok(())
+    }
+}
+
+fn selected<'a>(
+    devices: &'a [Device],
+    key: &MidiPreferenceKey,
+    name: &str,
+) -> Result<&'a Device, String> {
+    let mut matches = devices
+        .iter()
+        .filter(|device| preference_key(device).as_ref() == Some(key));
+    match (matches.next(), matches.next()) {
+        (None, _) => Err("MIDI input is unavailable. Reconnect it and retry.".into()),
+        (Some(_), Some(_)) => Err("Duplicate MIDI identity. Check devices and rescan.".into()),
+        (Some(device), None)
+            if device.name != name || !crate::settings::MidiPreferences::eligible_label(name) =>
+        {
+            Err("MIDI input changed names. Check Program Settings.".into())
+        }
+        (Some(device), None) => Ok(device),
+    }
+}
+
+struct Session {
+    input: Arc<Mutex<Input>>,
     cancelled: Arc<AtomicBool>,
-    worker: thread::Thread,
-    voices: Arc<Mutex<Voices<Arc<Press>>>>,
+    worker: Option<thread::JoinHandle<()>>,
 }
 
 impl Session {
-    /// The caller supplies a freshly qualified Port from the active editable
-    /// project. An old port or a replacement frame must never be reused.
-    pub(in crate::workbench) fn start(
-        device: Device,
-        document: ProjectDocument,
-        port: Port,
-        routing: Routing,
-        automatic: bool,
+    fn start(
+        key: MidiPreferenceKey,
+        name: String,
+        route: Option<Arc<Route>>,
     ) -> Result<Self, String> {
-        #[cfg(test)]
-        if device == Device::simulated() && port.ready() {
-            return Ok(Self {
-                document: document.document_id().into(),
-                mapping: document.midi_input().map_err(|error| error.to_string())?,
-                port,
-                state: Arc::new(Mutex::new(State::Listening)),
-                cancelled: Default::default(),
-                worker: thread::current(),
-                voices: Default::default(),
-            });
-        }
-        if cfg!(test) {
-            return Err("Tests use a simulated MIDI input device.".into());
-        }
-        {
-            if !port.ready() {
-                return Err("Turn on Project Audio before enabling physical MIDI input.".into());
+        Self::spawn(route, move |stop| {
+            let devices = discover_now()?;
+            let device = selected(&devices, &key, &name)?;
+            if stop.load(Ordering::Acquire) {
+                return Err("MIDI input stopped.".into());
             }
-            let document_id = document.document_id().to_owned();
-            let mapping = document.midi_input().map_err(|error| error.to_string())?;
-            let state = Arc::new(Mutex::new(State::Connecting));
-            let cancelled = Arc::new(AtomicBool::new(false));
-            let output = port.clone();
-            let voices = Arc::new(Mutex::new(Voices::default()));
-            let held = voices.clone();
-            let report = state.clone();
-            let stop = cancelled.clone();
-            let worker = thread::Builder::new()
-                .name("blue-midi-input".into())
-                .spawn(move || {
-                    let mut reader = None;
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        if output.live_only_targets().is_none() {
-                            routing.qualified_voice(&document)?;
-                        }
-                        if stop.load(Ordering::Acquire) {
-                            return Ok(());
-                        }
-                        let source = reader.insert(backend::Connection::open(&device, automatic)?);
-                        if stop.load(Ordering::Acquire) {
-                            return Ok(());
-                        }
-                        if let Ok(mut state) = report.lock() {
-                            *state = State::Listening;
-                        }
-                        run(
-                            source,
-                            &output,
-                            &document,
-                            |channel| routing.resolve_active(&document, &output, channel).ok(),
-                            &stop,
-                            &held,
-                            || thread::park_timeout(TICK),
-                        )
-                    }))
-                    .unwrap_or_else(|_| Err("The MIDI input worker stopped unexpectedly.".into()));
-                    // Publish the terminal state before closing the native port.
-                    // The port can block during teardown. The voice guards have
-                    // already been cleared by `run`.
-                    if let Ok(mut state) = report.lock() {
-                        *state = State::Ended(
-                            result.err().unwrap_or_else(|| "MIDI input stopped.".into()),
-                        );
+            backend::Connection::open(device)
+        })
+    }
+
+    fn spawn<A: Adapter>(
+        route: Option<Arc<Route>>,
+        open: impl FnOnce(&AtomicBool) -> Result<A, String> + Send + 'static,
+    ) -> Result<Self, String> {
+        let input = Arc::new(Mutex::new(Input {
+            state: State::Connecting,
+            route,
+            generation: 1,
+            voices: Voices::default(),
+            activity: false,
+        }));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let shared = input.clone();
+        let stop = cancelled.clone();
+        let worker = thread::Builder::new()
+            .name("blue-midi-input".into())
+            .spawn(move || {
+                let mut reader = None;
+                let lock = || {
+                    shared
+                        .lock()
+                        .map_err(|_| "MIDI input state is unavailable.".to_owned())
+                };
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if stop.load(Ordering::Acquire) {
+                        return Ok(());
                     }
-                })
-                .map_err(|error| format!("Cannot start the MIDI input worker: {error}"))?;
-            Ok(Self {
-                document: document_id,
-                mapping,
-                port,
-                state,
-                cancelled,
-                worker: worker.thread().clone(),
-                voices,
+                    let source = reader.insert(open(&stop)?);
+                    lock()?.state = State::Listening;
+                    pump(
+                        source,
+                        &stop,
+                        || Ok(lock()?.generation),
+                        |generation, message| lock()?.deliver(generation, message),
+                        || thread::park_timeout(TICK),
+                    )
+                }))
+                .unwrap_or_else(|_| Err("The MIDI input worker stopped unexpectedly.".into()));
+                // Only clear poisoned state. Never reuse a failed source.
+                // Drop guards before any possibly blocking native close.
+                let mut input = shared.lock().unwrap_or_else(|poison| poison.into_inner());
+                input.replace_route(None);
+                input.state =
+                    State::Ended(result.err().unwrap_or_else(|| "MIDI input stopped.".into()));
             })
+            .map_err(|error| format!("Cannot start the MIDI input worker: {error}"))?;
+        Ok(Self {
+            input,
+            cancelled,
+            worker: Some(worker),
+        })
+    }
+
+    fn poll(&self) -> (State, bool) {
+        self.input
+            .lock()
+            .map(|mut input| (input.state.clone(), std::mem::take(&mut input.activity)))
+            .unwrap_or_else(|_| {
+                (
+                    State::Ended("MIDI input status is unavailable.".into()),
+                    false,
+                )
+            })
+    }
+
+    fn replace_route(&self, route: Option<Arc<Route>>) {
+        if let Ok(mut input) = self.input.lock() {
+            input.replace_route(route);
+        }
+        if let Some(worker) = &self.worker {
+            worker.thread().unpark();
         }
     }
 
-    pub(in crate::workbench) fn matches(&self, document: &ProjectDocument, port: &Port) -> bool {
-        self.document == document.document_id()
-            && self.port.same_run(port)
-            && port.ready()
-            && !self.cancelled.load(Ordering::Acquire)
-            && document
-                .midi_input()
-                .is_ok_and(|mapping| mapping == self.mapping)
-    }
-
-    pub(in crate::workbench) fn state(&self) -> State {
-        self.state
-            .lock()
-            .map(|state| state.clone())
-            .unwrap_or_else(|_| State::Ended("MIDI input status is unavailable.".into()))
+    fn stop(mut self) -> thread::JoinHandle<()> {
+        let worker = self.worker.take().expect("the session owns its worker");
+        drop(self);
+        worker.thread().unpark();
+        worker
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        revoke(&self.cancelled, &self.voices);
-        self.worker.unpark();
+        self.cancelled.store(true, Ordering::Release);
+        self.replace_route(None);
     }
 }
 
-fn revoke<Held>(cancelled: &AtomicBool, held: &Mutex<Voices<Held>>) {
-    cancelled.store(true, Ordering::Release);
-    release(held);
+fn pump(
+    adapter: &mut impl Adapter,
+    cancelled: &AtomicBool,
+    mut current: impl FnMut() -> Result<u64, String>,
+    mut deliver: impl FnMut(u64, Message) -> Result<(), String>,
+    mut wait: impl FnMut(),
+) -> Result<(), String> {
+    let mut events = Vec::with_capacity(MAX_PENDING);
+    let mut installed = 0;
+    while !cancelled.load(Ordering::Acquire) {
+        let generation = current()?;
+        // Native calls never hold the delivery lock. Fence callbacks at
+        // their producer, then recheck the stamp after every blocking read.
+        if installed != generation {
+            adapter.set_generation(generation)?;
+            installed = generation;
+        }
+        adapter.drain(&mut events)?;
+        for message in events.drain(..) {
+            if cancelled.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            deliver(generation, message)?;
+        }
+        wait();
+    }
+    Ok(())
 }
 
-fn release<Held>(held: &Mutex<Voices<Held>>) {
-    held.lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .clear();
-}
 trait Adapter {
+    fn set_generation(&mut self, generation: u64) -> Result<(), String>;
     /// A failed read ends this source generation and releases all its notes.
     fn drain(&mut self, messages: &mut Vec<Message>) -> Result<(), String>;
 }
 trait Sink {
     type Held;
-    fn ready(&self) -> bool;
     fn press(
         &self,
         target: MidiTarget,
@@ -271,10 +350,6 @@ trait Sink {
 impl Sink for Port {
     type Held = Arc<Press>;
 
-    fn ready(&self) -> bool {
-        Port::ready(self)
-    }
-
     fn press(
         &self,
         target: MidiTarget,
@@ -284,6 +359,12 @@ impl Sink for Port {
     ) -> Result<Self::Held, String> {
         self.press_midi(target, key, pitch, velocity)
     }
+}
+
+enum Outcome {
+    Accepted,
+    Ignored,
+    Rejected(String),
 }
 
 struct Voices<Held> {
@@ -323,70 +404,50 @@ impl<Held> Voices<Held> {
             }
         }
     }
-}
-fn run<S: Sink>(
-    adapter: &mut impl Adapter,
-    sink: &S,
-    document: &ProjectDocument,
-    resolve: impl Fn(u8) -> Option<MidiTarget>,
-    cancelled: &AtomicBool,
-    held: &Mutex<Voices<S::Held>>,
-    mut wait: impl FnMut(),
-) -> Result<(), String> {
-    // No device call owns this mutex. The UI can revoke and release all
-    // managed voices without waiting for the OS to close or read the port.
-    struct Release<'a, Held>(&'a Mutex<Voices<Held>>);
-    impl<Held> Drop for Release<'_, Held> {
-        fn drop(&mut self) {
-            release(self.0);
-        }
-    }
 
-    let _release = Release(held);
-    let mut events = Vec::with_capacity(MAX_PENDING);
-    while !cancelled.load(Ordering::Acquire) {
-        if !sink.ready() {
-            return Err("Project Audio is no longer ready for physical MIDI input.".into());
-        }
-        adapter.drain(&mut events)?;
-        for message in events.drain(..) {
-            let mut bank = held
-                .lock()
-                .map_err(|_| "MIDI voice state is unavailable.")?;
-            if cancelled.load(Ordering::Acquire) {
-                return Ok(());
-            }
-            match message {
-                Message::AllNotesOff { channel } => bank.clear_channel(channel),
-                Message::Reset => bank.clear(),
-                Message::NoteOff { channel, key } => bank.release_note(channel, key),
-                Message::NoteOn {
-                    channel,
-                    key,
-                    velocity,
-                } => {
-                    if bank.count >= MAX_HELD {
-                        return Err(
-                            "Too many unreleased physical MIDI presses. Input was stopped.".into(),
-                        );
-                    }
-                    let press = if let Some(target) = resolve(channel) {
-                        let (pitch, velocity) = document
-                            .map_midi_input(key, velocity)
-                            .map_err(|error| error.to_string())?;
-                        Some(sink.press(target, key, pitch, velocity)?)
-                    } else {
-                        None
-                    };
-                    bank.notes
-                        .entry((channel, key))
-                        .or_default()
-                        .push_back(press);
-                    bank.count += 1;
+    fn receive(
+        &mut self,
+        message: Message,
+        sink: &impl Sink<Held = Held>,
+        document: &ProjectDocument,
+        resolve: impl Fn(u8) -> Option<MidiTarget>,
+    ) -> Result<Outcome, String> {
+        match message {
+            Message::AllNotesOff { channel } => self.clear_channel(channel),
+            Message::Reset => self.clear(),
+            Message::NoteOff { channel, key } => self.release_note(channel, key),
+            Message::NoteOn {
+                channel,
+                key,
+                velocity,
+            } => {
+                if self.count >= MAX_HELD {
+                    return Err(
+                        "Too many unreleased physical MIDI presses. Input was stopped.".into(),
+                    );
                 }
+                // Even a rejected press must consume its own release. Bad
+                // mapping text and a full audio queue are recoverable here.
+                let (press, outcome) = if let Some(target) = resolve(channel) {
+                    match document
+                        .map_midi_input(key, velocity)
+                        .map_err(|error| format!("Check MIDI Mapping. {error}"))
+                        .and_then(|(pitch, amplitude)| sink.press(target, key, pitch, amplitude))
+                    {
+                        Ok(press) => (Some(press), Outcome::Accepted),
+                        Err(error) => (None, Outcome::Rejected(error)),
+                    }
+                } else {
+                    (None, Outcome::Ignored)
+                };
+                self.notes
+                    .entry((channel, key))
+                    .or_default()
+                    .push_back(press);
+                self.count += 1;
+                return Ok(outcome);
             }
         }
-        wait();
+        Ok(Outcome::Ignored)
     }
-    Ok(())
 }

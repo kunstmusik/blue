@@ -1,5 +1,5 @@
 use super::{
-    Adapter, AtomicBool, Message, MidiTarget, Ordering, ProjectDocument, Sink, Voices, revoke, run,
+    Adapter, AtomicBool, Message, MidiTarget, Ordering, ProjectDocument, Sink, Voices, pump,
 };
 use std::{
     collections::VecDeque,
@@ -34,10 +34,6 @@ impl Drop for Guard {
 impl Sink for FakeSink {
     type Held = Guard;
 
-    fn ready(&self) -> bool {
-        true
-    }
-
     fn press(
         &self,
         channel: MidiTarget,
@@ -61,10 +57,40 @@ impl Sink for FakeSink {
 struct Fake(VecDeque<Result<Vec<Message>, &'static str>>);
 
 impl Adapter for Fake {
+    fn set_generation(&mut self, generation: u64) -> Result<(), String> {
+        assert_eq!(generation, 1);
+        Ok(())
+    }
+
     fn drain(&mut self, output: &mut Vec<Message>) -> Result<(), String> {
         output.extend(self.0.pop_front().expect("unexpected MIDI read")?);
         Ok(())
     }
+}
+
+fn run<S: Sink>(
+    adapter: &mut impl Adapter,
+    sink: &S,
+    document: &ProjectDocument,
+    resolve: impl Fn(u8) -> Option<MidiTarget>,
+    cancelled: &AtomicBool,
+    held: &Mutex<Voices<S::Held>>,
+    wait: impl FnMut(),
+) -> Result<(), String> {
+    let result = pump(
+        adapter,
+        cancelled,
+        || Ok(1),
+        |_, message| {
+            held.lock()
+                .unwrap()
+                .receive(message, sink, document, &resolve)
+                .map(|_| ())
+        },
+        wait,
+    );
+    held.lock().unwrap().clear();
+    result
 }
 
 fn document() -> ProjectDocument {
@@ -277,6 +303,11 @@ fn cancellation_releases_held_voice_before_a_blocked_read_returns_and_discards_l
     }
 
     impl Adapter for Blocked {
+        fn set_generation(&mut self, generation: u64) -> Result<(), String> {
+            assert_eq!(generation, 1);
+            Ok(())
+        }
+
         fn drain(&mut self, output: &mut Vec<Message>) -> Result<(), String> {
             self.reads += 1;
             if self.reads == 2 {
@@ -310,7 +341,8 @@ fn cancellation_releases_held_voice_before_a_blocked_read_returns_and_discards_l
         let (cancelled, held, output) = (&cancelled, &held, &output);
         scope.spawn(move || {
             blocked.recv_timeout(Duration::from_secs(5)).unwrap();
-            revoke(cancelled, held);
+            cancelled.store(true, Ordering::Release);
+            held.lock().unwrap().clear();
             assert!(matches!(
                 output.0.lock().unwrap().as_slice(),
                 [Received::Attack(0, _, _, _), Received::Release(0),]
@@ -337,6 +369,11 @@ fn failed_drain_releases_held_voices_and_never_routes_an_incomplete_batch() {
     struct Interrupted(Option<Message>, Message);
 
     impl Adapter for Interrupted {
+        fn set_generation(&mut self, generation: u64) -> Result<(), String> {
+            assert_eq!(generation, 1);
+            Ok(())
+        }
+
         fn drain(&mut self, output: &mut Vec<Message>) -> Result<(), String> {
             if let Some(note) = self.0.take() {
                 output.push(note);

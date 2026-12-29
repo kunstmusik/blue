@@ -184,8 +184,11 @@ impl Settings {
                 ])
             })
             .child(section.label())
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.section = section;
+                if section == Section::Midi {
+                    this.discover_midi(window, cx);
+                }
                 cx.notify();
             }))
     }
