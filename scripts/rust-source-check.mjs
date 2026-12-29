@@ -24,6 +24,9 @@ import { checkBundleContents } from './check-desktop-dependencies.mjs';
 
 const checkout = realpathSync(fileURLToPath(new URL('../', import.meta.url)));
 const fixture = 'rust/fixtures/sine.blue';
+// This Rust module shares Cargo's output directory name. Only its tracked
+// test source belongs in a fresh export.
+const blueX7Target = 'rust/crates/blue-data/src/project/blue_x7/target';
 const marker = 'blue-rust-source-export-v1';
 const exportInputs = [
   'AGENTS.md',
@@ -35,6 +38,7 @@ const exportInputs = [
   'examples/',
   'fixtures/java-blue-automation-parity/v1/',
   'native/blue-engine/LICENSE.txt',
+  'native/blue-engine/tests/fixtures/project-performance-v1.tsv',
   'native/blue-engine/tests/fixtures/shared-playback-wire.tsv',
   'native/blue-engine/THIRD_PARTY_NOTICES.md',
   'native/blue-engine/scripts/artifact.mjs',
@@ -74,12 +78,17 @@ function inside(path, dir) {
   );
 }
 
-function inspectTree(dir, { fresh = false } = {}) {
+function inspectTree(dir, freshSource) {
+  const moduleDir = freshSource && join(freshSource, blueX7Target);
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
-    if (excluded.has(entry.name) || (fresh && entry.name === 'target'))
+    if (
+      excluded.has(entry.name) ||
+      (freshSource && entry.name === 'target' && (path !== moduleDir || !entry.isDirectory())) ||
+      (dir === moduleDir && (entry.name !== 'tests.rs' || !entry.isFile()))
+    )
       throw new Error('Unexpected path in source export: ' + path);
-    if (entry.isDirectory()) inspectTree(path, { fresh });
+    if (entry.isDirectory()) inspectTree(path, freshSource);
     else if (!entry.isFile())
       throw new Error('Unexpected non-regular file in source export: ' + path);
   }
@@ -101,7 +110,10 @@ function exportSource(source) {
     const path = entry.slice(tab + 1);
     if (!['100644', '100755'].includes(mode) || stage !== '0' || indexed.has(path))
       throw new Error('Expected one regular Git index entry for ' + path);
-    if (path.split('/').some((part) => excluded.has(part) || part === 'target'))
+    if (
+      path !== blueX7Target + '/tests.rs' &&
+      path.split('/').some((part) => excluded.has(part) || part === 'target')
+    )
       throw new Error('Forbidden Git index path in source export: ' + path);
     indexed.add(path);
     const from = join(checkout, path);
@@ -121,7 +133,7 @@ function exportSource(source) {
     if (!indexed.has(required))
       throw new Error('Missing source export input from the Git index: ' + required);
   }
-  inspectTree(source, { fresh: true });
+  inspectTree(source, source);
   console.log('Exported ' + indexed.size + ' tracked working files');
 }
 
@@ -260,16 +272,7 @@ function verifyPortable(source, isolated) {
   try {
     isolated.expectFailure(
       process.execPath,
-      [
-        'rust/toolchain.mjs',
-        'portable',
-        'check',
-        '--locked',
-        '-p',
-        'blue-data',
-        '--test',
-        'objects7',
-      ],
+      ['rust/toolchain.mjs', 'portable', 'check', '--locked', '-p', 'blue-data', '--test', 'all'],
       'fixtures/sine.blue',
     );
   } finally {
@@ -400,7 +403,7 @@ function main() {
     } else if (readFileSync(join(work, marker), 'utf8') !== marker) {
       throw new Error('Expected a retained Blue Rust source export: ' + work);
     }
-    inspectTree(work, { fresh: !desktop });
+    inspectTree(work, desktop ? undefined : source);
     requireFixture(source);
     const env = buildEnvironment(work, denied);
     const isolated = isolate(source, env, denied);
