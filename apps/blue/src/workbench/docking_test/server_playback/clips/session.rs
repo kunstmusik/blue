@@ -193,6 +193,30 @@ impl<'a> Witness<'a> {
         }
     }
 
+    // All tones except the second Track complete whole cycles per 64-frame
+    // block. Anchor that Track once to its reported launch clock, never to PCM.
+    fn check_frame(&self, label: &str, frame: usize, left: f64, right: f64, expected: [f64; 6]) {
+        let launch = self.held.activation.0 as f64;
+        let frame = frame as f64;
+        let reference: f64 = TONES
+            .into_iter()
+            .zip(expected)
+            .map(|(hz, level)| {
+                let origin = if hz == TONES[1] { launch } else { 0. };
+                level * (std::f64::consts::TAU * hz * (frame - origin) / RATE as f64).sin()
+            })
+            .sum();
+        for (lane, (actual, predicted)) in [(left, reference), (right, reference * 0.5)]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(
+                (actual - predicted).abs() < 0.0001,
+                "{label}, frame {frame}, launch {launch}, lane {lane}: {actual} vs {predicted}"
+            );
+        }
+    }
+
     fn measure(&mut self, cx: &mut VisualTestContext, label: &str, expected: [f64; 6]) {
         self.measure_with_notice(cx, label, expected, false);
     }
@@ -268,29 +292,8 @@ impl<'a> Witness<'a> {
                 .collect()
         });
         check_levels(&lanes, expected, label);
-        // Independent sample-domain mix for the settled windows. All tones
-        // except the second Track complete whole cycles per 64-frame block.
-        // Anchor that Track once to its reported launch clock, never to PCM.
-        let launch = self.held.activation.0 as f64;
         for (offset, (&left, &right)) in lanes[0].iter().zip(&lanes[1]).enumerate() {
-            let frame = (first + offset) as f64;
-            let reference: f64 = TONES
-                .into_iter()
-                .zip(expected)
-                .map(|(hz, level)| {
-                    let origin = if hz == TONES[1] { launch } else { 0. };
-                    level * (std::f64::consts::TAU * hz * (frame - origin) / RATE as f64).sin()
-                })
-                .sum();
-            for (lane, (actual, predicted)) in [(left, reference), (right, reference * 0.5)]
-                .into_iter()
-                .enumerate()
-            {
-                assert!(
-                    (actual - predicted).abs() < 0.0001,
-                    "{label}, frame {frame}, launch {launch}, lane {lane}: {actual} vs {predicted}"
-                );
-            }
+            self.check_frame(label, first + offset, left, right, expected);
         }
         if expected == [0.; 6] {
             for (lane, samples) in lanes.iter().enumerate() {

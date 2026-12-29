@@ -1934,6 +1934,12 @@ The shared Mixer SHALL establish all supported saved routing controls at the cur
 - **THEN** the launcher SHALL verify both receipts in route order before sounding, apply the assigned curve at its own tap from the first block and leave the other amount independently manual
 - **AND** restoring the released assignment SHALL preserve its peer and restore both writers on the next eligible launch
 
+#### Scenario: Edit and undo the manual amount on held Clips
+
+- **WHEN** a composer edits and then undoes the manual amount on a reopened mixed pair while both Clips sound and the assigned curve has reached its final value
+- **THEN** for either manual tap each stereo frame SHALL retain the previous mix until the confirmed adoption frame and carry the newly authored mix from that frame
+- **AND** the assigned tap, Subchannel and Master contributions SHALL remain intact without restarting either Clip
+
 ### Requirement: External script needs, fingerprinting, and live-refresh isolation
 
 Generation SHALL report `External` script needs across Score, `Machine(EXTERNAL)`, Library, `PolyObject`, Clips, Blue Live, and `Frozen` originals, fingerprint both command lines and text bodies, support host-backed Score Object Test, and never execute `External` commands during live Clips refresh.

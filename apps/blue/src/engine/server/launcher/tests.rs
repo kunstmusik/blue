@@ -3114,6 +3114,9 @@ fn check_refresh_at_repeat(source: LoopSource) {
         edited("Loop", "1", "i1 0 1 440")
     };
     let hit = edited("OneShot", "1.5", "i3 0 1.5 554");
+    // A pitch-dependent offset distinguishes even the first sample of
+    // the repeat, where both sines start at zero. Short onset markers on
+    // the continuing voices expose otherwise phase-aligned restarts.
     let xml = format!(
         r##"<blueData version="3.0.0">
   <projectProperties><sampleRate>48000</sampleRate><ksmps>64</ksmps><channels>1</channels></projectProperties>
@@ -3121,19 +3124,21 @@ fn check_refresh_at_repeat(source: LoopSource) {
     <instrumentAssignment arrangementId="1" isEnabled="true">
       <instrument type="blue.orchestra.GenericInstrument">
         <name>LoopInst</name><instrumentText>a1 poscil 0.25, p4
-out a1</instrumentText>
+out a1 + p4 * 0.0001</instrumentText>
       </instrument>
     </instrumentAssignment>
     <instrumentAssignment arrangementId="2" isEnabled="true">
       <instrument type="blue.orchestra.GenericInstrument">
         <name>KeepInst</name><instrumentText>a1 poscil 0.15, p4
-out a1</instrumentText>
+aAttack linseg 0.03, 0.02, 0
+out a1 + aAttack</instrumentText>
       </instrument>
     </instrumentAssignment>
     <instrumentAssignment arrangementId="3" isEnabled="true">
       <instrument type="blue.orchestra.GenericInstrument">
         <name>OneShotInst</name><instrumentText>a1 poscil 0.20, p4
-out a1</instrumentText>
+aAttack linseg 0.03, 0.02, 0
+out a1 + aAttack</instrumentText>
       </instrument>
     </instrumentAssignment>
   </arrangement>
@@ -3247,6 +3252,9 @@ out a1</instrumentText>
         thread::sleep(Duration::from_millis(10));
     }
 
+    let scene = handle.latest.activations.clone();
+    let initial_wire = handle.latest.state.as_ref().unwrap().applied_wire_revision;
+
     // Edit loop c1 from 440 -> 880 Hz and one-shot c3 from 554 -> 660 Hz mid-cycle.
     thread::sleep(Duration::from_millis(120));
     let slot = ClipsSlot {
@@ -3292,7 +3300,16 @@ out a1</instrumentText>
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         handle.refresh();
-        if handle.latest.clip_refresh_revision >= edit_rev {
+        // The graph commit can precede the first native observation
+        // carrying its wire revision.
+        if handle.latest.clip_refresh_revision >= edit_rev
+            && (handle.latest.clips_waiting
+                || handle
+                    .latest
+                    .state
+                    .as_ref()
+                    .is_some_and(|state| state.applied_wire_revision > initial_wire))
+        {
             break;
         }
         if worker.is_finished() {
@@ -3308,12 +3325,9 @@ out a1</instrumentText>
         );
         thread::sleep(Duration::from_millis(10));
     }
-    assert!(
-        !handle.latest.clips_waiting,
-        "{:?}",
-        handle.latest.clip_notice
-    );
-    // Let the second repeat play past the 0.5 s wrap.
+    // This is the last status observation, at refresh confirmation.
+    // The PCM below independently checks continuity through the repeat.
+    let confirmation = &handle.latest;
     thread::sleep(Duration::from_millis(1200));
     token.store(true, Ordering::Release);
     worker.thread().unpark();
@@ -3327,15 +3341,55 @@ out a1</instrumentText>
         .iter()
         .map(|chunk| f64::from_le_bytes(*chunk))
         .collect();
-    let t0 = samples
-        .iter()
-        .position(|&s| s.abs() > 1e-4)
-        .expect("non-silent audio");
+    assert_eq!(
+        u32::from_le_bytes(captured[8..12].try_into().unwrap()),
+        48_000
+    );
+    assert_eq!(u32::from_le_bytes(captured[12..16].try_into().unwrap()), 1);
+    assert_eq!(scene.len(), 3);
+    let origin = scene.values().next().unwrap().0;
+    assert!(scene.values().all(|&(frame, _)| frame == origin));
+    assert!(
+        !confirmation.clips_waiting,
+        "{:?}",
+        confirmation.clip_notice
+    );
+    assert_eq!(confirmation.activations, scene);
+    let t0 = usize::try_from(origin).unwrap();
+    // 120 bpm, one beat. The edited loop alone restarts at this boundary.
+    let repeat = t0 + 24_000;
+    eprintln!("Scene frame {t0}, first repeat frame {repeat}");
     assert!(
         samples.len() >= t0 + 46_000,
         "too few samples: len={}, t0={t0}",
         samples.len()
     );
+    // All three sines start at zero. Require the pitch offset and both
+    // attack markers to be audible before relying on them at the repeat.
+    let onset = 440. * 0.0001 + 0.03 + 0.03;
+    assert!(
+        (samples[t0] - onset).abs() < 0.0001,
+        "scene onset {t0}: {} vs {onset}",
+        samples[t0]
+    );
+    // Exclude the attack markers and the approach to the one-shot
+    // release. Neither phase nor the boundary is fitted to the capture.
+    for (frame, &sample) in samples[..t0 + 34_000].iter().enumerate().skip(t0 + 2_000) {
+        let sine = |start: usize, hz: f64| {
+            (std::f64::consts::TAU * hz * (frame - start) as f64 / 48_000.).sin()
+        };
+        let (start, hz) = if frame < repeat {
+            (t0, 440.)
+        } else {
+            (repeat, 880.)
+        };
+        let predicted =
+            0.25 * sine(start, hz) + hz * 0.0001 + 0.15 * sine(t0, 330.) + 0.20 * sine(t0, 554.);
+        assert!(
+            (sample - predicted).abs() < 0.0001,
+            "frame {frame}, repeat {repeat}: {sample} vs {predicted}"
+        );
+    }
     let dft_mag = |slice: &[f64], freq: f64| -> f64 {
         let sr = 48_000.0;
         let (mut re, mut im) = (0.0_f64, 0.0_f64);

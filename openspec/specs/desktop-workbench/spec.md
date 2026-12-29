@@ -8033,3 +8033,9 @@ A clip edit, undo or redo SHALL be heard while clips play, without stopping them
 
 - **WHEN** the user stops, replaces the project or starts another session while an edit is being prepared
 - **THEN** the late result changes nothing
+
+#### Scenario: First repeat after an accepted pitch edit
+
+- **WHEN** the active launcher accepts a new pitch before the first repeat of a block-aligned loop while a second Track and an edited one-shot are still sounding
+- **THEN** the loop SHALL switch at the repeat frame on its original activation clock
+- **AND** the other Track and the already sounding one-shot SHALL continue their previous waveforms across that frame

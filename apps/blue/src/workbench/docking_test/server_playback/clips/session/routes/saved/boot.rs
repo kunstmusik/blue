@@ -519,7 +519,7 @@ fn mixed_saved_pair(cx: &mut TestAppContext, manual_tap: MixerTap) {
         check_attacks(&pcm, &mut cursor, 2, initial);
         wait_for_curve_plateau(cx, &player);
         witness.measure(cx, "saved curves at beat 12", mix(late));
-        let target = cx.update(|_, cx| {
+        let (target, base, receipts) = cx.update(|_, cx| {
             let doc = project.read(cx).history().unwrap().document();
             let source = &doc.mixer_snapshot().channels[0];
             let entries = [&source.pre[0], &source.post[0]];
@@ -533,8 +533,16 @@ fn mixed_saved_pair(cx: &mut TestAppContext, manual_tap: MixerTap) {
                 );
                 assert_eq!(preview.is_some(), index == manual);
             }
-            entries[manual].id.clone()
+            (
+                entries[manual].id.clone(),
+                doc.revision(),
+                player.read(cx).watch_mixer_adoptions(),
+            )
         });
+        // Start on the already measured final plateau, before submitting the
+        // edit. Include the last full block even if publication is immediate.
+        let frames = || (fs::metadata(&pcm).unwrap().len() as usize - 16) / 16;
+        let before = frames();
         apply(&shell, cx, |doc| {
             ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetSendAmount {
                 target,
@@ -545,13 +553,43 @@ fn mixed_saved_pair(cx: &mut TestAppContext, manual_tap: MixerTap) {
         let mut edited = late;
         edited[manual] = changed;
         witness.measure(cx, "manual Send edit", mix(edited));
+        let middle = frames();
         assert!(cx.update(|_, cx| project.read(cx).history().unwrap().dirty()));
         apply(&shell, cx, |_| Command::Undo);
         witness.measure(cx, "manual Send Undo", mix(late));
         assert!(!cx.update(|_, cx| project.read(cx).history().unwrap().dirty()));
         check_attacks(&pcm, &mut cursor, 0, paired_gain(late[0], late[1], late[2]));
+        let after = frames();
         click_transport(cx, "blue-audio");
         witness.await_retirement(cx, &lease);
+        let (edit_revision, edit_order, edit) = receipts.try_recv().expect("manual Send edit");
+        let (undo_revision, undo_order, undo) = receipts.try_recv().expect("manual Send Undo");
+        assert!(receipts.try_recv().is_err(), "extra Mixer adoption");
+        assert_eq!((edit_revision, undo_revision), (base + 1, base + 2));
+        assert_eq!(undo_order, edit_order + 1);
+        let edit = usize::try_from(edit).unwrap();
+        let undo = usize::try_from(undo).unwrap();
+        assert!(edit.is_multiple_of(64) && undo.is_multiple_of(64));
+        assert!(
+            (before..=middle - WINDOW).contains(&edit) && (middle..=after - WINDOW).contains(&undo),
+            "Send edit {edit}, Undo {undo}, capture positions {before}, {middle}, {after}"
+        );
+        eprintln!("Manual {manual_tap:?} pass {pass}: edit frame {edit}, Undo frame {undo}");
+        let bytes = fs::read(&pcm).unwrap();
+        let captured = bytes[16..].as_chunks::<16>().0;
+        // Both routes stay open. Only the manual contribution changes,
+        // without a topology fade. Never realign either oscillator to PCM.
+        let (old, new) = (mix(late), mix(edited));
+        for (frame, stereo) in captured[..after].iter().enumerate().skip(before - 64) {
+            let expected = if (edit..undo).contains(&frame) {
+                new
+            } else {
+                old
+            };
+            let left = f64::from_le_bytes(stereo[..8].try_into().unwrap());
+            let right = f64::from_le_bytes(stereo[8..].try_into().unwrap());
+            witness.check_frame("manual Send", frame, left, right, expected);
+        }
     }
 }
 
