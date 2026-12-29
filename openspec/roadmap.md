@@ -880,7 +880,7 @@ Continue this work alongside the numbered phases. Record results and outstanding
 ### Phases 340–347 — Desktop source and remaining verification
 
 - **340. [Desktop source](specs/rust-development/evidence.md#phase-340-desktop-source-move).** Moved the main desktop to [apps/blue](../apps/blue/README.md) with its tooling, export and packaging checks. Kept the executable, Cargo package identity, upgrade checks and existing settings.
-- **341. Windows file safety.** Protect render destinations and instrument exports from same-path replacements. Test cleanup with open handles and sharing violations on native Windows.
+- **341. [Windows file safety](changes/protect-windows-export-identity/tasks.md).** Render destinations and instrument exports check for same-path replacements. Qualify the new identity and cleanup cases on native Windows.
 - **342. Render boundaries.** Repeat the historical direct-render cancellation control with a disposable destination. Compare both edited compositions through the very last sample of the recording. Preserve the precise Rust trim.
 - **343. Live editing.** Verify Clips and Mixer changes at the exact audio frames where edits take effect. Extend compatible processor gestures under the shared execution model. Check held notes, rejected changes, undo and Mixer-last execution. Evaluate independent Score warming without re-running project code.
 - **344. Desktop interaction.** Finish the 26-panel command and focus audit, dialog names, typography, editor context menus, zoom, wheel gestures and remaining matched captures. Separate simulated input from actual keyboards, pointing devices and displays.

@@ -1,6 +1,6 @@
 //! A one-shot Csound performance and staged, validated PCM audio.
 use super::{Log, Performance, Process, executable};
-use crate::audio_file_version::FileVersion;
+use crate::{atomic_file::OwnedStage, audio_file_version::FileVersion};
 use std::{
     fs::{self, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -78,7 +78,10 @@ impl Cancellation {
 pub(crate) struct Destination {
     requested: PathBuf,
     path: PathBuf,
+    #[cfg(not(windows))]
     parent: fs::Metadata,
+    #[cfg(windows)]
+    parent: blue_host::engine::WindowsPathIdentity,
 }
 
 impl Destination {
@@ -90,8 +93,13 @@ impl Destination {
                 io::Error::new(io::ErrorKind::InvalidInput, "Choose an absolute file path")
             })?;
         let directory = requested.with_file_name("").canonicalize()?;
+        #[cfg(windows)]
+        let (parent, metadata) = blue_host::engine::WindowsPathIdentity::pin(&directory)?;
+        #[cfg(not(windows))]
         let parent = fs::metadata(&directory)?;
-        if !parent.is_dir() {
+        #[cfg(not(windows))]
+        let metadata = &parent;
+        if !metadata.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::NotADirectory,
                 "Choose an existing output directory",
@@ -123,9 +131,11 @@ impl Destination {
 
     fn verify_parent(&self) -> io::Result<()> {
         let directory = self.requested.with_file_name("").canonicalize()?;
-        if self.path.parent() != Some(directory.as_path())
-            || !same_parent(&self.parent, &fs::metadata(directory)?)
-        {
+        #[cfg(windows)]
+        let unchanged = self.parent == blue_host::engine::WindowsPathIdentity::pin(&directory)?.0;
+        #[cfg(not(windows))]
+        let unchanged = same_parent(&self.parent, &fs::metadata(&directory)?);
+        if self.path.parent() != Some(directory.as_path()) || !unchanged {
             return Err(io::Error::other(
                 "The output directory changed. Choose it again.",
             ));
@@ -133,33 +143,35 @@ impl Destination {
         Ok(())
     }
 
-    fn publish(self, staged: TempPath, cancellation: &Cancellation) -> io::Result<PathBuf> {
+    fn publish(self, staged: OwnedStage, cancellation: &Cancellation) -> io::Result<PathBuf> {
         self.verify_parent()?;
         cancellation.begin_publication()?;
-        self.persist(staged)
-    }
-
-    fn persist(self, staged: TempPath) -> io::Result<PathBuf> {
-        staged.persist_noclobber(&self.path).map_err(|error| {
-            if error.error.kind() == io::ErrorKind::AlreadyExists {
-                io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "The destination already exists. Choose a new file name.",
-                )
-            } else {
-                error.error
-            }
-        })?;
+        staged
+            .persist_noclobber(&self.path)
+            .map_err(publication_error)?;
         Ok(self.path)
     }
 
     pub(crate) fn export_csd(self, csd: &str, cancellation: &Cancellation) -> io::Result<PathBuf> {
         cancellation.check()?;
-        let staged = crate::atomic_file::stage(&self.path, |file| file.write_all(csd.as_bytes()))?;
-        self.publish(staged.into_temp_path(), cancellation)
+        self.verify_parent()?;
+        let staged = OwnedStage::new(&self.path, |file| file.write_all(csd.as_bytes()))?;
+        self.publish(staged, cancellation)
     }
 }
 
+fn publication_error(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "The destination already exists. Choose a new file name.",
+        )
+    } else {
+        error
+    }
+}
+
+#[cfg(not(windows))]
 fn same_parent(expected: &fs::Metadata, actual: &fs::Metadata) -> bool {
     #[cfg(unix)]
     {
@@ -310,7 +322,9 @@ impl StagedWave {
                 wave.verify_staged()?;
                 let mut file = TempPath::try_from_path(wave.stage.path())?;
                 file.disable_cleanup(true);
-                let path = wave.destination.persist(file)?;
+                let path = wave.destination.path;
+                file.persist_noclobber(&path)
+                    .map_err(|e| publication_error(e.error))?;
                 published.files.push(PublishedWave {
                     path,
                     version: wave.stage.version.take().expect("validated staged wave"),
@@ -446,6 +460,7 @@ pub(crate) fn stage_audio(
     mut progress: impl FnMut(f64),
 ) -> io::Result<StagedWave> {
     cancellation.check()?;
+    destination.verify_parent()?;
     let directory = Builder::new()
         .prefix(".blue-render-")
         .tempdir_in(destination.path.with_file_name(""))?;

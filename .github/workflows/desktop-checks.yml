@@ -123,6 +123,9 @@ jobs:
           grep -F "reads_signed_stereo_peaks_and_binds_the_selected_reference_to_its_grant ... ok" "$RUNNER_TEMP/engine-tests.log"
           grep -F "loopback_tcp_allocates_distinct_non_zero_ports_and_formats_endpoints ... ok" "$RUNNER_TEMP/engine-tests.log"
           grep -F "loopback_tcp_bound_probes_both_ports_before_reporting_ready ... ok" "$RUNNER_TEMP/engine-tests.log"
+          grep -F "test engine::unix::tests::unchanged_staged_recording_is_cleaned_up ... ok" "$RUNNER_TEMP/engine-tests.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F "test engine::unix::tests::replaced_staged_recording_survives_private_cleanup ... ok" "$RUNNER_TEMP/engine-tests.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F "test engine::unix::tests::staged_recording_sharing_violation_preserves_file_until_reader_closes ... ok" "$RUNNER_TEMP/engine-tests.log" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify Windows PowerShell descendant cleanup after shell exit
         if: runner.os == 'Windows'
@@ -252,6 +255,9 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked --bin Blue --features gpui-kit/test-support -- --exact \
+            engine::offline::tests::offline_refuses_same_path_parent_replacement_at_publication \
+            workbench::orchestra::menu::files::tests::instrument_rejects_same_size_and_time_replacement_after_verification \
+            workbench::orchestra::menu::files::tests::instrument_respects_reader_denying_delete_and_allows_new_export \
             style::contrast::contrast_composites_before_linearizing_and_never_rounds_up \
             style::contrast::applied_theme_controls_and_focus \
             style::contrast::custom_labels_selection_and_indicators \
@@ -263,7 +269,10 @@ jobs:
             workbench::orchestra_test::rows::blank_project_can_author_its_first_instrument_and_score \
             workbench::preferences::tests::fresh_session_reopens_two_frames_and_recovers_rails_order_and_clean_history \
             | tee "$RUNNER_TEMP/desktop-tests.log"
-          grep -F "test result: ok. 10 passed; 0 failed;" "$RUNNER_TEMP/desktop-tests.log"
+          grep -F "test engine::offline::tests::offline_refuses_same_path_parent_replacement_at_publication ... ok" "$RUNNER_TEMP/desktop-tests.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F "test workbench::orchestra::menu::files::tests::instrument_rejects_same_size_and_time_replacement_after_verification ... ok" "$RUNNER_TEMP/desktop-tests.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F "test workbench::orchestra::menu::files::tests::instrument_respects_reader_denying_delete_and_allows_new_export ... ok" "$RUNNER_TEMP/desktop-tests.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F "test result: ok. 13 passed; 0 failed; 0 ignored;" "$RUNNER_TEMP/desktop-tests.log" >> "$GITHUB_STEP_SUMMARY"
       # Keep all three results available if a smoke test or a lint fails.
       - name: Check Windows desktop including test code
         if: ${{ !cancelled() && runner.os == 'Windows' && steps.desktop_build.outcome == 'success' }}

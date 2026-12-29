@@ -36,7 +36,7 @@ fn write_durable(
     file.sync_all()
 }
 
-/// Project saves and recovery may be rejected or abandoned between staging
+/// Project saves, recovery and exports can be abandoned between staging
 /// and publication. Never clean up another writer's file at the old name.
 pub(crate) struct OwnedStage {
     file: Handle,
@@ -89,6 +89,14 @@ impl OwnedStage {
         self.source()?
             .persist_noclobber(path)
             .map_err(|e| e.error)?;
+        self.published = true;
+        Ok(())
+    }
+
+    /// Respect readers denying delete sharing during an export. On Windows
+    /// this uses MoveFileEx without the locked project save's rename fallback.
+    pub(crate) fn replace_export(mut self, path: &Path) -> io::Result<()> {
+        self.source()?.persist(path).map_err(|e| e.error)?;
         self.published = true;
         Ok(())
     }

@@ -101,3 +101,45 @@ impl Identity {
         Ok(())
     }
 }
+
+/// Keep an entry alive through an export check, preventing reuse of its ID.
+/// The caller still owns publication. This is not an atomic compare-and-rename.
+pub struct WindowsPathIdentity {
+    id: Identity,
+    _handle: File,
+}
+
+impl PartialEq for WindowsPathIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for WindowsPathIdentity {}
+
+impl WindowsPathIdentity {
+    /// Open the leaf itself with attribute access only. Default sharing permits
+    /// readers, writers and renames while the caller waits for confirmation.
+    pub fn pin(path: &Path) -> io::Result<(Self, std::fs::Metadata)> {
+        use std::os::windows::fs::MetadataExt;
+        const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const REPARSE_POINT: u32 = 0x400;
+        let handle = OpenOptions::new()
+            .read(true)
+            .access_mode(READ_ATTRIBUTES)
+            .custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS)
+            .open(path)?;
+        let metadata = handle.metadata()?;
+        if metadata.file_attributes() & REPARSE_POINT != 0 {
+            return Err(io::Error::other("Cannot verify a reparse point."));
+        }
+        let id = Identity::read(&handle)?;
+        Ok((
+            Self {
+                id,
+                _handle: handle,
+            },
+            metadata,
+        ))
+    }
+}

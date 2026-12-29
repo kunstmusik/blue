@@ -138,3 +138,84 @@ fn instrument_file_overwrite_is_explicit_and_lost_pane_cannot_publish(cx: &mut T
     assert!(!stale.exists());
     cx.read(|cx| assert!(!panel.read(cx).project.read(cx).prompt_active()));
 }
+
+#[cfg(any(windows, unix))]
+#[test]
+fn instrument_rejects_same_size_and_time_replacement_after_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("voice.binstr");
+    let moved = dir.path().join("original.binstr");
+    fs::write(&path, b"<old/>").unwrap();
+    let before = fs::metadata(&path).unwrap();
+    let export = Export::stage(path.clone(), "export")
+        .unwrap()
+        .verify()
+        .unwrap();
+    fs::rename(&path, &moved).unwrap();
+    fs::write(&path, b"<new/>").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(before.modified().unwrap())
+        .unwrap();
+    let after = fs::metadata(&path).unwrap();
+    assert_eq!(before.len(), after.len());
+    assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+    assert_eq!(before.permissions(), after.permissions());
+    let error = export.publish().unwrap_err();
+    assert!(error.to_string().contains("Destination changed"));
+    assert_eq!(fs::read(&path).unwrap(), b"<new/>");
+    assert_eq!(fs::read(&moved).unwrap(), b"<old/>");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[cfg(windows)]
+#[test]
+fn instrument_respects_reader_denying_delete_and_allows_new_export() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("voice.binstr");
+    fs::write(&path, b"old").unwrap();
+    let prepare = || {
+        Export::stage(path.clone(), "new")
+            .unwrap()
+            .verify()
+            .unwrap()
+    };
+    let export = prepare();
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(&path)
+        .unwrap();
+    assert!(export.publish().is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    drop(reader);
+    prepare().publish().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn instrument_confirm_and_cancel_preserve_substituted_stage() {
+    for confirm in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("voice.binstr");
+        fs::write(&path, b"old").unwrap();
+        let export = Export::stage(path.clone(), "new").unwrap();
+        let foreign = export.file.path().to_owned();
+        let moved = dir.path().join("moved");
+        fs::rename(&foreign, &moved).unwrap();
+        fs::write(&foreign, b"other").unwrap();
+        if confirm {
+            assert!(export.verify().unwrap().publish().is_err());
+        } else {
+            drop(export);
+        }
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(fs::read(&foreign).unwrap(), b"other");
+        assert_eq!(fs::read(&moved).unwrap(), b"new");
+    }
+}

@@ -2130,3 +2130,28 @@ fn startup_recovery_failed_manual_restart_cannot_offer_or_launch_again() {
     assert_eq!(fs::read_to_string(trace).unwrap(), "launch\nlaunch\n");
     fs::remove_dir_all(&private.dir).unwrap();
 }
+
+#[cfg(windows)]
+#[test]
+fn staged_recording_sharing_violation_preserves_file_until_reader_closes() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut private = Private::new().unwrap();
+    let path = private.dir.join("owned.wav");
+    fs::write(&path, b"owned").unwrap();
+    private
+        .remember_recording(path.clone(), &File::open(&path).unwrap())
+        .unwrap();
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(&path)
+        .unwrap();
+    let (bound, _pin) = &private.track_copies[0];
+    let error = bound.identity.remove_if_same(&path).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(32)); // ERROR_SHARING_VIOLATION
+    assert_eq!(fs::read(&path).unwrap(), b"owned");
+    drop(reader);
+    drop(private);
+    assert!(!path.exists());
+    assert!(!path.parent().unwrap().exists());
+}

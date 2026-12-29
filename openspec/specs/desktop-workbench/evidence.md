@@ -4053,3 +4053,9 @@ Repeated [MIDI import](#phase-335-midi-import-grouping) and [Csound completion](
 - **Opcode suggestions** show Basic Oscillators and Table Access in full for the `osc` list. Electron shows the type “opcode” beside the name. GPUI uses the more specific category when it fits an estimated 32 monospace cells across both strings and omits the detail when longer. The name, insertion edit and full category in documentation remain intact. The two `oscili` help captures were byte-identical before and after. All 23 focused completion tests passed.
 
 Independent review confirmed the template and oscillator comparisons. At higher zoom or near the right edge Kit can offer less space than the category estimate assumes. The inputs and previews are synthetic. Physical keyboard navigation, assistive technology, other fonts, scale factors and platforms need separate checks.
+
+## Phase 341 Check Windows export identities
+
+[The export checks](../rust-development/platforms.md#file-identity-checks-to-qualify-on-windows) retain Windows handles across worker validation. An instrument replacement rechecks metadata and identity before releasing its pin and asking the OS to replace the file. An unrelated reader can still refuse deletion. A changed directory stops a CSD or audio export. Changes in place restoring the same metadata after worker validation and races after the last check remain possible.
+
+Review identified a separate cleanup hazard. CSD and instrument exports now use the existing owned stage for both publication and cancellation. Moving a temporary file aside and replacing its name with unrelated bytes must leave those bytes intact. The macOS desktop suite passed 2,926 tests (281 ignored), including the changed parent and stage substitution cases. Windows uses a separate moved-child setup and additional same-metadata and sharing tests. The native Windows results remain open. No new runtime dependency, Node service, grant, asset or license.

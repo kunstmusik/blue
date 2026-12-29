@@ -486,3 +486,55 @@ fn real_offline_engine_renders_every_container_advanced_options_and_override() {
     // No staging directory or sidecar file is left behind.
     assert_eq!(fs::read_dir(&dir).unwrap().count(), files + 3);
 }
+
+#[cfg(any(windows, unix))]
+#[test]
+fn offline_refuses_same_path_parent_replacement_at_publication() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("output");
+    let moved = root.path().join("original");
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join("piece.csd");
+    let reserved = Destination::new(&path).unwrap();
+    let staged = OwnedStage::new(&reserved.path, |f| f.write_all(b"original")).unwrap();
+    let stage_name = staged.path().file_name().unwrap().to_owned();
+    // Windows cannot move the parent while the staged child is open.
+    #[cfg(windows)]
+    fs::rename(staged.path(), root.path().join("pinned")).unwrap();
+    fs::rename(&folder, &moved).unwrap();
+    fs::create_dir(&folder).unwrap();
+    let foreign = folder.join(&stage_name);
+    fs::write(&foreign, b"untouched").unwrap();
+    let cancellation = Cancellation::default();
+    let error = reserved.publish(staged, &cancellation).unwrap_err();
+    assert!(error.to_string().contains("output directory changed"));
+    assert!(cancellation.request());
+    assert!(!path.exists());
+    assert_eq!(fs::read(&foreign).unwrap(), b"untouched");
+    #[cfg(unix)]
+    assert_eq!(fs::read(moved.join(stage_name)).unwrap(), b"original");
+    #[cfg(windows)]
+    assert_eq!(fs::read(root.path().join("pinned")).unwrap(), b"original");
+}
+
+#[test]
+fn offline_csd_never_publishes_or_cleans_a_substitute() {
+    for cancel in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("piece.csd");
+        let reserved = Destination::new(&path).unwrap();
+        let staged = OwnedStage::new(&reserved.path, |f| f.write_all(b"original")).unwrap();
+        let foreign = staged.path().to_owned();
+        let moved = root.path().join("moved");
+        fs::rename(&foreign, &moved).unwrap();
+        fs::write(&foreign, b"other").unwrap();
+        let cancellation = Cancellation::default();
+        if cancel {
+            assert!(cancellation.request());
+        }
+        assert!(reserved.publish(staged, &cancellation).is_err());
+        assert!(!path.exists());
+        assert_eq!(fs::read(&foreign).unwrap(), b"other");
+        assert_eq!(fs::read(&moved).unwrap(), b"original");
+    }
+}

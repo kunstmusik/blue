@@ -19,6 +19,8 @@ mod scheduled;
 mod staged_file;
 #[cfg(windows)]
 pub(crate) use staged_file::Identity as WindowsFileIdentity;
+#[cfg(windows)]
+pub use staged_file::WindowsPathIdentity;
 mod stock;
 mod track_media;
 use super::{

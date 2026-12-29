@@ -184,6 +184,51 @@ test('Windows host coverage includes the native picker and waveform suite', () =
   });
 });
 
+test('Windows export and managed file checks require named passes', () => {
+  const jobs = workflow(checks).jobs;
+  const host = jobs['physical-midi'].steps.find((step) => step.run?.includes('engine-tests.log'));
+  const desktop = jobs['gpui-cross-platform'].steps.find((step) =>
+    step.run?.includes('desktop-tests.log'),
+  );
+  const paths = [
+    'picker_temp_spelling_and_conventional_project_share_one_canonical_grant',
+    'reads_signed_stereo_peaks_and_binds_the_selected_reference_to_its_grant',
+    'loopback_tcp_allocates_distinct_non_zero_ports_and_formats_endpoints',
+    'loopback_tcp_bound_probes_both_ports_before_reporting_ready',
+  ];
+  for (const [step, names] of [
+    [
+      host,
+      [
+        'engine::unix::tests::unchanged_staged_recording_is_cleaned_up',
+        'engine::unix::tests::replaced_staged_recording_survives_private_cleanup',
+        'engine::unix::tests::staged_recording_sharing_violation_preserves_file_until_reader_closes',
+      ],
+    ],
+    [
+      desktop,
+      [
+        'engine::offline::tests::offline_refuses_same_path_parent_replacement_at_publication',
+        'workbench::orchestra::menu::files::tests::instrument_rejects_same_size_and_time_replacement_after_verification',
+        'workbench::orchestra::menu::files::tests::instrument_respects_reader_denying_delete_and_allows_new_export',
+      ],
+    ],
+  ]) {
+    assert.equal(step.if, "runner.os == 'Windows'");
+    const passed = [...(step === host ? paths : []), ...names]
+      .map((name) => 'test ' + name + ' ... ok')
+      .join('\r\n');
+    const output =
+      step === host ? passed : passed + '\ntest result: ok. 13 passed; 0 failed; 0 ignored;';
+    assert.equal(cargoResult(step, output), 0);
+    assert.notEqual(cargoResult(step, output, 1), 0);
+    for (const name of names) {
+      assert.notEqual(cargoResult(step, output.replace(name, 'another')), 0);
+      if (step === desktop) assert.ok(step.run.includes(name + ' \\'));
+    }
+  }
+});
+
 test('Windows host requires the exact PowerShell descendant cleanup case to pass', () => {
   const host = (draft) => draft.jobs['physical-midi'];
   rejected(checks, 'DESKTOP_CHECKS', (draft) => {

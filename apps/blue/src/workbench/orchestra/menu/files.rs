@@ -9,7 +9,6 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
-use tempfile::NamedTempFile;
 
 #[cfg(test)]
 mod tests;
@@ -29,12 +28,17 @@ struct Stamp {
     size: u64,
     #[cfg(unix)]
     identity: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    identity: blue_host::engine::WindowsPathIdentity,
 }
 
 impl Stamp {
     fn read(path: &Path) -> io::Result<Self> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
+        #[cfg(windows)]
+        let (identity, metadata) = blue_host::engine::WindowsPathIdentity::pin(path)?;
+        #[cfg(not(windows))]
         let metadata = fs::symlink_metadata(path)?;
         if !metadata.is_file() || metadata.permissions().readonly() {
             return Err(io::Error::other(
@@ -45,6 +49,8 @@ impl Stamp {
             permissions: metadata.permissions(),
             modified: metadata.modified()?,
             size: metadata.len(),
+            #[cfg(windows)]
+            identity,
             #[cfg(unix)]
             identity: (
                 metadata.dev(),
@@ -57,7 +63,7 @@ impl Stamp {
 }
 
 struct Export {
-    file: NamedTempFile,
+    file: atomic_file::OwnedStage,
     path: PathBuf,
     previous: Option<(Stamp, String)>,
 }
@@ -85,7 +91,7 @@ impl Export {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
-        let file = atomic_file::stage(&path, |f| {
+        let file = atomic_file::OwnedStage::new(&path, |f| {
             f.write_all(xml.as_bytes())?;
             if let Some((stamp, _)) = &previous {
                 f.set_permissions(stamp.permissions.clone())?;
@@ -116,9 +122,13 @@ impl Export {
             if Stamp::read(&self.path)? != stamp {
                 return Err(io::Error::other("Destination changed. Export again."));
             }
-            self.file.persist(self.path)?;
+            // MoveFileEx requires a closed destination. Release our own
+            // identity pin only after comparing the worker's stamp.
+            #[cfg(windows)]
+            drop(stamp);
+            self.file.replace_export(&self.path)?;
         } else {
-            self.file.persist_noclobber(self.path)?;
+            self.file.persist_noclobber(&self.path)?;
         }
         Ok(())
     }
