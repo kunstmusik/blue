@@ -397,6 +397,25 @@ export function checkDesktopWorkflow(name, workflow) {
         ],
       ],
     );
+    const host = workflow.jobs?.['physical-midi'];
+    const cleanup = host?.steps?.find((step) => step.run?.includes('--test external'));
+    check(
+      'DESKTOP_CHECKS',
+      host?.needs == null &&
+        required(cleanup, windows) &&
+        (cleanup.shell ?? host.defaults?.run?.shell) === 'bash' &&
+        (cleanup['working-directory'] ?? host.defaults?.run?.['working-directory']) === 'rust' &&
+        cleanup.run.trim() ===
+          [
+            'set -o pipefail',
+            'case_name=powershell_job_owns_descendants_after_shell_exit',
+            'log="$RUNNER_TEMP/external-cleanup.log"',
+            String.raw`cargo test --locked -p blue-host --test external --no-default-features --features physical-midi -- --exact "$case_name" | tr -d '\r' | tee "$log"`,
+            'grep -Fx "test $case_name ... ok" "$log" >> "$GITHUB_STEP_SUMMARY"',
+            `grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log" >> "$GITHUB_STEP_SUMMARY"`,
+          ].join('\n'),
+      'Require the named Windows PowerShell cleanup test independently of other jobs',
+    );
     requireChecks(
       'gpui',
       ['macos'],

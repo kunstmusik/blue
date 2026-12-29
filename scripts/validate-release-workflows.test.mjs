@@ -184,6 +184,29 @@ test('Windows host coverage includes the native picker and waveform suite', () =
   });
 });
 
+test('Windows host requires the exact PowerShell descendant cleanup case to pass', () => {
+  const host = (draft) => draft.jobs['physical-midi'];
+  rejected(checks, 'DESKTOP_CHECKS', (draft) => {
+    host(draft).needs = 'reference';
+  });
+  const name = 'powershell_job_owns_descendants_after_shell_exit';
+  for (const fragment of [
+    name,
+    '--test external',
+    '--exact "$case_name"',
+    'grep -Fx "test $case_name ... ok"',
+  ]) {
+    requireCommand(checks, 'DESKTOP_CHECKS', host, fragment);
+  }
+  const step = host(workflow(checks)).steps.find((entry) => entry.run?.includes(name));
+  const passed = 'test ' + name + ' ... ok\r\ntest result: ok. 1 passed; 0 failed; 0 ignored;';
+  assert.equal(cargoResult(step, passed), 0);
+  assert.notEqual(cargoResult(step, passed, 1), 0);
+  assert.notEqual(cargoResult(step, 'test result: ok. 0 passed; 0 failed; 0 ignored;'), 0);
+  assert.notEqual(cargoResult(step, passed.replace(name, 'other')), 0);
+  assert.notEqual(cargoResult(step, passed.replace('... ok', '... ignored')), 0);
+});
+
 test('Linux and Windows lint all default targets and the Blue zoom probe binary', () => {
   const probe = '--bin Blue --features zoom-probe,gpui-kit/test-support';
   for (const platform of ['Linux', 'Windows']) {
