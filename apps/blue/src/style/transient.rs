@@ -61,8 +61,19 @@ impl super::probe::Probe {
         label: &str,
         color: u32,
     ) -> gpui_kit::base::test_support::ElementSnapshot {
-        use gpui_kit::{Role, base::test_support::find, px, rgb};
-        let dialog = view.debug_bounds("dialog-0").unwrap();
+        self.assert_button_in_dialog(view, "dialog-0", id, label, gpui_kit::rgb(color).into())
+    }
+
+    pub(crate) fn assert_button_in_dialog(
+        &self,
+        view: &mut gpui_kit::VisualTestContext,
+        layer: &'static str,
+        id: &'static str,
+        label: &str,
+        color: gpui_kit::Hsla,
+    ) -> gpui_kit::base::test_support::ElementSnapshot {
+        use gpui_kit::{Role, base::test_support::find, px};
+        let dialog = view.debug_bounds(layer).unwrap();
         let button = view.update(|window, _| {
             let button = find(window, &[], &id.into()).unwrap_or_else(|| panic!("missing {id}"));
             assert_eq!(button.role(), Some(Role::Button), "{id}");
@@ -80,7 +91,7 @@ impl super::probe::Probe {
             );
             button
         });
-        self.assert_label(label, TextRole::Body, rgb(color).into());
+        self.assert_label(label, TextRole::Body, color);
         button
     }
 

@@ -57,3 +57,17 @@ The focused macOS GPUI run at `5e5482c77` plus the pending checks passed all fou
 The shared probe checks the accessible button role and name, visible nonempty control bounds inside the dialog and viewport, and the nested Body 13/16 Regular label with Roboto and the intended foreground. The first MCP run exposed a fixture error. Initializing Kit twice let the registry observer restore its stock colors. Opening the project in the configured test app preserves Blue's palette and fake credential store. Production permission handling and styling are unchanged.
 
 A control inside the viewport can still truncate text. The checks leave full glyph and long-message visibility, Kit's plain title metrics, screen reader speech, Linux prompts and matched cross-platform screenshots at each zoom and display density open. See the [earlier permission captures](../../specs/desktop-workbench/evidence.md#phase-335-permission-surfaces) and [custom heading checks](../../specs/desktop-workbench/evidence.md#phase-344-dialog-headings).
+
+## Code Repository discard actions
+
+Run `pnpm rust:ui:test dismissal_confirms_pending_buffers`. The headless macOS test at `da39aa7cc` plus the test changes passed. The combined Code Repository, script and MCP permission, Freeze and export checks passed 23 cases. The installed engine opcode test remained opt-in.
+
+The Code Repository editor has a named Title 2 heading. Its discard prompt has a separate accessible dialog name and Body message. At 480×720 and 200% zoom, Keep Editing and Discard Changes wrap onto separate rows within the second dialog and viewport. The test checks button names, roles, nested Body metrics, family and foreground. Only Keep Editing starts focused. Enter, Escape and clicking Keep Editing return focus to the editor with the pending name and code intact. Clicking Discard Changes closes both dialogs and leaves the saved repository unchanged. The keyboard check sends key-down and key-up because Kit activates the focused button on release.
+
+This extends the simulated checks only. Full glyph visibility, Kit plain title metrics, other forms, native Linux checks and screen reader output remain open. The test uses the existing desktop dependencies and changes no application behavior.
+
+## Simulated Linux prompt
+
+`pnpm rust:ui:test prompt::tests:: -- dismissal_confirms_pending_buffers` passed all ten cases on macOS with the GPUI test backend. The test installs Blue’s Linux fallback directly. In `narrow_zoom_reveals_last_cancel_and_scrolls_detail`, a 32-unit rem and long CSD path exercise the Title 2 heading and Body detail. The AccessKit tree identifies Review files as the focused dialog and Cancel as its active button at 450×360 and after resizing to 400×300. Page Down reaches the end of the detail. Tab selects First and Shift-Tab returns to Cancel. Both selected rows stay inside the scrollable choices area, and Enter returns the original Cancel index.
+
+The checks use existing text probes and leave application code unchanged. They do not measure the button glyphs or establish physical Linux rendering, window manager behavior or screen reader speech.

@@ -278,12 +278,15 @@ fn new_project_shortcut_is_blocked_only_during_prompt(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn narrow_zoom_reveals_last_cancel_and_scrolls_detail(cx: &mut TestAppContext) {
+    use crate::style::{TextRole, palette, probe::Probe};
+    let probe = Probe::start();
     test_support::init(cx);
     cx.update(super::install);
     let handle = cx.open_window(size(px(450.), px(360.)), |_, _| {
         Background(Rc::new(Cell::new(false)))
     });
     let mut view = VisualTestContext::from_window(handle.into(), cx);
+    view.simulate_accessibility_activation();
     let detail = format!(
         "Files to review:\n{}{}.csd",
         "/home/steven/projects/".repeat(12),
@@ -300,18 +303,38 @@ fn narrow_zoom_reveals_last_cancel_and_scrolls_detail(cx: &mut TestAppContext) {
         )
     });
     view.run_until_parked();
-    let visible = |view: &mut VisualTestContext, selector| {
+    let text = gpui::rgb(palette::FOREGROUND).into();
+    probe.assert_label("prompt-title", TextRole::Title2, text);
+    probe.assert_label("prompt-detail", TextRole::Body, text);
+    let visible = |view: &mut VisualTestContext, selector, label: &str| {
+        view.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            // The dialog owns keyboard focus and reports the selected row to AccessKit.
+            let focused = &tree["nodes"][tree["gpui_focus"].as_str().unwrap()]["aria"];
+            assert_eq!(focused["role"], "Dialog");
+            assert_eq!(focused["label"], "Review files");
+            let active = &tree["nodes"][tree["active_descendant_focus"].as_str().unwrap()]["aria"];
+            assert_eq!(active["role"], "Button");
+            assert_eq!(active["label"], label);
+        });
         let clip = view.debug_bounds("prompt-choices").unwrap();
         let row = view.debug_bounds(selector).unwrap();
         assert!(
-            row.top() >= clip.top() - px(1.) && row.bottom() <= clip.bottom() + px(1.),
+            !row.is_empty()
+                && row.left() >= clip.left() - px(1.)
+                && row.right() <= clip.right() + px(1.)
+                && row.top() >= clip.top() - px(1.)
+                && row.bottom() <= clip.bottom() + px(1.),
             "{row:?} inside {clip:?}"
         );
     };
-    visible(&mut view, "prompt-4");
+    visible(&mut view, "prompt-4", "Cancel");
     view.simulate_resize(size(px(400.), px(300.)));
     view.run_until_parked();
-    visible(&mut view, "prompt-4");
+    visible(&mut view, "prompt-4", "Cancel");
     let message = view.debug_bounds("prompt-message").unwrap();
     let title = view.debug_bounds("prompt-title").unwrap();
     assert!(title.center().y >= message.top() && title.center().y < message.bottom());
@@ -324,9 +347,9 @@ fn narrow_zoom_reveals_last_cancel_and_scrolls_detail(cx: &mut TestAppContext) {
         "end {end:?} in {message:?}"
     );
     press(&mut view, "tab");
-    visible(&mut view, "prompt-0");
+    visible(&mut view, "prompt-0", "First");
     press(&mut view, "shift-tab");
-    visible(&mut view, "prompt-4");
+    visible(&mut view, "prompt-4", "Cancel");
     press(&mut view, "enter");
     assert_eq!(answer.try_recv().unwrap(), Some(4));
 }

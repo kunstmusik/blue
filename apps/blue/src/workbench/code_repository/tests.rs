@@ -137,30 +137,50 @@ fn dismissal_confirms_pending_buffers_and_keeps_edits_until_discarded(cx: &mut T
     view.simulate_resize(gpui::size(gpui::px(480.), gpui::px(720.)));
     view.run_until_parked();
     assert_eq!(view.read(crate::zoom::percent), 200);
-    let keep = view.debug_bounds("code-repository-keep-editing").unwrap();
-    let discard = view.debug_bounds("code-repository-discard").unwrap();
+    use gpui::component::ActiveTheme;
+    let danger = view.read(|cx| cx.theme().button_danger_foreground);
+    let keep = probe.assert_button_in_dialog(
+        &mut view,
+        "dialog-1",
+        "code-repository-keep-editing",
+        "Keep Editing",
+        gpui::rgb(palette::BRIGHT).into(),
+    );
+    let discard = probe.assert_button_in_dialog(
+        &mut view,
+        "dialog-1",
+        "code-repository-discard",
+        "Discard Changes",
+        danger,
+    );
+    assert_eq!(keep.focused(), Some(true));
+    assert_eq!(discard.focused(), Some(false));
+    let (keep, discard) = (keep.bounds(), discard.bounds());
     assert!(keep.bottom() <= discard.origin.y);
-    for bounds in [keep, discard] {
-        assert!(bounds.origin.x >= gpui::px(0.) && bounds.right() <= gpui::px(480.));
-        assert!(bounds.origin.y >= gpui::px(0.) && bounds.bottom() <= gpui::px(720.));
-    }
-    click(&mut view, "code-repository-keep-editing");
-    view.update(|window, cx| {
-        assert!(window.has_active_dialog(cx));
-        editor.update(cx, |editor, cx| {
-            assert!(editor.discard_prompt.is_none());
-            assert_eq!(
-                editor.name.as_ref().unwrap().read(cx).value().as_ref(),
-                "Pending name"
-            );
-            assert_eq!(
-                editor.code.as_ref().unwrap().read(cx).value().as_ref(),
-                "pending code"
-            );
-            editor.dismiss(window, cx);
+    for action in ["enter", "escape", "click"] {
+        if action == "click" {
+            click(&mut view, "code-repository-keep-editing");
+        } else {
+            test_support::press_key(&mut view, action);
+        }
+        view.update(|window, cx| {
+            assert!(window.has_active_dialog(cx));
+            editor.update(cx, |editor, cx| {
+                assert!(editor.discard_prompt.is_none(), "{action}");
+                assert!(editor.focus.contains_focused(window, cx), "{action}");
+                assert_eq!(
+                    editor.name.as_ref().unwrap().read(cx).value().as_ref(),
+                    "Pending name"
+                );
+                assert_eq!(
+                    editor.code.as_ref().unwrap().read(cx).value().as_ref(),
+                    "pending code"
+                );
+                editor.dismiss(window, cx);
+            });
         });
-    });
-    view.run_until_parked();
+        view.run_until_parked();
+    }
     click(&mut view, "code-repository-discard");
     view.update(|window, cx| assert!(!window.has_active_dialog(cx)));
     assert_eq!(profile.load().unwrap(), stored);
