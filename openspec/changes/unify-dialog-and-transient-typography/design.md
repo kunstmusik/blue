@@ -33,3 +33,11 @@ Original GPL-3.0-or-later GPUI work using existing fonts and dependencies. Elect
 The checked Kit 1.0.0 dialog builder replaces its private accessible title on each title call. A styled element cannot carry that name. Retain the built-in accessible headings while adding the Body root. Check both roles in the accessibility tree and the appearance before closing the heading task. The pinned input controls supply their own code completion and button tooltip internals. Track those apart from Blue's own tooltip closures. This work does not change modality, permission decisions or window ownership.
 
 The extended trace used a throwaway instrumented build at two viewport sizes and four zoom levels. It exposed very short FTable fields at 300%. Address that in the rendered audit and repeat against unmodified Kit. The matrix has a controlled converter and notification sample, not every dialog or permission state.
+
+## MIDI Import column fit
+
+The [Phase 335 comparison](../../specs/desktop-workbench/evidence.md#phase-335-midi-import-grouping) and the repeated GPUI preview at `5f1edb878` show the default Note template cut off after `<VE` at 900×768 and 100% in dark mode at 2×. Even the Electron reference loses the end of the token. Rust should display the whole default on both rows, keeping Body text, monospace input, stream and Trim checkboxes, range, instrument field and headings aligned. Retain keyboard and scroll access for smaller logical viewports, focus and disabled states. Leave project data, import validation, grouping, actions and control heights unchanged. This is an original layout correction under the existing license.
+
+## Opcode list category fit
+
+The [Phase 335 editor comparison](../../specs/desktop-workbench/evidence.md#phase-335-csound-completion) and a new dark GPUI 2× capture show the fixed-width completion list clipping the meaningful end of Signal Generators:Basic Oscillators. Preserve the label and monospace role. Prefer the specific category in the compact list and retain the full hierarchy in documentation and hover. For unusually long labels preserve the opcode and avoid displaying a misleading partial category. Keep matching, ordering, selection, edits, documentation and all non-opcode completions intact. No new assets or dependencies.

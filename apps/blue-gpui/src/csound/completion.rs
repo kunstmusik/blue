@@ -422,6 +422,24 @@ fn markdown_hover(value: String, range: LspRange) -> Hover {
     }
 }
 
+// Kit's 320 px menu leaves about 32 monospace cells after padding,
+// the column gap and a little room for the italic detail. Keep the
+// entire name and drop a detail that would only be partially visible.
+// Opcode identifiers are ASCII. Count UTF-8 bytes conservatively for
+// catalog text, without slicing it or changing the documentation.
+fn opcode_detail<'a>(name: &str, category: &'a str) -> Option<&'a str> {
+    const ROW_CELLS: usize = 32;
+    let detail = if category == "Other" {
+        "Opcode"
+    } else {
+        category
+            .rsplit(':')
+            .map(str::trim)
+            .find(|s| !s.is_empty())?
+    };
+    (name.len() + detail.len() <= ROW_CELLS).then_some(detail)
+}
+
 fn completion_rows(
     text: &Rope,
     offset: usize,
@@ -510,15 +528,10 @@ fn completion_rows(
         if !query.is_empty() {
             rows.extend(catalog.prefix_matches(&query).iter().map(|entry| {
                 let summary = entry.page.and_then(&cached_summary);
-                let detail = if entry.category == "Other" {
-                    "Opcode"
-                } else {
-                    entry.category
-                };
                 CompletionItem {
                     label: entry.name.clone(),
                     kind: Some(CompletionItemKind::FUNCTION),
-                    detail: Some(detail.into()),
+                    detail: opcode_detail(&entry.name, entry.category).map(str::to_owned),
                     documentation: Some(Documentation::MarkupContent(MarkupContent {
                         kind: MarkupKind::Markdown,
                         value: manual_help::format_generated_opcode_markdown(

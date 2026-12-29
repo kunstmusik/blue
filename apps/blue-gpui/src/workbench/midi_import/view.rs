@@ -15,22 +15,25 @@ use gpui_kit::{
     *,
 };
 
-const COLUMNS: [(&str, f32); 6] = [
-    ("Source", 121.),
-    ("Channel", 72.),
-    ("Notes / range", 144.),
-    ("Instrument ID", 116.),
-    ("Note template", 0.),
-    ("Trim", 56.),
+// Share preferred and minimum widths across headers and rows. The default
+// 42-character template needs 336 units of mono text plus field and cell insets.
+// Below the combined minima keep the table scrollable rather than squeezing inputs.
+const COLUMNS: [(&str, f32, f32); 6] = [
+    ("Source", 121., 115.),
+    ("Channel", 72., 64.),
+    ("Notes / range", 144., 118.),
+    ("Instrument ID", 116., 100.),
+    ("Note template", 0., 368.),
+    ("Trim", 56., 44.),
 ];
 
 fn columns() -> impl Iterator<Item = Div> {
-    COLUMNS.into_iter().map(|(_, width)| {
-        let cell = div().px(unit(8.)).min_w_0();
+    COLUMNS.into_iter().map(|(_, width, minimum)| {
+        let cell = div().px(unit(5.)).min_w(unit(minimum));
         if width == 0. {
             cell.flex_1()
         } else {
-            cell.w(unit(width)).flex_shrink_0()
+            cell.w(unit(width))
         }
     })
 }
@@ -88,6 +91,7 @@ impl Render for MidiImportDialog {
 
         let table = div()
             .id("midi-import-stream-scroll")
+            .debug_selector(|| "midi-import-stream-scroll".into())
             .max_h(table_height)
             .overflow_scroll()
             .rounded(unit(4.))
@@ -97,7 +101,7 @@ impl Render for MidiImportDialog {
             .child(
                 div()
                     .w_full()
-                    .min_w(unit(650.))
+                    .min_w(unit(COLUMNS.iter().map(|column| column.2).sum()))
                     .child(
                         div()
                             .flex()
@@ -109,7 +113,7 @@ impl Render for MidiImportDialog {
                             .children(
                                 columns()
                                     .zip(COLUMNS)
-                                    .map(|(cell, (label, _))| cell.child(label)),
+                                    .map(|(cell, (label, ..))| cell.child(label)),
                             ),
                     )
                     .children(

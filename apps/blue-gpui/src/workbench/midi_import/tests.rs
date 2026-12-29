@@ -426,3 +426,72 @@ fn detached_midi_import_keeps_the_preview_in_the_picker_window(cx: &mut TestAppC
     assert!(!cx.read(|cx| shell.read(cx).picking));
     assert_eq!(cx.read(|cx| cx.windows().len()), 2);
 }
+
+#[gpui::test]
+fn midi_default_templates_fit_both_rows_and_scroll_at_zoom(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px, size};
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("two.mid");
+    fs::write(&source, midi(2)).unwrap();
+    let project = cx.read(ProjectEditor::new_project);
+    let (_shell, mut view) = open(cx, project.into());
+    for (width, zoom) in [(900., 100), (1200., 100), (900., 150)] {
+        for _ in 0..(zoom - 100) / 10 {
+            view.dispatch_action(crate::zoom::ZoomIn);
+        }
+        view.simulate_resize(size(px(width), px(768.)));
+        view.run_until_parked();
+        assert_eq!(view.read(crate::zoom::percent), zoom);
+        view.dispatch_action(ImportMidiFile);
+        cx.simulate_path_prompt_response(|_| Some(vec![source.clone()]));
+        view.run_until_parked();
+        let table = view.debug_bounds("midi-import-stream-scroll").unwrap();
+        let scale = f32::from(zoom) / 100.;
+        for [include, instrument, template, trim] in [
+            [
+                "midi-import-include-0",
+                "midi-import-instrument-0",
+                "midi-import-template-0",
+                "midi-import-trim-0",
+            ],
+            [
+                "midi-import-include-1",
+                "midi-import-instrument-1",
+                "midi-import-template-1",
+                "midi-import-trim-1",
+            ],
+        ] {
+            let include = view.debug_bounds(include).unwrap();
+            let instrument = view.debug_bounds(instrument).unwrap();
+            let template = view.debug_bounds(template).unwrap();
+            assert!(include.left() >= table.left() && include.right() <= instrument.left());
+            assert!(
+                instrument.size.width >= px(89. * scale) && instrument.right() < template.left()
+            );
+            // Budget an eight-unit monospace advance plus the inner field padding.
+            let text_width = blue_host::midi_import::DEFAULT_NOTE_TEMPLATE.len() as f32 * 8.;
+            assert!(
+                template.size.width >= px((text_width + 21.) * scale),
+                "{width}@{zoom}: {template:?}"
+            );
+            if zoom == 100 {
+                let trim = view.debug_bounds(trim).unwrap();
+                assert!(template.right() < trim.left() && trim.right() <= table.right());
+            }
+        }
+        if zoom > 100 {
+            let position = table.center();
+            view.simulate_mouse_move(position, None, Modifiers::default());
+            view.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(-1500.), px(0.))),
+                ..Default::default()
+            });
+            view.run_until_parked();
+            let trim = view.debug_bounds("midi-import-trim-0").unwrap();
+            assert!(trim.right() <= table.right() && trim.left() > table.left());
+        }
+        click(&mut view, "midi-import-cancel");
+    }
+}

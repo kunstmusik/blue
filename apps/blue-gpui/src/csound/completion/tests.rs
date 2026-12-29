@@ -450,6 +450,7 @@ fn opcode_completion_orders_local_symbols_ahead_excludes_opcodes_from_locals_and
     );
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].label, "oscili");
+    assert_eq!(rows[0].detail.as_deref(), Some("Basic Oscillators"));
     let Some(CompletionTextEdit::Edit(edit)) = &rows[0].text_edit else {
         panic!("expected text edit");
     };
@@ -462,6 +463,44 @@ fn opcode_completion_orders_local_symbols_ahead_excludes_opcodes_from_locals_and
     assert!(doc.value.contains("k oscili k, k, j, o"));
     assert!(doc.value.contains(r"Signal Generators\:Basic Oscillators"));
     assert!(doc.value.contains(r"Cached test summary\."));
+}
+
+#[test]
+fn opcode_detail_keeps_a_whole_leaf_or_leaves_the_name_alone() {
+    assert_eq!(
+        opcode_detail("example", "Root: Group: Leaf : "),
+        Some("Leaf")
+    );
+    assert_eq!(opcode_detail("example", "OSC"), Some("OSC"));
+    assert_eq!(
+        opcode_detail(
+            "example",
+            "Root:A category too long to fit beside the opcode"
+        ),
+        None
+    );
+
+    let name = "example_scanned_opcode_with_a_long_identifier";
+    let catalog = OpcodeCatalog::from_scanned(&[opcode(name, "a", "k")]);
+    let text = Rope::from("example");
+    let rows = test_rows(
+        &text,
+        text.len(),
+        false,
+        &catalog,
+        || Some(Scope::default()),
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].label, name);
+    assert_eq!(rows[0].detail, None);
+    let Some(CompletionTextEdit::Edit(edit)) = &rows[0].text_edit else {
+        panic!("expected text edit");
+    };
+    assert_eq!(edit.new_text, name);
+    let Some(Documentation::MarkupContent(doc)) = &rows[0].documentation else {
+        panic!("expected markdown doc");
+    };
+    assert!(doc.value.contains("Other"));
 }
 
 #[test]
