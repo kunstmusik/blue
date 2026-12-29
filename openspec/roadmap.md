@@ -2,7 +2,7 @@
 
 Use [current capabilities](specs/) for behavior, [active changes](changes/) for scope and [delivery](delivery.md) for the workflow. Review this page when a capability lands or priorities change. Keep detailed plans in their changes and verification in capability evidence. The sequence below is provisional and never authorizes edits or commits by itself.
 
-**Current direction.** [Blue for Rust/GPUI](../apps/blue/README.md) is the main desktop app. The Electron beta is retired as the development target. Keep it available for compatibility checks, beta maintenance and the existing tag workflow. See the [current assessment](specs/rust-development/migration-readiness.md#phase-339-candidate-assessment) and [remaining work](#remaining-automation).
+**Current direction.** [Blue for Rust/GPUI](../apps/blue/README.md) is the main desktop app. The Electron beta is retired as the development target. Keep it available for compatibility checks, beta maintenance and the existing tag workflow. See the [current assessment](specs/rust-development/migration-readiness.md#phase-357-candidate-assessment) and [remaining work](#remaining-automation).
 
 **Migration goal.** A composer can open an existing Electron composition in Rust, continue editing, save, reopen in either application and produce equivalent audio without losing authored data. Release promotion and physical archival require separate decisions.
 
@@ -890,9 +890,9 @@ Continue this work alongside the numbered phases. Record results and outstanding
 
 ## Remaining automation
 
-### Planned order for Phases 348–357
+### Phases 348–357 and remaining checks
 
-Start with **349–352**, then run **348** before **353–357**. Keep the phase numbers stable.
+The next hosted check is the Windows offline launcher on a build containing `58e361fa7`. Then repeat the installed recovery exercise with settings and library journals in an isolated account. In parallel, profile a dense Score in a release build. Keep physical checks separate.
 
 - **349. Editor menus.** [Compared Linux Live Code menus](specs/desktop-workbench/evidence.md#phase-349-live-code-menus) at both sizes and densities. Keep native macOS and Windows comparisons separate.
 - **350. Panel commands.** [26 panel commands](specs/desktop-workbench/visual-audit.md#phase-350-window-commands) passed hidden and closed tests. Continue [populated and native checks](changes/audit-populated-panel-commands/tasks.md).
@@ -903,7 +903,7 @@ Start with **349–352**, then run **348** before **353–357**. Keep the phase 
 - **354. Audio lifecycle.** [Linux Stop and replay](specs/rust-development/evidence.md#phase-354-linux-stop-and-replay) passed with paced null output. Continue [controlled lifecycle measurements](changes/measure-desktop-audio-lifecycle/tasks.md).
 - **355. Composition workloads.** [Linux diagnostics](specs/rust-development/evidence.md#phase-355-linux-composition-diagnostics) cover six headless probes. Profile dense Score edits in a release build and measure presentation and retained memory.
 - **356. Real projects.** [Two Linux desktop and exchange cases](specs/desktop-workbench/evidence.md#phase-356-linux-project-exchange) passed. Continue case-by-case review of the [remaining projects](specs/rust-development/bundled-project-compatibility.md).
-- **357.** Reassess release readiness.
+- **357. Release readiness.** [Continue tester builds](specs/rust-development/migration-readiness.md#phase-357-candidate-assessment). Reassess promotion after the remaining checks pass on a single candidate.
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.
 

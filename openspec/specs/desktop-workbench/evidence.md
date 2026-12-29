@@ -1676,7 +1676,7 @@ The bundled table has 1,437 names, categories and page names from the Csound man
 
 Two rounds of independent Opus 5.6 review found old spellings of current opcodes in the menu, untested menu wiring, a notice missing from the packaging check, a silent invalid address and an untested size limit. All were fixed, and the second round had no actionable findings. The project owner asked that Rust code include no file from the Electron packages, so the Blue menu test now holds its expected rows as literals.
 
-The initial offscreen comparison excluded the system menu. See [the subsequent Linux menu and settings comparison](#phase-349-live-code-menus). The bundled fallback lists some old aliases beside current names, and `k35_hpf` and `k35_lpf` in it do not exist in Csound 7.1.0. Nothing ran on Linux or Windows.
+The initial offscreen comparison excluded the system menu. See [the subsequent Linux menu and settings comparison](#phase-349-live-code-menus). The bundled fallback lists some old aliases beside current names, and `k35_hpf` and `k35_lpf` in it do not exist in Csound 7.1.0. The original comparison ran only on macOS.
 
 `pnpm rust:ui:verify` passed 1,573 tests with 108 ignored. `pnpm rust:verify` passed 1,245 tests and every later stage. All 71 C++ engine tests passed. 76 opt-in engine tests passed and one fails without an older engine. `pnpm test:governance` passed.
 
