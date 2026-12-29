@@ -217,6 +217,29 @@ export function checkDesktopWorkflow(name, workflow) {
     const job = workflow.jobs?.acoustic;
     const steps = job?.steps ?? [];
     const build = steps.findIndex((step) => step.id === 'build_audio');
+    const legacy = steps.find((step) => step.run?.includes('BLUE_REQUIRE_LEGACY_ENGINE_TESTS'));
+    check(
+      'LEGACY_SCORE_IPC',
+      required(job) &&
+        job['runs-on'] === '${{ matrix.runner }}' &&
+        job.strategy?.matrix?.include?.some(
+          (row) => row['target-id'] === 'linux-x64' && row.runner === 'ubuntu-22.04',
+        ) &&
+        required(legacy, "matrix.target-id == 'linux-x64'") &&
+        legacy.shell === 'bash' &&
+        legacy.run.includes(
+          [
+            'ipc_dir=$(mktemp -d /tmp/blue-ipc.XXXXXXXX)',
+            `trap 'rm -rf -- "$ipc_dir"' EXIT`,
+            'TMPDIR="$ipc_dir" BLUE_REQUIRE_LEGACY_ENGINE_TESTS=1 BLUE_ENGINE_TRANSPORT=ipc \\',
+            "  pnpm --filter @blue/app test src/main/shared-playback-compatibility.integration.test.ts -t 'declines an old sidecar' \\",
+            '    --reporter=default --reporter=json --outputFile="$ipc_dir/legacy.json"',
+            `node --input-type=module - "$ipc_dir/legacy.json" <<'NODE'`,
+          ].join('\n'),
+        ) &&
+        legacy.run.includes("cases.length !== 1 || cases[0].status !== 'passed'"),
+      'Require the Linux legacy Score negotiation case on private Unix IPC',
+    );
     const client = steps.findIndex((step) => step.id === 'loopback_client');
     const probe = steps.findIndex((step) => step.id === 'loopback_probe');
     const run = steps.findIndex((step) => step.run?.includes('--test loopback_tcp'));

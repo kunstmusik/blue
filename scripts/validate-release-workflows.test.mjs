@@ -190,6 +190,67 @@ test('Windows lint and headless steps cannot be dropped or made optional', () =>
   }
 });
 
+test('the Linux legacy Score negotiation case requires a runner and private Unix IPC', () => {
+  const job = (draft) => draft.jobs.acoustic;
+  rejected(audio, 'LEGACY_SCORE_IPC', (draft) => {
+    const matrix = job(draft).strategy.matrix;
+    matrix.include = matrix.include.filter((row) => row['target-id'] !== 'linux-x64');
+  });
+  rejected(audio, 'LEGACY_SCORE_IPC', (draft) => {
+    const rows = job(draft).strategy.matrix.include;
+    rows.find((row) => row['target-id'] === 'linux-x64').runner = 'windows-2022';
+  });
+  for (const fragment of [
+    'ipc_dir=$(mktemp -d',
+    'trap \'rm -rf -- "$ipc_dir"',
+    'TMPDIR="$ipc_dir"',
+    'BLUE_REQUIRE_LEGACY_ENGINE_TESTS=1',
+    'BLUE_ENGINE_TRANSPORT=ipc',
+    "-t 'declines an old sidecar'",
+    '--reporter=json --outputFile="$ipc_dir/legacy.json"',
+    "cases[0].status !== 'passed'",
+  ]) {
+    requireCommand(audio, 'LEGACY_SCORE_IPC', job, fragment);
+  }
+  const steps = job(workflow(audio)).steps;
+  assert.ok(
+    steps.some((step) =>
+      step.run?.includes('src/main/engine-session-ownership.integration.test.ts'),
+    ),
+  );
+  rejected(audio, 'LEGACY_SCORE_IPC', (draft) => {
+    const step = job(draft).steps.find((step) => step.run?.includes('BLUE_ENGINE_TRANSPORT=ipc'));
+    step.run = step.run.replace('BLUE_ENGINE_TRANSPORT=ipc', 'BLUE_ENGINE_TRANSPORT=tcp');
+  });
+});
+
+test('legacy Score requires exactly one passing result for the named negotiation case', () => {
+  const step = workflow(audio).jobs.acoustic.steps.find((entry) =>
+    entry.run?.includes('BLUE_REQUIRE_LEGACY_ENGINE_TESTS'),
+  );
+  const code = step.run.split("<<'NODE'\n")[1].split('\nNODE')[0];
+  const title =
+    'declines an old sidecar through negotiation and still uses the same bridge for ordinary Score';
+  const passed = { title, status: 'passed' };
+  const dir = mkdtempSync(join(tmpdir(), 'blue-legacy-report-'));
+  try {
+    const path = join(dir, 'legacy.json');
+    const run = (...assertionResults) => {
+      writeFileSync(path, JSON.stringify({ testResults: [{ assertionResults }] }));
+      return spawnSync(process.execPath, ['--input-type=module', '-', path], { input: code })
+        .status;
+    };
+    assert.equal(run(passed), 0);
+    assert.notEqual(run(), 0);
+    assert.notEqual(run({ ...passed, title: 'another test' }), 0);
+    assert.notEqual(run({ ...passed, status: 'skipped' }), 0);
+    assert.notEqual(run({ ...passed, status: 'failed' }), 0);
+    assert.notEqual(run(passed, passed), 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Windows loopback keeps the reviewed client, probe, test and cleanup linked', () => {
   const job = (draft) => draft.jobs.acoustic;
   for (const fragment of [

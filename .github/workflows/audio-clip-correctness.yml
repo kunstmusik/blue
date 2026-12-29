@@ -367,8 +367,20 @@ jobs:
           export CSOUND_LIBRARY_PATH="$LIBCSOUND_PATH"
           node legacy-blue/native/blue-engine/scripts/build.mjs
           export BLUE_OLD_ENGINE_PATH="$PWD/legacy-blue/native/blue-engine/dist/linux-x64/blue-engine"
-          BLUE_REQUIRE_LEGACY_ENGINE_TESTS=1 BLUE_ENGINE_TRANSPORT=tcp \
-            pnpm --filter @blue/app test src/main/shared-playback-compatibility.integration.test.ts -t 'declines an old sidecar'
+          # This pinned sidecar predates authenticated TCP. Keep its Unix sockets
+          # private and short enough for sockaddr_un, only for this negotiation test.
+          ipc_dir=$(mktemp -d /tmp/blue-ipc.XXXXXXXX)
+          trap 'rm -rf -- "$ipc_dir"' EXIT
+          TMPDIR="$ipc_dir" BLUE_REQUIRE_LEGACY_ENGINE_TESTS=1 BLUE_ENGINE_TRANSPORT=ipc \
+            pnpm --filter @blue/app test src/main/shared-playback-compatibility.integration.test.ts -t 'declines an old sidecar' \
+              --reporter=default --reporter=json --outputFile="$ipc_dir/legacy.json"
+          node --input-type=module - "$ipc_dir/legacy.json" <<'NODE'
+          import {readFileSync} from 'node:fs';
+          const report = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          const title = 'declines an old sidecar through negotiation and still uses the same bridge for ordinary Score';
+          const cases = report.testResults.flatMap(suite => suite.assertionResults).filter(test => test.title === title);
+          if (cases.length !== 1 || cases[0].status !== 'passed') throw new Error('Expected one passing case: ' + title);
+          NODE
 
       - name: Retain synthetic audio captures
         if: always()
