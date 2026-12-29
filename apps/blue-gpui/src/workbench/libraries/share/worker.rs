@@ -74,6 +74,8 @@ pub(super) struct Worker {
     running: bool,
     #[cfg(test)]
     pub(super) gate: Option<super::super::ReplyGate>,
+    #[cfg(test)]
+    pub(super) socket_gate: Option<super::super::ReplyGate>,
     active_sign_in: Option<EntityId>,
     pub(super) uncertain: HashMap<String, Uncertain>,
 }
@@ -89,6 +91,8 @@ impl Worker {
             running: false,
             #[cfg(test)]
             gate: None,
+            #[cfg(test)]
+            socket_gate: None,
             active_sign_in: None,
             uncertain: HashMap::new(),
         }
@@ -156,7 +160,7 @@ impl Worker {
             let slot = self.slot.clone();
             let source = self.source.clone();
             let cancelled = self.cancelled.clone();
-            let task = self.background.spawn(async move {
+            let execute = move || {
                 let mut slot = slot.lock().map_err(|_| Failure::Host(Error::Closed))?;
                 if cancelled.load(Ordering::Acquire) {
                     return Err(Failure::Host(Error::Cancelled));
@@ -183,7 +187,21 @@ impl Worker {
                     slot.take();
                 }
                 result
-            });
+            };
+            #[cfg(not(test))]
+            let task = self.background.spawn(async move { execute() });
+            #[cfg(test)]
+            let task = if let Some(gate) = self.socket_gate.take() {
+                // GPUI's deterministic test dispatcher also runs background
+                // tasks. Only this blocked request needs its own OS thread.
+                let request = std::thread::spawn(execute);
+                cx.spawn(async move |_, _| {
+                    gate.wait().await;
+                    request.join().unwrap()
+                })
+            } else {
+                self.background.spawn(async move { execute() })
+            };
             #[cfg(test)]
             let gate = self.gate.take();
             cx.spawn(async move |worker, cx| {

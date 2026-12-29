@@ -48,7 +48,7 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Competing saves](specs/desktop-workbench/evidence.md#phase-214a-competing-saves-and-recovery) preserve an external writer’s bytes in Rust. Electron overwrote the disposable competing file.
 
-[Player, library and Blue Share retirement](specs/desktop-workbench/evidence.md#phase-214b-player-and-library-retirement) covers delayed replies and a separate silent engine run. Stalled host I/O remains open.
+[Player, library and Blue Share retirement](specs/desktop-workbench/evidence.md#phase-214b-player-and-library-retirement) covers delayed replies and a separate silent engine run. [Stalled SQLite and loopback work](specs/desktop-workbench/evidence.md#phase-337-drain-stalled-library-work) drained without retry.
 
 [Control lifecycle](specs/desktop-workbench/evidence.md#phase-214c-control-lifecycle) covers revocation during render and Score fallback, stale replies and uncertain delivery.
 

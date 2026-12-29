@@ -7928,3 +7928,17 @@ Program Settings SHALL configure and persist the default layer group type, defau
 
 - **WHEN** a user cancels edits, applies edits and reloads, or resets Project Defaults
 - **THEN** Cancel discards unsaved edits, Apply persists them across restart without disturbing other settings, and Reset restores Electron defaults and omits the default object from disk
+
+### Requirement: Player and worker retirement counts
+
+Blue SHALL account for retired work without relying on elapsed time.
+
+#### Scenario: Late completion
+
+- **WHEN** an obsolete run completes after replacement
+- **THEN** the new owner is unchanged and every retired resource is accounted for
+
+#### Scenario: Interrupted write
+
+- **WHEN** a host window is lost with an uncertain write
+- **THEN** shutdown preserves reconciliation and does not resubmit the operation

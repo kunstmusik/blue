@@ -1218,8 +1218,13 @@ fn map_node(row: &Row<'_>) -> rusqlite::Result<Node> {
     })
 }
 
+#[cfg(test)]
+mod retirement;
+
 fn map_search_row(row: &Row<'_>) -> rusqlite::Result<(Node, String, SupportStatus)> {
     let node = map_node(row)?;
+    #[cfg(test)]
+    retirement::reading_row();
     let object_type: String = row.get(11)?;
     let status_str: String = row.get(12)?;
     Ok((node, object_type, parse_support_status(&status_str)))

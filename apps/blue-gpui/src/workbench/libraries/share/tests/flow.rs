@@ -10,6 +10,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
     },
     thread,
     time::Duration,
@@ -41,7 +42,12 @@ impl Drop for Server {
     }
 }
 
-fn start_loopback_server(traffic: Arc<Traffic>) -> (String, Server) {
+struct HoldDelete {
+    entered: mpsc::Sender<()>,
+    release: mpsc::Receiver<()>,
+}
+
+fn start_loopback_server(traffic: Arc<Traffic>, mut hold: Option<HoldDelete>) -> (String, Server) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -121,6 +127,10 @@ fn start_loopback_server(traffic: Arc<Traffic>) -> (String, Server) {
                 }
                 ("DELETE", "/api/blueshare/v1/instrument/resources/1") => {
                     traffic.deletes.fetch_add(1, Ordering::Relaxed);
+                    if let Some(hold) = hold.take() {
+                        hold.entered.send(()).unwrap();
+                        hold.release.recv_timeout(Duration::from_secs(10)).unwrap();
+                    }
                     status = "504 Gateway Timeout";
                     json!({"error":{"code":"gateway_timeout"}})
                 }
@@ -167,7 +177,7 @@ fn start_loopback_server(traffic: Arc<Traffic>) -> (String, Server) {
 
 #[gpui::test]
 fn share_catalog_into_sqlite_leaves_project_untouched(cx: &mut TestAppContext) {
-    let (origin, server) = start_loopback_server(Arc::default());
+    let (origin, server) = start_loopback_server(Arc::default(), None);
     let (dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
     let profile = Profile::at(&dir.path().join("profile"), &dir.path().join("legacy")).unwrap();
     let project = view.update(|_, cx| {
@@ -244,6 +254,15 @@ fn share_catalog_into_sqlite_leaves_project_untouched(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn interrupted_remove_reconciles_on_the_shared_worker_without_retry(cx: &mut TestAppContext) {
+    interrupted_remove(cx, false);
+}
+
+#[gpui::test]
+fn a_blocked_delete_outlives_its_window_and_drains_without_retry(cx: &mut TestAppContext) {
+    interrupted_remove(cx, true);
+}
+
+fn interrupted_remove(cx: &mut TestAppContext, block_socket: bool) {
     use super::super::{Source, Tab, Uncertain, open};
     use gpui_kit::{AppContext, VisualTestContext, component::Root, px, size};
     test_support::init(cx);
@@ -259,7 +278,13 @@ fn interrupted_remove_reconciles_on_the_shared_worker_without_retry(cx: &mut Tes
     let data = tempfile::tempdir().unwrap();
     let legacy = tempfile::tempdir().unwrap();
     let traffic = Arc::new(Traffic::default());
-    let (origin, server) = start_loopback_server(traffic.clone());
+    let (entered, pending) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let hold = block_socket.then_some(HoldDelete {
+        entered,
+        release: resume,
+    });
+    let (origin, server) = start_loopback_server(traffic.clone(), hold);
     let profile = Profile::at(data.path(), legacy.path()).unwrap();
     let source = Source::Disposable {
         profile: profile.clone(),
@@ -289,7 +314,11 @@ fn interrupted_remove_reconciles_on_the_shared_worker_without_retry(cx: &mut Tes
     let (slot, key) = first.update(|window, cx| {
         let slot = worker.update(cx, |w, _| {
             assert_eq!(w.outstanding(), 0);
-            w.gate = Some(gate.clone());
+            if block_socket {
+                w.socket_gate = Some(gate.clone());
+            } else {
+                w.gate = Some(gate.clone());
+            }
             w.lease_slot()
         });
         let key = old
@@ -307,10 +336,15 @@ fn interrupted_remove_reconciles_on_the_shared_worker_without_retry(cx: &mut Tes
         (slot, key)
     });
     first.run_until_parked();
+    if block_socket {
+        pending.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
     assert_eq!(traffic.deletes.load(Ordering::Relaxed), 1);
     gate.verify_ui_progress(cx);
     super::super::super::check_recovery_lease(&profile, true);
-    assert!(slot.upgrade().unwrap().lock().unwrap().is_some());
+    if !block_socket {
+        assert!(slot.upgrade().unwrap().lock().unwrap().is_some());
+    }
     first.update(|window, _| window.remove_window());
     second.run_until_parked();
     assert!(old.upgrade().is_none());
@@ -319,12 +353,23 @@ fn interrupted_remove_reconciles_on_the_shared_worker_without_retry(cx: &mut Tes
     let next = cx.read(|cx| {
         let session = cx.global::<Session>();
         assert_eq!(session.worker.entity_id(), worker.entity_id());
-        // One held reply, then Close and Open in that order.
+        // One in-flight request or held reply, then Close and Open in that order.
         assert_eq!(worker.read(cx).outstanding(), 3);
         let next = session.dialog.clone();
         assert!(!next.upgrade().unwrap().read(cx).ready);
         next
     });
+    if block_socket {
+        // The request still owns the client, and no reconciliation has
+        // overtaken the write while the server holds the response.
+        assert!(matches!(
+            slot.upgrade().unwrap().try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+        assert_eq!(traffic.mine.load(Ordering::Relaxed), 1);
+        assert_eq!(traffic.deletes.load(Ordering::Relaxed), 1);
+        release.send(()).unwrap();
+    }
     gate.release();
     second.run_until_parked();
     assert_eq!(std::rc::Rc::strong_count(&gate.0), 1);
