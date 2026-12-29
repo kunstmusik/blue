@@ -22,7 +22,7 @@ See [Phase 6.5 evidence and pending desktop checks](evidence.md). The restart po
 ## Delivery
 
 - [ ] 4.1 Checks — Rerun `pnpm rust:ui:test` and finish the controlled checks in 3.2.
-- [ ] 4.2 Licensing — Recheck the locked toolkit and font notices for any changes since the probe.
+- [x] 4.2 Licensing — Recheck the locked toolkit and font notices for any changes since the probe.
 - [ ] 4.3 Review — Review the final acceptance evidence and resolve remaining issues.
 - [ ] 4.4 Evidence — Carry the verified results into `openspec/specs/desktop-workbench/evidence.md` before archiving.
 - [ ] 4.5 Visual — Compare matched screenshots at representative zoom levels and record physical display conditions.

@@ -31,3 +31,19 @@ The macOS session had no visible displays. The timing probe rejected hidden wind
 ## When adding surfaces
 
 Repeat these checks for each floating window, Settings, Blue-rendered dialog and production editor as it ships. Open each before and after changing zoom. Check local editor magnification, piano roll and timeline controls independently, including selection, drag cancellation, caret and pointer geometry. For BSB compare actual widget layout and fallback fonts against [the BSB acceptance cases](../../specs/desktop-workbench/evidence.md#verification-and-future-editor-work). Those surfaces and independent editor zoom controls are absent from this workbench.
+
+## Toolkit and font notice recheck
+
+At `15bb90ffc` on Apple silicon, compared with the initial zoom commit
+`66d97bb90`, GPUI remains at 0.3.0. GPUI Kit and gpui-component moved from
+1.0.0 to 1.2.0. All 900 locked license declarations matched the inventory
+with `pnpm rust:licenses gpui`.
+
+The twelve Apache-2.0 Roboto faces are unchanged. The additional Roboto
+SemiBold 3.015 face matched the TTF SHA-256 in the
+[font notice](../../../apps/blue-gpui/assets/fonts/NOTICE.txt).
+Running `apps/blue-gpui/notices.sh` with `stage` and then `check` on a fresh
+directory verified the staged notices against their sources, including
+Apache-2.0, the updated Roboto notice, the SemiBold OFL and the Kit icon
+notices. This check covers local staging. Display and latency acceptance
+remain open in task 3.2.
