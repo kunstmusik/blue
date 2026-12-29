@@ -7,7 +7,8 @@ Join packages/blue-app/src/shared/workbench-menu.ts to the GPUI workbench regist
 - [ ] 1.3 Exercise shortcut routing from text and canvas, Tab traversal, accessible name, role, focus and disabled state. Separate native menu, accessibility inspection and keyboard evidence from simulated actions. Record per-panel follow-ups.
 - [x] 1.4 Set BLUE_VERIFY_USER_DATA_PATH and BLUE_LIBRARY_LEGACY to separate fresh temporary directories. Use synthetic accounts and no production services.
 
-- [ ] 1.5 Check Score toolbar focus on a physical keyboard, activation, alignment and overflow at constrained zoom. Exercise a populated Output panel during sustained playback, including text selection, copying and log rollover. Keep simulated checks separate.
+- [ ] 1.5 Check Score toolbar focus on a physical keyboard, activation, alignment and overflow at constrained zoom. Check native clipboard and pointer selection in Output.
+- [x] 1.5a Exercise [Output selection, Copy and rollover](../../specs/desktop-workbench/evidence.md#phase-344-output-during-playback) during sustained silent playback and with deterministic simulated input.
 
 ## Delivery
 

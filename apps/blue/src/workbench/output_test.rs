@@ -91,3 +91,124 @@ fn output_commands_follow_focus_and_leave_project_and_player_intact(cx: &mut Tes
         assert!(history.undo_label().is_none() && history.redo_label().is_none());
     });
 }
+
+const OUTPUT_KEYS: (&str, &str) = if cfg!(target_os = "macos") {
+    ("cmd-a", "cmd-c")
+} else {
+    ("ctrl-a", "ctrl-c")
+};
+
+#[gpui::test]
+fn output_copies_only_surviving_selection_across_simulated_progress(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_score(cx, SINE, true);
+    let player = cx.read(|cx| shell.read(cx).player.clone());
+    view.simulate_keystrokes(PanelKey::Output.shortcut().unwrap());
+    let (select, copy) = OUTPUT_KEYS;
+
+    // Eight distinct 4 KiB batches fill the bounded stream. Keep publishing
+    // progress and rows while the same selection is copied several times.
+    let mut stream = String::new();
+    for step in 0..=16 {
+        let batch = format!("frame {step:02} played\n").repeat(256);
+        assert_eq!(batch.len(), 4096);
+        stream.push_str(&batch);
+        view.update(|_, cx| {
+            player.update(cx, |player, cx| {
+                player.set_test_elapsed(Some(f64::from(step) / 10.));
+                player.append_test_output(batch.as_bytes());
+                cx.notify();
+            });
+        });
+        view.run_until_parked();
+        if step == 7 {
+            check_buttons(&mut view, false);
+            view.simulate_keystrokes(select);
+        }
+        if matches!(step, 8 | 11 | 14 | 16) {
+            let start = stream.len() - 32 * 1024;
+            view.simulate_keystrokes(copy);
+            // Once the original selection is entirely gone, Copy defaults
+            // to the complete live tail again.
+            let end = if step < 15 { 32 * 1024 } else { stream.len() };
+            cx.read(|cx| {
+                assert_eq!(player.read(cx).messages().as_ref(), &stream[start..]);
+                assert_eq!(
+                    cx.read_from_clipboard().unwrap().text().unwrap(),
+                    &stream[start..end]
+                );
+            });
+        }
+    }
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; null audio only"]
+fn output_copies_a_rolling_csound_log_during_score_playback(cx: &mut TestAppContext) {
+    use super::docking_test::{
+        click_transport,
+        server_playback::{capture, drive, finish},
+    };
+    use std::time::{Duration, Instant};
+
+    // Use actual Csound output with distinct block numbers. Leave room for
+    // several full turns of the 32 KiB log before the note finishes.
+    let xml = SINE
+        .replace("i1 0 2 440", "i1 0 4 440")
+        .replace(
+            "<csoundBeats>2</csoundBeats>",
+            "<csoundBeats>4</csoundBeats>",
+        )
+        .replace(
+            "ifreq = p4",
+            &format!(
+                "kBlock timeinstk\nprintks \"Output block %d {}\\n\", 0.005, kBlock\nifreq = p4",
+                "0123456789".repeat(10)
+            ),
+        );
+    let (dir, shell, mut view) = open_score(cx, &xml, true);
+    let player = capture(&shell, &mut view, &dir.path().join("output.pcm"));
+    click_transport(&mut view, "blue-play");
+    view.simulate_keystrokes(PanelKey::Output.shortcut().unwrap());
+    let (select, copy) = OUTPUT_KEYS;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let wait_for_log = |view: &mut VisualTestContext, after: f64, previous: &str| loop {
+        drive(view);
+        let (elapsed, log) = view.update(|_, cx| {
+            let player = player.read(cx);
+            assert!(
+                player.active() && Instant::now() < deadline,
+                "{}: {}",
+                player.status(),
+                player.messages()
+            );
+            (player.elapsed().unwrap_or_default(), player.messages())
+        });
+        if elapsed > after
+            && log.as_str() != previous
+            && log.len() >= 32 * 1024
+            && log.contains("Output block ")
+        {
+            break (elapsed, log);
+        }
+    };
+    // Only drive advances the test clock for Player polls. Dispatch each key
+    // against the first matching publication, before advancing it again.
+    let (at, selected) = wait_for_log(&mut view, 0., "");
+    let position = cx.read(|cx| player.read(cx).output_position());
+    view.simulate_keystrokes(select);
+    let (now, current) = wait_for_log(&mut view, at, &selected);
+    view.simulate_keystrokes(copy);
+    let copied = cx.read(|cx| cx.read_from_clipboard().unwrap().text().unwrap());
+    let appended = cx.read(|cx| player.read(cx).output_since(position));
+    assert!(
+        appended.len() < selected.len(),
+        "selection exhausted between {at}s and {now}s ({} bytes arrived)",
+        appended.len()
+    );
+    // The bounded stream can start partway through a line.
+    assert_eq!(copied, &selected[appended.len()..]);
+    assert_eq!(current.as_str(), format!("{copied}{appended}"));
+    let (status, log, _) = finish(&player, &mut view, 4.1);
+    assert_eq!(status, "Finished", "{log}");
+    assert!(!log.contains(&copied));
+}
