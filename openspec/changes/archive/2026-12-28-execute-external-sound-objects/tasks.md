@@ -13,7 +13,7 @@
 ## Delivery
 
 - [x] 4.1 Checks — Passed `portable fmt`, `gpui fmt`, `gpui clippy` (`default` + `zoom-probe`), `gpui build --locked`, `node scripts/rust-licenses.mjs` (portable 148, gpui 904), `pnpm test:governance` (26/26), `pnpm rust:verify`, and `pnpm rust:ui:verify` (1,741 passed, 0 failed, 110 ignored).
-- [ ] 4.2 Visual — Compare matched GPUI screenshots of the External command permission prompt and Settings/Project Properties rows with existing GPUI prompts and settings at 100% zoom dark theme (deferred to manual review session).
+- [x] 4.2 Visual — Compare matched GPUI screenshots of the External command permission prompt and Settings/Project Properties rows with existing GPUI prompts and settings at 100% zoom dark theme. See Phase 335 Permission surfaces in desktop-workbench evidence.
 - [x] 4.3 Licensing — Confirmed no new dependency, `Cargo.toml`/`Cargo.lock` change, asset, or C++ source change (`rust-licenses.mjs`: portable 148, gpui 904 match).
 - [x] 4.4 Review — Completed 2 rounds of independent adversarial security review (`Gemini Neon (High)`, `ea5b0aa5-ec92-4a26-b9fc-56d7828db6a7`, resolving 8 Round 1 and 2 Round 2 findings) plus Round 3 planning-model review (which caught and fixed `Player::stop()` cancellation on `apply_machine_audio` and verified `external_timeout` monotonicity) and fixed `REVOKED` notice preservation in `workbench.rs`.
 - [x] 4.5 Evidence — Updated `openspec/specs/desktop-workbench/evidence.md`, `openspec/specs/host-execution/evidence.md`, `openspec/specs/csd-generation/evidence.md`, and `openspec/electron-parity.md`.

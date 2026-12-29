@@ -13,7 +13,7 @@ pub(super) fn find(
     chosen: &str,
     #[cfg_attr(not(test), allow(unused_variables))] cx: &gpui_kit::App,
 ) -> Result<PathBuf, &'static str> {
-    #[cfg(test)]
+    #[cfg(any(test, all(feature = "visual-audit", target_os = "macos")))]
     if let Some(found) = cx.try_global::<TestRuntime>() {
         return found.0.clone();
     }
@@ -29,9 +29,9 @@ pub(super) fn find(
 }
 
 /// Stands in for this computer's helper and Java.
-#[cfg(test)]
+#[cfg(any(test, all(feature = "visual-audit", target_os = "macos")))]
 pub(crate) struct TestRuntime(pub Result<PathBuf, &'static str>);
-#[cfg(test)]
+#[cfg(any(test, all(feature = "visual-audit", target_os = "macos")))]
 impl gpui_kit::Global for TestRuntime {}
 
 pub(crate) fn candidates(

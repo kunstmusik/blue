@@ -7,7 +7,7 @@ pub(crate) mod store;
 mod tests;
 
 use crate::style::BlueButton;
-#[cfg(test)]
+#[cfg(any(test, all(feature = "visual-audit", target_os = "macos")))]
 pub(crate) use helper::TestRuntime;
 
 use crate::project::{Grant, ProjectEditor};

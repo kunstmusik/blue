@@ -16,14 +16,16 @@ pub(crate) use manual::page_url as manual_page_url;
 pub(crate) use midi::{MidiPreferenceKey, MidiPreferences};
 pub(crate) use project::SmpteFormatChoice;
 pub(crate) use store::folder;
+#[cfg(any(test, all(feature = "visual-audit", target_os = "macos")))]
+pub(crate) use store::install_at;
+#[cfg(test)]
+pub(crate) use store::install_disk_output;
 pub(crate) use store::{
     AudioMode, Control, Defaults, SavedKey, audio_mode, current, default_udo_style,
     follow_preferences, install, manual_url, midi_preferences, midi_startup_pending,
     observe_audio_mode, observe_follow, observe_midi, read_opcode_help_from_manual,
     runtime_preferences, save_audio_mode, save_control, save_follow, take_midi_startup,
 };
-#[cfg(test)]
-pub(crate) use store::{install_at, install_disk_output};
 
 use controls::ControlFields;
 use disk::DiskFields;
@@ -46,6 +48,21 @@ impl Global for SettingsWindow {}
 struct RequestedSection(Section);
 
 impl Global for RequestedSection {}
+
+/// Display synthetic rows without writing permissions or opening a native window.
+#[cfg(all(feature = "visual-audit", target_os = "macos"))]
+pub(crate) fn audit_scripts(
+    rows: Vec<crate::script_permission::store::Entry>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<impl Render + use<>> {
+    cx.new(|cx| {
+        let mut settings = Settings::new(current(cx), window, cx);
+        settings.section = Section::Scripts;
+        settings.allowed = rows;
+        settings
+    })
+}
 
 /// Open Settings on the Scripts page.
 pub(crate) fn show_scripts(cx: &mut App) {

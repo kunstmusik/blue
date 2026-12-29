@@ -2399,3 +2399,41 @@ The host SHALL accept an explicitly selected recording through an equivalent Win
 - **WHEN** the picker and approved root use different native spellings of the same folder
 - **THEN** selection can resolve the same recording for relinking without a broader grant
 - **AND** unrelated roots and targets escaping the grant remain unavailable
+
+### Requirement: Disabled-by-default bounded external score command execution
+
+The host SHALL refuse `External` commands by default (`EXTERNAL_DISABLED`) without creating temporary files or spawning processes, and when explicitly allowed SHALL execute them in a bounded, cancellable shell with exclusive temporary files and guaranteed cleanup.
+
+#### Scenario: Disabled by default
+
+- **WHEN** `Options.external` is `false`
+- **THEN** execution fails with `EXTERNAL_DISABLED` and creates no temporary files or child processes
+
+#### Scenario: Input and output substitution
+
+- **WHEN** an allowed command uses implicit or explicit `$infile` and optional `$outfile`
+- **THEN** the host creates exclusive `0o600` temporary files, writes the input text, backdates `$outfile` to detect untouched empty output, enforces the 1 MiB output limit, and deletes the temporary files on exit, error, cancellation, or timeout
+
+#### Scenario: Timeout or cancellation
+
+- **WHEN** a running command exceeds its timeout or the cancellation flag is set
+- **THEN** the host terminates the child process group/tree, cleans up temporary files, and returns an error
+
+### Requirement: Clojure libraries by permission
+
+The host SHALL load a project's listed Clojure libraries only when Clojure is available and the user allowed that exact list.
+
+#### Scenario: Allowed list
+
+- **WHEN** the user allowed the list and a Clojure script runs
+- **THEN** the libraries load once in the session before the script
+
+#### Scenario: Not allowed
+
+- **WHEN** the list was not allowed
+- **THEN** the script fails with the reason and nothing is downloaded or started
+
+#### Scenario: Library not found
+
+- **WHEN** a library cannot be downloaded
+- **THEN** the script fails with that library's name

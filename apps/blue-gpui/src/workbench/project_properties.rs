@@ -189,6 +189,13 @@ pub(super) struct ProjectProperties {
 impl EventEmitter<Event> for ProjectProperties {}
 
 impl ProjectProperties {
+    /// Display-only comparison. The underlying project receives no grants.
+    #[cfg(all(feature = "visual-audit", target_os = "macos"))]
+    pub(super) fn audit_permission_rows(&mut self) {
+        self.information.scripts = [Some(Grant::Always); 3];
+        self.information.clojure_libraries = Some(Grant::Always);
+    }
+
     pub(super) fn new(
         project: Entity<ProjectEditor>,
         owner: WeakEntity<Workbench>,

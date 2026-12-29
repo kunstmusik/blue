@@ -10,7 +10,7 @@
 ## Delivery
 
 - [x] 3.1 Checks — Run `pnpm rust:ui:verify`, `pnpm rust:verify`, `pnpm test:governance` and the opt-in Java tests.
-- [ ] 3.2 Visual — Compare matched GPUI screenshots of the prompt and the settings list with existing GPUI prompts and settings (deferred to manual review session).
+- [x] 3.2 Visual — Compare matched GPUI screenshots of the prompt and the settings list with existing GPUI prompts and settings. See Phase 335 Permission surfaces in desktop-workbench evidence.
 - [x] 3.3 Licensing — Confirm that no dependency, asset or C++ source changed.
 - [x] 3.4 Review — Obtain an independent adversarial security review, resolve findings and rerun affected tests.
 - [x] 3.5 Evidence — Update `openspec/specs/desktop-workbench/evidence.md`, `openspec/specs/host-execution/evidence.md` and the Clojure rows in `openspec/electron-parity.md`.

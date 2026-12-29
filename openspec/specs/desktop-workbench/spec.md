@@ -7861,3 +7861,46 @@ Blue SHALL inspect listed SoundFonts by drag.
 
 - **WHEN** the relevant editor or settings is active
 - **THEN** apply the scoped behavior. When the composer drops a listed SF2 on SoundFont Viewer, resolve the same listed file and show its metadata without editing the project. The newest open SHALL win and a vanished entry SHALL produce a diagnostic.
+
+### Requirement: External command permission prompt and settings
+
+Blue SHALL ask before executing a project's `External` commands, display the shell-execution warning before project text, list the sanitized unique command lines, and remember an answer only for the same saved project file and unchanged command/text fingerprint.
+
+#### Scenario: First use
+
+- **WHEN** a user plays, renders, previews, or tests a project containing a non-empty `External` sound object or `Machine(EXTERNAL)` object
+- **THEN** Blue shows the shell-execution warning before any project text, lists the sanitized command lines, and offers `Don't Allow`, `Allow Once`, and (for saved projects without unsaved External edits) `Always Allow`
+
+#### Scenario: Changed command or text
+
+- **WHEN** any `External` command line or input text body changes after `Always Allow`
+- **THEN** Blue invalidates the remembered grant and asks again before running it
+
+#### Scenario: Unattended or MCP request
+
+- **WHEN** an unattended render or MCP call needs `External` permission that is not granted
+- **THEN** it fails with `EXECUTION_REQUIRED` without opening a prompt
+
+#### Scenario: Withdrawal and revocation
+
+- **WHEN** the user withdraws External permission in Project Properties or removes it in Settings → Scripts
+- **THEN** running and waiting External work is cancelled and future runs ask again
+
+### Requirement: Clojure library prompt
+
+Blue SHALL ask before it downloads a project's Clojure libraries and remember an answer only for the same project file and the same list.
+
+#### Scenario: First use
+
+- **WHEN** a user plays a project that lists Clojure libraries
+- **THEN** Blue names the libraries, versions and repositories and offers Don't Allow, Allow Once and Always Allow for This Project
+
+#### Scenario: Changed list
+
+- **WHEN** a library or version changes after Always Allow
+- **THEN** Blue asks again
+
+#### Scenario: Unattended request
+
+- **WHEN** a render or a remote request needs libraries that were not allowed
+- **THEN** it fails with a message and no prompt opens

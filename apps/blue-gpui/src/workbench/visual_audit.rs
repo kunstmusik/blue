@@ -1,6 +1,7 @@
 //! Opt-in macOS capture using GPUI's native offscreen windows on the main thread.
 //! Only install in-memory application defaults and a temporary zoom profile.
 mod mixer_moves;
+mod permissions;
 mod samples;
 use super::{PanelKey, Workbench};
 use crate::{
@@ -43,10 +44,16 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
     let mut args = env::args_os().skip(1);
     let command = args.next();
     let command = command.as_deref().and_then(|value| value.to_str());
+    let permissions = command == Some("--permissions-audit");
     let orchestra = command == Some("--orchestra-apply-audit");
     let assignment = command == Some("--assignment-audit");
     let (extended, moves) = match command {
-        Some("--visual-audit" | "--assignment-audit" | "--orchestra-apply-audit") => (false, false),
+        Some(
+            "--permissions-audit"
+            | "--visual-audit"
+            | "--assignment-audit"
+            | "--orchestra-apply-audit",
+        ) => (false, false),
         Some("--mixer-moves-audit") => (false, true),
         Some("--typography-audit") => (true, false),
         _ => return Ok(false),
@@ -79,6 +86,12 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         ("wide".to_owned(), 1200, 768, 100),
         ("small".to_owned(), 900, 650, 120),
     ];
+    if permissions {
+        scenarios = vec![
+            ("wide".into(), 1200, 900, 100),
+            ("small".into(), 900, 768, 100),
+        ];
+    }
     if moves {
         scenarios.extend([
             ("wide-focus".into(), 1440, 900, 100),
@@ -117,6 +130,9 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                 viewport: extended.then_some(viewport),
             });
             configure(cx);
+            if permissions {
+                permissions::install(scratch.path(), cx);
+            }
             zoom::install(cx, Some(saved));
         });
         if moves {
@@ -176,7 +192,11 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         }
         let mut baseline_pixels = None;
         let mut visits = std::collections::BTreeSet::new();
-        let captures = if orchestra {
+        let captures = if permissions {
+            permissions::Case::ALL
+                .map(samples::Sample::Permissions)
+                .to_vec()
+        } else if orchestra {
             vec![
                 samples::Sample::OrchestraBody(false),
                 samples::Sample::OrchestraBody(true),
@@ -228,14 +248,16 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                 image.pixels().any(|pixel| pixel != image.get_pixel(0, 0)),
                 "{scenario}/{name} blank"
             );
-            if extended || assignment || orchestra {
+            if extended || assignment || orchestra || permissions {
                 match sample {
-                    samples::Sample::Panel(PanelKey::Score)
+                    samples::Sample::Permissions(permissions::Case::JavaScript)
+                    | samples::Sample::Panel(PanelKey::Score)
                     | samples::Sample::OrchestraBody(false)
                     | samples::Sample::Assignment(false) => {
                         baseline_pixels = Some(image.as_raw().clone())
                     }
-                    samples::Sample::Notification
+                    samples::Sample::Permissions(_)
+                    | samples::Sample::Notification
                     | samples::Sample::Recovered
                     | samples::Sample::OrchestraBody(true)
                     | samples::Sample::Assignment(true) => {
@@ -286,6 +308,9 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
             ]) {
                 assert!(visits.contains(name), "missing visit {scenario}/{name}");
             }
+        } else if permissions {
+            assert_eq!(visits.len(), permissions::Case::ALL.len());
+            app.read(|cx| assert!(crate::script_permission::store::entries(cx).is_empty()));
         } else if assignment || orchestra {
             assert_eq!(visits.len(), 2, "{scenario} Orchestra comparison");
         } else {

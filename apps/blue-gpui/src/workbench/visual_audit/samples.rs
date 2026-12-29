@@ -9,6 +9,7 @@ use gpui_kit::component::{
 
 #[derive(Clone, Copy)]
 pub(super) enum Sample {
+    Permissions(permissions::Case),
     Welcome,
     Panel(PanelKey),
     Assignment(bool),
@@ -55,6 +56,7 @@ pub(super) fn samples(extended: bool, percent: u16) -> impl Iterator<Item = Samp
 impl Sample {
     pub(super) fn label(self) -> (&'static str, &'static str) {
         match self {
+            Self::Permissions(case) => case.label(),
             Self::Welcome => ("Welcome", "startup"),
             Self::Panel(key) => (key.name(), key.shortcut().unwrap_or("action")),
             Self::OrchestraBody(false) => ("Original", "orchestra-apply"),
@@ -80,6 +82,7 @@ impl Sample {
         fixture: &Path,
     ) -> io::Result<(AnyWindowHandle, Option<AnyWindowHandle>)> {
         let input = match self {
+            Self::Permissions(case) => return case.open(app, viewport, fixture),
             Self::ProjectMenu(compact) => return Ok((project_menu(app, viewport, compact)?, None)),
             Self::Welcome => {
                 let welcome = app

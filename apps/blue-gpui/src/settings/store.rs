@@ -428,7 +428,7 @@ pub(crate) fn install(cx: &mut App) {
         None => Store::open(None),
     });
 }
-#[cfg(test)]
+#[cfg(any(test, all(feature = "visual-audit", target_os = "macos")))]
 pub(crate) fn install_at(path: PathBuf, cx: &mut App) {
     cx.set_global(Store::open(Some(path)));
 }
