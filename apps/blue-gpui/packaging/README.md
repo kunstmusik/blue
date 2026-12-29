@@ -9,6 +9,14 @@ incompatible engine report. The AppImage compatibility job checks the
 downloaded image and extracted launcher. These checks use no audio or MIDI
 devices. They do not establish interactive playback or signing approval.
 
+On Windows, check the installed loopback step as well as the EXE upload.
+After upload, the [shared audio check](../../../.github/actions/verify-rust-loopback/action.yml)
+runs the Rust host tests with the versioned installation's engine and client
+DLL. It uses the CI runner's stock Csound 7 and silent capture. A failed
+runtime check leaves the installer available for diagnosis. The test harness
+supplies the installed paths explicitly. Interactive playback through Blue.exe
+and physical device handling need separate verification.
+
 With extraction enabled, the AppImage runtime can leave an extracted
 tree in its temporary directory. Both package checks give that runtime
 private scratch space. For verification only, AppRun restores Blue's

@@ -875,7 +875,7 @@ Continue this work alongside the numbered phases. Record results and outstanding
 
 ## Desktop branch verification
 
-[Native audio checks](specs/rust-development/evidence.md#rust-audio-in-branch-ci) run alongside desktop verification and installer builds. Inspect the three hosted results for the same revision. Keep device, installed engine and release checks separate.
+[Native audio checks](specs/rust-development/evidence.md#rust-audio-in-branch-ci) run alongside desktop verification and installer builds. Inspect the three hosted results for the same revision, including the [installed engine check](specs/rust-development/platforms.md#installed-windows-loopback) after the Windows upload. Keep device and release checks separate.
 
 ## Remaining automation
 

@@ -132,6 +132,25 @@ jobs:
           overwrite: true
           if-no-files-found: error
           retention-days: 14
+      # Keep the verified EXE available even if its installed runtime fails.
+      - name: Locate the installed Windows engine and client
+        id: installed_loopback_paths
+        if: matrix.target-id == 'windows-x64'
+        shell: pwsh
+        run: |
+          $base = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs/Blue Test'
+          $destination = Join-Path $base "$env:BLUE_VERSION-$env:BLUE_SUFFIX"
+          $engine = Join-Path $destination 'blue-engine.exe'
+          $library = Join-Path $destination 'libzmq.dll'
+          "engine=$engine" >> $env:GITHUB_OUTPUT
+          "library=$library" >> $env:GITHUB_OUTPUT
+      - name: Verify Rust loopback with the installed Windows engine and client
+        id: installed_loopback
+        if: matrix.target-id == 'windows-x64'
+        uses: ./.github/actions/verify-rust-loopback
+        with:
+          engine: ${{ steps.installed_loopback_paths.outputs.engine }}
+          library: ${{ steps.installed_loopback_paths.outputs.library }}
       - name: Upload deb
         if: matrix.target-id == 'linux-x64'
         uses: actions/upload-artifact@v7

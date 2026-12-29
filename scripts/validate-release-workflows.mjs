@@ -147,6 +147,7 @@ requireSubstring(
 // Both branch entry points delegate to the same read-only reusable workflows.
 // Parse these as YAML so a commented step, another job or a second upload's
 // settings cannot accidentally satisfy a missing requirement.
+const loopbackAction = './.github/actions/verify-rust-loopback';
 const branches = ['develop', 'main', 'codex/rust-gpui'];
 const triggers = {
   pr: { pull_request: { branches } },
@@ -258,11 +259,8 @@ export function checkDesktopWorkflow(name, workflow) {
     const client = steps.findIndex((step) => step.id === 'loopback_client');
     const probe = steps.findIndex((step) => step.id === 'loopback_probe');
     const unix = steps.findIndex((step) => step.id === 'loopback_unix');
-    const run = steps.findIndex((step) => step.run?.includes('--test loopback_tcp'));
-    const cleanup = steps.findIndex((step) => step.run?.includes('Get-Process'));
+    const run = steps.findIndex((step) => step.uses === loopbackAction);
     const library = '${{ steps.loopback_client.outputs.BLUE_ZMQ_LIBRARY }}';
-    const ready = "${{ !cancelled() && steps.loopback_probe.outcome == 'success' }}";
-    const engine = '${{ steps.loopback_probe.outputs.engine }}';
     const targets = [
       ['darwin-arm64', 'macos-arm64', 'macos-15'],
       ['win32-x64', 'windows-x64', 'windows-2022'],
@@ -287,7 +285,6 @@ export function checkDesktopWorkflow(name, workflow) {
         client < unix &&
         unix < run &&
         probe < run &&
-        run < cleanup &&
         required(steps[build]),
       'Run the Rust acoustic steps in order after building the engine',
     );
@@ -330,21 +327,10 @@ export function checkDesktopWorkflow(name, workflow) {
         steps[run],
         "${{ !cancelled() && (steps.loopback_probe.outcome == 'success' || steps.loopback_unix.outcome == 'success') }}",
       ) &&
-        steps[run].env?.BLUE_ENGINE_PATH ===
+        steps[run].with?.engine ===
           '${{ steps.loopback_probe.outputs.engine || steps.loopback_unix.outputs.engine }}' &&
-        steps[run].env?.BLUE_ZMQ_LIBRARY === library &&
-        steps[run].shell === 'bash' &&
-        steps[run]['working-directory'] === 'rust' &&
-        steps[run].run.includes(
-          'cargo test --locked -p blue-host --test loopback_tcp -- --ignored --exact --test-threads=1 "${cases[@]}"',
-        ) &&
-        required(steps[cleanup], ready) &&
-        steps[cleanup].shell === 'pwsh' &&
-        !steps[cleanup]['working-directory'] &&
-        steps[cleanup].run.includes('if ($left) { throw') &&
-        steps[cleanup].env?.BLUE_ENGINE_PATH === engine &&
-        !Object.hasOwn(steps[cleanup].env, 'BLUE_ZMQ_LIBRARY'),
-      'Run serial Rust loopback and check for leftover children',
+        steps[run].with?.library === library,
+      'Run Rust loopback against the freshly built engine and client',
     );
   } else if (name === 'desktop-checks') {
     function requireChecks(id, platforms, commands, jobCondition) {
@@ -640,6 +626,31 @@ export function checkDesktopWorkflow(name, workflow) {
       'Build GPUI, verify the engine, stage the release payload and verify installers before upload',
     );
     const uploads = steps.filter((step) => step.uses?.startsWith('actions/upload-artifact@'));
+    const exe = uploads.find((step) => step.with?.path === 'dist/testers/blue-windows-x64-*.exe');
+    const installed = steps.findIndex((step) => step.id === 'installed_loopback_paths');
+    const test = steps.findIndex((step) => step.uses === loopbackAction);
+    const windowsTarget = "matrix.target-id == 'windows-x64'";
+    check(
+      'INSTALLED_LOOPBACK',
+      exe &&
+        steps.indexOf(exe) < installed &&
+        installed < test &&
+        required(steps[installed], windowsTarget) &&
+        steps[installed].shell === 'pwsh' &&
+        steps[installed].run?.trim() ===
+          [
+            "$base = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs/Blue Test'",
+            '$destination = Join-Path $base "$env:BLUE_VERSION-$env:BLUE_SUFFIX"',
+            "$engine = Join-Path $destination 'blue-engine.exe'",
+            "$library = Join-Path $destination 'libzmq.dll'",
+            '"engine=$engine" >> $env:GITHUB_OUTPUT',
+            '"library=$library" >> $env:GITHUB_OUTPUT',
+          ].join('\n') &&
+        required(steps[test], windowsTarget) &&
+        steps[test].with?.engine === '${{ steps.installed_loopback_paths.outputs.engine }}' &&
+        steps[test].with?.library === '${{ steps.installed_loopback_paths.outputs.library }}',
+      'Test the installed Windows engine and client after uploading the verified EXE',
+    );
     check(
       'DESKTOP_UPLOAD_COUNT',
       uploads.length === 4,

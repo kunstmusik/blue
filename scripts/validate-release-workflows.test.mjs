@@ -282,14 +282,73 @@ test('legacy Score requires exactly one passing result for the named negotiation
   }
 });
 
+const loopbackAction = './.github/actions/verify-rust-loopback';
+const loopback = parse(
+  readFileSync(
+    new URL('../.github/actions/verify-rust-loopback/action.yml', import.meta.url),
+    'utf8',
+  ),
+);
+
+test('both loopback callers require explicit engine and library inputs and Windows teardown', () => {
+  assert.equal(loopback.runs.using, 'composite');
+  assert.equal(loopback.inputs.engine.required, true);
+  assert.equal(loopback.inputs.library.required, true);
+  const [run, cleanup] = loopback.runs.steps;
+  assert.equal(run.shell, 'bash');
+  assert.equal(run['working-directory'], 'rust');
+  assert.equal(run.if, '${{ !cancelled() }}');
+  assert.equal(run.env.BLUE_ENGINE_PATH, '${{ inputs.engine }}');
+  assert.equal(run.env.BLUE_ZMQ_LIBRARY, '${{ inputs.library }}');
+  assert.ok(!run['continue-on-error'] && !cleanup['continue-on-error']);
+  assert.equal(cleanup.shell, 'pwsh');
+  assert.equal(cleanup.if, "${{ !cancelled() && runner.os == 'Windows' }}");
+  assert.equal(cleanup.env.BLUE_ENGINE_PATH, '${{ inputs.engine }}');
+  assert.ok(cleanup.run.includes('Get-Process') && cleanup.run.includes('if ($left) { throw'));
+});
+
+test('Windows packaging tests the installed pair after EXE upload', () => {
+  const steps = (draft) => packageJob(draft).steps;
+  for (const fragment of ['blue-engine.exe', 'libzmq.dll', 'Programs/Blue Test']) {
+    requireCommand(packages, 'INSTALLED_LOOPBACK', packageJob, fragment);
+  }
+  for (const [from, to] of [
+    ['"library=$library"', '"library=$env:BLUE_ZMQ_LIBRARY"'],
+    [
+      '"engine=$engine"',
+      String.raw`"engine=$env:GITHUB_WORKSPACE\native\blue-engine\dist\win32-x64\blue-engine.exe"`,
+    ],
+    ['Join-Path $base', 'Join-Path $env:GITHUB_WORKSPACE'],
+    ["Join-Path $destination 'libzmq.dll'", "Join-Path $base 'libzmq.dll'"],
+    ["Join-Path $destination 'blue-engine.exe'", "Join-Path $base 'blue-engine.exe'"],
+  ]) {
+    rejected(packages, 'INSTALLED_LOOPBACK', (draft) => {
+      const paths = steps(draft).find((step) => step.id === 'installed_loopback_paths');
+      paths.run = paths.run.replace(from, to);
+    });
+  }
+  for (const key of ['engine', 'library']) {
+    rejected(packages, 'INSTALLED_LOOPBACK', (draft) => {
+      steps(draft).find((step) => step.uses === loopbackAction).with[key] = 'build-output';
+    });
+  }
+  rejected(packages, 'INSTALLED_LOOPBACK', (draft) => {
+    const jobs = steps(draft);
+    jobs.unshift(
+      ...jobs.splice(
+        jobs.findIndex((step) => step.uses === loopbackAction),
+        1,
+      ),
+    );
+  });
+});
+
 test('Rust loopback keeps the reviewed client, probe, test and cleanup linked', () => {
   const job = (draft) => draft.jobs.acoustic;
   for (const fragment of [
     'bash apps/blue-gpui/packaging/zmq.sh "$CLIENT_ID"',
     '--probe-csound --json',
     'native/blue-engine/dist/$TARGET_ID/blue-engine',
-    '--test loopback_tcp',
-    'Get-Process',
   ]) {
     requireCommand(audio, 'RUST_LOOPBACK', job, fragment);
   }
@@ -311,10 +370,10 @@ test('Rust loopback keeps the reviewed client, probe, test and cleanup linked', 
         'wrong';
     });
   }
-  for (const change of [{ 'working-directory': '.' }, { env: {} }]) {
+  for (const change of [{ if: false }, { with: {} }, { 'continue-on-error': true }]) {
     rejected(audio, 'RUST_LOOPBACK', (draft) => {
       Object.assign(
-        job(draft).steps.find((step) => step.run?.includes('--test loopback_tcp')),
+        job(draft).steps.find((step) => step.uses === loopbackAction),
         change,
       );
     });
@@ -369,18 +428,23 @@ test(
 );
 
 // Exercise the actual GitHub Bash steps with synthetic libtest output and no build.
-function cargoResult(step, output, status = 0) {
+function cargoResult(step, output, status = 0, paths = {}, expectedArgs) {
   const cwd = mkdtempSync(join(tmpdir(), 'blue-workflow-'));
   try {
-    const stub = 'cargo() { printf "%s\\n" "$RESULT"; return "$STATUS"; }\n';
-    const tools = 'node() { echo 1.91.0; }\nrustc() { echo "release: 1.91.0"; }\n';
+    const stub =
+      'cargo() { printf "%s\\n" "$@" > cargo-args; printf "%s\\n" "$RESULT"; return "$STATUS"; }\n';
+    const tools =
+      'node() { if [[ "$1" = toolchain.mjs ]]; then echo 1.91.0; else command node "$@"; fi; }\nrustc() { echo "release: 1.91.0"; }\n';
     const run = spawnSync('bash', ['-eo', 'pipefail', '-c', stub + tools + step.run], {
       cwd,
       encoding: 'utf8',
       env: {
         PATH: process.env.PATH,
         HOME: cwd,
-        LIBCSOUND_PATH: 'fixture',
+        BLUE_ENGINE_PATH: process.execPath,
+        BLUE_ZMQ_LIBRARY: process.execPath,
+        LIBCSOUND_PATH: process.execPath,
+        ...paths,
         RUNNER_TEMP: '.',
         GITHUB_STEP_SUMMARY: 'summary',
         RESULT: output,
@@ -388,6 +452,12 @@ function cargoResult(step, output, status = 0) {
       },
     });
     assert.ifError(run.error);
+    if (expectedArgs) {
+      assert.deepEqual(
+        readFileSync(join(cwd, 'cargo-args'), 'utf8').trimEnd().split(/\r?\n/),
+        expectedArgs,
+      );
+    }
     if (run.status === 0) {
       const summary = readFileSync(join(cwd, 'summary'), 'utf8');
       assert.ok(summary.includes(output.split('\n').at(-1)));
@@ -420,9 +490,12 @@ test('Windows headless results require an unfiltered run and report the counts',
 });
 
 test('Rust loopback requires both named ignored cases to run serially and pass', () => {
-  const { steps } = workflow('audio-clip-correctness').jobs.acoustic;
-  const loop = steps.find((step) => step.run?.includes('--test loopback_tcp'));
-  assert.match(loop.run, /--ignored --exact --test-threads=1/);
+  const { steps } = loopback.runs;
+  const loop = steps.find((step) => step.id === 'loopback_tests');
+  assert.match(
+    loop.run,
+    /^cargo test --locked -p blue-host --test loopback_tcp -- --ignored --exact --test-threads=1 "\$\{cases\[@\]\}" \|/m,
+  );
   const source = readFileSync(
     new URL('../rust/crates/blue-host/tests/loopback_tcp.rs', import.meta.url),
     'utf8',
@@ -432,7 +505,30 @@ test('Rust loopback requires both named ignored cases to run serially and pass',
   const output = names.map((name) => 'test ' + name + ' ... ok');
   output.push('test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;');
   const passed = output.join('\r\n');
-  assert.equal(cargoResult(loop, passed), 0);
+  const expectedArgs = [
+    'test',
+    '--locked',
+    '-p',
+    'blue-host',
+    '--test',
+    'loopback_tcp',
+    '--',
+    '--ignored',
+    '--exact',
+    '--test-threads=1',
+    ...names,
+  ];
+  assert.equal(cargoResult(loop, passed, 0, {}, expectedArgs), 0);
+  for (const name of ['BLUE_ENGINE_PATH', 'BLUE_ZMQ_LIBRARY', 'LIBCSOUND_PATH']) {
+    for (const path of [
+      '',
+      'relative',
+      join(tmpdir(), 'no-such-blue-file-' + process.pid),
+      tmpdir(),
+    ]) {
+      assert.notEqual(cargoResult(loop, passed, 0, { [name]: path }), 0);
+    }
+  }
   assert.notEqual(cargoResult(loop, passed, 1), 0);
   assert.notEqual(cargoResult(loop, passed.replace('2 passed', '0 passed')), 0);
   for (const name of names) assert.notEqual(cargoResult(loop, passed.replace(name, 'other')), 0);

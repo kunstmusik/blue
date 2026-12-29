@@ -340,40 +340,13 @@ jobs:
             console.log(probe.csound);
           '
           echo "engine=$engine" >> "$GITHUB_OUTPUT"
-      - name: Require both Rust loopback cases with Csound 7 and CURVE
+      - name: Verify Rust playback and Clips over authenticated loopback
+        id: loopback
         if: ${{ !cancelled() && (steps.loopback_probe.outcome == 'success' || steps.loopback_unix.outcome == 'success') }}
-        env:
-          BLUE_ENGINE_PATH: ${{ steps.loopback_probe.outputs.engine || steps.loopback_unix.outputs.engine }}
-          BLUE_ZMQ_LIBRARY: ${{ steps.loopback_client.outputs.BLUE_ZMQ_LIBRARY }}
-        shell: bash
-        working-directory: rust
-        run: |
-          set -o pipefail
-          export CSOUND_LIBRARY_PATH="${LIBCSOUND_PATH:?}"
-          # rustup selects the portable workspace's pinned rust-toolchain.toml.
-          export PATH="$HOME/.cargo/bin:$PATH"
-          pinned=$(node toolchain.mjs portable --version | tr -d '\r')
-          rustc -vV | tr -d '\r' | grep -Fx "release: $pinned"
-          # blue-host checks zmq_version == 4.3.5 and requires CURVE for TCP.
-          cases=(
-            loopback_tcp_playback_controls_meters_and_clean_teardown
-            loopback_tcp_clips_launch_revision_and_forced_drop_teardown
-          )
-          log="$RUNNER_TEMP/rust-loopback.log"
-          cargo test --locked -p blue-host --test loopback_tcp -- --ignored --exact --test-threads=1 "${cases[@]}" | tr -d '\r' | tee "$log"
-          for name in "${cases[@]}"; do
-            grep -Fx "test $name ... ok" "$log"
-          done
-          grep -F 'test result: ok. 2 passed; 0 failed; 0 ignored;' "$log" >> "$GITHUB_STEP_SUMMARY"
-      - name: Check for a surviving Windows loopback engine
-        if: ${{ !cancelled() && steps.loopback_probe.outcome == 'success' }}
-        env:
-          BLUE_ENGINE_PATH: ${{ steps.loopback_probe.outputs.engine }}
-        shell: pwsh
-        run: |
-          # The Unix test uses pgrep, which is unavailable on Windows.
-          $left = Get-Process | Where-Object { $_.ProcessName -eq 'blue-engine' -and $_.Path -eq $env:BLUE_ENGINE_PATH }
-          if ($left) { throw "Loopback left engine process IDs $($left.Id)" }
+        uses: ./.github/actions/verify-rust-loopback
+        with:
+          engine: ${{ steps.loopback_probe.outputs.engine || steps.loopback_unix.outputs.engine }}
+          library: ${{ steps.loopback_client.outputs.BLUE_ZMQ_LIBRARY }}
       # Pin a Blue revision that predates shared Score and Clips negotiation.
       - name: Check out the legacy engine for compatibility testing
         if: matrix.target-id == 'linux-x64'

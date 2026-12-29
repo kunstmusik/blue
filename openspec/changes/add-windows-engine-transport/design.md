@@ -45,6 +45,12 @@ The private stdin pipe belongs to one child. Before connecting, its parent gener
 
 A bearer token in a command would leave the event channel exposed. The existing cross-platform ZeroMQ bindings provide [CURVE](https://libzmq.readthedocs.io/en/latest/zmq_curve.html) and [ZAP](https://rfc.zeromq.org/spec/27/) on both channels without a new OS transport. Launch-name matching remains a separate ownership check. Refuse unsupported libraries, malformed bootstraps and older TCP launchers without downgrading. The parent bounds startup and reaps a failed child. On macOS and Linux, private IPC stays the default. On Windows, TCP requires a CURVE-capable client DLL. This protects socket traffic from unrelated local peers. It cannot protect against a compromised parent or debugger, prevent port contention, or grant permission to run project code.
 
+## Installed Windows loopback check
+
+The hosted Windows packaging job first runs the existing fresh-profile installer and desktop checks, then uploads the verified EXE. Before the VM retires, use the installed engine and client DLL for the same two exact Rust host tests as the acoustic matrix. Use explicit paths for the version and revision that were installed. The existing stock Csound setup supplies the runtime. Keep failures visible and check for surviving engine children even after test failures. Never terminate unrelated processes.
+
+This tests the delivered payload with the checkout's Rust host harness. The packaged app separately checks path selection without overrides. GUI playback, physical devices and shipping approval remain separate. No new dependencies or distributed files.
+
 ## Constitution and license review
 
 Original work in the existing Rust, MIT engine and engine-client, and GPL-3.0-or-later Electron application scopes. The initial transport changed only Rust. Authentication updates the shared engine and both clients. No new Node service, JS dependency, Rust crate, OS binding or project format change.
