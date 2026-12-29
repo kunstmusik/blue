@@ -318,13 +318,13 @@ fn a_sounding_loop_accepts_only_its_own_refresh_before_and_after_release() {
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
 fn paired_saved_sends_follow_seek_wrap_release_and_relaunch_from_the_first_block() {
-    paired_clock(false, false);
+    paired_clock(false, None);
 }
 
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
 fn compiled_subchannel_and_two_sends_share_the_clock_through_refresh() {
-    paired_clock(true, false);
+    paired_clock(true, None);
 }
 
 fn parked_note(session: &mut EngineSession) -> u64 {
@@ -359,16 +359,22 @@ fn parked_note(session: &mut EngineSession) -> u64 {
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
 fn mixed_saved_sends_keep_the_post_writer_and_restore_pre_on_the_held_clip() {
-    paired_clock(false, true);
+    paired_clock(false, Some(MixerTap::Pre));
 }
 
 #[test]
 #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
 fn mixed_saved_sends_keep_the_compiled_subchannel_level_on_its_clock() {
-    paired_clock(true, true);
+    paired_clock(true, Some(MixerTap::Pre));
 }
 
-fn paired_clock(with_level: bool, manual_pre: bool) {
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound"]
+fn mixed_saved_sends_keep_pre_and_level_curves_through_manual_post_and_undo() {
+    paired_clock(true, Some(MixerTap::Post));
+}
+
+fn paired_clock(with_level: bool, manual_tap: Option<MixerTap>) {
     use blue_host::engine::Curve;
     let mut doc = automated_document();
     add_path(&mut doc, MixerTap::Pre);
@@ -446,19 +452,24 @@ fn paired_clock(with_level: bool, manual_pre: bool) {
     let original = doc
         .prepare_automated_launcher(false, Default::default())
         .unwrap();
-    if manual_pre {
+    // Release one assignment, reopen its saved mix as a fresh owner and
+    // retain the original history owner for the inverse, never the copy.
+    let index = usize::from(matches!(manual_tap, Some(MixerTap::Post)));
+    let released_assignment = manual_tap.map(|_| {
+        let target = &original.targets()[index];
         let patch = doc.automation_patch(
             layer,
             AutomationEdit::Remove {
-                owner: pre.id,
-                id: id.clone(),
+                owner: target.owner.clone(),
+                id: target.parameter_id.clone(),
             },
         );
         doc.submit(ProjectOperation::Automation(patch))
             .unwrap()
-            .unwrap();
-    }
-    let doc = reopen(&doc);
+            .unwrap()
+    });
+    let mut history = doc;
+    let doc = reopen(&history);
     let prepared = doc
         .prepare_automated_launcher(false, Default::default())
         .unwrap();
@@ -487,8 +498,18 @@ fn paired_clock(with_level: bool, manual_pre: bool) {
     assert_eq!(first.target().parameter_id, id);
     assert_eq!(first.target(), &prepared.targets()[0]);
     assert_eq!(second.target(), &prepared.targets()[1]);
-    assert_eq!(prepared.curves().len(), if manual_pre { 1 } else { 2 });
-    assert_eq!(second.target(), &prepared.curves().last().unwrap().0);
+    assert_eq!(
+        prepared.curves().len(),
+        if manual_tap.is_some() { 1 } else { 2 }
+    );
+    let edited = &controls[index];
+    let protected = &controls[1 - index];
+    assert!(
+        prepared
+            .curves()
+            .iter()
+            .any(|(target, _)| target == protected.target())
+    );
     let low = prepared
         .score()
         .clips
@@ -549,26 +570,42 @@ fn paired_clock(with_level: bool, manual_pre: bool) {
     assert_eq!(after.tracks[0].source, ClipSource::Clip(low.instance_id));
     assert!((after.beat - (after.frame - wrap) as f64 / 12_000.).abs() < 0.0001);
 
-    // Release only the Pre writer. Post must keep its current project-beat
-    // value throughout. Reinstall Pre while well past its final point.
-    if !manual_pre {
-        session.set_dynamic_mixer_automation(first, None).unwrap();
+    // Only the released Send accepts manual input. The other remains
+    // on the project clock, even after a rejected write.
+    if manual_tap.is_none() {
+        session.set_dynamic_mixer_automation(edited, None).unwrap();
     }
-    let manual = if manual_pre {
+    let manual = if manual_tap.is_some() {
         0.875
     } else {
-        first.target().amount
+        edited.target().amount
     };
-    session.write_dynamic_mixer_control(first, manual).unwrap();
+    session.write_dynamic_mixer_control(edited, manual).unwrap();
     assert!(matches!(
-        session.write_dynamic_mixer_control(second, 0.0),
+        session.write_dynamic_mixer_control(protected, 0.0),
         Err(DeliveryError::Rejected(_))
     ));
     let released = session.clips_state().unwrap().frame + 2400;
     state_after(&mut session, released + 4800);
-    session
-        .set_dynamic_mixer_automation(first, Some(Curve::projected(&original.curves()[0].1, "-1")))
+    if let Some(change) = released_assignment {
+        history.replay(&change.inverse).unwrap();
+    }
+    let undone = history
+        .prepare_automated_launcher(false, Default::default())
         .unwrap();
+    assert_eq!(undone.curves(), original.curves());
+    assert_eq!(
+        undone.curves()[index].0.parameter_id,
+        edited.target().parameter_id
+    );
+    let curve = &undone.curves()[index].1;
+    session
+        .set_dynamic_mixer_automation(edited, Some(Curve::projected(curve, "-1")))
+        .unwrap();
+    assert!(matches!(
+        session.write_dynamic_mixer_control(edited, 0.0),
+        Err(DeliveryError::Rejected(_))
+    ));
     let restored = session.clips_state().unwrap().frame + 2400;
     assert!(restored + 4800 < wrap + 72_000);
     state_after(&mut session, restored + 4800);
@@ -583,6 +620,8 @@ fn paired_clock(with_level: bool, manual_pre: bool) {
 
     let bytes = fs::read(root.0.join(path)).unwrap();
     assert_eq!(&bytes[..8], b"BLUEMAST");
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), RATE);
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 2);
     let (pcm, tail) = bytes[16..].as_chunks::<16>();
     assert!(tail.is_empty());
     let db = |value: f64| 10_f64.powf(value / 20.);
@@ -607,15 +646,18 @@ fn paired_clock(with_level: bool, manual_pre: bool) {
             }
         }
     };
-    let (early, late) = if manual_pre {
-        (0.625, 0.625)
-    } else {
-        (0.5, 0.25)
+    let (early, late) = match manual_tap {
+        Some(MixerTap::Pre) => ([0.625, 0.125], [0.625, 0.75]),
+        Some(MixerTap::Post) => ([0.5, 0.375], [0.25, 0.375]),
+        None => ([0.5, 0.125], [0.25, 0.75]),
     };
+    let mut changed = late;
+    changed[index] = manual;
     if let (Some(first), Some(last)) = (before_launch, after_park) {
         // Eleven periods of the isolated input voice. Input receipts locate
         // the block but do not assert oscillator phase.
-        for (onset, room, pre, post) in [(first, -3., early, 0.125), (last, -12., 0.25, 0.75)] {
+        for (onset, room, pre, post) in [(first, -3., early[0], early[1]), (last, -12., 0.25, 0.75)]
+        {
             let level = 0.12 * db(-6.) * (db(-3.) + db(room) * (pre + db(-3.) * post));
             let from = (onset + 2 * BLOCK) as usize;
             for (lane, scale) in [(0, 1.), (8, 0.5)] {
@@ -634,11 +676,11 @@ fn paired_clock(with_level: bool, manual_pre: bool) {
             }
         }
     }
-    measure(start, start, early, 0.125);
-    measure(start, sought + 2 * BLOCK, late, 0.75);
-    measure(start, wrap + 2 * BLOCK, early, 0.125);
-    measure(start, wrap + 26_000, late, 0.75);
-    measure(start, released, manual, 0.75);
+    measure(start, start, early[0], early[1]);
+    measure(start, sought + 2 * BLOCK, late[0], late[1]);
+    measure(start, wrap + 2 * BLOCK, early[0], early[1]);
+    measure(start, wrap + 26_000, late[0], late[1]);
+    measure(start, released, changed[0], changed[1]);
     measure(start, restored, 0.25, 0.75);
     assert!(
         pcm[(quiet + 2 * BLOCK) as usize..(quiet + 4800) as usize]
@@ -651,7 +693,7 @@ fn paired_clock(with_level: bool, manual_pre: bool) {
     );
     measure(again, again, 0.5, 0.125);
     if with_level {
-        measure(start, start + 26_000, late, 0.75);
+        measure(start, start + 26_000, late[0], late[1]);
         measure(again, again + 26_000, 0.25, 0.75);
     }
 }
