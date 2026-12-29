@@ -11,6 +11,8 @@ The [Phase 337 diagnostics](../../specs/rust-development/evidence.md#phase-337-w
 
 See the [measurement protocol and current results](../../specs/rust-development/evidence.md#phase-215-desktop-measurement-protocol). Run the remaining application comparisons in an isolated account. A userData override alone does not redirect native home discovery.
 
+- [x] 1.5 Collect [Linux diagnostics](../../specs/rust-development/evidence.md#phase-355-linux-composition-diagnostics) for all six probes and review the raw samples independently.
+
 ## Delivery
 
 - [ ] 2.1 Checks — Run `node scripts/check-electron-parity.mjs`, `pnpm spec:check` and `git diff --check`. Separate simulated, runtime and physical results on macOS, Linux and Windows. Keep unavailable checks open with a next step in platforms.md.

@@ -901,7 +901,8 @@ Start with **349–352**, then run **348** before **353–357**. Keep the phase 
 - **348. Windows storage.** The [publication test](specs/rust-development/platforms.md#phase-348-wav-publication-on-disposable-storage) passed on APFS. Run it on disposable Windows exFAT storage to qualify new files, competing destinations and cleanup.
 - **353. Offline launcher.** [Linux frozen commands](specs/rust-development/evidence.md#phase-353-frozen-launcher-on-linux) passed. Check the [Windows desktop trial](changes/check-windows-offline-launcher/tasks.md) on a runner. Keep the portable Windows check separate.
 - **354. Audio lifecycle.** [Linux Stop and replay](specs/rust-development/evidence.md#phase-354-linux-stop-and-replay) passed with paced null output. Continue [controlled lifecycle measurements](changes/measure-desktop-audio-lifecycle/tasks.md).
-- **355–357.** Continue with composition workloads, real-project exchange and release readiness, in that order.
+- **355. Composition workloads.** [Linux diagnostics](specs/rust-development/evidence.md#phase-355-linux-composition-diagnostics) cover six headless probes. Profile dense Score edits in a release build and measure presentation and retained memory.
+- **356–357.** Continue with real-project exchange and release readiness.
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.
 

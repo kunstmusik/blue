@@ -70,6 +70,8 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Linux replay](specs/rust-development/evidence.md#phase-354-linux-stop-and-replay) confirms the same first note in 46 paced null captures. Physical latency remains unmeasured.
 
+[Linux composition diagnostics](specs/rust-development/evidence.md#phase-355-linux-composition-diagnostics) cover headless progress, range edits and history across three projects. Next, profile dense Score presentation on a release build.
+
 ## Window panels
 
 [Constrained dialogs](specs/desktop-workbench/evidence.md#phase-351-constrained-dialogs) have simulated control and focus checks. Full label fit and screen reader output remain open.
