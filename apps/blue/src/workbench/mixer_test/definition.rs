@@ -19,6 +19,35 @@ fn open_definition(view: &mut VisualTestContext, selector: &'static str) {
     assert!(view.debug_bounds("bsb-performance").is_some());
 }
 
+fn check_short_dialog(view: &mut VisualTestContext, title: &str) {
+    use crate::style::{TextRole, palette, probe};
+
+    let initial = view.update(|window, _| window.viewport_size());
+    let short = gpui::size(px(900.), px(420.));
+    let metrics = probe::Probe::start();
+    view.simulate_accessibility_activation();
+    view.simulate_resize(short);
+    view.run_until_parked();
+    probe::assert_heading(view, title);
+    metrics.assert_weight(
+        "dialog-heading",
+        TextRole::Title2,
+        gpui::FontWeight::BOLD,
+        gpui::rgb(palette::BRIGHT).into(),
+    );
+    let dialog = view.debug_bounds("dialog-0").unwrap();
+    let fields = view.debug_bounds(FIELDS).unwrap();
+    for control in [CANCEL, OK] {
+        let button = view.debug_bounds(control).unwrap();
+        assert!(!button.is_empty());
+        assert!(button.top() >= fields.top() && button.bottom() <= fields.bottom());
+        assert!(button.bottom() < dialog.bottom() && button.bottom() <= short.height);
+        assert!(button.left() >= dialog.left() && button.right() <= dialog.right());
+    }
+    view.simulate_resize(initial);
+    view.run_until_parked();
+}
+
 fn effect(cx: &TestAppContext, project: &Entity<ProjectEditor>, target: &str) -> EffectSnapshot {
     cx.read(|cx| {
         project
@@ -164,6 +193,7 @@ fn definition_cancel_and_invalid_ports_leave_the_project_untouched(cx: &mut Test
     replace(&mut view, INPUTS, "2.5");
     click(&mut view, OK);
     assert!(view.debug_bounds(ERROR).is_some());
+    check_short_dialog(&mut view, "Edit Effect Definition");
     assert!(view.debug_bounds(FIELDS).is_some());
     assert_eq!(effect(cx, &project, pre), original);
     assert_eq!(effect(cx, &project, post), other);
@@ -591,6 +621,7 @@ fn new_effect_in_floating_mixer_rejects_a_stale_destination_and_can_reopen(
     child.run_until_parked();
 
     open_new_effect(&mut child, BUS_POST);
+    check_short_dialog(&mut child, "New Effect");
     let dialog = child.debug_bounds("dialog-0").unwrap();
     for control in [CANCEL, OK] {
         assert!(

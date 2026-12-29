@@ -7,6 +7,35 @@ use gpui_kit::{
 };
 use std::cell::RefCell;
 
+/// Read the current AccessKit tree after simulated accessibility activation.
+/// Include the role because a form, its heading and an input can share a label.
+pub(crate) fn named_nodes(
+    view: &mut gpui::VisualTestContext,
+    role: gpui::Role,
+    label: &str,
+) -> Vec<serde_json::Value> {
+    let tree: serde_json::Value = view.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap()
+    });
+    let role = format!("{role:?}");
+    tree["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|node| &node["aria"])
+        .filter(|aria| aria["role"] == role && aria["label"] == label)
+        .cloned()
+        .collect()
+}
+
+pub(crate) fn assert_heading(view: &mut gpui::VisualTestContext, title: &str) {
+    let headings = named_nodes(view, gpui::Role::Heading, title);
+    assert_eq!(headings.len(), 1, "expected one heading for {title}");
+    assert_eq!(headings[0]["level"], 2);
+}
+
 #[derive(Debug, PartialEq)]
 struct Metrics {
     size: Pixels,

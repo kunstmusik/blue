@@ -1,13 +1,15 @@
 //! Overlays mount beside the document, outside its Body text root.
 use super::{BlueTypography, TextRole};
 use gpui_kit::{
-    FontWeight, Styled,
+    Div, FontWeight, InteractiveElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled,
     component::{dialog::Dialog, text::Text, tooltip::Tooltip},
+    div,
 };
 
 /// GPUI lays the drag view out separately from the document and its theme.
 pub(crate) fn drag_root(cx: &gpui_kit::App) -> gpui_kit::Div {
-    use gpui_kit::{component::ActiveTheme, div, rgb};
+    use gpui_kit::{component::ActiveTheme, rgb};
     div()
         .blue_text(TextRole::Body)
         .font_family(cx.theme().font_family.clone())
@@ -23,6 +25,21 @@ pub(crate) fn dialog(dialog: Dialog) -> Dialog {
         .text_color(gpui_kit::rgb(super::palette::FOREGROUND))
         .blue_text(TextRole::Body)
         .font_weight(FontWeight::NORMAL)
+}
+
+/// For forms with a custom heading in their content. This exposes the visible
+/// text to heading navigation. Kit 1.2 still needs a plain title to name the
+/// outer Dialog, so never replace an existing plain title with this element.
+pub(crate) fn dialog_heading(title: impl Into<SharedString>) -> Stateful<Div> {
+    let title = title.into();
+    div()
+        .id("dialog-heading")
+        .role(gpui_kit::Role::Heading)
+        .aria_level(2)
+        .aria_label(title.clone())
+        .blue_text(TextRole::Title2)
+        .font_weight(FontWeight::BOLD)
+        .child(super::observed("dialog-heading", title))
 }
 
 pub(crate) fn hint(text: impl Into<Text>) -> Tooltip {

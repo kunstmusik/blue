@@ -41,6 +41,7 @@ fn manager_edits_keyed_layers_and_cancels_removal(cx: &mut TestAppContext) {
                 .keyed_score_timeline()
         })
     };
+    view.simulate_accessibility_activation();
     let original = groups(&mut view);
     open_manager(&mut view);
     click(&mut view, "score-manager-group-add");
@@ -67,7 +68,16 @@ fn manager_edits_keyed_layers_and_cancels_removal(cx: &mut TestAppContext) {
 
     let current = groups(&mut view);
     click(&mut view, "score-manager-layer-remove");
+    let alerts = |view: &mut VisualTestContext| {
+        crate::style::probe::named_nodes(view, gpui::Role::AlertDialog, "Remove Layers")
+    };
+    let removal = alerts(&mut view);
+    assert_eq!(removal.len(), 1);
+    assert_eq!(removal[0]["description"], "Delete 1 layer?");
+    crate::style::probe::assert_heading(&mut view, "Remove Layers");
+    crate::style::probe::assert_heading(&mut view, "Score Manager");
     click(&mut view, "score-manager-removal-cancel");
+    assert!(alerts(&mut view).is_empty());
     assert_eq!(groups(&mut view), current);
     click(&mut view, "score-manager-layer-remove");
     click(&mut view, "score-manager-removal-confirm");

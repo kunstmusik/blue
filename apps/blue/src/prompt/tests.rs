@@ -337,6 +337,7 @@ fn rendered_error_and_recovery_choices_share_the_window_type_roles(cx: &mut Test
     test_support::init(cx);
     cx.update(super::install);
     let view = cx.add_empty_window();
+    view.simulate_accessibility_activation();
     for (title, detail, options) in [
         (
             "Recover unsaved project changes?",
@@ -354,6 +355,8 @@ fn rendered_error_and_recovery_choices_share_the_window_type_roles(cx: &mut Test
             view.update(|w, cx| w.prompt(PromptLevel::Warning, title, Some(detail), options, cx));
         view.run_until_parked();
         let text = gpui::rgb(palette::FOREGROUND).into();
+        let dialogs = crate::style::probe::named_nodes(view, gpui::Role::Dialog, title);
+        assert_eq!(dialogs.len(), 1);
         probe.assert_label("prompt-title", TextRole::Title2, text);
         probe.assert_label("prompt-detail", TextRole::Body, text);
         press(view, "enter");

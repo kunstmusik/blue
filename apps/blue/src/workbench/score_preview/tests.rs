@@ -104,7 +104,9 @@ fn testing_pending_generic_score_leaves_history_and_player_alone(cx: &mut TestAp
         input.update(cx, |input, cx| input.set_value(text, window, cx));
     });
     view.run_until_parked();
+    view.simulate_accessibility_activation();
     click(&mut view, "generic-score-test");
+    crate::style::probe::assert_heading(&mut view, "Generated Score");
     view.update(|window, cx| {
         assert!(window.has_active_dialog(cx));
         let state = &shell.read(cx).score_panel().unwrap().score_test;

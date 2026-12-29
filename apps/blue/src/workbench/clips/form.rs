@@ -298,12 +298,7 @@ impl Render for Form {
             .flex_col()
             .gap(unit(14.))
             .text_color(rgb(palette::FOREGROUND))
-            .child(
-                div()
-                    .font_weight(FontWeight::BOLD)
-                    .blue_text(TextRole::Title2)
-                    .child(title),
-            )
+            .child(crate::style::dialog_heading(title))
             .map(|form| match &self.fields {
                 Fields::Metadata { name, color, .. } => form
                     .child(

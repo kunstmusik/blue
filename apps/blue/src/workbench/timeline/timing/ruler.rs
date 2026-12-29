@@ -289,13 +289,10 @@ impl Render for Ruler {
             .blue_text(TextRole::Body)
             .text_color(rgb(palette::FOREGROUND))
             .child(
-                div()
-                    .blue_text(TextRole::Title2)
-                    .font_weight(FontWeight::BOLD)
+                crate::style::dialog_heading("Ruler Configuration")
                     .pb(unit(8.))
                     .border_b_1()
-                    .border_color(rgba(palette::DIVIDER))
-                    .child("Ruler Configuration"),
+                    .border_color(rgba(palette::DIVIDER)),
             )
             .child(
                 div()

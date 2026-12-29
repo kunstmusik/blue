@@ -686,16 +686,13 @@ pub(super) fn show(
             .bg(rgb(palette::POPOVER))
             .border_color(rgb(palette::BORDER))
             .title(
-                div()
+                crate::style::dialog_heading(title)
                     .w_full()
                     .px(unit(16.))
                     .py(unit(12.))
                     .border_b_1()
                     .border_color(rgb(palette::BORDER))
-                    .blue_text(TextRole::Title2)
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(palette::EMPHASIS))
-                    .child(title),
+                    .text_color(rgb(palette::EMPHASIS)),
             )
             .on_ok(|_, _, _| false)
             .content(move |content, _, _| {

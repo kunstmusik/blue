@@ -377,12 +377,7 @@ impl Libraries {
             .flex_col()
             .gap(unit(12.))
             .blue_text(TextRole::Body)
-            .child(
-                div()
-                    .blue_text(TextRole::Title2)
-                    .font_weight(FontWeight::BOLD)
-                    .child(title),
-            )
+            .child(crate::style::dialog_heading(title))
             .when_some(description, |body, text| {
                 body.child(div().text_color(rgb(palette::MUTED)).child(text))
             })

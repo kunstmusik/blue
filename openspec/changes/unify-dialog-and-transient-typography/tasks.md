@@ -7,6 +7,7 @@
 
 - [x] 1.4a Correct MIDI Import template clipping, verify the full default value and nearby controls at 900 and 1200 units and retain access at higher zoom.
 - [x] 1.4b Keep opcode categories legible in the completion list without changing inserted text, help or catalog data. Compare the same osc menu at both widths.
+- [x] 1.4c Expose custom titles as named headings, identify the Score Manager removal alert and check the Effect Definition title and footer at constrained height. See [simulated coverage](../../specs/desktop-workbench/evidence.md#phase-344-dialog-headings).
 - [ ] 1.5 Resolve the Kit plain-title constraint without losing the dialog name. Supply missing dialog names where headings are content. Exercise screen reader output, long forms, managed tooltips and completion matches and documentation on an unmodified runtime.
 
 ## Delivery

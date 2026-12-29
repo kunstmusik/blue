@@ -645,15 +645,13 @@ impl Render for Fields {
             .text_color(rgb(palette::BRIGHT))
             .blue_text(TextRole::Body)
             .child(
-                div()
+                crate::style::dialog_heading(self.title)
                     .flex_none()
                     .px(unit(16.))
                     .py(unit(12.))
                     .border_b_1()
                     .border_color(rgb(palette::SURFACE_EDGE))
-                    .bg(rgb(palette::SIDEBAR))
-                    .font_weight(FontWeight::BOLD)
-                    .child(self.title),
+                    .bg(rgb(palette::SIDEBAR)),
             )
             .child(self.header(window, cx))
             .child(self.tabs(cx))

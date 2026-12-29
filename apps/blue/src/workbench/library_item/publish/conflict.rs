@@ -154,10 +154,7 @@ impl Item {
                         .gap(unit(12.))
                         .blue_text(TextRole::Body)
                         .child(
-                            div()
-                                .blue_text(TextRole::Title2)
-                                .font_weight(FontWeight::BOLD)
-                                .child("Library item changed"),
+                            crate::style::dialog_heading("Library item changed"),
                         )
                         .child(
                             div()

@@ -758,12 +758,9 @@ impl Render for Form {
             .flex()
             .flex_col()
             .child(
-                div()
+                crate::style::dialog_heading(title)
                     .px(unit(16.))
-                    .pt(unit(16.))
-                    .blue_text(TextRole::Title2)
-                    .font_weight(FontWeight::BOLD)
-                    .child(title),
+                    .pt(unit(16.)),
             )
             .child(
                 div()

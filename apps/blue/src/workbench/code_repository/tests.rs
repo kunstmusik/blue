@@ -79,6 +79,7 @@ fn dismissal_confirms_pending_buffers_and_keeps_edits_until_discarded(cx: &mut T
     use crate::style::{TextRole, palette, probe::Probe};
     let probe = Probe::start();
     let (project, _, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    view.simulate_accessibility_activation();
     let profile = Profile::at(project.path(), &project.path().join("codeRepository.xml")).unwrap();
     let empty = profile.load().unwrap();
     let mut root = empty.root.clone();
@@ -91,6 +92,7 @@ fn dismissal_confirms_pending_buffers_and_keeps_edits_until_discarded(cx: &mut T
 
     let editor = view.update(|window, cx| open(Some(profile.clone()), window, cx).unwrap());
     view.run_until_parked();
+    crate::style::probe::assert_heading(&mut view, "Code Repository Editor");
     view.update(|window, cx| {
         editor.update(cx, |editor, cx| {
             editor.action("snippet", Action::Rename, window, cx);
@@ -117,7 +119,7 @@ fn dismissal_confirms_pending_buffers_and_keeps_edits_until_discarded(cx: &mut T
     });
     view.run_until_parked();
     probe.assert_weight(
-        "Code Repository Editor",
+        "dialog-heading",
         TextRole::Title2,
         gpui::FontWeight::BOLD,
         gpui::rgb(palette::EMPHASIS).into(),

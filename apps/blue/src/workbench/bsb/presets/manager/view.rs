@@ -105,11 +105,8 @@ impl Manager {
                     .flex_col()
                     .gap(unit(4.))
                     .child(
-                        div()
-                            .blue_text(TextRole::Title2)
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(palette::EMPHASIS))
-                            .child(TITLE),
+                        crate::style::dialog_heading(TITLE)
+                            .text_color(rgb(palette::EMPHASIS)),
                     )
                     .child(
                         div()

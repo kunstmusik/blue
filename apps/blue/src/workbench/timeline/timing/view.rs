@@ -30,13 +30,10 @@ impl Render for MapEditor {
             .blue_text(TextRole::Body)
             .text_color(rgb(palette::FOREGROUND))
             .child(
-                div()
+                crate::style::dialog_heading(self.map.title())
                     .px(unit(16.))
                     .pt(unit(12.))
-                    .pb(unit(8.))
-                    .font_weight(FontWeight::BOLD)
-                    .blue_text(TextRole::Title2)
-                    .child(self.map.title()),
+                    .pb(unit(8.)),
             )
             .child(
                 div()

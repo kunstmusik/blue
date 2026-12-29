@@ -55,12 +55,7 @@ impl Render for Manager {
                     .px(unit(16.))
                     .border_b_1()
                     .border_color(rgba(palette::DIVIDER))
-                    .child(
-                        div()
-                            .blue_text(TextRole::Title2)
-                            .font_weight(FontWeight::BOLD)
-                            .child("Score Manager"),
-                    )
+                    .child(crate::style::dialog_heading("Score Manager"))
                     .child(
                         Button::new("score-manager-close")
                             .debug_selector(|| "score-manager-close".into())
@@ -448,6 +443,10 @@ impl Manager {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
+                    .id("score-removal-confirmation")
+                    .role(accesskit::Role::AlertDialog)
+                    .aria_label(confirmation.removal.title)
+                    .aria_description(confirmation.removal.text.clone())
                     .flex()
                     .flex_col()
                     .gap(unit(12.))
@@ -460,12 +459,7 @@ impl Manager {
                     .border_color(rgba(palette::MENU_BORDER))
                     .bg(rgb(palette::BACKGROUND))
                     .shadow_lg()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::BOLD)
-                            .blue_text(TextRole::Title2)
-                            .child(confirmation.removal.title),
-                    )
+                    .child(crate::style::dialog_heading(confirmation.removal.title))
                     .child(
                         div()
                             .id("removal-summary")

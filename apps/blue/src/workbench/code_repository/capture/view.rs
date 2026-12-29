@@ -29,12 +29,7 @@ impl Editor {
             .justify_between()
             .flex_none()
             .gap(unit(8.))
-            .child(
-                div()
-                    .font_weight(FontWeight::BOLD)
-                    .blue_text(TextRole::Title2)
-                    .child("Add to Code Repository"),
-            )
+            .child(crate::style::dialog_heading("Add to Code Repository"))
             .child(
                 Button::new("code-repository-capture-close")
                     .ghost()

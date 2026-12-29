@@ -36,12 +36,7 @@ impl Render for Editor {
             .justify_between()
             .gap(unit(8.))
             .flex_none()
-            .child(
-                div()
-                    .blue_text(TextRole::Title2)
-                    .font_weight(FontWeight::BOLD)
-                    .child(crate::style::measured(title_text)),
-            )
+            .child(crate::style::dialog_heading(title_text))
             .child(
                 Button::new("code-repository-close")
                     .ghost()

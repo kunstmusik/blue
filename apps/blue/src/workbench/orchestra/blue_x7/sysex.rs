@@ -377,9 +377,7 @@ impl Review {
             );
             let header = div()
                 .pr(unit(24.))
-                .blue_text(TextRole::Title2)
-                .font_weight(FontWeight::BOLD)
-                .child(title);
+                .child(crate::style::dialog_heading(title));
             let header = if matches!(self.preview, BlueX7SysexPreview::Bank { .. }) {
                 header.child(
                     div()

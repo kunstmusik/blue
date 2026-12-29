@@ -263,12 +263,9 @@ impl Render for Draft {
                     .border_b_1()
                     .border_color(rgb(palette::BORDER))
                     .child(
-                        div()
+                        crate::style::dialog_heading(self.title.clone())
                             .flex_1()
-                            .truncate()
-                            .font_weight(FontWeight::BOLD)
-                            .blue_text(TextRole::Title2)
-                            .child(self.title.clone()),
+                            .truncate(),
                     )
                     .child(
                         button("processors-close", "×")

@@ -608,14 +608,11 @@ impl Render for Repair {
             .flex_col()
             .text_color(rgb(palette::EMPHASIS))
             .child(
-                div()
-                    .blue_text(TextRole::Title2)
-                    .font_weight(FontWeight::BOLD)
+                crate::style::dialog_heading("Locate Missing Audio Files")
                     .px(unit(16.))
                     .py(unit(12.))
                     .border_b_1()
-                    .border_color(rgb(palette::DIALOG_DIVIDER))
-                    .child("Locate Missing Audio Files"),
+                    .border_color(rgb(palette::DIALOG_DIVIDER)),
             )
             .when_some(status.map(str::to_owned), |column, status| {
                 column.child(

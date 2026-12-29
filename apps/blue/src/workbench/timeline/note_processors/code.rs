@@ -186,12 +186,7 @@ fn code_view(input: Entity<EditorState>, owner: WeakEntity<Draft>) -> Div {
                 .py(unit(12.))
                 .border_b_1()
                 .border_color(rgb(palette::BORDER))
-                .child(
-                    div()
-                        .blue_text(TextRole::Title2)
-                        .font_weight(FontWeight::BOLD)
-                        .child("PythonProcessor - Edit Code"),
-                )
+                .child(crate::style::dialog_heading("PythonProcessor - Edit Code"))
                 .child(
                     action("processor-code-close", "×", false)
                         .ghost()

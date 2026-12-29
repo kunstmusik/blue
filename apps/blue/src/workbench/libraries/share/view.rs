@@ -124,7 +124,10 @@ impl ShareDialog {
                     .flex_wrap()
                     .items_center()
                     .gap(unit(if constrained { 8. } else { 24. }))
-                    .child(heading("Blue Share"))
+                    .child(
+                        crate::style::dialog_heading("Blue Share")
+                            .text_color(rgb(palette::EMPHASIS)),
+                    )
                     .child(groups)
                     .child(tabs),
             )
@@ -945,7 +948,9 @@ impl ShareDialog {
                         .flex()
                         .flex_col()
                         .gap(unit(12.))
-                        .child(heading(title))
+                        .child(
+                            crate::style::dialog_heading(title).text_color(rgb(palette::EMPHASIS)),
+                        )
                         .child(description.clone())
                         .when_some(public_description.clone(), |body, description| {
                             body.child(caption("PUBLIC DESCRIPTION")).child(

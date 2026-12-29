@@ -1,5 +1,5 @@
 //! The Electron DX7 routing diagrams, drawn with native paths and controls.
-use super::{View, action, heading};
+use super::{View, action};
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, scale, unit};
 use gpui_kit::{
@@ -255,7 +255,7 @@ impl View<'_, '_> {
                     .border_color(rgb(palette::SURFACE_EDGE))
                     .close_button(false)
                     .on_ok(|_, _, _| false)
-                    .child(heading("Select Algorithm (1–32)").blue_text(TextRole::Title2))
+                    .child(crate::style::dialog_heading("Select Algorithm (1–32)"))
                     .child(
                         div()
                             .id("dx7-algorithm-grid")

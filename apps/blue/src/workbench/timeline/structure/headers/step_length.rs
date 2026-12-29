@@ -180,12 +180,7 @@ impl Render for StepLength {
             .gap(unit(12.))
             .p(unit(16.))
             .blue_text(TextRole::Body)
-            .child(
-                div()
-                    .blue_text(TextRole::Title2)
-                    .font_weight(FontWeight::BOLD)
-                    .child("Set Step Length"),
-            )
+            .child(crate::style::dialog_heading("Set Step Length"))
             .child(
                 div()
                     .flex()
