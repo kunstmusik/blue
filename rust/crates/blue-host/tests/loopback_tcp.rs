@@ -155,48 +155,110 @@ fn loopback_tcp_playback_controls_meters_and_clean_teardown() {
     );
 
     let capture = Capture::new("scheduled");
-    let mut config = capture.config("scheduled.pcm");
-    config.shared_meters = Some(manifest);
-    config.project = Some(blue_host::engine::ProjectOutput {
-        meter_manifest: None,
-    });
+    let play_and_stop = |file: &str, id, gain_db| {
+        let mut config = capture.config(file);
+        config.shared_meters = Some(manifest.clone());
+        config.project = Some(blue_host::engine::ProjectOutput {
+            meter_manifest: None,
+        });
 
-    let mut session = EngineSession::start_scheduled_with_plan(config, &score, &plan, 1).unwrap();
-    assert!(session.launch_name().starts_with("blue-"));
+        let mut session =
+            EngineSession::start_scheduled_with_plan(config, &score, &plan, id).unwrap();
+        let launch = session.launch_name().to_owned();
+        assert!(launch.starts_with("blue-"));
 
-    let master_level = plan
-        .controls
-        .iter()
-        .find(|control| control.parameter_id == "master-level")
-        .expect("master-level control binding");
-    session
-        .write_controls(vec![(master_level.channel.clone(), -6.0)])
-        .unwrap();
+        let master_level = plan
+            .controls
+            .iter()
+            .find(|control| control.parameter_id == "master-level")
+            .expect("master-level control binding");
+        session
+            .write_controls(vec![(master_level.channel.clone(), gain_db)])
+            .unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(6);
-    let mut saw_playing = false;
-    let mut saw_meters = false;
-    while Instant::now() < deadline {
-        let state = session.scheduled_state().unwrap();
-        if state.transport == ScheduledTransport::Playing {
-            saw_playing = true;
+        let deadline = Instant::now() + Duration::from_secs(6);
+        // Only the constant-gain sine sounds before beat 9. Allow 250 ms
+        // after the write and note onset, then measure the next 250 ms.
+        let written = session.scheduled_state().unwrap();
+        assert_eq!(written.sample_rate, 48_000.);
+        let start = written.frame.max(written.origin_frame) + 12_000;
+        let end = start + 12_000;
+        let mut played_window = false;
+        let mut saw_meters = false;
+        while Instant::now() < deadline {
+            let state = session.scheduled_state().unwrap();
+            played_window = state.transport == ScheduledTransport::Playing
+                && state.beat >= 0.5
+                && state.frame >= end;
+            assert!(state.beat < 9., "measurement crossed the second attack");
+            if let Some(window) = state.meters
+                && !window.lanes.is_empty()
+            {
+                saw_meters = true;
+            }
+            if played_window && saw_meters {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
         }
-        if let Some(window) = state.meters
-            && !window.lanes.is_empty()
-        {
-            saw_meters = true;
-        }
-        if saw_playing && saw_meters && state.beat >= 0.5 {
-            break;
-        }
-        thread::sleep(Duration::from_millis(15));
+        assert!(
+            played_window,
+            "expected Playing through the measurement window over loopback TCP"
+        );
+        assert!(saw_meters, "expected advisory meters over loopback TCP");
+
+        session.stop().expect("explicit Stop and worker retirement");
+        let pcm = fs::read(capture.0.join(file)).unwrap();
+        let rms = settled_stereo_rms(&pcm, start as usize..end as usize);
+        (launch, pcm, rms)
+    };
+
+    let (first, retired, baseline) = play_and_stop("scheduled.pcm", 1, -6.);
+    let (replay, _, quieter) = play_and_stop("replay.pcm", 2, -12.);
+    assert_ne!(first, replay, "replay must start a fresh engine");
+    let expected = 10_f64.powf(-6. / 20.);
+    for lane in 0..2 {
+        let ratio = quieter[lane] / baseline[lane];
+        // At least 65 sine cycles per window, with independent start phases.
+        assert!(
+            (ratio / expected - 1.).abs() < 0.01,
+            "lane {lane} RMS ratio {ratio}, expected {expected}"
+        );
     }
-    assert!(saw_playing, "expected Playing transport over loopback TCP");
-    assert!(saw_meters, "expected advisory meters over loopback TCP");
+    assert!(
+        fs::read(capture.0.join("scheduled.pcm")).unwrap() == retired,
+        "replay changed the retired capture"
+    );
+}
 
-    session.stop().unwrap();
-    let pcm = fs::read(capture.0.join("scheduled.pcm")).unwrap();
-    assert!(pcm.starts_with(b"BLUEMAST"));
+fn settled_stereo_rms(pcm: &[u8], window: std::ops::Range<usize>) -> [f64; 2] {
+    assert!(pcm.starts_with(b"BLUEMAST") && pcm.len() >= 16);
+    assert_eq!(&pcm[8..12], &48_000_u32.to_le_bytes());
+    assert_eq!(&pcm[12..16], &2_u32.to_le_bytes());
+    let frames = pcm[16..].chunks_exact(16);
+    assert!(frames.remainder().is_empty());
+    assert!(frames.len() >= window.end, "short capture");
+    let mut power = [0., 0.];
+    let mut sounding = [0, 0];
+    for (i, frame) in frames.enumerate() {
+        for (lane, sample) in frame.chunks_exact(8).enumerate() {
+            let value = f64::from_le_bytes(sample.try_into().unwrap());
+            assert!(value.is_finite());
+            if window.contains(&i) {
+                power[lane] += value * value;
+                if value.abs() > 1e-4 {
+                    sounding[lane] += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        sounding.iter().all(|&count| count >= 2400),
+        "sounding samples per lane {sounding:?}"
+    );
+    let rms = power.map(|sum| (sum / window.len() as f64).sqrt());
+    assert!(rms.iter().all(|&value| value > 1e-4), "silent lane {rms:?}");
+    rms
 }
 
 #[test]

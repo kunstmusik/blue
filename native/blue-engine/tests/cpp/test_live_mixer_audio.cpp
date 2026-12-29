@@ -1193,7 +1193,7 @@ void checkColdScoreAutomation(bool instrument) {
 }
 
 void checkColdScoreGainMode() {
-  constexpr uint64_t rate = 48000;
+  static constexpr uint64_t rate = 48000;
   constexpr double manual = 0.9375;
   CsoundEngine engine;
   require(engine.create() && engine.setOption("-+rtaudio=null -odac -b128 -B256 -d -m0"),
