@@ -1316,7 +1316,7 @@ Native tests cover source, history and canonical reopen, including Clojure. The 
 
 Electron's MIDI import uses the persistent Project Defaults layer group. GPUI adds an import-specific setting in its MIDI tab and retains the existing override in an individual dialog. Apply saves the default. Cancel and edits inside one import leave the saved value intact. Older settings files without the field default to Track. Saves with Track selected omit the field, so older versions can still read those profiles. Older strict builds cannot read a profile with the SoundObject preference enabled.
 
-Desktop tests cover Apply, Cancel, a fresh settings load, an old profile without the field, the selection in a new import dialog and independence across dialog instances. The import-specific setting differs in placement from Electron. Matched UI, physical devices, audio input and driver-specific options remain open.
+Desktop tests cover Apply, Cancel, a fresh settings load, an old profile without the field, the selection in a new import dialog and independence across dialog instances. The import-specific setting differs in placement from Electron. See the [matched UI comparison](#phase-335-midi-import-grouping). Physical devices, audio input and driver-specific options remain open.
 
 ## Phase 175 Live Code Repository
 
@@ -4026,3 +4026,9 @@ Independent review checked the offline renderer, temporary settings, screenshot 
 ## Phase 338 Save conflict follow-up
 
 The [disposable rehearsal](../rust-development/evidence.md#phase-338-disposable-rollback-rehearsal) includes the three simulated desktop conflict and recovery checks rerun on macOS. Native dirty titles, cancellation, conflict and final title still require paired captures. Preserve the [isolated account requirement](#phase-214a-competing-saves-and-recovery).
+
+## Phase 335 MIDI import grouping
+
+Use the [audit setup](#phase-335-permission-surfaces) with `--midi-import-audit` on Apple silicon and `node apps/blue-gpui/audit/midi.mjs "$output" 2` in another empty directory. Compare all sixteen dark captures at 100%, 1200×900 and 900×768. GPUI parses a disposable format 0 file at 96 PPQ. The offline renderer uses a matching synthetic preview response. Neither opens a MIDI device, picker or import transaction.
+
+Electron's MIDI page shows device state. Its Project Defaults selector supplies the grouping and the import dialog has no selector. The reference harness checks the displayed group in each saved state. GPUI's separate MIDI checkbox and the matching Track or SoundObject radio selection are visible in each pair. Both dialogs show Duet channels 1 and 2, beat ranges 0–2 and 1–2, Trim explanation and visible Cancel and Import. GPUI adds stream checkboxes and taller rows over a Score backdrop. The isolated reference shows a blank backdrop. At 900 units both single-line templates clip the end of `<VELOCITY>`, earlier in GPUI. The full token fits at 1200. Review confirmed the fixture, preview and differences. No new dependencies, assets or settings behavior.

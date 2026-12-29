@@ -64,6 +64,15 @@ pub(crate) fn audit_project_defaults(
     })
 }
 
+#[cfg(all(feature = "visual-audit", target_os = "macos"))]
+pub(crate) fn audit_midi(window: &mut Window, cx: &mut App) -> Entity<impl Render + use<>> {
+    cx.new(|cx| {
+        let mut settings = Settings::new(current(cx), window, cx);
+        settings.section = Section::Midi;
+        settings
+    })
+}
+
 /// Display synthetic rows without writing permissions or opening a native window.
 #[cfg(all(feature = "visual-audit", target_os = "macos"))]
 pub(crate) fn audit_scripts(

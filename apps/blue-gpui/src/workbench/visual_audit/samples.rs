@@ -9,6 +9,7 @@ use gpui_kit::component::{
 
 #[derive(Clone, Copy)]
 pub(super) enum Sample {
+    Midi(midi::Case),
     Completion(bool),
     ProjectDefaults(bool),
     Permissions(permissions::Case),
@@ -58,6 +59,7 @@ pub(super) fn samples(extended: bool, percent: u16) -> impl Iterator<Item = Samp
 impl Sample {
     pub(super) fn label(self) -> (&'static str, &'static str) {
         match self {
+            Self::Midi(case) => case.label(),
             Self::Completion(false) => ("Completion", "osc"),
             Self::Completion(true) => ("Help", "oscili"),
             Self::ProjectDefaults(false) => ("Defaults", "project-defaults"),
@@ -88,6 +90,7 @@ impl Sample {
         fixture: &Path,
     ) -> io::Result<(AnyWindowHandle, Option<AnyWindowHandle>)> {
         let input = match self {
+            Self::Midi(case) => return Ok((case.open(app, viewport, fixture)?, None)),
             Self::Completion(help) => return Ok((completion::open(app, viewport, help)?, None)),
             Self::ProjectDefaults(enabled) => {
                 let handle = app
