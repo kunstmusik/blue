@@ -179,6 +179,50 @@ pub(crate) fn staged_wave(target: &Path) -> StagedWave {
 }
 
 #[test]
+#[ignore = "requires BLUE_TEST_EXPORT_DIR pointing to an existing disposable directory"]
+fn offline_wave_publication_on_selected_volume() {
+    let base =
+        PathBuf::from(std::env::var_os("BLUE_TEST_EXPORT_DIR").expect("set BLUE_TEST_EXPORT_DIR"));
+    assert!(
+        base.is_absolute() && base.symlink_metadata().unwrap().is_dir(),
+        "choose an absolute, existing directory"
+    );
+    let root = Builder::new()
+        .prefix("blue-export-test-")
+        .tempdir_in(base)
+        .unwrap();
+
+    let target = root.path().join("new export.wav");
+    let staged = staged_wave(&target);
+    let published = staged.publish(&Cancellation::default()).unwrap();
+    assert_eq!(published, target.canonicalize().unwrap());
+    let bytes = fs::read(&target).unwrap();
+    let (rate, samples) = crate::test_support::interleaved_pcm16(&bytes);
+    assert_eq!((rate, samples.len()), (48_000, 96_000));
+    assert!(
+        samples
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .all(|&frame| frame == [10, 20])
+    );
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+
+    let competing = root.path().join("competing export.wav");
+    let staged = staged_wave(&competing);
+    fs::File::create_new(&competing)
+        .unwrap()
+        .write_all(b"other writer")
+        .unwrap();
+    let error = staged.publish(&Cancellation::default()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
+    assert_eq!(fs::read(&competing).unwrap(), b"other writer");
+    assert_eq!(fs::read(&target).unwrap(), bytes);
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    root.close().unwrap();
+}
+
+#[test]
 fn offline_batch_rejects_another_valid_wav_after_child_exit() {
     let root = tempfile::tempdir().unwrap();
     let destination = Destination::new(&root.path().join("target.wav")).unwrap();

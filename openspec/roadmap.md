@@ -898,7 +898,7 @@ Start with **349–352**, then run **348** before **353–357**. Keep the phase 
 - **350. Panel commands.** [26 panel commands](specs/desktop-workbench/visual-audit.md#phase-350-window-commands) passed hidden and closed tests. Continue [populated and native checks](changes/audit-populated-panel-commands/tasks.md).
 - **351. Dialogs and transient controls.** [Permission and offline actions](specs/desktop-workbench/evidence.md#phase-351-constrained-dialogs) passed. Continue [title, clipping, transient and native checks](changes/unify-dialog-and-transient-typography/tasks.md).
 - **352. Installed recovery and rollback.** [Linux packaged recovery, rollback and cancellation](specs/desktop-workbench/evidence.md#phase-352-packaged-linux-recovery) passed on a disposable project. Repeat the [paired render study](changes/compare-exchanged-composition-audio/tasks.md) and test installed settings and library rollback.
-- **348. Windows storage.** After 352, verify new renders, competing destinations and cleanup on disposable exFAT storage.
+- **348. Windows storage.** The [publication test](specs/rust-development/platforms.md#phase-348-wav-publication-on-disposable-storage) passed on APFS. Run it on disposable Windows exFAT storage to qualify new files, competing destinations and cleanup.
 - **353–357.** Continue with the cross-platform launcher, audio lifecycle measurements, composition workloads, real-project exchange and release readiness, in that order.
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.

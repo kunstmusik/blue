@@ -64,6 +64,34 @@ On disposable Windows exFAT storage, publish a new Rust audio export to a free n
 
 [Managed Track copies](../../../rust/crates/blue-host/src/engine/unix.rs) pin each file during the run. [Windows cleanup](../../../rust/crates/blue-host/src/engine/unix/staged_file.rs) compares volume and file IDs before deleting by handle. The [native Windows host run](../host-execution/evidence.md#phase-341-managed-recording-cleanup) at `069fa88c0` passed all three named recording checks and the separate PowerShell descendant test. The [external generator](../../../rust/crates/blue-host/src/external.rs) assigns suspended PowerShell to a private job before resuming it. The Windows host job selects the [descendant timeout test](../../../rust/crates/blue-host/tests/external.rs). The [Windows host job](https://github.com/kunstmusik/blue/actions/runs/52503808033/job/162432158242) at `303c03b04` reported the named pass with no ignored cases and two filtered out. The [Unix checks](evidence.md#external-generator-cleanup) cover cancellation and inherited pipes on macOS and Linux.
 
+### Phase 348 WAV publication on disposable storage
+
+Use an existing disposable local folder directly under a mounted Windows drive, without junctions or links. From the repository root in PowerShell, replace the example drive and folder with that location. Verify the filesystem separately before testing. The [ignored test](../../../apps/blue/src/engine/offline/tests.rs) works on other filesystems as a control and does not identify, create or format a volume.
+
+```powershell
+$folder = Get-Item -LiteralPath 'E:\BlueTest' -ErrorAction Stop
+if (-not $folder.PSIsContainer -or $folder.Parent.FullName -ne $folder.Root.FullName -or
+    ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'Choose an existing local directory without redirection.'
+}
+$drive = [System.IO.DriveInfo]::new($folder.Root.FullName)
+if ([string]$drive.DriveType -notin 'Fixed', 'Removable') { throw 'Choose a local drive.' }
+$drive | Select-Object Name, DriveFormat, DriveType
+if (-not ($drive.DriveFormat -eq 'exFAT')) { throw 'Choose an exFAT volume.' }
+$previous = $env:BLUE_TEST_EXPORT_DIR
+try {
+    $env:BLUE_TEST_EXPORT_DIR = $folder.FullName
+    node rust/dev.mjs ui-test --bin Blue -- --ignored --exact engine::offline::tests::offline_wave_publication_on_selected_volume
+    if ($LASTEXITCODE -ne 0) { throw 'WAV publication check failed.' }
+} finally {
+    $env:BLUE_TEST_EXPORT_DIR = $previous
+}
+```
+
+Require one named pass. Record the commit, Windows version, volume type, filesystem, test output and any identity, move or cleanup error. The test uses a fresh temporary child directory, validates and publishes a synthetic 48 kHz stereo PCM16 WAV through the desktop's offline audio path, then reads back all 48,000 frames. A second staged WAV must fail with `AlreadyExists` when another writer creates the destination before publication. Both files must keep their bytes, with no staging entries after either attempt. The test closes its temporary directory explicitly. It exercises the filesystem boundary without running Csound, opening a device or testing the installed application's picker. Electron publication, concurrent changes during the final move and crash durability require separate evidence.
+
+The Apple silicon control passed on local APFS with the new test against `f51238641`. The enclosing disposable directory was empty afterward. Windows exFAT remains unverified.
+
 ## Test installers after Phase 339
 
 The [first build](https://github.com/kunstmusik/blue/actions/runs/52450563822) at `54c0b51e1` correctly rejected four JavaScript reference tools inside the desktop tree. Moving the harnesses to [reference tooling](../../../rust/parity/desktop-audit/) kept the dependency guard intact. At `c764e2990`, [test packaging](https://github.com/kunstmusik/blue/actions/runs/52452276127) produced four optimized downloads. All four were downloaded separately on macOS and checked against GitHub’s SHA-256 and byte length. Each had the expected commit suffix and file format signature. The full push workflow passed with the reference workspace skipped by branch policy. These are format checks, independent of platform signing.
