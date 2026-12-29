@@ -17,7 +17,7 @@ GPUI also embeds Roboto SemiBold 3.015, Copyright 2011 The Roboto Project Author
 Blue converted the Latin 600 WOFF from [@fontsource/roboto 5.3.0](https://registry.npmjs.org/@fontsource/roboto/-/roboto-5.3.0.tgz) to TrueType.
 Keep `Roboto-NOTICE.txt` and [Roboto-SemiBold-OFL.txt](apps/blue-gpui/assets/fonts/Roboto-SemiBold-OFL.txt) in the bundle. The converted font remains under SIL OFL 1.1.
 
-The local GPUI bundle includes the original [Lucide ISC and Feather MIT notices](apps/blue-gpui/assets/LICENSE-LUCIDE) from GPUI Kit Assets 1.0.0, [Tree-sitter 0.27.3 MIT](apps/blue-gpui/assets/tree-sitter-MIT.txt) and [tree-sitter-csound 1.6.9 MIT](apps/blue-gpui/assets/tree-sitter-csound-MIT.txt). See [desktop provenance](apps/blue-gpui/README.md#provenance) for the exact sources and [Rust dependency and bundle review](LICENSING.md#rust-dependency-and-bundle-review) for both dependency inventories and the local packaging check.
+The local GPUI bundle includes the original [Lucide ISC and Feather MIT notices](apps/blue-gpui/assets/LICENSE-LUCIDE) from GPUI Kit Assets 1.0.0, [Tree-sitter 0.27.3 MIT](apps/blue-gpui/assets/tree-sitter-MIT.txt) and [tree-sitter-csound 1.6.10 MIT](apps/blue-gpui/assets/tree-sitter-csound-MIT.txt). See [desktop provenance](apps/blue-gpui/README.md#provenance) for the exact sources and [Rust dependency and bundle review](LICENSING.md#rust-dependency-and-bundle-review) for both dependency inventories and the local packaging check.
 
 GPUI embeds a table of opcode names, categories and manual page names taken from the
 [Csound manual](https://github.com/csound/manual) (GNU FDL). It includes no descriptions or syntax.

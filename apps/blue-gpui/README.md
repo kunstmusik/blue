@@ -2148,7 +2148,7 @@ The app uses the following components.
   host-supplied libzmq 4.3.5 shared library under MPL-2.0. Csound and this
   client-side library are installed separately.
 - [Tree-sitter 0.27.3](https://crates.io/crates/tree-sitter/0.27.3), [MIT](assets/tree-sitter-MIT.txt), copyright 2018 Max Brunsfeld.
-- [tree-sitter-csound 1.6.9](https://github.com/PasqualeMainolfi/tree-sitter-csound/tree/54d319fa779cbb6dd0eb6bbc6c41f8cdda6a32ed),
+- [tree-sitter-csound 1.6.10](https://github.com/PasqualeMainolfi/tree-sitter-csound/tree/fb2ccc2f056b42108369ea0f87a03ed7180f394b),
   [MIT](assets/tree-sitter-csound-MIT.txt), copyright 2025 Pasquale Mainolfi. The editor registers the Rust
   binding's grammar and highlight query. It maps two capture names to Kit
   theme categories. Embedded language injections are disabled.

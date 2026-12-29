@@ -31,7 +31,7 @@ gpui-kit = { version = "=1.0.0", features = ["tree-sitter"] }
 lsp-types = "=0.97.0"
 ttf-parser = "=0.25.1"
 tree-sitter = "0.27.2"
-tree-sitter-csound = { git = "https://github.com/PasqualeMainolfi/tree-sitter-csound", rev = "54d319fa779cbb6dd0eb6bbc6c41f8cdda6a32ed" }
+tree-sitter-csound = { git = "https://github.com/PasqualeMainolfi/tree-sitter-csound", rev = "fb2ccc2f056b42108369ea0f87a03ed7180f394b" }
 
 [profile.dev]
 debug = 0

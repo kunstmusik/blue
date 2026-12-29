@@ -779,3 +779,9 @@ Use the pinned desktop toolchain and six Cargo jobs with default incremental com
 The planner edit through focused tests, downstream build and link totaled 30.40 / 27.35 s in the app and 25.53 / 25.30 s after extraction. Zoom test and build totals were nearly identical (27.83 / 22.90 s and 27.74 / 22.91 s). Independent review checked the measured steps and all normalized test names.
 
 The first standalone planner test run also took 15.71 s to build its narrower dependency graph. These sequential observations on a shared machine support reconsidering a small library for sustained work inside the planner. Outside that loop, the extra API, separately selected test target and dependency builds outweigh the observed benefit. No new crate, feature selection or license obligation ships.
+
+### Pre-331 dependency patches
+
+On Apple silicon starting from 351dca243, `pnpm rust:ui:test csound::` passed 31 cases including an instrument and UDO under a conditional with no parser recovery. This changes the inspector result for valid guarded definitions without running the source. With ureq 3.5.2 and ureq-proto 0.7.3, `node rust/toolchain.mjs portable test --locked -p blue-host --features unified-library --lib -- manual:: share_transport::` passed 17 cases covering both HTTP callers, including size limits, timeout, cookies and redirects. Blue retains its own read caps and ring provider.
+
+Independent review checked both lockfiles, archive checksums, grammar and HTTP texts. The review clarified the diagnostic change and source terms. The crates.io patches retain MIT or Apache-2.0. Both license inventories matched (149 portable and 905 desktop), and staging and checking notices passed in a disposable directory. No service or Node helper was added. These are local component checks. Full checks follow on the integrated dependency set, with other operating systems and actual installers left to CI.

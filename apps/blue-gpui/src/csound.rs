@@ -82,6 +82,34 @@ mod tests {
     }
 
     #[test]
+    fn parses_instrument_and_udo_inside_ifdef() {
+        let text = "#ifdef USE_LOCAL
+opcode Double, i, i
+    iValue xin
+    xout iValue * 2
+endop
+#else
+instr 7
+    prints \"fallback\"
+endin
+#end";
+        let tree = inspect(text).unwrap();
+        assert_eq!(recovery_line(&tree), None);
+        let guard = tree
+            .root_node()
+            .named_descendant_for_byte_range(0, text.len())
+            .unwrap();
+        assert_eq!(guard.kind(), "ifdef_directive");
+        let mut cursor = guard.walk();
+        let kinds: Vec<_> = guard
+            .named_children(&mut cursor)
+            .map(|n| n.kind())
+            .collect();
+        assert!(kinds.contains(&"udo_definition"));
+        assert!(kinds.contains(&"instrument_definition"));
+    }
+
+    #[test]
     fn blue_placeholders_require_substitution() {
         let text = include_str!("../samples/Blue.orc");
         assert_eq!(recovery_line(&inspect(text).unwrap()), Some(3));
