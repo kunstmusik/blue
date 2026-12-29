@@ -1,6 +1,6 @@
 # Electron parity inventory
 
-See the [Phase 339 release assessment](specs/rust-development/migration-readiness.md#phase-339-candidate-assessment) for the remaining gates. Use this inventory to see which parts of an Electron workflow a composer can use in Rust, what has been tested and what to try next. The [roadmap](roadmap.md#next-rounds-toward-electron-parity) sets the order. The initial comparison uses the committed Electron and Rust sources through `15517fc55` (Phase 79). In-progress changes stay open until their evidence lands.
+See the [Phase 347 release assessment](specs/rust-development/migration-readiness.md#phase-347-candidate-assessment) for the remaining gates. Use this inventory to see which parts of an Electron workflow a composer can use in Rust, what has been tested and what to try next. The [roadmap](roadmap.md#next-rounds-toward-electron-parity) sets the order. The initial comparison uses the committed Electron and Rust sources through `15517fc55` (Phase 79). In-progress changes stay open until their evidence lands.
 
 Start with [composing from scratch](#cumulative-desktop-acceptance), [Window panels](#window-panels), [File and Edit](#files-history-and-imports), [Score creation](#score-creation-matrix), [score editing](#score-editing-and-media), [instruments](#orchestra-udos-and-libraries), [mixer](#mixer-and-automation), [playback](#playback-and-export) or [tools](#settings-tools-and-platforms).
 

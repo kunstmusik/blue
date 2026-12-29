@@ -1,6 +1,6 @@
 # Desktop migration readiness
 
-**Rust is the development target. Electron remains the release default.** Start with the [Phase 339 assessment](#phase-339-candidate-assessment). Earlier assessments describe their recorded revisions. Their counts and platform findings are historical.
+**Rust is the development target. Electron remains the release default.** Start with the [Phase 347 assessment](#phase-347-candidate-assessment). Earlier assessments describe their recorded revisions. Their counts and platform findings are historical.
 
 ## Phase 180 migration readiness assessment
 
@@ -84,3 +84,13 @@ At `0ac7db6ae`, the [inventory](../../electron-parity.md) still records at least
 Compare the native editor menu against the offline renderer captures for [opcode catalog](../../changes/add-csound-opcode-catalog/tasks.md), [editor tools](../../changes/expand-repl-bindings-and-csound-tools/tasks.md) and [Live Code repository](../../changes/use-code-repository-in-live-code/tasks.md). The [playing loop comparison](../desktop-workbench/evidence.md#playing-clip-after-an-edit) uses controlled panel status alongside separate real-engine checks. The platform menu sits outside GPUI offscreen frames. The [narrow MIDI template and opcode label fixes](../desktop-workbench/evidence.md#narrow-midi-templates-and-opcode-categories) have macOS offscreen evidence. Check other display scales. Continue the [Mixer gesture matrix](../desktop-workbench/live-mixer-gestures.md) and reusable Score output investigation. Do not extend the demonstrated capabilities to all processors or imply automatic warming of a consumed stock performer.
 
 After these checks, apply the [decision gates](#phase-260c-decision-gates) to a single recorded SHA. Keep approval of release selection, Electron archival and removal of developer tooling independent.
+
+## Phase 347 Candidate assessment
+
+**Continue tester builds. Hold release-candidate promotion.** Rust is the main desktop app. The [last hosted installer run](evidence.md#phase-340-desktop-source-move) at `303c03b04` predates the source move and Windows identity changes. Keep tagged releases, Electron archival and removal of reference tooling separate.
+
+At `d2e3f05bd` the [inventory](../../electron-parity.md) still has a partial dimension in 67 of 69 workflows and all 50 matrix rows. The cumulative scenario remains partial. These include unverified cases. The [new checks](evidence.md#phase-347-local-reassessment) narrow the remaining risks.
+
+1. **Verify the same commit across platforms.** Require green desktop and native audio jobs and four optimized packages after the move. Verify [Windows export identities](platforms.md#file-identity-checks-to-qualify-on-windows) and [installed loopback](platforms.md#installed-windows-loopback) on that revision. Keep the [Windows transport requirements](../../changes/add-windows-engine-transport/tasks.md) open. Qualify audio device loss, reconnect and held notes. Linux and Windows still need loss-aware MIDI input.
+2. **Rehearse installed recovery and rollback.** Follow [the rollback procedure](#evaluation-and-rollback) with a disposable OS account, installed clients, actual settings, private recovery, crash journals and linked media. Rust protected competing bytes in the [application comparison](../desktop-workbench/evidence.md#phase-344-competing-save-comparison). Electron overwrote them. Keep originals separate. Repeat native prompts and the [render control](../../changes/compare-exchanged-composition-audio/tasks.md) with progress views.
+3. **Finish composition and interaction checks.** The [recording comparison](../desktop-workbench/evidence.md#phase-342-recording-boundaries) now matches through the final sample. [Manual gain movement](../host-execution/evidence.md#phase-343-installed-manual-gain-placement) and [Clip repeats](../desktop-workbench/evidence.md#phase-343-clip-repeat-frames) cover specific compatible passes. Keep the Electron nested Piano Roll step, unrun project cases and authorization boundaries from [339](#required-before-promotion). Verify native keyboard and editor menus, outer dialog names, display changes, zoom and wheel input. Repeat the [controlled workloads](evidence.md#phase-215-desktop-measurement-protocol) on installed builds before making performance claims.
