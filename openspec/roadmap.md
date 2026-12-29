@@ -832,7 +832,7 @@ The [Phase 217 audit](specs/rust-development/evidence.md#phase-217-engineering-a
 
 ### Phase 332 — Exchange and hear the same composition
 
-[Both directions](specs/desktop-workbench/evidence.md#phase-332-exchange-the-welcome-composition) preserve the exact Phase 331 XML and recording using typed receiving edits. Rendered PCM matched until the final 30 frames where Rust trims the source and Electron continues to the block boundary. Keep [Electron direct-output cancellation and paired progress views](changes/compare-exchanged-composition-audio/tasks.md) and the blocked Electron nested editor step open.
+[Both directions](specs/desktop-workbench/evidence.md#phase-332-exchange-the-welcome-composition) preserve the exact Phase 331 XML and recording using typed receiving edits. Rendered PCM matched until the final 30 frames where Rust trims the source and Electron continues to the block boundary. [Ordinary render cancellation](specs/desktop-workbench/evidence.md#direct-render-cancellation-gap) now passes at the reference coordinator. Keep [paired progress views](changes/compare-exchanged-composition-audio/tasks.md) and the blocked Electron nested editor step open.
 
 ### Phases 333–339 — Playback, editing and migration
 
@@ -875,7 +875,7 @@ Continue this work alongside the numbered phases. Record results and outstanding
 
 ## Remaining automation
 
-- **Render safety.** [Verify cancellation](changes/compare-exchanged-composition-audio/tasks.md) with existing and absent output files, an interrupted worker and a successful retry. Keep the separate check for the final 30 frames of the [recording](specs/desktop-workbench/evidence.md#phase-332-exchange-the-welcome-composition).
+- **Render safety.** Repeat the [direct output control](changes/compare-exchanged-composition-audio/tasks.md) with the original composition in an isolated profile. Keep the separate check for the final 30 frames of the [recording](specs/desktop-workbench/evidence.md#phase-332-exchange-the-welcome-composition).
 - **Windows storage.** Exercise destination and parent replacement, open handles, sharing violations and stale cleanup in a disposable directory on native Windows CI. See [file identity checks](specs/rust-development/platforms.md#file-identity-checks-to-qualify-on-windows).
 - **Editing during playback.** [Paired Clips views](specs/desktop-workbench/evidence.md#playing-clip-after-an-edit) cover a simulated half-cycle before and after an edit. Extend [the automated Pre and manual Post host measurement](specs/csd-generation/evidence.md#phase-334-reopen-a-mixed-send-pair) to desktop Undo and replay with the held Clip.
 - **Presentation.** Exercise long opcode categories and MIDI templates at constrained widths. Keep the existing visual checks separate from real keyboard, device and display qualification.

@@ -24,7 +24,7 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Authored exchange](specs/desktop-workbench/evidence.md#phase-211a-authored-composition-exchange) verified both return trips from a common saved project. Full UI creation remains open.
 
-[Exchange audio](specs/desktop-workbench/evidence.md#phase-211b-exchanged-composition-audio) matched offline. Electron rejected variable-tempo Play and damaged an existing disposable file on direct render cancellation. Rust preserved the competing file.
+[Exchange audio](specs/desktop-workbench/evidence.md#phase-211b-exchanged-composition-audio) matched offline. Electron rejected variable-tempo Play. Its original direct render cancellation damaged a disposable file. [Staged cancellation and retry](specs/desktop-workbench/evidence.md#direct-render-cancellation-gap) now pass on the reference coordinator. Rust preserved the competing file.
 
 ## Cumulative desktop acceptance
 

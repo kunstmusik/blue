@@ -372,9 +372,8 @@ describe('export immutability across save and render flows (Spec 111 T073)', () 
         'op-ok',
         statusCallback,
         {
-          runCsound: async () => {
-            // The Csound seam produces the output file on success.
-            await writeFile(outputPath, 'fake wav bytes');
+          runCsound: async (args) => {
+            await writeFile(args[args.lastIndexOf('-o') + 1]!, 'fake wav bytes');
             return { exitCode: 0, stderr: '' };
           },
         },
@@ -402,8 +401,8 @@ describe('export immutability across save and render flows (Spec 111 T073)', () 
         'op-async-ok',
         statusCallback,
         {
-          runCsound: async () => {
-            await writeFile(outputPath, 'fake async wav bytes');
+          runCsound: async (args) => {
+            await writeFile(args[args.lastIndexOf('-o') + 1]!, 'fake async wav bytes');
             return { exitCode: 0, stderr: '' };
           },
         },

@@ -19,3 +19,7 @@ Original GPL-3.0-or-later verification within Blue. Preserve fixture provenance 
 ## Recorded reference
 
 Before the GPUI comparison, Electron attempted Play on the variable-tempo return, then repeated with a separate fixed-tempo control at 1200 × 768 and 900 × 650. The first refused shared playback. Disk rendering completed at both sizes. Cancellation was delivered from the preload callback on progress. See the [audio measurements](../../specs/desktop-workbench/evidence.md#phase-211b-exchanged-composition-audio).
+
+## Ordinary render cancellation follow-up
+
+The [direct output control](../../specs/desktop-workbench/evidence.md#direct-render-cancellation-gap) exposed a data-loss defect in the retained Electron reference. Its main process already stages audible excerpts. Use that publication boundary for ordinary application-managed disk output too. Leave user-defined complete command overrides outside this contract. Preserve the requested format, output location and explicit overwrite of an unchanged regular file. A cancelled or failed operation must leave existing output intact and remove only its own temporary files. Once publication starts, cancellation must no longer report success. Reject a detected destination or directory replacement. Check cancellation, errors, concurrent writes, late cancellation, success and retry using disposable directories and a silent engine. No new executable, dependencies, permission, license or release change.
