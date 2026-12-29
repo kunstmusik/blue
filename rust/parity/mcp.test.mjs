@@ -3,18 +3,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { data, electronReference } from './electron-reference.mjs';
 import { toolchain } from '../toolchain.mjs';
-
-const root = fileURLToPath(new URL('../../', import.meta.url));
-const app = join(root, 'packages', 'blue-app');
-const data = join(root, 'packages', 'blue-data', 'src', 'index.ts');
-const engineClient = join(root, 'packages', 'blue-engine-client', 'src', 'index.ts');
 
 /** A project with every instrument form, nested and unsorted objects, and each group type. */
 function fixture(blue) {
@@ -198,26 +192,7 @@ function comparable(value) {
 }
 
 test('MCP tools and resources match Electron', { timeout: 600_000 }, async (t) => {
-  const require = createRequire(join(app, 'package.json'));
-  const { createServer } = await import(pathToFileURL(require.resolve('vite')));
-  const vite = await createServer({
-    root: app,
-    configFile: false,
-    logLevel: 'error',
-    appType: 'custom',
-    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
-    optimizeDeps: { noDiscovery: true },
-    resolve: {
-      alias: [
-        { find: /^@blue\/data$/, replacement: data },
-        { find: /^@blue\/engine-client$/, replacement: engineClient },
-      ],
-    },
-    // Native hosts that these tools never call.
-    ssr: {
-      external: ['@blue/score-host', '@blue/java-runtime', '@blue/engine-native'],
-    },
-  });
+  const vite = await electronReference();
   const folder = mkdtempSync(join(tmpdir(), 'blue-mcp-parity-'));
   const children = [];
   try {

@@ -7817,3 +7817,17 @@ The desktop SHALL offer explicit session folder consent when Add AudioClip is in
 
 - **WHEN** the Welcome composition includes an assigned automation curve and a project-relative Track recording and is saved, edited, undone to clean and reopened
 - **THEN** the same notes, pattern, timing maps, assignment, curve and recording range survive and the new session needs its own audio authorization
+
+### Requirement: Two-way authored composition exchange
+
+Blue SHALL check authored values after edits in both desktop applications.
+
+#### Scenario: Return trip
+
+- **WHEN** the originating application reopens the exchanged copy
+- **THEN** the receiver edits survive alongside untouched references and media timing
+
+#### Scenario: Savepoint
+
+- **WHEN** a later edit is undone to the saved state
+- **THEN** the project is clean and redo restores the edit

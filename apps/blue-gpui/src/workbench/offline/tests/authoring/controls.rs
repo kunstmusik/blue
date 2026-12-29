@@ -1,6 +1,7 @@
 //! Ordinary desktop input. Keep the reopened window available for playback checks.
 //! Project reads are checkpoints. The harness answers prompts and native file pickers.
 mod automation;
+mod exchange;
 mod performance;
 mod recording;
 
@@ -417,10 +418,14 @@ fn reorder(
 }
 
 fn verify(doc: &ProjectDocument) -> [String; 2] {
-    verify_with_media(doc, &Default::default())
+    verify_with_media(doc, &Default::default(), false)
 }
 
-fn verify_with_media(doc: &ProjectDocument, options: &blue_host::Options) -> [String; 2] {
+fn verify_with_media(
+    doc: &ProjectDocument,
+    options: &blue_host::Options,
+    edited: bool,
+) -> [String; 2] {
     check_timing(doc);
     let groups = doc.keyed_score_timeline();
     assert_eq!(groups.len(), 2);
@@ -453,7 +458,14 @@ fn verify_with_media(doc: &ProjectDocument, options: &blue_host::Options) -> [St
     let pattern = doc.pattern_grid(&pattern.key.to_opaque_id()).unwrap();
     assert_eq!(pattern.rows.len(), 1);
     assert_eq!(pattern.rows[0].score, RHYTHM);
-    assert_eq!(pattern.rows[0].steps, "0000000000001010");
+    assert_eq!(
+        pattern.rows[0].steps,
+        if edited {
+            "0000000000001110"
+        } else {
+            "0000000000001010"
+        }
+    );
     let roll = doc.piano_roll(&child.key.to_opaque_id()).unwrap();
     assert_eq!(roll.instrument_id, "1");
     assert_eq!(roll.template, TEMPLATE);
@@ -497,13 +509,17 @@ fn verify_with_media(doc: &ProjectDocument, options: &blue_host::Options) -> [St
             events.push((instrument, number(), number(), number()));
         }
         events.sort_by(|a, b| a.1.total_cmp(&b.1));
-        assert_eq!(events.len(), 4, "disk={disk}: {events:?}");
-        for (event, (id, start, duration, hz)) in events.iter().zip([
+        let mut expected = vec![
             ("i1", 0.5, 0.5, 440.),
             ("i1", 2., 0.5, 440. * 2_f64.powf(7. / 12.)),
             ("i2", 3., 0.125, 550.),
             ("i2", 3.5, 0.125, 550.),
-        ]) {
+        ];
+        if edited {
+            expected.insert(3, ("i2", 3.25, 0.125, 550.));
+        }
+        assert_eq!(events.len(), expected.len(), "disk={disk}: {events:?}");
+        for (event, (id, start, duration, hz)) in events.iter().zip(expected) {
             assert_eq!((event.0, event.1, event.2), (id, start, duration));
             assert!((event.3 - hz).abs() < 0.001, "disk={disk}: {event:?}");
         }
@@ -765,13 +781,14 @@ fn reverse_unequal_track_phrases_in_the_reopened_study(cx: &mut TestAppContext) 
     crate::recents::flush(cx);
 }
 
-fn complete_profiles(editor: &ProjectEditor) -> [String; 2] {
+fn complete_profiles(editor: &ProjectEditor, edited: bool) -> [String; 2] {
     check_instruments(editor);
     let doc = editor.history().unwrap().document();
-    automation::check(doc);
+    assert!(doc.stored_scripts().is_empty());
+    automation::check(doc, edited);
     recording::check(doc);
     let options = editor.audio_probe_options().expect("explicit folder grant");
-    let profiles = verify_with_media(doc, &options);
+    let profiles = verify_with_media(doc, &options, edited);
     for profile in &profiles {
         assert!(profile.contains("source.wav"));
     }
@@ -780,6 +797,10 @@ fn complete_profiles(editor: &ProjectEditor) -> [String; 2] {
 
 #[gpui::test]
 fn compose_with_automation_and_a_track_recording(cx: &mut TestAppContext) {
+    let _ = complete_study(cx);
+}
+
+fn complete_study(cx: &mut TestAppContext) -> (TempDir, std::path::PathBuf, [String; 2]) {
     let (dir, shell, mut view) = reopened(cx);
     let path = view.document_path().unwrap();
     let (_, project) = workbench(&mut view);
@@ -787,7 +808,7 @@ fn compose_with_automation_and_a_track_recording(cx: &mut TestAppContext) {
     automation::author(&mut view, &project);
     recording::author(cx, &mut view, &project, dir.path());
     let xml = |doc: &ProjectDocument| doc.project().unwrap().save_xml();
-    let profiles = cx.read(|cx| complete_profiles(project.read(cx)));
+    let profiles = cx.read(|cx| complete_profiles(project.read(cx), false));
     let saved = read(&mut view, &project, xml);
     let dirty = |cx: &gpui::App| project.read(cx).history().unwrap().dirty();
     assert!(cx.read(dirty));
@@ -825,10 +846,11 @@ fn compose_with_automation_and_a_track_recording(cx: &mut TestAppContext) {
         assert!(!history.dirty());
         assert!(history.undo_label().is_none());
         assert_eq!(xml(history.document()), saved);
-        assert_eq!(complete_profiles(editor), profiles);
+        assert_eq!(complete_profiles(editor, false), profiles);
     });
     assert_eq!(fs::read_to_string(&path).unwrap(), saved);
     crate::recents::flush(cx);
+    (dir, path, profiles)
 }
 
 #[gpui::test]

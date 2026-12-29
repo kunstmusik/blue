@@ -35,7 +35,7 @@ pub(super) fn author(view: &mut VisualTestContext, project: &Entity<ProjectEdito
             );
         });
     }
-    read(view, project, check);
+    read(view, project, |doc| check(doc, false));
     let edited = read(view, project, xml);
     shortcut(view, "z");
     read(view, project, |doc| {
@@ -46,8 +46,9 @@ pub(super) fn author(view: &mut VisualTestContext, project: &Entity<ProjectEdito
     click(view, "score-mode-score");
 }
 
-pub(super) fn check(doc: &ProjectDocument) {
-    check_points(doc, &[(0., 0.), (2., -6.), (3., 0.)]);
+pub(super) fn check(doc: &ProjectDocument, edited: bool) {
+    let db = if edited { -3. } else { -6. };
+    check_points(doc, &[(0., 0.), (2., db), (3., 0.)]);
 }
 
 fn check_points(doc: &ProjectDocument, expected: &[(f64, f64)]) {

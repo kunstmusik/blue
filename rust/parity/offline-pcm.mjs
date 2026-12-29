@@ -30,12 +30,13 @@ function pcm(wav, rate) {
   assert.fail('Missing PCM data');
 }
 
-export function renderPcm(engine, dir, file, csd, rate) {
+export function renderPcm(engine, dir, file, csd, rate, env = process.env) {
   const input = join(dir, file + '.csd');
   const output = join(dir, file + '.wav');
   writeFileSync(input, csd);
   execFileSync(engine, ['--run-csound', '--', '-W', '-s', '-o', output, input], {
     cwd: dir,
+    env,
     stdio: 'pipe',
     timeout: 30_000,
   });

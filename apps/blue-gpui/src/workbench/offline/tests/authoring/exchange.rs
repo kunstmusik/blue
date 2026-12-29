@@ -5,7 +5,7 @@ use super::{
     StructureEdit, TestAppContext, VisualTestContext, Workbench, fs, gpui, move_note, read,
     structure, submit, test_support, workbench,
 };
-use blue_data::project::{AudioClipSpeedMode, AutomationEdit};
+use blue_data::project::{AudioClipSpeedMode, AutomationEdit, AutomationParameter};
 
 const STUDY: &str = include_str!("../../../../../../../rust/fixtures/exchange-study.blue");
 
@@ -242,6 +242,16 @@ fn exchange_composition_through_save_and_reopen(cx: &mut TestAppContext) {
 }
 
 fn receiver_edits(view: &mut VisualTestContext, shell: &Entity<Workbench>) {
+    edit_step_and_gain(view, shell, |p| p.id == "gain-id", 1.);
+}
+
+/// Both exchange studies add step 13 and change a gain point at beat two.
+pub(super) fn edit_step_and_gain(
+    view: &mut VisualTestContext,
+    shell: &Entity<Workbench>,
+    matches_gain: impl Fn(&AutomationParameter) -> bool,
+    value: f64,
+) {
     submit(view, shell, |doc| {
         ProjectOperation::PatternGrid(doc.pattern_grid_patch(
             doc.pattern_grid_targets()[0].id.clone(),
@@ -256,7 +266,12 @@ fn receiver_edits(view: &mut VisualTestContext, shell: &Entity<Workbench>) {
         let gain = snapshot
             .parameters
             .iter()
-            .find(|p| p.id == "gain-id")
+            .find(|p| matches_gain(p))
+            .unwrap();
+        let index = gain
+            .points
+            .iter()
+            .position(|(beat, _)| *beat == 2.)
             .unwrap();
         let layer = snapshot
             .layers
@@ -268,9 +283,9 @@ fn receiver_edits(view: &mut VisualTestContext, shell: &Entity<Workbench>) {
             AutomationEdit::MovePoint {
                 owner: gain.owner.clone(),
                 id: gain.id.clone(),
-                index: 2,
+                index,
                 time: 2.,
-                value: 1.,
+                value,
             },
         ))
     });

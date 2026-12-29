@@ -156,6 +156,22 @@ The compiler applies numeric note processing, nested placement, render windows, 
 
 Parse these three WASM results with `JSON.parse`. The host owns scheduling and playback. For a new render, `BlueData::table_numbers()` returns a fresh iterator of available positive function-table numbers. Use `reserve(n)` for extra explicit numbers. The WASM equivalent is `project.tableNumbers()` with `reserve(n)`, `takeNext()` and `free()`. Reservations never alter project XML.
 
+### Exchange the Welcome composition
+
+Use the GPUI and portable prerequisites above, with `BLUE_ENGINE_PATH` set to the local Blue Engine executable and Csound 7 available. Run from the repository root with a fresh, empty directory under the system temporary directory. The following commands use a POSIX shell.
+
+```sh
+export BLUE_WELCOME_EXCHANGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/blue-welcome-XXXXXX")"
+node rust/toolchain.mjs gpui test --locked --bin Blue -- export_welcome_exchange --ignored
+node rust/parity/welcome-exchange.mjs prepare
+node rust/toolchain.mjs gpui test --locked --bin Blue -- receive_welcome_exchange --ignored
+node rust/parity/welcome-exchange.mjs verify
+```
+
+Check that each Cargo invocation ran one test. The first recreates the GPUI workflow, including its recording, through simulated desktop input. The TypeScript stage uses Electron’s project history. The second GPUI stage receives the edit and separately edits the unmodified Electron save. Verification checks XML, both profiles and offline stereo samples. It runs only the reviewed CSD and WAV digests in a private render directory. Review differences before changing pins. The exchange directory retains the disposable XML, WAV and CSD for inspection. Remove that directory when finished.
+
+The no-fade reference reader plays to the block boundary. Rust gates at the requested duration. See [the comparison](../openspec/specs/desktop-workbench/evidence.md#phase-332-exchange-the-welcome-composition) for the measured residual and separate live playback limits.
+
 ### Optional offline audio comparison
 
 After `pnpm rust:verify`, set `BLUE_ENGINE_PATH` to an absolute path to the existing engine with Csound available. On Apple Silicon, run the following from the repository root.
