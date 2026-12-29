@@ -9,6 +9,7 @@ use gpui_kit::component::{
 
 #[derive(Clone, Copy)]
 pub(super) enum Sample {
+    ProjectDefaults(bool),
     Permissions(permissions::Case),
     Welcome,
     Panel(PanelKey),
@@ -56,6 +57,8 @@ pub(super) fn samples(extended: bool, percent: u16) -> impl Iterator<Item = Samp
 impl Sample {
     pub(super) fn label(self) -> (&'static str, &'static str) {
         match self {
+            Self::ProjectDefaults(false) => ("Defaults", "project-defaults"),
+            Self::ProjectDefaults(true) => ("Enabled", "project-defaults"),
             Self::Permissions(case) => case.label(),
             Self::Welcome => ("Welcome", "startup"),
             Self::Panel(key) => (key.name(), key.shortcut().unwrap_or("action")),
@@ -82,6 +85,17 @@ impl Sample {
         fixture: &Path,
     ) -> io::Result<(AnyWindowHandle, Option<AnyWindowHandle>)> {
         let input = match self {
+            Self::ProjectDefaults(enabled) => {
+                let handle = app
+                    .open_offscreen_window(viewport, |window, cx| {
+                        let view = crate::settings::audit_project_defaults(enabled, window, cx);
+                        let content = document_content(view, cx);
+                        cx.new(|cx| gpui::component::Root::new(content, window, cx))
+                    })
+                    .map_err(io::Error::other)?;
+                app.run_until_parked();
+                return Ok((handle.into(), None));
+            }
             Self::Permissions(case) => return case.open(app, viewport, fixture),
             Self::ProjectMenu(compact) => return Ok((project_menu(app, viewport, compact)?, None)),
             Self::Welcome => {

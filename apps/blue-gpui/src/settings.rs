@@ -49,6 +49,21 @@ struct RequestedSection(Section);
 
 impl Global for RequestedSection {}
 
+#[cfg(all(feature = "visual-audit", target_os = "macos"))]
+pub(crate) fn audit_project_defaults(
+    enabled: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<impl Render + use<>> {
+    cx.new(|cx| {
+        let mut settings = Settings::new(Defaults::default(), window, cx);
+        settings.section = Section::Project;
+        settings.project.secondary_ruler_enabled = enabled;
+        settings.project.snap_enabled = enabled;
+        settings
+    })
+}
+
 /// Display synthetic rows without writing permissions or opening a native window.
 #[cfg(all(feature = "visual-audit", target_os = "macos"))]
 pub(crate) fn audit_scripts(

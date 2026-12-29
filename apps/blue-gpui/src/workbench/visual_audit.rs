@@ -44,12 +44,14 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
     let mut args = env::args_os().skip(1);
     let command = args.next();
     let command = command.as_deref().and_then(|value| value.to_str());
+    let defaults = command == Some("--project-defaults-audit");
     let permissions = command == Some("--permissions-audit");
     let orchestra = command == Some("--orchestra-apply-audit");
     let assignment = command == Some("--assignment-audit");
     let (extended, moves) = match command {
         Some(
             "--permissions-audit"
+            | "--project-defaults-audit"
             | "--visual-audit"
             | "--assignment-audit"
             | "--orchestra-apply-audit",
@@ -86,7 +88,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         ("wide".to_owned(), 1200, 768, 100),
         ("small".to_owned(), 900, 650, 120),
     ];
-    if permissions {
+    if permissions || defaults {
         scenarios = vec![
             ("wide".into(), 1200, 900, 100),
             ("small".into(), 900, 768, 100),
@@ -192,7 +194,9 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         }
         let mut baseline_pixels = None;
         let mut visits = std::collections::BTreeSet::new();
-        let captures = if permissions {
+        let captures = if defaults {
+            [false, true].map(samples::Sample::ProjectDefaults).to_vec()
+        } else if permissions {
             permissions::Case::ALL
                 .map(samples::Sample::Permissions)
                 .to_vec()
@@ -248,10 +252,11 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                 image.pixels().any(|pixel| pixel != image.get_pixel(0, 0)),
                 "{scenario}/{name} blank"
             );
-            if extended || assignment || orchestra || permissions {
+            if extended || assignment || orchestra || permissions || defaults {
                 match sample {
                     samples::Sample::Permissions(permissions::Case::JavaScript)
                     | samples::Sample::Panel(PanelKey::Score)
+                    | samples::Sample::ProjectDefaults(false)
                     | samples::Sample::OrchestraBody(false)
                     | samples::Sample::Assignment(false) => {
                         baseline_pixels = Some(image.as_raw().clone())
@@ -259,6 +264,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                     samples::Sample::Permissions(_)
                     | samples::Sample::Notification
                     | samples::Sample::Recovered
+                    | samples::Sample::ProjectDefaults(true)
                     | samples::Sample::OrchestraBody(true)
                     | samples::Sample::Assignment(true) => {
                         let baseline = baseline_pixels.as_ref().expect("baseline captured first");
@@ -311,8 +317,8 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         } else if permissions {
             assert_eq!(visits.len(), permissions::Case::ALL.len());
             app.read(|cx| assert!(crate::script_permission::store::entries(cx).is_empty()));
-        } else if assignment || orchestra {
-            assert_eq!(visits.len(), 2, "{scenario} Orchestra comparison");
+        } else if assignment || orchestra || defaults {
+            assert_eq!(visits.len(), 2, "{scenario} paired comparison");
         } else {
             assert_eq!(visits.len(), 27, "{scenario} route count");
         }
