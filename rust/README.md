@@ -14,7 +14,7 @@ cargo +1.101.0 run --locked --manifest-path apps/blue/Cargo.toml
 
 The portable and desktop builds intentionally use independent lockfiles, profiles and toolchains. The root `package.json` coordinates comparisons, packaging, governance and the historical Electron workspace. Keep these tools available when testing compatibility.
 
-For full verification use the [pinned Rust toolchain](#standalone-builds), Node 22.20+ or 24.11+ and the repository's pinned pnpm. For a fresh checkout, install the dependencies used by the reference build and Playwright. The setup command installs the WASM target and the matching CLI under `rust/target/tools`.
+For native builds without Node, try the [offline launcher](#offline-native-launcher). For full verification use the [pinned Rust toolchain](#standalone-builds), Node 22.20+ or 24.11+ and the repository's pinned pnpm. For a fresh checkout, install the dependencies used by the reference build and Playwright. The setup command installs the WASM target and the matching CLI under `rust/target/tools`.
 
 ```sh
 pnpm --filter blue-workspace --filter @blue/data --filter @blue/engine-client --filter @blue/app --filter blue-cli install --frozen-lockfile --ignore-scripts
@@ -277,6 +277,25 @@ resolves the public C ABI from a host-supplied
 It leaves the client-side shared library to the host. Keep the native
 engine's [existing license and source obligations](../native/blue-engine/THIRD_PARTY_NOTICES.md)
 for the code it ships.
+
+## Offline native launcher
+
+With rustup, the [portable](rust-toolchain.toml) or [desktop](../apps/blue/rust-toolchain.toml) release already installed, cached Cargo dependencies and the usual native build tools, compile [blue-dev](blue-dev.rs) once from the source root. Use any installed Rust compiler supporting edition 2024 for this bootstrap. Recompile after changing the launcher.
+
+```sh
+rustc --edition=2024 rust/blue-dev.rs --out-dir rust/target
+./rust/target/blue-dev --help
+./rust/target/blue-dev portable check
+./rust/target/blue-dev portable test every_suite_is_listed
+./rust/target/blue-dev gpui build
+./rust/target/blue-dev gpui test reject_ambiguous_grants_and_compile_options_before_loading
+```
+
+On Windows use `./rust/target/blue-dev.exe`. Keep the executable in `rust/target` and invoke it from any directory. It reads only the selected project's pin, verifies the installed rustc and Cargo versions and runs Cargo in that project with its own `target/`. Both projects accept `check`, `build` and `test` with default features. Portable selects blue-data and blue-host. Only `test` accepts a single optional name filter. Check the passing test names as Cargo accepts a filter matching zero tests.
+
+This trial uses `--frozen` (locked and offline). It requires a clean Cargo configuration and rejects compiler, rustdoc, wrapper, test runner, build-target and Cargo build-directory overrides. Keep the canonical `channel = "X.Y.Z"` line directly under `[toolchain]` in each pin file. Use the [standalone commands](#standalone-builds) for other distributions, configured Cargo environments and broader verification. Node, pnpm and the other project's compiler are unnecessary for the native loop. Desktop builds still use the local Rust crates.
+
+To check the launcher itself, run `rustc --edition=2024 --test rust/blue-dev.rs --out-dir rust/target/launcher-tests` and then `./rust/target/launcher-tests/blue-dev`. On macOS, after staging new source files and provisioning both graphs as described below, `node scripts/rust-source-check.mjs --launcher` uses the existing isolated export harness to compile the launcher, run its tests, check both projects and confirm the two named tests actually passed. This separate rehearsal skips engine provisioning, WASM and bundle checks. Use the default rehearsal below for those.
 
 ## Standalone builds
 

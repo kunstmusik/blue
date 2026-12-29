@@ -104,6 +104,7 @@ links to ownership, testing and release guides. Follow [OpenSpec delivery](opens
 for material changes. Check [current requirements](openspec/specs/),
 [active changes](openspec/changes/) and the [roadmap](openspec/roadmap.md).
 
+- **Native development.** The [offline Rust launcher](rust/README.md#offline-native-launcher) selects the pinned compiler for each project and uses cached dependencies.
 - **Desktop.** Start in [apps/blue](apps/blue/README.md#checks).
   Run `pnpm rust:ui:test` for headless tests and `pnpm rust:ui:verify` for full desktop checks.
 - **Data and hosts.** [Rust](rust/README.md) owns the portable project model,

@@ -262,6 +262,44 @@ function provision(work, env, denied) {
   copyFileSync(cli, join(inputs, 'wasm-bindgen'));
 }
 
+// A separate cold rehearsal. The usual binding, reference and bundle checks
+// retain their existing tool selection and do not depend on the trial.
+function verifyLauncher(source, isolated) {
+  const input = 'rust/blue-dev.rs';
+  if (!existsSync(join(source, input)))
+    throw new Error('Missing source export input from the Git index: ' + input);
+  const pin = isolated
+    .output(process.execPath, ['rust/toolchain.mjs', 'portable', '--version'])
+    .trim();
+  const compiler = ['rustup', 'run', pin, 'rustc', '--edition=2024', '-Dwarnings', input];
+  const launcher = join(source, 'rust/target/blue-dev');
+  isolated.command('/usr/bin/env', [...compiler, '--out-dir', 'rust/target']);
+  isolated.command('/usr/bin/env', [...compiler, '--test', '-o', launcher + '-test']);
+  isolated.command(launcher + '-test', []);
+  isolated.command(launcher, ['--help']);
+  for (const key of [
+    'RUSTC',
+    'CARGO_BUILD_RUSTDOC',
+    'CARGO_BUILD_BUILD_DIR',
+    'CARGO_BUILD_TARGET_DIR',
+    'CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER',
+    'Cargo_Target_X86_64_Apple_Darwin_Runner',
+  ]) {
+    isolated.expectFailure(launcher, ['gpui', 'check'], 'Unset ' + key, { [key]: 'wrong' });
+  }
+  for (const [project, name] of [
+    ['portable', 'every_suite_is_listed'],
+    ['gpui', 'reject_ambiguous_grants_and_compile_options_before_loading'],
+  ]) {
+    isolated.command(launcher, [project, 'check']);
+    const output = isolated.output(launcher, [project, 'test', name]);
+    const result = output.split(/\r?\n/).find((line) => line.endsWith(name + ' ... ok'));
+    if (!result)
+      throw new Error('Expected a passing ' + project + ' test: ' + name + '\n' + output);
+    console.log(result);
+  }
+}
+
 function verifyPortable(source, isolated) {
   const cargo = (...args) =>
     isolated.command(process.execPath, ['rust/toolchain.mjs', 'portable', ...args]);
@@ -356,6 +394,9 @@ function parse(args) {
   const config = { keep: false, tempDir: tmpdir() };
   for (let index = 0; index < args.length; index++) {
     switch (args[index]) {
+      case '--launcher':
+        config.launcher = true;
+        break;
       case '--keep':
         config.keep = true;
         break;
@@ -369,16 +410,17 @@ function parse(args) {
         break;
       default:
         throw new Error(
-          'Usage: node scripts/rust-source-check.mjs [--keep] [--temp-dir DIR] | --desktop DIR',
+          'Usage: node scripts/rust-source-check.mjs [--launcher] [--keep] [--temp-dir DIR] | --desktop DIR',
         );
     }
   }
+  if (config.launcher && config.desktop) throw new Error('Use --launcher with a fresh export');
   return config;
 }
 
 function main() {
   if (process.platform !== 'darwin') throw new Error('The isolated source check requires macOS');
-  const { keep, tempDir, desktop } = parse(process.argv.slice(2));
+  const { keep, tempDir, desktop, launcher } = parse(process.argv.slice(2));
   const gitDir = realpathSync(git('rev-parse', '--absolute-git-dir').trim());
   const common = realpathSync(
     git('rev-parse', '--path-format=absolute', '--git-common-dir').trim(),
@@ -399,7 +441,7 @@ function main() {
   try {
     if (!desktop) {
       exportSource(source);
-      writeFileSync(join(work, marker), marker);
+      if (!launcher) writeFileSync(join(work, marker), marker);
     } else if (readFileSync(join(work, marker), 'utf8') !== marker) {
       throw new Error('Expected a retained Blue Rust source export: ' + work);
     }
@@ -407,6 +449,12 @@ function main() {
     requireFixture(source);
     const env = buildEnvironment(work, denied);
     const isolated = isolate(source, env, denied);
+    if (launcher) {
+      verifyLauncher(source, isolated);
+      inspectTree(work);
+      console.log('Isolated native launcher checks passed');
+      return;
+    }
     if (!desktop) provision(work, env, denied);
     const engine = verifyEngine(work, isolated);
     if (!desktop) verifyPortable(source, isolated);
