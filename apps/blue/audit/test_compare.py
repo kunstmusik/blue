@@ -119,6 +119,35 @@ class ComparisonTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Fixture SHA-256"):
             compare()
 
+    def test_permissions_pair_only_the_shared_project_information(self):
+        sine = hashlib.sha256(PROPERTIES.with_name("sine.blue").read_bytes()).hexdigest()
+        for directory, app in [(self.gpui, "gpui"), (self.electron, "electron")]:
+            path = directory / "capture.tsv"
+            rows = [path.read_text().splitlines()[0]]
+            panels = [("Properties", "project-properties-display-rows" if app == "gpui" else "renderer")]
+            if app == "gpui":
+                panels.append(("Scripts", "settings-display-rows"))
+                panels.extend((p, "permission-prompt") for p in ["JavaScript", "External", "Clojure"])
+            for size, w, h in [("wide", 1200, 900), ("small", 900, 768)]:
+                for panel, route in panels:
+                    data = image(w, h, len(rows) + (20 if app == "electron" else 0))
+                    (directory / f"{app}-{size}" / f"{panel}.png").write_bytes(data)
+                    rows.append("\t".join(map(str, [size, panel, route, w, h, 100, 1, w, h,
+                                                     hashlib.sha256(data).hexdigest(),
+                                                     sine if panel == "Properties" else "-"])))
+            path.write_text("\n".join(rows) + "\n")
+
+        def compare():
+            return report(self.gpui, self.electron, "permissions", "fe12a33", "ab34567", "macOS")
+        html = compare()
+        self.assertEqual(html.count("data:image/png;base64,"), 12)
+        self.assertEqual(html.count("GPUI only."), 8)
+        self.assertNotIn("electron/Clojure", html)
+        manifest = self.gpui / "capture.tsv"
+        manifest.write_text(manifest.read_text().replace("permission-prompt", "renderer", 1))
+        with self.assertRaisesRegex(ValueError, "capture route"):
+            compare()
+
     def test_converter_zoom_and_rounding(self):
         for directory, app in [(self.gpui, "gpui"), (self.electron, "electron")]:
             path = directory / "capture.tsv"

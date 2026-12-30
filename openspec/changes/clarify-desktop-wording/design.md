@@ -23,3 +23,7 @@ Longer labels can clip compact controls. Check compact and standard views. Test 
 ## Constitution and license review
 
 Original GPL-3.0-or-later desktop work with existing Blue controls and assets. No new runtime, build or packaging dependencies or source transfers.
+
+## Phase 404 permission and diagnostic comparison
+
+The [two-width study](../../../apps/blue/audit/dialogs.md#permissions-and-import-errors) pairs the historical Project Information panel and MIDI Import validation with the corresponding GPUI views at 1× and 100%. The report identifies GPUI-only script prompts and Settings separately. Keep all four Withdraw actions visible, wrap the longer explanations and retain refusal focus. A zero instrument ID leaves both rows editable and identifies the affected stream. Keep the GPUI warning treatment and complete template. The offscreen checks do not establish native menu wording, physical keyboard or assistive technology behavior. Original audit code under the existing GPL-3.0-or-later scope reuses the installed test tools and existing assets without new dependencies.

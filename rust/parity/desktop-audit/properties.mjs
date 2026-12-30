@@ -3,28 +3,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { information } from './information.mjs';
 import { captureRenderer } from './renderer.mjs';
 
 const xml = readFileSync(new URL('../../fixtures/properties-audit.blue', import.meta.url), 'utf8');
 
 await captureRenderer(
-  () => `
-import React from 'react';
-import {createRoot} from 'react-dom/client';
-import '@fontsource/roboto/400.css';
-import '@fontsource/roboto/500.css';
-import '@fontsource/roboto/700.css';
-import './styles/index.css';
-import {readProjectXml} from '@blue/data';
-import {createProjectEditorSnapshot} from '../shared/project-editor';
-import {useProjectStore} from './stores/project-store';
-import ProjectPropertiesPanel from './components/workbench/panels/ProjectPropertiesPanel';
-const project = readProjectXml(${JSON.stringify(xml)});
-if (!project.ok) throw new Error(JSON.stringify(project));
-const snapshot = createProjectEditorSnapshot(project.value,'properties-audit.blue',23,'study');
-useProjectStore.getState().setProjectInfo(snapshot);
-createRoot(document.getElementById('root')).render(<div style={{height:'100vh'}}><ProjectPropertiesPanel/></div>);
-`,
+  () => information(xml, 'properties-audit.blue'),
   async (page, dir) => {
     async function shot(panel) {
       await page.mouse.move(0, 0);

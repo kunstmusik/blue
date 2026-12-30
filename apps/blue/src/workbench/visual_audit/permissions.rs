@@ -2,7 +2,10 @@
 //! is authorized, no runtime starts and no dependency resolution is requested.
 use super::*;
 use crate::script_permission::{self, store::PermissionKind};
-use gpui_kit::component::WindowExt;
+use gpui_kit::{
+    base::test_support::{find, snapshots},
+    component::WindowExt,
+};
 
 pub(super) fn install(home: &Path, cx: &mut App) {
     crate::settings::install_at(home.join("settings.json"), cx);
@@ -89,6 +92,9 @@ impl Case {
         if matches!(self, Self::Clojure) {
             xml = xml.replace("</blueData>", r#"<pluginData><blueDataObject bdoType="blue.clojure.project.ClojureProjectData"><clojureLibraryEntry><coordinates>org.clojure/data.json</coordinates><version>2.5.1</version></clojureLibraryEntry></blueDataObject></pluginData></blueData>"#);
         }
+        if matches!(self, Self::Properties) {
+            assert_eq!(xml, SINE);
+        }
         fs::write(&path, xml)?;
         let (main, shell) = mount(app, viewport, ProjectEditor::open(path, true).into())?;
         let project = app.read(|cx| {
@@ -103,6 +109,25 @@ impl Case {
             let handle = mount_properties(app, viewport, project, &shell, |page| {
                 page.audit_permission_rows();
             })?;
+            app.update_window(handle, |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                for id in [
+                    "scripts-withdraw-javascript",
+                    "scripts-withdraw-java",
+                    "scripts-withdraw-external",
+                    "scripts-withdraw-clojure-libraries",
+                ] {
+                    let action = find(window, &[], &id.into()).expect("permission row");
+                    assert!(action.visible());
+                    assert!(
+                        action
+                            .label()
+                            .is_some_and(|name| name.starts_with("Withdraw "))
+                    );
+                }
+            })
+            .map_err(io::Error::other)?;
             return Ok((handle, Some(main)));
         }
 
@@ -131,6 +156,23 @@ impl Case {
         })
         .map_err(io::Error::other)?;
         app.run_until_parked();
+        app.update_window(main, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let title = if matches!(self, Self::Clojure) {
+                "Allow Scripts and Clojure Libraries in This Project?"
+            } else {
+                "Allow Scripts in This Project?"
+            };
+            assert!(snapshots(window).iter().any(|entry| entry.role() == Some(Role::Dialog)
+                && entry.label() == Some(title)));
+            for id in ["scripts-deny", "scripts-once", "scripts-always"] {
+                let action = find(window, &[], &id.into()).expect("permission choice");
+                assert!(action.visible());
+                assert_eq!(action.focused(), Some(id == "scripts-deny"));
+            }
+        })
+        .map_err(io::Error::other)?;
         app.read(|cx| assert!(project.read(cx).script_prompt_open()));
         Ok((main, None))
     }

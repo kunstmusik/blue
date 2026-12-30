@@ -8,20 +8,23 @@ use gpui_kit::component::WindowExt;
 pub(super) enum Case {
     Settings(bool),
     Preview(bool),
+    InvalidInstrument,
 }
 
 impl Case {
-    pub(super) const ALL: [Self; 4] = [
+    pub(super) const ALL: [Self; 5] = [
         Self::Settings(false),
         Self::Settings(true),
         Self::Preview(false),
         Self::Preview(true),
+        Self::InvalidInstrument,
     ];
     pub(super) fn label(self) -> (&'static str, &'static str) {
         match self {
             Self::Settings(false) => ("MidiTrack", "settings-midi"),
             Self::Settings(true) => ("MidiSoundObject", "settings-midi"),
             Self::Preview(false) => ("ImportTrack", "midi-preview"),
+            Self::InvalidInstrument => ("InvalidInstrument", "midi-zero-instrument"),
             Self::Preview(true) => ("ImportSoundObject", "midi-preview"),
         }
     }
@@ -32,7 +35,7 @@ impl Case {
         viewport: Size<Pixels>,
         fixture: &Path,
     ) -> io::Result<AnyWindowHandle> {
-        let (Self::Settings(sound_object) | Self::Preview(sound_object)) = self;
+        let sound_object = matches!(self, Self::Settings(true) | Self::Preview(true));
         let defaults = settings::Defaults {
             midi_import_sound_object: sound_object,
             ..Default::default()
@@ -82,6 +85,48 @@ impl Case {
         })
         .map_err(io::Error::other)?;
         app.run_until_parked();
+        if matches!(self, Self::InvalidInstrument) {
+            let field = |app: &mut VisualTestAppContext, expected: &str, error: bool| {
+                app.update_window(handle, |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    assert!(window.has_active_dialog(cx));
+                    let fields = gpui::base::test_support::snapshots(window);
+                    let instrument = fields
+                        .iter()
+                        .find(|field| {
+                            field.visible() && field.label() == Some("Instrument ID for 0:0")
+                        })
+                        .expect("instrument ID");
+                    assert_eq!(instrument.value(), Some(expected));
+                    let submit =
+                        gpui::base::test_support::find(window, &[], &"midi-import-submit".into())
+                            .unwrap();
+                    assert!(submit.visible());
+                    let warning = Hsla::from(rgb(crate::style::palette::WARNING));
+                    assert_eq!(
+                        window.painted_quads().iter().any(|q| {
+                            q.border_color == warning
+                                && q.bounds.size.width > px(500.).scale(window.scale_factor())
+                                && q.content_mask.bounds.intersects(&q.bounds)
+                        }),
+                        error
+                    );
+                    (instrument.bounds().center(), submit.bounds().center())
+                })
+                .map_err(io::Error::other)
+            };
+            let (at, _) = field(app, "1", false)?;
+            app.simulate_click(handle, at, Modifiers::default());
+            app.simulate_keystrokes(handle, "cmd-a");
+            app.simulate_input(handle, "0");
+            app.run_until_parked();
+            let (_, submit) = field(app, "0", false)?;
+            app.simulate_click(handle, submit, Modifiers::default());
+            app.run_until_parked();
+            field(app, "0", true)?;
+            app.simulate_mouse_move(handle, point(px(1.), px(1.)), None, Modifiers::default());
+        }
         Ok(handle)
     }
 }

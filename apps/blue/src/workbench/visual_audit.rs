@@ -113,7 +113,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         ("sine.blue", if moves { mixer_moves::STUDY } else { SINE })
     };
     let panels = command == Some("--visual-audit");
-    let fixture_sha256 = if properties || dialogs || restore || line || panels {
+    let fixture_sha256 = if properties || dialogs || restore || line || panels || permissions {
         blue_host::sha256_hex(source.as_bytes())
     } else {
         "-".to_owned()
@@ -163,7 +163,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         let folder = output.join(format!("gpui-{scenario}"));
         fs::create_dir(&folder)?;
         let mut record = |name: &str, route: &str, scale: f32, w: u32, h: u32| {
-            let fixture_sha256 = if name == "Welcome" {
+            let fixture_sha256 = if name == "Welcome" || (permissions && name != "Properties") {
                 "-"
             } else {
                 fixture_sha256.as_str()

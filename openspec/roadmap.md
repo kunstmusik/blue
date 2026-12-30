@@ -1106,6 +1106,10 @@ Assess one recorded installed candidate across platforms. Reconcile the parity i
 
 [64-frame cancellation study](specs/rust-development/evidence.md#phase-403-render-cancellation-at-smaller-blocks) retained all five missed windows in the original fixture. Both workloads passed destination protection, cleanup and retry checks.
 
+### Phase 404 — Permission and MIDI import comparisons
+
+[Permission and MIDI comparisons](specs/desktop-workbench/evidence.md#phase-404-permission-and-midi-import-comparisons) cover the two offscreen widths. Keep native prompts and platform input checks separate.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.

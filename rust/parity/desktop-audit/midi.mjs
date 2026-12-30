@@ -1,4 +1,4 @@
-// Renderer-only reference for --midi-import-audit. No devices, picker or commit bridge.
+// Renderer-only reference for --midi-import-audit. No devices or picker. A sentinel rejects any commit attempt.
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { captureRenderer } from './renderer.mjs';
@@ -26,6 +26,7 @@ const preview={fileName:'duet.mid',format:0,ticksPerBeat:96,streams:[0,1].map(ch
 })};
 window.blueAPI={
   getProgramSettings: async()=>settings,
+  commitMidiImport:async()=>{window.unexpectedCommit=true; throw Error('Invalid mapping reached commit')},
   startMidiImport:async()=>({status:'ready',token:'preview',preview}),
 };
 function Preview(){
@@ -65,5 +66,13 @@ createRoot(document.getElementById('root')).render(location.hash==='#import'?<Pr
     await dialog.getByRole('button', { name: 'Import', exact: true }).waitFor();
     assert.equal(await dialog.getByText('Duet', { exact: true }).count(), 2);
     await shot('Import');
+    const instrument = dialog.getByLabel('Instrument ID for 0:0', { exact: true });
+    await instrument.fill('0');
+    await dialog.getByRole('button', { name: 'Import', exact: true }).click();
+    await page.mouse.move(1, 1);
+    await dialog.getByText('Instrument ID must not be zero for 0:0.', { exact: true }).waitFor();
+    assert.equal(await instrument.inputValue(), '0');
+    assert.equal(await page.evaluate(() => window.unexpectedCommit), undefined);
+    await shot('InvalidInstrument');
   },
 );

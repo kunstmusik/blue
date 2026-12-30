@@ -174,23 +174,20 @@ impl Case {
 // A neighboring focused swatch can supply one edge, but never both.
 pub(super) fn assert_orange_focus(pixels: &[u8], width: u32, scale: f32) {
     let rgb = |p: &[u8]| u32::from_be_bytes([0, p[0], p[1], p[2]]);
-    let focused = |p: &[u8]| rgb(p) == crate::style::palette::FOCUS;
+    let focused = |p: &[u8; 4]| rgb(p) == crate::style::palette::FOCUS;
     let margin = (6. * scale).ceil() as usize;
     let rows = pixels
         .chunks_exact(width as usize * 4)
         .filter(|row| {
-            let orange = |p: &[u8]| rgb(p) == crate::color_picker::PRESETS[1];
-            let Some(start) = row.chunks_exact(4).position(orange) else {
+            let row = row.as_chunks::<4>().0;
+            let orange = |p: &[u8; 4]| rgb(p) == crate::color_picker::PRESETS[1];
+            let Some(start) = row.iter().position(orange) else {
                 return false;
             };
-            let end = start
-                + row[start * 4..]
-                    .chunks_exact(4)
-                    .take_while(|p| orange(p))
-                    .count();
+            let end = start + row[start..].iter().take_while(|p| orange(p)).count();
             end - start >= 16
-                && row[..start * 4].rchunks_exact(4).take(margin).any(focused)
-                && row[end * 4..].chunks_exact(4).take(margin).any(focused)
+                && row[..start].iter().rev().take(margin).any(focused)
+                && row[end..].iter().take(margin).any(focused)
         })
         .take(8)
         .count();

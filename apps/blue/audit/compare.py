@@ -75,6 +75,19 @@ CASES = {
         ("Enabled", "project-defaults", "Enabled",
          "Both options on. Check readable selections and Apply emphasis. GPUI retains Kit controls."),
     ],
+    "permissions": [
+        ("Properties", "project-properties-display-rows", "Properties",
+         "Sine Project Information. Check the shared fields and GPUI’s four display-only "
+         "Withdraw rows. Electron leaves this space for Notes."),
+        ("Scripts", "settings-display-rows", None,
+         "Settings with four synthetic Withdraw rows. Inspect labels and alignment."),
+        ("JavaScript", "permission-prompt", None,
+         "Check the isolated interpreter warning and the initial Don't Allow choice."),
+        ("External", "permission-prompt", None,
+         "Check the account warning, example-score $infile and all three actions."),
+        ("Clojure", "permission-prompt", None,
+         "Check the Java warning, both repository names, org.clojure/data.json 2.5.1 and actions."),
+    ],
     "midi": [
         ("MidiTrack", "settings-midi", "Midi",
          "MIDI settings. Check selector alignment. GPUI exposes the import group here, "
@@ -82,6 +95,9 @@ CASES = {
         ("ImportTrack", "midi-preview", "Import",
          "Duet with two channels. Check disclosure icons and dialog actions. "
          "GPUI shows the underlying project. Electron isolates the import dialog."),
+        ("InvalidInstrument", "midi-zero-instrument", "InvalidInstrument",
+         "After Import with instrument ID 0 on stream 0:0. Check the inline error, "
+         "retained values, full note templates and buttons."),
     ],
     "scripts": [
         (language, "source", language,
@@ -170,6 +186,7 @@ def report(gpui, electron, case, gpui_revision, electron_revision, platform):
     sources = [("gpui", gpui, manifest(gpui)), ("electron", electron, manifest(electron))]
     source = {
         "properties": PROPERTIES,
+        "permissions": PROPERTIES.with_name("sine.blue"),
         "dialogs": PROPERTIES.with_name("sine.blue"),
         "panels": PROPERTIES.with_name("sine.blue"),
         "boundaries": PROPERTIES.with_name("sine.blue"),
@@ -194,11 +211,14 @@ def report(gpui, electron, case, gpui_revision, electron_revision, platform):
         for panel, route, reference, focus in CASES[case]:
             images = []
             for (app, directory, rows), name in zip(sources, (panel, reference)):
+                if name is None:
+                    focus = "GPUI only. No corresponding historical renderer surface. " + focus
+                    continue
                 path = directory / f"{app}-{size}" / (name + ".png")
                 row = rows.get((size, name))
                 if not row or row["route"] != (route if app == "gpui" else "renderer"):
                     raise ValueError(f"Missing or unexpected capture route {path}")
-                if row.get("fixture_sha256") != fixture:
+                if row.get("fixture_sha256") != (fixture if reference else "-"):
                     raise ValueError(f"Fixture SHA-256 mismatch {path}")
                 density = float(row["scale"])
                 if density not in (1, 2) or (scale is not None and scale != density):
@@ -242,7 +262,7 @@ img {{ display:block; width:100% }}
 <h1>Blue visual review · {case}</h1>
 <p>{platform} · Dark · zoom per pair. Left GPUI {gpui_revision}, native offscreen rendering.
 Right historical Electron {electron_revision}, isolated Chromium renderer with simulated display scale.</p>
-<p>Shared fixture SHA-256 {fixture}</p>
+<p>Shared fixture SHA-256 for paired views {fixture}</p>
 <p>Inspect each state, clipping, contrast, typography and controls. Differences below guide review.
 No automatic parity, physical input or native Electron window verdict.</p>
 <input type="checkbox" id="native"><label for="native">Full image size</label>
