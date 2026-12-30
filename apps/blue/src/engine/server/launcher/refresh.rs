@@ -30,6 +30,14 @@ use std::{
 const MAX_ENGINE_EVENTS: usize = 8192;
 const MAX_WIRE_BYTES: usize = 4 * 1024 * 1024;
 
+// Consumption retires the control packet, not its quantized reservation.
+// Even a different Track's loop update advances the entire graph revision.
+pub(super) fn can_refresh_clips(state: &ClipSessionState) -> bool {
+    !state.audition_active
+        && !state.commands_in_flight
+        && state.tracks.iter().all(|track| track.pending.is_none())
+}
+
 /// Compiled metadata shared by one launcher session.
 pub(super) struct ClipGraphBase {
     pub(super) compiled: CompiledClipGraph,

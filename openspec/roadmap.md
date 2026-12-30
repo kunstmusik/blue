@@ -938,7 +938,7 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 ### Phase 366 — Separate launcher responsibilities
 
-Split [launcher admission and status, preparation, worker execution and refresh coordination](../apps/blue/src/engine/server/launcher.rs) where the ownership boundaries support it. Reuse launcher/refresh.rs. Test stale replies, cancellation, handoff, failure, session ownership and shutdown.
+[Separated launcher responsibilities](specs/rust-development/evidence.md#phase-366-launcher-responsibilities) while retaining one session owner and the existing refresh coordination.
 
 ### Phase 367 — Organize substantial test suites
 

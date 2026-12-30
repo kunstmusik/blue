@@ -797,7 +797,10 @@ fn undo_prepared_during_publish_rechecks_the_acknowledged_graph() {
 
 #[test]
 fn launch_waits_through_fenced_retry_but_stop_cancels_before_dispatch() {
-    use super::super::{Dispatch, LauncherChange, LauncherCommand, channel, next_command};
+    use super::super::{
+        LauncherChange, LauncherCommand, channel,
+        worker::{Dispatch, next_command},
+    };
     use blue_host::engine::{ClipEntry, ClipGrid};
     use std::collections::VecDeque;
 
@@ -885,7 +888,10 @@ fn launch_waits_through_fenced_retry_but_stop_cancels_before_dispatch() {
 
 #[test]
 fn scoped_stop_uses_published_targets_and_preserves_unrelated_launch_order() {
-    use super::super::{Dispatch, LauncherChange, LauncherCommand, channel, next_command};
+    use super::super::{
+        LauncherChange, LauncherCommand, channel,
+        worker::{Dispatch, next_command},
+    };
     use blue_host::engine::{ClipEntry, ClipGrid};
     use std::collections::VecDeque;
     let mut doc = doc_with_clips(sample_xml());

@@ -1,6 +1,15 @@
 mod orchestra;
 mod saved;
 mod shared_gain;
+use super::admission::channel_with_recall;
+use super::preparation::{
+    capture_config, powered_admission, prepare_mixer_clips, score_routing, shared_inserts,
+    shared_routing,
+};
+use super::worker::{
+    DeferredLaunch, Dispatch, Report, admit_shared_layout, check_retirement, next_command, perform,
+    performer, refuse_job, refuse_score, shared_bank, try_voice,
+};
 use super::*;
 
 const FIXTURE: &str =
