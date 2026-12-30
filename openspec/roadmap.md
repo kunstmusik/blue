@@ -1046,6 +1046,8 @@ Extend the [bundled inventory](specs/project-xml/evidence.md#bundled-project-inv
 
 Extend [cumulative desktop acceptance](electron-parity.md#cumulative-desktop-acceptance) from Welcome and New Project through instruments, Score, nested objects, timing edits, history, clean-state restoration, save, reopen, playback, replay, rendering and safe cancellation. Identify typed setup and substituted pickers at each boundary.
 
+[Cumulative checks](specs/desktop-workbench/evidence.md#phase-391-composition-after-cancellation) separate simulated controls and picker responses from typed model exchange and measured PCM.
+
 ### Phase 392 — Installed performance and memory
 
 Keep timing opt-in and retain raw samples. Measure cold and warm startup, open and save, dense Score, Piano Roll, nested BSB edits, retained history, close and shutdown. Track compile, first verified audio, Stop, replay, render throughput and cancellation cleanup. Separate native presentation, null audio and hardware.

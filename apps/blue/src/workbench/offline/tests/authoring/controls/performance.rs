@@ -163,23 +163,56 @@ fn perform_ui_authored_composition(cx: &mut TestAppContext) {
     let second = outputs.join("competing.wav");
     render_and_check(cx, &mut view, &first);
     let published = fs::read(&first).unwrap();
+    // Leave a real edit on the redo stack. Neither cancellation nor
+    // publishing the retry may consume it, dirty the document or save it.
+    let check = |view: &mut VisualTestContext, tempo: bool| {
+        assert_eq!(view.document_path().as_ref(), Some(&path));
+        assert_eq!(workbench(view).1, project);
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        view.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let toggle =
+                gpui::base::test_support::find(window, &[], &"timeline-use-tempo".into()).unwrap();
+            assert_eq!(toggle.label(), Some("Use Tempo"));
+            assert!(toggle.visible() && !toggle.disabled().unwrap_or(false));
+            assert_eq!(toggle.checked(), Some(tempo));
+            let editor = project.read(cx);
+            assert!(!editor.pending(cx));
+            let history = editor.history().unwrap();
+            assert_eq!(history.dirty(), !tempo);
+            assert_eq!(
+                history.undo_label(),
+                (!tempo).then_some("Disable Tempo Map")
+            );
+            assert_eq!(history.redo_label(), tempo.then_some("Disable Tempo Map"));
+            let doc = history.document();
+            assert_eq!(doc.score_timing().unwrap().tempo_enabled, tempo);
+            let xml = doc.project().unwrap().save_xml();
+            assert_eq!(xml.as_bytes() == saved, tempo);
+            (doc.revision(), xml)
+        })
+    };
+    click(&mut view, "timeline-use-tempo");
+    let (_, edited) = check(&mut view, false);
+    shortcut(&mut view, "z");
+    let clean = check(&mut view, true);
     cancel_before_publication(cx, &mut view, &second);
     assert_eq!(fs::read(&first).unwrap(), published);
+    assert_eq!(check(&mut view, true), clean);
+    shortcut(&mut view, "shift-z");
+    assert_eq!(check(&mut view, false).1, edited);
+    shortcut(&mut view, "z");
+    let restored = check(&mut view, true);
+
+    // Measure a newly published WAV at the restored tempo, then exercise
+    // the history again through the focused workbench after dismissal.
     render_and_check(cx, &mut view, &outputs.join("retry.wav"));
+    assert_eq!(check(&mut view, true), restored);
+    shortcut(&mut view, "shift-z");
+    assert_eq!(check(&mut view, false).1, edited);
+    shortcut(&mut view, "z");
+    check(&mut view, true);
     assert_eq!(fs::read(&first).unwrap(), published);
     assert_eq!(fs::read(&second).unwrap(), b"independent writer");
     assert_eq!(directory_entries(&outputs).len(), 3);
-    assert_eq!(view.document_path(), Some(path.clone()));
-    assert_eq!(fs::read(path).unwrap(), saved);
-    assert_eq!(workbench(&mut view).1, project);
-    cx.read(|cx| {
-        let editor = project.read(cx);
-        assert!(!editor.pending(cx));
-        let history = editor.history().unwrap();
-        assert!(!history.dirty());
-        assert_eq!(
-            history.document().project().unwrap().save_xml().as_bytes(),
-            saved
-        );
-    });
 }
