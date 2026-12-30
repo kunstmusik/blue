@@ -75,3 +75,15 @@ The checks use existing text probes and leave application code unchanged. They d
 ## Phase 351 managed overlays
 
 Use a controlled catalog and real Kit editor for the constrained completion list and subsequent opcode hover card. Verify popup-specific content and bounds, rendered dismissal and continued editor focus. For the managed All Notes Off hint, isolate the actual control near a right edge and observe its accessible description, popup role and painted background independently. Keep the label probe on Blue-owned text. Kit's internal match styling, plain hint text and native accessibility output require separate observations. No runtime or dependency change.
+
+## Phase 374 populated audio repair
+
+Extend the [Phase 143 comparison](../../specs/desktop-workbench/evidence.md#phase-143-project-audio-repair-and-import) with two unresolved paths and a staged replacement. At `1a0534d9c`, Electron's `MissingAudioAssetsModal.tsx` supplies table structure and a bold Title 2. GPUI renders a flat list of identically named Browse buttons and uses weight 500 for column labels. Give actions the original path in their accessible name so users can identify each target without table navigation. Use the desktop Headline role for column headings and keep standard Body controls including compact row actions. Electron uses medium headings and Callout row actions.
+
+Exercise the scoped GPUI layout probe and AccessKit tree at 1200×768 and 100% and 900×650 and 120%. Confirm the row actions fit inside the list and the footer stays reachable. Clear and Escape must leave the original references and history untouched. Use a disposable audio root, simulated picker and existing GPUI dependencies. Fresh matched screenshots, screen reader speech and physical devices remain unverified.
+
+## Phase 374 Score ruler form
+
+Extend the [Phase 241 comparison](../../specs/desktop-workbench/evidence.md#phase-241-smpte-editing). Electron's `RulerConfigDialog.tsx` names each format selector separately. GPUI exposes only the current value, which can be the same for both rulers. Check the selected values with both rulers set to Time, the secondary checkbox and a staged drop-frame rate at 900×650 and 120%. Preserve selected values in the accessible names and visible Body text. Verify the local draft still cancels without changing the project. Keep the existing named heading, Kit dialog ownership and command routing. This uses simulated input and the test accessibility tree.
+
+Run both focused suites with `pnpm rust:ui:test workbench::missing_audio:: -- workbench::timeline::timing::`. The tests first reproduced Roboto 13/16 at weight 500 on Original File and the checkbox name Enabled without a ruler identifier. After the changes all 25 cases passed on the macOS test backend.

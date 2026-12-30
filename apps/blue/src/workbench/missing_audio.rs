@@ -522,7 +522,7 @@ impl Render for Repair {
                 .id((id, index))
                 .whitespace_normal()
                 .overflow_hidden()
-                .child(value.clone())
+                .child(crate::style::observed(id, value.clone()))
                 .tooltip(move |window, cx| crate::style::hint(value.clone()).build(window, cx))
         };
         let frame = || {
@@ -550,9 +550,9 @@ impl Render for Repair {
             .child(
                 frame()
                     .text_color(rgb(palette::MUTED))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(column().child("Original File"))
-                    .child(column().child("New File"))
+                    .blue_text(TextRole::Headline)
+                    .child(column().child(crate::style::measured("Original File")))
+                    .child(column().child(crate::style::measured("New File")))
                     .child(actions()),
             )
             .children(self.rows.iter().enumerate().map(|(index, row)| {
@@ -568,6 +568,10 @@ impl Render for Repair {
                                     .debug_selector(move || format!("missing-audio-browse-{index}"))
                                     .with_size(Size::Small)
                                     .blue_label("Browse")
+                                    .accessibility_label(format!(
+                                        "Browse to replace {}",
+                                        row.original
+                                    ))
                                     .disabled(self.busy || !current)
                                     .on_click(cx.listener(move |repair, _, w, cx| {
                                         repair.browse(index, w, cx)
@@ -576,9 +580,16 @@ impl Render for Repair {
                             .when(row.choice.is_some(), |buttons| {
                                 buttons.child(
                                     Button::new(("missing-audio-clear", index))
+                                        .debug_selector(move || {
+                                            format!("missing-audio-clear-{index}")
+                                        })
                                         .outline()
                                         .with_size(Size::Small)
                                         .blue_label("Clear")
+                                        .accessibility_label(format!(
+                                            "Clear replacement for {}",
+                                            row.original
+                                        ))
                                         .disabled(self.busy || !current)
                                         .on_click(cx.listener(move |repair, _, _, cx| {
                                             repair.rows[index].choice = None;
@@ -623,6 +634,7 @@ impl Render for Repair {
                 column.child(
                     div()
                         .id("missing-audio-scroll")
+                        .debug_selector(|| "missing-audio-scroll".into())
                         .bg(rgb(palette::LIST_BACKGROUND))
                         .px(unit(16.))
                         .py(unit(12.))

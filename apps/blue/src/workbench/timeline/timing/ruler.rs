@@ -191,6 +191,7 @@ impl Ruler {
     fn selector<T: Copy + PartialEq + 'static, const N: usize>(
         &self,
         id: &'static str,
+        label: &'static str,
         selected: T,
         choices: [(T, &'static str); N],
         change: fn(&mut Values, T),
@@ -229,7 +230,7 @@ impl Ruler {
                             .px(unit(8.))
                             .py_0()
                             .min_w_0()
-                            .accessibility_label(title)
+                            .accessibility_label(format!("{label}, {title}"))
                             .child(
                                 div()
                                     .flex()
@@ -239,7 +240,9 @@ impl Ruler {
                                     .min_w_0()
                                     .blue_text(TextRole::Body)
                                     .font_weight(FontWeight::NORMAL)
-                                    .child(div().truncate().child(title))
+                                    .child(
+                                        div().truncate().child(crate::style::observed(id, title)),
+                                    )
                                     .child(
                                         Icon::new(IconName::ChevronDown)
                                             .size(unit(14.))
@@ -277,7 +280,7 @@ impl Render for Ruler {
             div()
                 .blue_text(TextRole::Headline)
                 .font_weight(FontWeight::BOLD)
-                .child(title)
+                .child(crate::style::measured(title))
         };
         let formats = FORMATS.map(|(unit, label, _)| (unit, label));
         div()
@@ -309,6 +312,7 @@ impl Render for Ruler {
                     .child(heading("Primary Ruler"))
                     .child(self.selector(
                         "score-ruler-primary",
+                        "Primary ruler format",
                         self.values.units[0],
                         formats,
                         |values, v| values.units[0] = v,
@@ -318,6 +322,7 @@ impl Render for Ruler {
                     .child(
                         Checkbox::new("score-ruler-enabled")
                             .blue_label("Enabled")
+                            .accessibility_label("Secondary ruler enabled")
                             .checked(self.values.enabled)
                             .on_change(cx.listener(|form, &enabled, _, cx| {
                                 form.values.enabled = enabled;
@@ -327,6 +332,7 @@ impl Render for Ruler {
                     .children(self.values.enabled.then(|| {
                         self.selector(
                             "score-ruler-secondary",
+                            "Secondary ruler format",
                             self.values.units[1],
                             formats,
                             |values, v| values.units[1] = v,
@@ -336,6 +342,7 @@ impl Render for Ruler {
                     .child(heading("SMPTE Settings"))
                     .child(self.selector(
                         "score-ruler-smpte",
+                        "SMPTE format",
                         self.values.format,
                         SmpteFormatChoice::ALL.map(|f| (f, f.label())),
                         |values, v| values.format = v,

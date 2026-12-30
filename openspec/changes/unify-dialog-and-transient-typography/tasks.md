@@ -5,6 +5,8 @@
 - [x] 1.2a Check [permission and offline dialog actions](design.md#phase-351-permission-and-offline-dialog-actions) in constrained simulated windows, including default refusal, cancellation and return to the invoking pane.
 - [x] 1.2b Check [Code Repository discard actions](design.md#code-repository-discard-actions) in the nested prompt at 200% zoom, including safe focus, Enter, Escape, pointer choices and draft preservation.
 - [x] 1.2c Check the [simulated Linux prompt](design.md#simulated-linux-prompt) with a long file path, including accessible focus, title and detail metrics, selected button bounds and keyboard cancellation.
+- [x] 1.2d Check [populated audio repair](design.md#phase-374-populated-audio-repair) headings, row-specific accessible controls, staged replacements, bounds and cancellation at both audit sizes.
+- [x] 1.2e Exercise [Score ruler choices](design.md#phase-374-score-ruler-form) with identical values, secondary enabled, staged SMPTE changes and Escape in a constrained window.
 - [x] 1.3 Apply shared content treatment and test Generated CSD loading, failure and content transitions with synthetic state and no host execution.
 - [ ] 1.4 Check previews, tooltips, notifications, completion matches and documentation, dropdown values, focus restoration and cancellation.
 

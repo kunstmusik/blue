@@ -227,6 +227,79 @@ fn changing_the_score_revision_retires_a_floating_map(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn populated_ruler_settings_distinguish_equal_formats_and_keep_the_draft_local(
+    cx: &mut TestAppContext,
+) {
+    use crate::style::{TextRole, palette, probe};
+    use gpui::{FontWeight, Role, base::test_support::find, px, rgb, size};
+    let (_dir, shell, mut view) = open_score(cx, SINE, true);
+    let project = cx.read(|cx| project(&shell, cx));
+    view.simulate_accessibility_activation();
+    click(&mut view, "timeline-ruler-menu");
+    click(&mut view, "timeline-configure-ruler");
+    view.simulate_resize(size(px(900.), px(650.)));
+    view.dispatch_action(crate::zoom::ZoomIn);
+    view.dispatch_action(crate::zoom::ZoomIn);
+    view.run_until_parked();
+    assert_eq!(view.read(crate::zoom::percent), 120);
+
+    let toggle = |view: &mut VisualTestContext| {
+        view.update(|window, _| find(window, &[], &"score-ruler-enabled".into()).unwrap())
+    };
+    let off = toggle(&mut view);
+    assert_eq!(off.role(), Some(Role::CheckBox));
+    assert_eq!(off.checked(), Some(false));
+    view.simulate_click(off.bounds().center(), Modifiers::default());
+    view.run_until_parked();
+    assert_eq!(toggle(&mut view).checked(), Some(true));
+    click(&mut view, "score-ruler-primary");
+    view.simulate_keystrokes("end up up up enter");
+    view.run_until_parked();
+    click(&mut view, "score-ruler-smpte");
+    view.simulate_keystrokes("end up enter");
+    view.run_until_parked();
+
+    // Measure the normal state after closing the hovered format menu.
+    view.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Modifiers::default());
+    view.run_until_parked();
+    let metrics = probe::Probe::start();
+    probe::assert_heading(&mut view, "Ruler Configuration");
+    metrics.assert_weight(
+        "dialog-heading",
+        TextRole::Title2,
+        FontWeight::BOLD,
+        rgb(palette::FOREGROUND).into(),
+    );
+    assert_eq!(toggle(&mut view).label(), Some("Secondary ruler enabled"));
+    for (id, label) in [
+        ("score-ruler-primary", "Primary ruler format, Time"),
+        ("score-ruler-secondary", "Secondary ruler format, Time"),
+        ("score-ruler-smpte", "SMPTE format, 59.94 fps (DF)"),
+    ] {
+        let selector = view.update(|window, _| find(window, &[], &id.into()).unwrap());
+        assert_eq!(selector.role(), Some(Role::Button));
+        assert_eq!(selector.label(), Some(label));
+        assert!(selector.visible());
+        metrics.assert_label(id, TextRole::Body, rgb(palette::FOREGROUND).into());
+    }
+    for heading in ["Primary Ruler", "Secondary Ruler", "SMPTE Settings"] {
+        metrics.assert_label(heading, TextRole::Headline, rgb(palette::FOREGROUND).into());
+    }
+    metrics.assert_label("Enabled", TextRole::Body, rgb(palette::FOREGROUND).into());
+    metrics.assert_dialog_button(&mut view, "score-ruler-cancel", "Cancel", palette::BRIGHT);
+    metrics.assert_dialog_button(&mut view, "score-ruler-ok", "OK", palette::BRIGHT);
+    crate::test_support::press_key(&mut view, "escape");
+    assert!(view.debug_bounds("score-ruler-editor").is_none());
+    cx.read(|cx| {
+        let project = project.read(cx);
+        assert!(!project.history().unwrap().dirty());
+        let transport = project.transport().unwrap();
+        assert!(!transport.secondary_ruler_enabled());
+        assert_eq!(transport.smpte_frame_rate(), 24.);
+    });
+}
+
+#[gpui::test]
 fn smpte_ruler_draft_is_local_until_confirmed_and_survives_save_and_replay(
     cx: &mut TestAppContext,
 ) {

@@ -66,6 +66,109 @@ fn paths(editor: &ProjectEditor) -> Vec<String> {
 }
 
 #[gpui::test]
+fn populated_audio_repair_distinguishes_row_actions_and_cancels_staged_files(
+    cx: &mut TestAppContext,
+) {
+    use crate::style::{TextRole, palette, probe};
+    use gpui::{FontWeight, Role, px, rgb, size};
+
+    let (dir, _, editor, mut view) = setup(cx);
+    let replacement = dir.path().join("found.wav");
+    test_support::write_track_wave(&replacement, 100, 200);
+    view.simulate_accessibility_activation();
+    let browse = |cx: &mut TestAppContext, view: &mut VisualTestContext| {
+        click(view, "missing-audio-browse-0");
+        cx.simulate_path_prompt_response(|_| Some(vec![replacement.clone()]));
+        view.run_until_parked();
+    };
+    browse(cx, &mut view);
+
+    for (width, height, zoom) in [(1200., 768., 100), (900., 650., 120)] {
+        view.simulate_resize(size(px(width), px(height)));
+        if zoom == 120 {
+            view.dispatch_action(crate::zoom::ZoomIn);
+            view.dispatch_action(crate::zoom::ZoomIn);
+        }
+        view.run_until_parked();
+        assert_eq!(view.read(crate::zoom::percent), zoom);
+        let metrics = probe::Probe::start();
+        probe::assert_heading(&mut view, "Locate Missing Audio Files");
+        metrics.assert_weight(
+            "dialog-heading",
+            TextRole::Title2,
+            FontWeight::BOLD,
+            rgb(palette::EMPHASIS).into(),
+        );
+        for heading in ["Original File", "New File"] {
+            metrics.assert_label(heading, TextRole::Headline, rgb(palette::MUTED).into());
+        }
+        for column in ["original", "replacement"] {
+            metrics.assert_label(column, TextRole::Body, rgb(palette::FOREGROUND).into());
+        }
+        let list = view.debug_bounds("missing-audio-scroll").unwrap();
+        for (id, caption, name) in [
+            (
+                ("missing-audio-browse", 0usize),
+                "Browse",
+                "Browse to replace source.wav",
+            ),
+            (
+                ("missing-audio-browse", 1),
+                "Browse",
+                "Browse to replace later.wav",
+            ),
+            (
+                ("missing-audio-clear", 0),
+                "Clear",
+                "Clear replacement for source.wav",
+            ),
+        ] {
+            let action = view.update(|window, _| {
+                gpui::base::test_support::find(window, &[], &id.into()).unwrap()
+            });
+            assert_eq!(action.role(), Some(Role::Button));
+            assert_eq!(action.label(), Some(name));
+            assert!(action.visible());
+            metrics.assert_label(caption, TextRole::Body, rgb(palette::BRIGHT).into());
+            let button = action.bounds();
+            assert!(
+                !button.is_empty()
+                    && list.contains(&button.origin)
+                    && list.contains(&button.bottom_right()),
+                "{name} at {button:?} outside {list:?}",
+            );
+        }
+        let cancel = metrics.assert_dialog_button(
+            &mut view,
+            "missing-audio-close",
+            "Cancel",
+            palette::BRIGHT,
+        );
+        let ok = metrics.assert_dialog_button(
+            &mut view,
+            "missing-audio-apply",
+            "OK",
+            palette::ON_PRIMARY,
+        );
+        assert!(list.bottom() <= cancel.bounds().top());
+        assert!(cancel.bounds().right() <= ok.bounds().left());
+    }
+
+    click(&mut view, "missing-audio-clear-0");
+    assert!(view.debug_bounds("missing-audio-clear-0").is_none());
+    browse(cx, &mut view);
+    assert!(view.debug_bounds("missing-audio-clear-0").is_some());
+    test_support::press_key(&mut view, "escape");
+    assert!(view.debug_bounds("missing-audio-assets").is_none());
+    cx.read(|cx| {
+        let editor = editor.read(cx);
+        assert_eq!(paths(editor), ["source.wav", "later.wav"]);
+        assert!(!editor.history().unwrap().dirty());
+        assert_eq!(editor.history().unwrap().undo_label(), None);
+    });
+}
+
+#[gpui::test]
 fn missing_audio_repair_accepts_selected_rows_only_and_replays_one_history_step(
     cx: &mut TestAppContext,
 ) {

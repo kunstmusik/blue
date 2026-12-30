@@ -970,7 +970,7 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 ### Phase 374 — Rendered desktop checks
 
-Extend automated coverage of populated dialogs, typography, accessible controls and constrained layouts. Keep physical display checks separate.
+[Populated audio repair and ruler forms](specs/desktop-workbench/evidence.md#phase-374-populated-dialogs) passed constrained typography, accessibility tree and cancellation checks.
 
 ### Phase 375 — Installed recovery and rollback
 
