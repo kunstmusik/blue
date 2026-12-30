@@ -12,6 +12,7 @@ pub(super) enum Sample {
     Midi(midi::Case),
     Clips(bool),
     Completion(bool),
+    Script(bool),
     ProjectDefaults(bool),
     Permissions(permissions::Case),
     Welcome,
@@ -63,6 +64,8 @@ impl Sample {
             Self::Midi(case) => case.label(),
             Self::Clips(false) => ("Playing", "controlled-loop-440"),
             Self::Clips(true) => ("Edited", "controlled-loop-880"),
+            Self::Script(false) => ("JavaScript", "source"),
+            Self::Script(true) => ("Python", "source"),
             Self::Completion(false) => ("Completion", "osc"),
             Self::Completion(true) => ("Help", "oscili"),
             Self::ProjectDefaults(false) => ("Defaults", "project-defaults"),
@@ -94,6 +97,7 @@ impl Sample {
     ) -> io::Result<(AnyWindowHandle, Option<AnyWindowHandle>)> {
         let input = match self {
             Self::Midi(case) => return Ok((case.open(app, viewport, fixture)?, None)),
+            Self::Script(python) => return Ok((completion::script(app, viewport, python)?, None)),
             Self::Completion(help) => return Ok((completion::open(app, viewport, help)?, None)),
             Self::ProjectDefaults(enabled) => {
                 let handle = app

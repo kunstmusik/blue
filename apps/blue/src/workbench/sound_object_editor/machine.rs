@@ -381,6 +381,12 @@ impl SoundObjectEditor {
                         .default_value(text.clone());
                     if csound {
                         editor.language(crate::csound::LANGUAGE)
+                    } else if key == Code && sound.score_mode == MachineScoreMode::Script {
+                        match sound.language {
+                            MachineLanguage::Python => editor.language("python"),
+                            MachineLanguage::JavaScript => editor.language("javascript"),
+                            MachineLanguage::Clojure | MachineLanguage::External => editor,
+                        }
                     } else {
                         editor
                     }

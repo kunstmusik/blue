@@ -109,6 +109,8 @@ test(
       ['apps/blue/assets/fonts/Roboto-SemiBold-OFL.txt', 'Roboto-SemiBold-OFL.txt'],
       ['apps/blue/assets/tree-sitter-MIT.txt', 'tree-sitter-MIT.txt'],
       ['apps/blue/assets/tree-sitter-csound-MIT.txt', 'tree-sitter-csound-MIT.txt'],
+      ['apps/blue/assets/tree-sitter-javascript-MIT.txt', 'tree-sitter-javascript-MIT.txt'],
+      ['apps/blue/assets/tree-sitter-python-MIT.txt', 'tree-sitter-python-MIT.txt'],
       ['apps/blue/assets/csound-opcodes-NOTICE.txt', 'Csound-opcodes-NOTICE.txt'],
       ['examples/THIRD_PARTY_NOTICES.md', 'Examples-THIRD-PARTY-NOTICES.md'],
     ]) {

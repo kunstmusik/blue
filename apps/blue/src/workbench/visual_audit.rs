@@ -48,6 +48,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
     let command = command.as_deref().and_then(|value| value.to_str());
     let clips = command == Some("--clips-repeat-audit");
     let midi = command == Some("--midi-import-audit");
+    let scripts = command == Some("--script-audit");
     let completion = command == Some("--completion-audit");
     let defaults = command == Some("--project-defaults-audit");
     let permissions = command == Some("--permissions-audit");
@@ -58,6 +59,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
             "--permissions-audit"
             | "--project-defaults-audit"
             | "--clips-repeat-audit"
+            | "--script-audit"
             | "--completion-audit"
             | "--midi-import-audit"
             | "--visual-audit"
@@ -101,7 +103,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         ("wide".to_owned(), 1200, 768, 100),
         ("small".to_owned(), 900, 650, 120),
     ];
-    if permissions || defaults || completion || clips || midi {
+    if permissions || defaults || completion || scripts || clips || midi {
         scenarios = vec![
             ("wide".into(), 1200, 900, 100),
             ("small".into(), 900, 768, 100),
@@ -211,6 +213,8 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
             [false, true].map(samples::Sample::Clips).to_vec()
         } else if midi {
             midi::Case::ALL.map(samples::Sample::Midi).to_vec()
+        } else if scripts {
+            [false, true].map(samples::Sample::Script).to_vec()
         } else if completion {
             [false, true].map(samples::Sample::Completion).to_vec()
         } else if defaults {
@@ -276,6 +280,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                 || orchestra
                 || permissions
                 || defaults
+                || scripts
                 || completion
                 || clips
                 || midi
@@ -287,6 +292,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                         midi::Case::Settings(false) | midi::Case::Preview(false),
                     )
                     | samples::Sample::Clips(false)
+                    | samples::Sample::Script(false)
                     | samples::Sample::Completion(false)
                     | samples::Sample::ProjectDefaults(false)
                     | samples::Sample::OrchestraBody(false)
@@ -300,6 +306,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                         midi::Case::Settings(true) | midi::Case::Preview(true),
                     )
                     | samples::Sample::Clips(true)
+                    | samples::Sample::Script(true)
                     | samples::Sample::Completion(true)
                     | samples::Sample::ProjectDefaults(true)
                     | samples::Sample::OrchestraBody(true)
@@ -356,7 +363,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         } else if permissions {
             assert_eq!(visits.len(), permissions::Case::ALL.len());
             app.read(|cx| assert!(crate::script_permission::store::entries(cx).is_empty()));
-        } else if assignment || orchestra || defaults || completion || clips {
+        } else if assignment || orchestra || defaults || completion || scripts || clips {
             assert_eq!(visits.len(), 2, "{scenario} paired comparison");
         } else {
             assert_eq!(visits.len(), 27, "{scenario} route count");

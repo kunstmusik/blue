@@ -131,13 +131,12 @@ impl Draft {
         let mut udo_style = None;
         let mut process_on_load = None;
         let object_type = model.resource.preview().object_type;
-        let source_language = match object_type.rsplit('.').next() {
-            Some("PythonInstrument" | "PythonObject") => Some("python"),
-            Some("JavaScriptInstrument" | "JavaScriptObject") => Some("javascript"),
-            Some("ClojureObject") => Some("clojure"),
-            Some("External") => None,
-            _ => Some(csound::LANGUAGE),
-        };
+        let syntax = values
+            .iter()
+            .chain(&baseline)
+            .find(|(key, _)| *key == Key::ExternalSyntax)
+            .map(|(_, syntax)| syntax.as_str());
+        let source_language = crate::script_highlighting::library(&object_type, syntax);
         for (key, original) in &baseline {
             let text = values
                 .iter()
@@ -194,6 +193,21 @@ impl Draft {
                 subscriptions.push(cx.observe(&input, |_, _, cx| cx.notify()));
                 short.push((*key, input));
             }
+        }
+        // External syntax is editable independently of the source. Keep the
+        // existing code buffer, its selections and local undo across changes.
+        if let Some((_, syntax)) = short.iter().find(|(key, _)| *key == Key::ExternalSyntax)
+            && let Some((_, editor)) = long.iter().find(|(key, _)| *key == Key::Code)
+        {
+            let editor = editor.clone();
+            subscriptions.push(cx.observe(syntax, move |_, syntax, cx| {
+                // Match EditorState::new's unnamed language, including its editing defaults.
+                let language = crate::script_highlighting::external(&syntax.read(cx).value())
+                    .unwrap_or_default();
+                if editor.read(cx).language_name().as_ref() != language {
+                    editor.update(cx, |state, cx| state.set_highlighter(language, cx));
+                }
+            }));
         }
         Self {
             viewport: ScrollHandle::new(),

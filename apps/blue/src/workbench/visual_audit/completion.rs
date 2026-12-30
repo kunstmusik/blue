@@ -1,4 +1,4 @@
-//! The Csound editor in isolation, with bundled names and generated help.
+//! Isolated source editors and Csound completion with bundled names and generated help.
 //! No engine scanner, manual client, evaluation handler or project is installed.
 use super::*;
 use crate::{
@@ -79,4 +79,35 @@ pub(super) fn open(
         assert_eq!(state.hover_popover().is_some(), help);
     });
     Ok(handle)
+}
+
+/// Paired with rust/parity/desktop-audit/scripts.mjs. No script host or project.
+pub(super) fn script(
+    app: &mut VisualTestAppContext,
+    viewport: Size<Pixels>,
+    python: bool,
+) -> io::Result<AnyWindowHandle> {
+    let (language, source) = if python {
+        ("python", "# café\nlevel = 42\nif level:\n    name = '音'")
+    } else {
+        (
+            "javascript",
+            "// café\nconst level = 42;\nif (level) {\n    const name = '音';\n}",
+        )
+    };
+    let handle = app
+        .open_offscreen_window(viewport, |window, cx| {
+            let editor = cx.new(|cx| {
+                EditorState::new(window, cx)
+                    .line_number(true)
+                    .soft_wrap(false)
+                    .default_value(source)
+                    .language(language)
+            });
+            let frame = cx.new(|_| Frame(editor));
+            cx.new(|cx| gpui::component::Root::new(frame, window, cx))
+        })
+        .map_err(io::Error::other)?;
+    app.run_until_parked();
+    Ok(handle.into())
 }

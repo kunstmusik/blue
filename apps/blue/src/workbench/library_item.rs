@@ -143,14 +143,14 @@ impl Item {
         self.reload_failed = false;
         self.tabs.clear();
         self.index = 0;
-        let mut add = |label, text: &str, csound| {
+        let mut add = |label, text: &str, language: Option<&'static str>| {
             let editor = cx.new(|cx| {
                 let editor = EditorState::new(window, cx)
                     .line_number(true)
                     .soft_wrap(false)
                     .default_value(text.to_owned());
-                if csound {
-                    editor.language(crate::csound::LANGUAGE)
+                if let Some(language) = language {
+                    editor.language(language)
                 } else {
                     editor
                 }
@@ -160,14 +160,24 @@ impl Item {
         if self.draft.is_none()
             && let Some(code) = &content.preview.code
         {
-            add("Code", code, true);
+            let syntax = content
+                .preview
+                .fields
+                .iter()
+                .find(|(name, _)| name == "Syntax")
+                .map(|(_, value)| value.as_str());
+            add(
+                "Code",
+                code,
+                crate::script_highlighting::library(&content.preview.object_type, syntax),
+            );
         }
         if self.draft.is_none()
             && let Some(comments) = &content.preview.comments
         {
-            add("Comments", comments, false);
+            add("Comments", comments, None);
         }
-        add("XML", &content.xml, false);
+        add("XML", &content.xml, None);
         self.content = Some(content);
         self.sync_roll_ui(window, cx);
         cx.notify();

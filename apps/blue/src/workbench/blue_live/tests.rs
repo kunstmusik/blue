@@ -524,6 +524,17 @@ fn live_script_draft_applies_through_history(cx: &mut TestAppContext) {
         "ctrl-a"
     });
     let original = cx.read(|cx| {
+        let live = shell.read(cx).blue_live.as_ref().unwrap().read(cx);
+        assert_eq!(
+            live.score
+                .as_ref()
+                .unwrap()
+                .input
+                .read(cx)
+                .language_name()
+                .as_ref(),
+            "python"
+        );
         document(&project, cx).unwrap().blue_live().unwrap().cells[0]
             .script_text
             .clone()

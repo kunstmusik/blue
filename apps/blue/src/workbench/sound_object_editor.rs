@@ -577,9 +577,7 @@ impl SoundObjectEditor {
                         syntax_type,
                         ..
                     } => {
-                        let grammar = syntax_type
-                            .eq_ignore_ascii_case("Csound")
-                            .then_some(crate::csound::LANGUAGE);
+                        let grammar = crate::script_highlighting::external(syntax_type);
                         (score_text, grammar, None)
                     }
                     SoundObjectContent::Script {

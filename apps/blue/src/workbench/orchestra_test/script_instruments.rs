@@ -49,6 +49,16 @@ fn script_sources_and_embedded_udos_author_save_and_replay_without_runtime(
         let initial = cx.read(|cx| {
             let p = project.read(cx);
             assert!(!p.java_enabled());
+            let language = |tab| p.instrument_editor(tab).unwrap().read(cx).language_name();
+            assert_eq!(
+                language(InstrumentTab::Body).as_ref(),
+                if test { "python" } else { "javascript" }
+            );
+            assert_eq!(language(InstrumentTab::GlobalOrc).as_ref(), "csound");
+            assert_ne!(
+                language(InstrumentTab::Comments),
+                language(InstrumentTab::Body)
+            );
             p.instruments().last().unwrap().clone()
         });
         assert_eq!(initial.kind, kind);

@@ -910,9 +910,7 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 ### Phase 359 — JavaScript and Python syntax highlighting
 
-Plan a desktop-workbench OpenSpec change for source editors that know the script language. Start with [Score scripts](../apps/blue/src/workbench/sound_object_editor/scripts.rs), [library drafts](../apps/blue/src/workbench/library_item/draft.rs) and [Python note processors](../apps/blue/src/workbench/timeline/note_processors/code.rs), which already check the language registry. Cover Orchestra and Track instruments, Blue Live cells, Machine Script mode and explicitly tagged External source, including shared and detached editors. Compare against Electron. Evaluate highlighting the editable [console input](../apps/blue/src/workbench/console/view.rs) separately, preserving history and multiline submission. Leave external command lines, transcripts, comment fields and unknown languages plain. Preserve Csound highlighting, completion and snippet routing.
-
-Evaluate the pinned Kit's JavaScript and Python grammar features and review grammar and query licenses, desktop inventory and packaged notices. Test actual token colors, incomplete and Unicode input, incremental edits and language switches. Preserve text, selection, focus, drafts, undo and dirty state. Highlighting must never run code, ask for execution permission or change project XML.
+[Implemented and checked](specs/desktop-workbench/evidence.md#phase-359-script-highlighting) for declared JavaScript and Python source. The same grammars work without execution permission. Console input stays plain to preserve history and multiline submission.
 
 ### Phase 360 — Note Processors in Score Object Properties
 

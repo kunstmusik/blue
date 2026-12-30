@@ -65,6 +65,7 @@ impl InstrumentTab {
                 self == Self::Body && kind == Some("blue.orchestra.JavaScriptInstrument");
             let mut editor = if python || javascript {
                 EditorState::new(window, cx)
+                    .language(if python { "python" } else { "javascript" })
                     .line_number(python)
                     .indent_guides(false)
                     .folding(false)

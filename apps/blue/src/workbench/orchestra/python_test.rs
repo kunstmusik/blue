@@ -755,6 +755,13 @@ mod tests {
                 .clone()
         });
         let job = child.update(|window, cx| {
+            let source = orchestra
+                .read(cx)
+                .project
+                .read(cx)
+                .editor_of(&target, InstrumentTab::Body)
+                .unwrap();
+            assert_eq!(source.read(cx).language_name().as_ref(), "python");
             orchestra.update(cx, |this, cx| this.begin_python_test(&target, window, cx))
         });
         let job = job.expect("Test runs for a Track instrument");

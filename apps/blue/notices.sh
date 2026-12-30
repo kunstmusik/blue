@@ -36,6 +36,8 @@ notice apps/blue/assets/LICENSE-LUCIDE LICENSE-LUCIDE
 notice apps/blue/assets/csound-opcodes-NOTICE.txt Csound-opcodes-NOTICE.txt
 notice apps/blue/assets/tree-sitter-MIT.txt tree-sitter-MIT.txt
 notice apps/blue/assets/tree-sitter-csound-MIT.txt tree-sitter-csound-MIT.txt
+notice apps/blue/assets/tree-sitter-javascript-MIT.txt tree-sitter-javascript-MIT.txt
+notice apps/blue/assets/tree-sitter-python-MIT.txt tree-sitter-python-MIT.txt
 notice rust/LICENSE-blue-data-MIT Blue-data-MIT.txt
 notice rust/licenses/roxmltree-MIT.txt roxmltree-MIT.txt
 notice rust/licenses/ego-tree-ISC.txt ego-tree-ISC.txt

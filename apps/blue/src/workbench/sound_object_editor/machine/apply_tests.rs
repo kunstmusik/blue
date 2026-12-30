@@ -411,3 +411,36 @@ fn machine_apply_held_keys_cannot_retarget_another_placement(cx: &mut TestAppCon
         assert!(editor.reply("RESULT 0").is_none());
     }
 }
+
+#[gpui::test]
+fn script_highlighting_follows_machine_language_and_undo(cx: &mut TestAppContext) {
+    let xml = machine_project()
+        .replace(
+            "<outputMode>AUDIO</outputMode>",
+            "<outputMode>SCORE</outputMode>",
+        )
+        .replace("CSOUND_SCORE", "SCRIPT");
+    let mut editor = Editor::open(cx, &xml);
+    editor.click("machine-tab-score");
+    let panel = editor.object_editor();
+    let check = |editor: &mut Editor, expected: &str| {
+        editor.view.update(|_, cx| {
+            let machine = panel.read(cx).machine.as_ref().unwrap();
+            let language = |field| machine.field(field).input.read(cx).language_name();
+            assert_eq!(language(MachineTextField::Code).as_ref(), expected);
+            assert_eq!(language(MachineTextField::NoteText).as_ref(), "csound");
+            assert_ne!(language(MachineTextField::CommandLine).as_ref(), expected);
+            assert_eq!(
+                language(MachineTextField::Comment),
+                language(MachineTextField::CommandLine)
+            );
+        });
+        assert!(!editor.view.has_pending_prompt());
+    };
+    check(&mut editor, "python");
+    editor.click("machine-language");
+    editor.click("machine-language-JavaScript");
+    check(&mut editor, "javascript");
+    editor.undo();
+    check(&mut editor, "python");
+}

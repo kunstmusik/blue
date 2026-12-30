@@ -51,6 +51,8 @@ node rust/toolchain.mjs gpui build --locked --bin Blue
 
 Use a new absolute empty directory each time. A failure may leave partial images. Only a successful run publishes the 55-line manifest, including its header. The tool checks effective zoom, active panel, command dispatch, nonuniform pixels and dimensions. It uses temporary settings, a copy of the sine fixture, offscreen native windows, no library helper and an isolated File Manager home. Libraries therefore shows unavailable storage. The earlier four-root comparison used a disposable database. This opt-in feature is excluded from ordinary builds.
 
+For paired script samples, use `--script-audit` in place of `--visual-audit` above. Run `node rust/parity/desktop-audit/scripts.mjs "$reference"` with another empty absolute directory for the Electron renderer. The four views compare the same 500-unit editor in dark windows at 1200 × 900 and 900 × 768, 100% zoom and 2× scale. Neither editor runs the sample code.
+
 Compare both directories with [the panel review](../../openspec/specs/desktop-workbench/panel-review.md). In Electron use a fresh disposable profile, Reset Windows, dark appearance, the same project, and the Window commands. Match logical content sizes 1200 × 768 at 100% and 900 × 650 at 120%. Compare the same selection, content, display scale and runtime state. Inspect text baselines, cut-off controls, dividers and focused tabs. Record differences in the capability evidence. A manifest alone cannot verify the resulting pixels, keyboard behavior, native menus or physical displays.
 
 Run `pnpm rust:ui:verify` for the independent checks on toolbar and ruler bounds, zoomed dock menus, accessible names, toggle states and the keyboard path to dock commands. These run without refreshing a visual baseline.
@@ -659,6 +661,8 @@ In the Machine editor, **Modified** compares your instrument draft with the vers
 A project with a pattern row that holds a Machine with controls does not play, with either output. A Both-output Machine with controls also cannot be repeated, and its enabled curves cannot sit inside an Instance or a transformed PolyObject. Powered Project Audio does not play a Score that contains Machines. **Test** previews score text without starting playback. Scripted scores require the corresponding trusted runtime. Escape during Test preserves the text draft.
 
 ### Scripted SoundObjects
+
+Blue highlights Python and JavaScript as you type, even before you grant permission to run a script. The same colors appear in instrument bodies, library drafts, Blue Live cells, Machine Script mode and Python note processors. External source follows its syntax setting. Older files without that setting use Python. Commands, comments in separate fields, console input and transcripts stay plain.
 
 Use Add SoundObject for Python or JavaScript, or select an existing Clojure placement. Edit the source and Process on Load together. Apply commits both values. Escape discards the draft. **Test** (Cmd/Ctrl+T) evaluates the current Python or Clojure draft in a fresh helper. Only the selected script’s enabled Process on Load runs before its score. Cancel stops the request. Test leaves project history and playback unchanged. If scripts are not allowed yet, Blue [asks first](#allow-project-scripts).
 
@@ -2170,6 +2174,7 @@ The app uses the following components.
   for ZeroMQ, libsodium, Boost, and Csound. GPUI project playback loads a separate
   host-supplied libzmq 4.3.5 shared library under MPL-2.0. Csound and this
   client-side library are installed separately.
+- [tree-sitter-javascript 0.23.1](https://github.com/tree-sitter/tree-sitter-javascript/tree/3a837b6f3658ca3618f2022f8707e29739c91364) and [tree-sitter-python 0.23.6](https://github.com/tree-sitter/tree-sitter-python/tree/bffb65a8cfe4e46290331dfef0dbf0ef3679de11) supply script grammars, JavaScript locals and Python highlights. Retain the [JavaScript](assets/tree-sitter-javascript-MIT.txt) and [Python](assets/tree-sitter-python-MIT.txt) MIT notices. [GPUI Kit 1.2.0](https://github.com/longbridge/gpui-kit/tree/418ca9386eed10fc33e1d2bf778fb987180366b5/crates/component/src/highlighter) supplies JavaScript highlight and injection queries under Apache-2.0.
 - [Tree-sitter 0.27.3](https://crates.io/crates/tree-sitter/0.27.3), [MIT](assets/tree-sitter-MIT.txt), copyright 2018 Max Brunsfeld.
 - [tree-sitter-csound 1.6.10](https://github.com/PasqualeMainolfi/tree-sitter-csound/tree/fb2ccc2f056b42108369ea0f87a03ed7180f394b),
   [MIT](assets/tree-sitter-csound-MIT.txt), copyright 2025 Pasquale Mainolfi. The editor registers the Rust

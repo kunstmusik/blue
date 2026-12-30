@@ -635,6 +635,7 @@ fn library_script_drafts_keep_identity_content_and_project_state_independent(
                             .clone(),
                     )
                 });
+                assert_eq!(code.read(cx).language_name().as_ref(), "python");
                 code.update(cx, |editor, cx| editor.set_value(contents, window, cx));
                 field.update(cx, |editor, cx| editor.set_value(duration, window, cx));
             });
@@ -1555,4 +1556,71 @@ fn library_shutdown_does_not_discard_a_newer_note_edit(cx: &mut TestAppContext) 
             1.5
         );
     });
+}
+
+#[gpui::test]
+fn script_highlighting_tracks_external_syntax_without_replacing_source(cx: &mut TestAppContext) {
+    use blue_data::project::ResourceFieldKey as Key;
+    const EXTERNAL: &str = r#"<soundObject type="blue.soundObject.External">
+        <name>External</name><commandLine>never run</commandLine>
+        <syntaxType>unrecognized</syntaxType><text>π = 42</text></soundObject>"#;
+    let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let mut node = super::tests::user_node();
+    node.library_type = LibraryType::SoundObject;
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            owner.present_item(
+                fixture_content(node, ResourceKind::SoundObject, EXTERNAL),
+                window,
+                cx,
+            )
+        });
+    });
+    view.run_until_parked();
+    let (code, syntax) = cx.read(|cx| {
+        let item = shell.read(cx).library_panels().unwrap().item.read(cx);
+        let draft = item.draft.as_ref().unwrap();
+        (
+            draft
+                .long
+                .iter()
+                .find(|(k, _)| *k == Key::Code)
+                .unwrap()
+                .1
+                .clone(),
+            draft
+                .short
+                .iter()
+                .find(|(k, _)| *k == Key::ExternalSyntax)
+                .unwrap()
+                .1
+                .clone(),
+        )
+    });
+    assert!(cx.read(|cx| code.read(cx).language_name().is_empty()));
+    view.update(|_, cx| syntax.update(cx, |state, cx| state.set_selected_range(0..3, cx)));
+    view.run_until_parked();
+    assert!(cx.read(|cx| code.read(cx).language_name().is_empty()));
+    view.update(|_, cx| {
+        code.update(cx, |state, cx| {
+            state.set_selections(vec![(0..2, false)], cx)
+        })
+    });
+    for (tag, expected) in [
+        ("Python", "python"),
+        ("unrecognized", ""),
+        ("JavaScript", "javascript"),
+        ("Csound", "csound"),
+        ("unrecognized", ""),
+    ] {
+        view.update(|window, cx| syntax.update(cx, |state, cx| state.set_value(tag, window, cx)));
+        view.run_until_parked();
+        cx.read(|cx| {
+            let source = code.read(cx);
+            assert_eq!(source.language_name().as_ref(), expected);
+            assert_eq!(source.text(), "π = 42");
+            assert_eq!(source.selected_range(), 0..2);
+        });
+        assert!(!view.has_pending_prompt());
+    }
 }

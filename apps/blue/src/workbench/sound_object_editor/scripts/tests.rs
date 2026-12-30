@@ -223,3 +223,45 @@ fn script_test_keeps_authored_and_pending_content_and_never_starts_playback(
     assert!(cx.read(|cx| shell.read(cx).score_editor_draft(cx)));
     assert!(!run.load(Ordering::Acquire));
 }
+
+#[gpui::test]
+fn script_highlighting_survives_detaching_without_grants_or_project_edits(cx: &mut TestAppContext) {
+    let xml = SINE
+        .replace(
+            "blue.soundObject.GenericScore",
+            "blue.soundObject.JavaScriptObject",
+        )
+        .replace(
+            "<score>i1 0 2 440 0.2</score>",
+            "<javaScriptCode>const π = 3</javaScriptCode>",
+        );
+    let (_dir, shell, mut view) = open_score(cx, &xml, true);
+    let (panel, editor) = cx.read(|cx| {
+        let panel = shell.read(cx).score_panel().unwrap();
+        (panel.id, panel.sound_object.clone())
+    });
+    let snapshot = |cx: &gpui::App| {
+        let project = editor.read(cx).project.read(cx);
+        assert!(!project.history().unwrap().dirty());
+        let doc = project.document().unwrap();
+        (doc.revision(), doc.project().unwrap().save_xml())
+    };
+    let initial = cx.read(snapshot);
+    let bounds = view.debug_bounds("timeline-block-0-0-0").unwrap();
+    view.simulate_click(bounds.center(), Modifiers::none());
+    view.run_until_parked();
+    let check = |cx: &gpui::App| {
+        let input = editor.read(cx).draft.as_ref().unwrap().code.read(cx);
+        assert_eq!(input.language_name().as_ref(), "javascript");
+        assert_eq!(input.text(), "const π = 3");
+        assert_eq!(snapshot(cx), initial);
+    };
+    cx.read(check);
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| owner.float_panels(panel, false, window, cx))
+    });
+    view.run_until_parked();
+    assert!(cx.read(|cx| shell.read(cx).frames.host(panel).is_some()));
+    assert!(!view.has_pending_prompt());
+    cx.read(check);
+}

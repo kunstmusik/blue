@@ -21,6 +21,7 @@ mod project;
 mod prompt;
 mod recents;
 mod recovery;
+mod script_highlighting;
 mod script_permission;
 mod settings;
 mod style;
