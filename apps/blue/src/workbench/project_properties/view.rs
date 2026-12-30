@@ -6,7 +6,7 @@ use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::{
     script_permission,
-    style::{palette, unit},
+    style::{palette, textarea_inset, unit},
 };
 use gpui_kit::{
     base::{Disableable, ElementExt},
@@ -14,11 +14,14 @@ use gpui_kit::{
         ActiveTheme as _, Sizable as _, Size,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
-        input::{Editor, EditorState, Textarea},
+        input::{Editor, EditorState, GutterStyle, Textarea},
     },
     prelude::FluentBuilder,
     *,
 };
+
+const FIELD_HEIGHT: f32 = 24.;
+const FIELD_PADDING: f32 = (FIELD_HEIGHT - TextRole::Body.line_height()) / 2.;
 
 impl Render for ProjectProperties {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -242,8 +245,12 @@ impl ProjectProperties {
         let title = match title {
             Some(input) => Editor::new(input)
                 .aria_label("Project title")
+                // Kit reserves the code gutter gap even when line numbers are hidden.
+                .gutter_style(GutterStyle::default().with_gap(px(0.)))
                 .font_family(cx.theme().font_family.clone())
-                .with_size(Size::Small)
+                .with_size(Size::XSmall)
+                .px(textarea_inset(window.rem_size()))
+                .pt(unit(FIELD_PADDING))
                 .readonly(self.dirty(cx))
                 .appearance(false)
                 .bordered(false)
@@ -251,14 +258,23 @@ impl ProjectProperties {
                 .h(unit(if input.read(cx).value().contains(['\n', '\r']) {
                     84.
                 } else {
-                    28.
+                    FIELD_HEIGHT
                 }))
                 .blue_text(TextRole::Body)
                 .into_any_element(),
             None => div()
                 .w_full()
-                .min_h(unit(28.))
-                .child(values.title.clone())
+                .min_h(unit(FIELD_HEIGHT))
+                .px(unit(8.))
+                .py(unit(FIELD_PADDING))
+                .child(
+                    div()
+                        .debug_selector(|| "project-properties-title-preview".into())
+                        .when(!values.title.contains(['\n', '\r']), |label| {
+                            label.truncate()
+                        })
+                        .child(values.title.clone()),
+                )
                 .into_any_element(),
         };
         div()
@@ -446,7 +462,7 @@ impl ProjectProperties {
         cx: &Context<Self>,
     ) -> Div {
         let id = field.id();
-        let height = unit(24. + 16. * (field.rows().saturating_sub(1) as f32));
+        let height = unit(FIELD_HEIGHT + TextRole::Body.line_height() * (field.rows() - 1) as f32);
         let value = field.value(values).unwrap_or_default();
         let draft = self.draft.as_ref().filter(|draft| draft.field == field);
         let focused = draft.is_some_and(|draft| draft.input.focus_handle(cx).is_focused(window));
@@ -462,15 +478,17 @@ impl ProjectProperties {
         if let Some(draft) = draft {
             if field.rows() == 1 {
                 return box_view.child(
-                    crate::style::inline_textarea(&draft.input, 24.)
-                        .px(crate::style::textarea_inset(window.rem_size()))
+                    crate::style::inline_textarea(&draft.input, FIELD_HEIGHT)
+                        .px(textarea_inset(window.rem_size()))
                         .aria_label(field.label())
                         .w_full(),
                 );
             }
             return box_view.child(
                 Textarea::new(&draft.input)
-                    .with_size(Size::Small)
+                    .with_size(Size::XSmall)
+                    .px(textarea_inset(window.rem_size()))
+                    .pt(unit(FIELD_PADDING))
                     .aria_label(field.label())
                     .appearance(false)
                     .w_full()
@@ -487,12 +505,10 @@ impl ProjectProperties {
                 .ghost()
                 .justify_start()
                 .w_full()
-                .min_h(height)
-                .when(field.rows() > 1, |button| {
-                    button.flex_grow(1.).items_start()
-                })
+                .h(height)
+                .when(field == Text::Notes, |button| button.flex_grow(1.))
                 .px(unit(8.))
-                .py(unit(4.))
+                .py(unit(FIELD_PADDING))
                 .accessibility_label(field.label())
                 .text_color(rgb(if empty {
                     palette::MUTED
@@ -501,12 +517,25 @@ impl ProjectProperties {
                 }))
                 .disabled(scope.is_none())
                 .child(
+                    // Kit centers its inner label and forces nowrap. Give that
+                    // label a full-height viewport so text starts at the top.
                     div()
+                        .size_full()
                         .min_w_0()
-                        .w_full()
+                        .min_h_0()
+                        .overflow_hidden()
                         .blue_text(TextRole::Body)
-                        .when(field.rows() == 1, |field| field.truncate())
-                        .child(text.to_owned()),
+                        .child(
+                            div()
+                                .debug_selector(|| format!("{}-preview", field.id()))
+                                .w_full()
+                                .when_else(
+                                    field.rows() == 1,
+                                    |line| line.truncate(),
+                                    |lines| lines.whitespace_normal(),
+                                )
+                                .child(text.to_owned()),
+                        ),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(scope) = &scope {

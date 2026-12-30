@@ -986,7 +986,7 @@ Changed editor drafts survive backdrop clicks and require an explicit discard de
 
 ### Phase 378 — Align Project Properties fields
 
-Keep long notes readable and align metadata.
+Long notes and advanced options wrap from the top. Title and Author share field geometry. [Evidence](specs/desktop-workbench/evidence.md#phase-378-align-project-properties-fields).
 
 ### Phase 379 — Safe confirmation choices
 

@@ -190,7 +190,24 @@ fn read_only_information_shows_the_saved_title_without_a_draft(cx: &mut TestAppC
     let (dir, shell, mut window) = open_score(cx, SINE, false);
     window.dispatch_action(crate::ShowProjectProperties);
     window.run_until_parked();
-    assert!(window.debug_bounds("project-properties-title").is_some());
+    for width in [1300., 690.] {
+        window.simulate_resize(size(px(width), px(780.)));
+        window.run_until_parked();
+        let title = window.debug_bounds("project-properties-title").unwrap();
+        let author = window.debug_bounds("project-properties-author").unwrap();
+        let title_text = window
+            .debug_bounds("project-properties-title-preview")
+            .unwrap();
+        let author_text = window
+            .debug_bounds("project-properties-author-preview")
+            .unwrap();
+        assert_eq!(title.size, author.size);
+        assert_eq!(
+            title_text.origin - title.origin,
+            author_text.origin - author.origin
+        );
+        assert_eq!(title_text.size.height, author_text.size.height);
+    }
     click(&mut window, "project-properties-title");
     cx.read(|cx| {
         let panel = shell.read(cx).project_properties.as_ref().unwrap().read(cx);
@@ -389,4 +406,142 @@ fn hidden_invalid_input_is_revealed_on_save(cx: &mut TestAppContext) {
     window.run_until_parked();
     assert!(window.debug_bounds("project-properties-error").is_some());
     assert!(cx.read(|cx| pane.read(cx).dirty(cx)));
+}
+
+#[gpui::test]
+fn long_property_previews_wrap_from_the_first_line_and_edit_in_full(cx: &mut TestAppContext) {
+    let text = format!(
+        "{}\n{}last",
+        "wrap these words ".repeat(60),
+        "another line\n".repeat(36)
+    );
+    let xml = SINE.replace(
+        "</projectProperties>",
+        &format!("<notes>{text}</notes><advancedSettings>{text}</advancedSettings><diskAdvancedSettings>{text}</diskAdvancedSettings></projectProperties>"),
+    );
+    let (_dir, shell, mut window) = open_score(cx, &xml, true);
+    window.dispatch_action(crate::ShowProjectProperties);
+    window.run_until_parked();
+    let pane = cx.read(|cx| shell.read(cx).project_properties.clone().unwrap());
+    for (section, field, selector, preview) in [
+        (
+            "project-property-section-Project Information",
+            Text::Notes,
+            "project-properties-notes",
+            "project-properties-notes-preview",
+        ),
+        (
+            "project-property-section-Realtime",
+            Text::Advanced,
+            "project-properties-advanced",
+            "project-properties-advanced-preview",
+        ),
+        (
+            "project-property-section-Disk Render",
+            Text::DiskAdvanced,
+            "project-properties-disk-advanced",
+            "project-properties-disk-advanced-preview",
+        ),
+    ] {
+        click(&mut window, section);
+        for width in [1300., 690.] {
+            window.simulate_resize(size(px(width), px(780.)));
+            window.run_until_parked();
+            if field != Text::Notes {
+                window.update(|_, cx| {
+                    pane.update(cx, |pane, cx| {
+                        pane.scroll.scroll_to_bottom();
+                        cx.notify();
+                    })
+                });
+                window.run_until_parked();
+            }
+            let frame = window.debug_bounds(selector).unwrap();
+            let content = window.debug_bounds(preview).unwrap();
+            assert_eq!(content.left() - frame.left(), px(9.), "{selector}");
+            assert_eq!(content.top() - frame.top(), px(5.), "{selector}");
+            assert!(
+                content.size.height > px(16. * text.lines().count() as f32),
+                "{selector} should wrap {content:?}"
+            );
+            assert!(content.bottom() > frame.bottom());
+            if field != Text::Notes {
+                assert_eq!(frame.size.height, px(58.));
+            }
+        }
+        click(&mut window, selector);
+        cx.read(|cx| {
+            let draft = pane.read(cx).draft.as_ref().unwrap();
+            assert_eq!(draft.field, field);
+            assert_eq!(draft.input.read(cx).value().as_ref(), text);
+        });
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        window.simulate_resize(size(px(1300.), px(920.)));
+        window.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn title_and_author_share_a_frame_and_first_line_in_both_layouts(cx: &mut TestAppContext) {
+    let (_dir, pane, project, mut window) = open(cx);
+    let title = cx.read(|cx| project.read(cx).draft.as_ref().unwrap().title.clone());
+    for width in [1300., 690.] {
+        window.simulate_resize(size(px(width), px(780.)));
+        window.update(|window, cx| {
+            title.update(cx, |editor, cx| {
+                editor.set_cursor_position(lsp_types::Position::new(0, 0), window, cx);
+            })
+        });
+        window.run_until_parked();
+        let title_box = window.debug_bounds("project-properties-title").unwrap();
+        let author_box = window.debug_bounds("project-properties-author").unwrap();
+        let preview = window
+            .debug_bounds("project-properties-author-preview")
+            .unwrap();
+        assert_eq!(title_box.size, author_box.size);
+        assert_eq!(title_box.size.height, px(26.));
+        assert_eq!(preview.size.height, px(16.));
+        let caret = cx.read(|cx| {
+            title
+                .read(cx)
+                .prepaint_caret_geometry()
+                .unwrap()
+                .cursor_bounds()
+        });
+        assert_eq!(
+            caret.left() - title_box.left(),
+            preview.left() - author_box.left()
+        );
+        assert!((caret.center().y - title_box.center().y).abs() <= px(1.));
+        assert_eq!(preview.center().y, author_box.center().y);
+
+        click(&mut window, "project-properties-author");
+        window.update(|window, cx| {
+            let author = pane.read(cx).draft.as_ref().unwrap().input.clone();
+            author.update(cx, |editor, cx| {
+                editor.set_cursor_position(lsp_types::Position::new(0, 0), window, cx);
+            });
+        });
+        window.run_until_parked();
+        assert_eq!(
+            window.debug_bounds("project-properties-author").unwrap(),
+            author_box
+        );
+        cx.read(|cx| {
+            let draft = pane.read(cx).draft.as_ref().unwrap();
+            let active = draft
+                .input
+                .read(cx)
+                .prepaint_caret_geometry()
+                .unwrap()
+                .cursor_bounds();
+            assert_eq!(
+                active.origin - author_box.origin,
+                caret.origin - title_box.origin
+            );
+        });
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+    }
 }

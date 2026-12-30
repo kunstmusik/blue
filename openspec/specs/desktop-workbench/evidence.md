@@ -4331,3 +4331,7 @@ All 25 focused cases passed on the macOS test backend alongside the full desktop
 ## Phase 377 Guard editor drafts
 
 At 9e26a0e7e the Kit backdrop default could drop unsaved content. The shared modal policy now requires explicit dismissal. Effect definitions, tempo and meter maps, note processor chains, nested code, preset names and Missing Audio choices retain local work on Keep Editing. A discard checks the dialog identity and owner. Unlike Electron’s dismissible map backdrop, accidental clicks cannot lose edits. The corrected Mixer test clicks the backdrop outside the dialog and sends both keyboard press and release. The editor subset passed 42 tests with two opt-in engine cases skipped. Review caught the preset Escape path and a false-positive backdrop coordinate. Both were corrected and rechecked. The integrated headless run passed 3,008 with 288 ignored. Matched native captures remain open.
+
+## Phase 378 Align Project Properties fields
+
+Compared with the Electron information form and Phase 91 observations. Kit’s centered button content prevented wrapping. The read-only preview now contains wrapped lines, with the full value retained for editing. The Title editor accounts for the internal six-pixel gutter even without line numbers. Ten Project Properties tests passed including narrow and wide layout, caret and draft transitions. Independent review found no blocker. Integrated headless verification passed 3,008 with 288 ignored. Fresh matched screenshots remain open.
