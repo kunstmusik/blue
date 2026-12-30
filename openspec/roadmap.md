@@ -1020,6 +1020,10 @@ Desktop labels use readable values, singular counts and consistent menu punctuat
 
 Blue reports layout recovery and protects unreadable preferences until an explicit Reset Windows. [Evidence](specs/desktop-workbench/evidence.md#phase-386-layout-recovery-diagnostics).
 
+### Phase 387 — Apple silicon CI reliability
+
+Share the GPUI runner with host MIDI checks, retry only confirmed runner acquisition failures and compare queue time with runner consumption. Preserve every covered installer build. Keep all Mac coverage on Apple silicon. [Baseline and rollout](specs/rust-development/evidence.md#phase-387-apple-silicon-ci-reliability).
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.

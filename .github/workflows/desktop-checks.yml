@@ -85,7 +85,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022, macos-26]
+        os: [ubuntu-24.04, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -154,12 +154,13 @@ jobs:
 
   gpui:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 65
     defaults:
       run:
         working-directory: apps/blue
     steps:
       - uses: actions/checkout@v5
+        id: checkout
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
@@ -205,6 +206,20 @@ jobs:
         run: 'node ../../rust/toolchain.mjs gpui test --locked --features gpui-kit/test-support -- workbench::midi::'
       - name: Check the desktop app without an audio device
         run: node ../../rust/dev.mjs ui-verify
+      # The host has its own rust-toolchain.toml. Keep both results even if desktop verification fails.
+      - name: Check the host without MIDI development packages
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        working-directory: rust
+        shell: bash
+        run: |
+          cargo check --locked -p blue-host --lib --no-default-features
+          cargo tree --locked -p blue-host --no-default-features --prefix none > "$RUNNER_TEMP/host-deps.txt"
+          if grep -E '^(midir|alsa|alsa-sys) v' "$RUNNER_TEMP/host-deps.txt"; then exit 1; fi
+      - name: Test the physical MIDI service without opening hardware
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        working-directory: rust
+        shell: bash
+        run: 'cargo test --locked -p blue-host --lib --no-default-features --features physical-midi midi::'
 
   gpui-cross-platform:
     name: GPUI build and headless workflows (${{ matrix.os }})

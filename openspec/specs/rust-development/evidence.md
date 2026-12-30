@@ -1228,3 +1228,20 @@ The [three installed Linux trials](phase376-linux.jsonl) used the same host, 1a0
 | 3     |            177108 |                225516 |               225536 |           226076 |                       226076 |
 
 The first Add Marker through Undo took 1.13–1.15 s. Medians over cycles 2–20 were 92.2, 91.5 and 92.6 ms. RSS rose substantially between open and first save, then grew by 20 KiB from first through last marked save in each trial. The process retained the higher footprint at Welcome. This workload exercises repeated branching at a savepoint. It does not establish unbounded history behavior, allocator ownership or absence of leaks.
+
+## Phase 387 Apple silicon CI reliability
+
+On 30 December 2026 the twelve consecutive `codex/rust-gpui` pushes from [12cf0a63d](https://github.com/kunstmusik/blue/actions/runs/52651355512) to [afd20e942](https://github.com/kunstmusik/blue/actions/runs/52704948471) requested 48 first-attempt Mac jobs. Eight pushes experienced runner acquisition failures. The [report](../../../scripts/macos-runners.mjs) read the GitHub attempt jobs and check annotations. With `--first` and the following run IDs it counted 35 successes, three execution failures and ten confirmed zero-step cancellations. The 62,391 seconds of waiting and 33,128 seconds of assigned runner time are sums across overlapping jobs, without controlling cache state or runner load.
+
+```text
+52704948471 52703503898 52695594652 52694684689 52677080675 52662381787
+52659767202 52655492873 52654963847 52654346301 52653782020 52651355512
+```
+
+Without `--first`, the last push reported four initial jobs and three retried jobs across two additional attempts, without recounting carried successes. Total wait was 4,513 seconds and assigned time was 3,345 seconds. Four of ten first-attempt cancellations in the sample affected the separate host MIDI job. Consolidation removes one assignment per ordinary push. Its effect on queue and runner time needs a new sample.
+
+The desktop and MIDI host commands retain their independent workspaces. Local Apple silicon host checks with Rust 1.91.0 passed the no-default feature dependency guard and 13 MIDI tests with two opt-in skips. No equipment was opened. [Rollout and recovery](../../delivery.md#macos-runner-delays) require the listener on the default branch for GitHub event delivery. Hosted consolidation, automatic retry and subsequent measurements remain open.
+
+The combined local sequence passed 26 desktop MIDI tests, the full desktop verification with 3,026 passed and 288 opt-in skips on Rust 1.101.0, then the separate host checks above. The focused validator and runner suites passed 46 tests and the workflow checker passed 128 contracts. Independent review prompted fixes for empty job lists, superseded PRs, changed or ambiguous failures and unintended runner assignments. The reviewer verified all four corrections.
+
+A read-only replay used GitHub attempt data with a simulated write endpoint and no sleeping. It would retry [a single audio acquisition failure](https://github.com/kunstmusik/blue/actions/runs/52677080675/attempts/1) and [the second installer attempt](https://github.com/kunstmusik/blue/actions/runs/52704948471/attempts/2). It left [a mixed test and scheduling failure](https://github.com/kunstmusik/blue/actions/runs/52703503898), the successful third attempt and [an approval request with no jobs](https://github.com/kunstmusik/blue/actions/runs/52636800612) alone. No GitHub write was made during this replay.

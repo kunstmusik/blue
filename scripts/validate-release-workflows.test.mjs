@@ -138,6 +138,19 @@ test('each check job must run and failures must block success on all required pl
   }
 });
 
+test('desktop checks reject duplicate jobs, extra matrix axes and Intel macOS runners', () => {
+  for (const change of [
+    (jobs) => (jobs.extra = structuredClone(jobs.gpui)),
+    (jobs) => (jobs.reference.strategy.matrix.os[0] = 'macos-26-intel'),
+    (jobs) => jobs['gpui-cross-platform'].strategy.matrix.os.push('macos-26-intel'),
+    (jobs) => (jobs.reference.strategy.matrix.include = [{ os: 'macos-26' }]),
+    (jobs) => (jobs.gpui.strategy = { matrix: { copy: [1, 2] } }),
+    (jobs) => (jobs['physical-midi'].strategy.matrix.copy = [1, 2]),
+  ]) {
+    rejected(checks, 'DESKTOP_CHECKS', (draft) => change(draft.jobs));
+  }
+});
+
 function requireCommand(name, code, job, fragment) {
   for (const change of [
     (step) => {
@@ -173,6 +186,39 @@ test('required checks cannot be dropped or made optional while keeping setup ste
     ['gpui-cross-platform', 'gpui-kit/test-support -- --exact'],
   ]) {
     requireCommand(checks, 'DESKTOP_CHECKS', (draft) => draft.jobs[id], command);
+  }
+});
+
+test('host MIDI uses the portable toolchain and survives desktop failures on Apple silicon', () => {
+  for (const id of ['physical-midi', 'gpui']) {
+    for (const command of [
+      'cargo check --locked -p blue-host',
+      'cargo tree --locked',
+      'midir|alsa|alsa-sys',
+      'physical-midi midi::',
+    ]) {
+      requireCommand(checks, 'DESKTOP_CHECKS', (draft) => draft.jobs[id], command);
+      rejected(checks, 'DESKTOP_CHECKS', (draft) => {
+        const step = draft.jobs[id].steps.find((entry) => entry.run?.includes(command));
+        step['working-directory'] = 'apps/blue';
+      });
+    }
+  }
+  for (const change of [
+    (jobs) => jobs['physical-midi'].strategy.matrix.os.push('macos-26'),
+    (jobs) => (jobs['physical-midi'].strategy['fail-fast'] = true),
+    (jobs) => (jobs.gpui['runs-on'] = 'macos-26-intel'),
+    (jobs) => (jobs.gpui.needs = 'physical-midi'),
+    (jobs) => {
+      const { steps } = jobs.gpui;
+      const index = steps.findIndex((step) => step.run?.includes('cargo tree'));
+      steps.splice(1, 0, ...steps.splice(index, 1));
+    },
+    (jobs) => delete jobs.gpui.steps.find((step) => step.id === 'checkout').id,
+    (jobs) => delete jobs.gpui.steps.find((step) => step.run?.includes('cargo tree')).if,
+    (jobs) => delete jobs.gpui.steps.find((step) => step.run?.includes('physical-midi midi::')).if,
+  ]) {
+    rejected(checks, 'DESKTOP_CHECKS', (draft) => change(draft.jobs));
   }
 });
 

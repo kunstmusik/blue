@@ -68,6 +68,16 @@ When comparing verification costs, record revision, machine or runner, toolchain
 | Workflow and shared code         | `pnpm test:governance` for these checks. For shared behavior or cross-package work also run `pnpm test` and `pnpm lint`.                                                   |
 | All changes                      | `pnpm spec:check`, `git diff --check` and inspection of untracked files. Keep performance, device audio and project scripts opt-in.                                        |
 
+## macOS runner delays
+
+The [desktop listener](../.github/workflows/macos-recovery.yml) reports completed Develop pushes and PR checks on Linux once deployed to the default branch. Inspect its job summary for runner assignment, delays and retry decisions. Keep Mac checks on Apple silicon. Preserve every installer and the independent stock Csound job.
+
+From a trusted checkout with Node 24.2+ and authenticated GitHub CLI, use `node scripts/macos-runners.mjs RUN_ID [RUN_ID ...]` for a read-only report. Add `--first` before the IDs to compare first attempts across pushes. Recorded runner seconds sum overlapping job intervals. An unassigned cancellation contributes its wait time and zero runner seconds. Missing timings remain unknown. See [the baseline](specs/rust-development/evidence.md#phase-387-apple-silicon-ci-reliability).
+
+Before the listener is deployed, `node scripts/macos-runners.mjs --watch RUN_ID` can also **request retries** for one desktop run using the caller’s GitHub permission. Use only one watcher. It polls every 30 seconds and stops after the final decision. Check the source run for its actual result. Each push retains its own installer request. A newer PR run on the same commit supersedes its predecessor. Run the watcher only from a trusted checkout.
+
+Only a failed run whose unsuccessful jobs are all known, unassigned Apple silicon targets with no steps and an explicit GitHub acquisition failure qualifies. Wait 60 seconds after attempt one or 120 after attempt two and recheck the current run and open PR head. A manual rerun counts against the same budget. Investigate mixed failures, unexplained cancellations, missing PR metadata or exhausted retries manually. No release workflow, hardware or signing access is required.
+
 ## Finish
 
 1. Put results, source revision, checks, decisions and outstanding limits in capability evidence. Keep dated observations historical. Update current guides and the roadmap when their advice changes. Avoid transient phase reports.

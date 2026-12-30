@@ -333,15 +333,16 @@ export function checkDesktopWorkflow(name, workflow) {
       'Run Rust loopback against the freshly built engine and client',
     );
   } else if (name === 'desktop-checks') {
+    const extraJobs = new Set(Object.keys(workflow.jobs ?? {}));
     function requireChecks(id, platforms, commands, jobCondition) {
+      extraJobs.delete(id);
       const job = workflow.jobs?.[id];
-      const matrix = job?.strategy?.matrix;
       const coverage =
         platforms.length === 1
-          ? job?.['runs-on']?.startsWith(platforms[0] + '-')
+          ? job?.['runs-on'] === platforms[0] && job.strategy == null
           : job?.['runs-on'] === '${{ matrix.os }}' &&
-            !matrix?.exclude &&
-            platforms.every((platform) => matrix?.os?.some((os) => os.startsWith(platform + '-')));
+            job.strategy?.['fail-fast'] === false &&
+            isDeepStrictEqual(job.strategy.matrix, { os: platforms });
       check(
         'DESKTOP_CHECKS',
         required(job, jobCondition) && coverage,
@@ -358,7 +359,7 @@ export function checkDesktopWorkflow(name, workflow) {
 
     requireChecks(
       'parity',
-      ['ubuntu'],
+      ['ubuntu-24.04'],
       [
         [/^node scripts\/validate-release-workflows\.mjs$/m],
         [/^node --test scripts\/validate-release-workflows\.test\.mjs$/m],
@@ -375,7 +376,7 @@ export function checkDesktopWorkflow(name, workflow) {
     );
     requireChecks(
       'reference',
-      ['ubuntu', 'windows', 'macos'],
+      ['macos-26', 'ubuntu-22.04', 'windows-2022'],
       [
         [/^ +node packages\/blue-app\/scripts\/verify-clips-transfers\.mjs$/m],
         [/^ +xvfb-run .* node packages\/blue-app\/scripts\/verify-clips-transfers\.mjs$/m],
@@ -388,12 +389,8 @@ export function checkDesktopWorkflow(name, workflow) {
     );
     requireChecks(
       'physical-midi',
-      ['ubuntu', 'windows', 'macos'],
+      ['ubuntu-24.04', 'windows-2022'],
       [
-        [/^cargo check --locked -p blue-host --lib --no-default-features$/m],
-        [
-          /^cargo test --locked -p blue-host --lib --no-default-features --features physical-midi midi::$/m,
-        ],
         [
           /^cargo test --locked -p blue-host --lib --no-default-features --features physical-midi -- engine:: paths:: media::waveform::tests:: /m,
           windows,
@@ -401,6 +398,47 @@ export function checkDesktopWorkflow(name, workflow) {
       ],
     );
     const host = workflow.jobs?.['physical-midi'];
+    const mac = workflow.jobs?.gpui;
+    const checkout = mac?.steps?.find((step) => step.id === 'checkout');
+    const macHostCondition = "${{ !cancelled() && steps.checkout.outcome == 'success' }}";
+    check(
+      'DESKTOP_CHECKS',
+      mac?.needs == null &&
+        mac?.defaults?.run?.['working-directory'] === 'apps/blue' &&
+        required(checkout) &&
+        checkout.uses?.startsWith('actions/checkout@'),
+      'Run host MIDI on Linux and Windows independently and share the Apple silicon desktop runner',
+    );
+    const macSteps = mac?.steps ?? [];
+    const desktopEnd = Math.max(
+      macSteps.indexOf(checkout),
+      commandIndex(macSteps, /workbench::midi::$/m),
+      commandIndex(macSteps, /ui-verify$/m),
+    );
+    const hostCommands = [
+      [
+        'cargo check --locked -p blue-host --lib --no-default-features',
+        'cargo tree --locked -p blue-host --no-default-features --prefix none > "$RUNNER_TEMP/host-deps.txt"',
+        `if grep -E '^(midir|alsa|alsa-sys) v' "$RUNNER_TEMP/host-deps.txt"; then exit 1; fi`,
+      ].join('\n'),
+      'cargo test --locked -p blue-host --lib --no-default-features --features physical-midi midi::',
+    ];
+    for (const [job, condition] of [
+      [host, undefined],
+      [mac, macHostCondition],
+    ]) {
+      for (const command of hostCommands) {
+        const step = job?.steps?.find((entry) => entry.run?.trim() === command);
+        check(
+          'DESKTOP_CHECKS',
+          required(step, condition) &&
+            (step.shell ?? job.defaults?.run?.shell) === 'bash' &&
+            (step['working-directory'] ?? job.defaults?.run?.['working-directory']) === 'rust' &&
+            (job !== mac || macSteps.indexOf(step) > desktopEnd),
+          `Keep ${command.split('\n')[0]} in rust/ on ${job === mac ? 'macOS after desktop checks' : 'Linux and Windows'}`,
+        );
+      }
+    }
     const cleanup = host?.steps?.find((step) => step.run?.includes('--test external'));
     check(
       'DESKTOP_CHECKS',
@@ -441,7 +479,7 @@ export function checkDesktopWorkflow(name, workflow) {
     );
     requireChecks(
       'gpui',
-      ['macos'],
+      ['macos-26'],
       [
         [/^node \.\.\/\.\.\/scripts\/check-desktop-dependencies\.mjs$/m],
         [/^node --test \.\.\/\.\.\/scripts\/check-desktop-dependencies\.test\.mjs$/m],
@@ -557,7 +595,7 @@ export function checkDesktopWorkflow(name, workflow) {
     );
     requireChecks(
       'gpui-cross-platform',
-      ['ubuntu', 'windows'],
+      ['ubuntu-24.04', 'windows-2022'],
       [
         [/^cargo build --locked --bin Blue$/m],
         [/^cargo clippy --locked --all-targets -- -D warnings$/m, linux],
@@ -578,6 +616,7 @@ export function checkDesktopWorkflow(name, workflow) {
         ],
       ],
     );
+    check('DESKTOP_CHECKS', extraJobs.size === 0, 'Keep only reviewed desktop check jobs');
   } else {
     const targets = {
       'macos-arm64': ['dmg'],

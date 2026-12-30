@@ -1,0 +1,45 @@
+name: Desktop macOS runner recovery
+
+on:
+  workflow_run:
+    workflows: [Develop, PR]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  macos-report:
+    if: >-
+      github.repository == 'kunstmusik/blue' &&
+      ((github.event.workflow_run.event == 'push' && github.event.workflow_run.path == '.github/workflows/develop.yml') ||
+       (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '.github/workflows/pr.yml'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    concurrency:
+      group: macos-report-${{ github.event.workflow_run.id }}
+      cancel-in-progress: false
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      # github.sha is the trusted default branch for workflow_run events.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/macos-runners.mjs
+            /scripts/macos-runner-metrics.mjs
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Report runner use and retry confirmed acquisition failures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: node scripts/macos-runners.mjs --recover "$SOURCE_ID" "$SOURCE_ATTEMPT"
