@@ -1094,6 +1094,10 @@ Assess one recorded installed candidate across platforms. Reconcile the parity i
 
 [Measured Play, replay and cancellation](specs/rust-development/evidence.md#phase-400-desktop-playback-and-render-cancellation) with a packaged engine. Keep the 64-frame timing gap and physical output open.
 
+### Phase 401 — Installed profile downgrade and restore
+
+[Four Apple silicon launches](specs/rust-development/evidence.md#phase-401-installed-profile-downgrade-and-restore) passed migration, journal recovery and rollback. Run the same probe with two installed Windows payloads in a disposable graphical session.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.
