@@ -2,8 +2,8 @@
 //! blocks during playback and closes the file on stop. We read it after
 //! observing the generation fence. Only the sample clock locates onset.
 use super::{
-    STUDY, TestAppContext, capture, check, click, drive, fs, gpui, open, read, receiver_edits,
-    recording, test_support,
+    TestAppContext, Workers, cancel_before_publication, capture, click, directory_entries, drive,
+    fs, gpui, render, saved_study, verify_audio, wait_for_render_worker, wait_until,
 };
 use std::time::{Duration, Instant};
 
@@ -104,35 +104,39 @@ fn exchange_capture_rejects_corruption_in_the_right_tail() {
 #[gpui::test]
 #[ignore = "opt-in desktop timing with BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null only"]
 fn desktop_exchange_stop_and_replay(cx: &mut TestAppContext) {
-    test_support::init(cx);
     let temp = tempfile::tempdir().unwrap();
-    cx.update(|cx| crate::recents::install_at(temp.path().join("recent.json"), cx));
-    recording(&temp.path().join("source.wav"));
     let path = temp.path().join("study.blue");
-    fs::write(&path, STUDY).unwrap();
-    let (mut view, shell, project) = open(cx, &path);
-    receiver_edits(&mut view, &shell);
-    view.dispatch_action(crate::SaveProject);
-    view.run_until_parked();
-    let saved = fs::read_to_string(&path).unwrap();
-    read(&mut view, &project, |doc| {
-        check(doc, true);
-        assert_eq!(doc.project().unwrap().save_xml(), saved);
-    });
+    let (mut view, shell, project, saved) = saved_study(cx, temp.path());
 
     let origin = Instant::now();
     for pair in 0..23 {
         let phase = if pair < 3 { "warmup" } else { "measured" };
         for pass in ["play", "replay"] {
             eprintln!("exchange-start,{phase},{pair},{pass}");
+            let mut attempt = Attempt {
+                phase,
+                pair,
+                pass,
+                stage: "capture",
+            };
             let pcm = temp.path().join(format!("{pair}-{pass}.pcm"));
             let player = capture(&shell, &mut view, &pcm);
+            attempt.stage = "startup";
+            let mut prepared = None;
+            let mut progress = None;
             let play = Instant::now();
             click(&mut view, "blue-play");
             let observed = loop {
                 let elapsed = cx.read(|cx| {
                     let p = player.read(cx);
                     assert!(p.active(), "{}: {}", p.status(), p.messages());
+                    // These are UI observations, not engine compilation or audible onset.
+                    if !p.preparing() {
+                        prepared.get_or_insert_with(Instant::now);
+                    }
+                    if let Some(seconds) = p.elapsed().filter(|s| *s > 0.) {
+                        progress.get_or_insert_with(|| (Instant::now(), seconds));
+                    }
                     p.elapsed()
                 });
                 if let Some(seconds) = elapsed.filter(|s| *s >= 0.60) {
@@ -141,6 +145,7 @@ fn desktop_exchange_stop_and_replay(cx: &mut TestAppContext) {
                 assert!(play.elapsed() < Duration::from_secs(15), "no progress");
                 drive(&mut view);
             };
+            attempt.stage = "stop";
             let generation = cx.read(|cx| player.read(cx).generation.clone());
             assert!(matches!(
                 generation.try_lock(),
@@ -165,15 +170,100 @@ fn desktop_exchange_stop_and_replay(cx: &mut TestAppContext) {
                 assert_eq!(p.status(), "Stopped");
                 assert!(!p.active());
             });
+            attempt.stage = "pcm";
             let (onset, frames) = first_note(&fs::read(&pcm).unwrap(), observed);
-            let [play_us, stop_us, fence_us] =
-                [play, stop, fence].map(|t| t.duration_since(origin).as_micros());
+            attempt.stage = "cleanup";
+            assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+            cx.read(|cx| assert!(!project.read(cx).history().unwrap().dirty()));
+            let (first_progress, seconds) = progress.unwrap();
+            let [play_us, prepared_us, progress_us, stop_us, fence_us] =
+                [play, prepared.unwrap(), first_progress, stop, fence]
+                    .map(|t| t.duration_since(origin).as_micros());
+            eprintln!(
+                "exchange-startup,{phase},{pair},{pass},{play_us},{prepared_us},{progress_us},{seconds}"
+            );
             let stop_to_fence_us = fence_us - stop_us;
             eprintln!(
                 "exchange-ok,{phase},{pair},{pass},{play_us},{stop_us},{fence_us},{stop_to_fence_us},{observed},{onset},{frames}"
             );
         }
     }
-    assert_eq!(fs::read_to_string(path).unwrap(), saved);
-    cx.read(|cx| assert!(!project.read(cx).history().unwrap().dirty()));
+}
+
+// Emit the last attempted stage on assertion failure, then let the original
+// panic fail the run. Never continue timing on an unverified Workbench.
+struct Attempt {
+    phase: &'static str,
+    pair: usize,
+    pass: &'static str,
+    stage: &'static str,
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!(
+                "exchange-failed,{},{},{},{}",
+                self.phase, self.pair, self.pass, self.stage
+            );
+        }
+    }
+}
+
+#[gpui::test]
+#[ignore = "opt-in desktop timing with BLUE_ENGINE_PATH and Csound 7; disposable WAV only"]
+fn desktop_exchange_cancel_and_render(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("study.blue");
+    let (mut view, _, project, saved) = saved_study(cx, temp.path());
+    let position = cx.read(|cx| project.read(cx).history().unwrap().position());
+    // Keep asynchronous recents writes outside the staging directory.
+    let outputs = temp.path().join("renders");
+    fs::create_dir(&outputs).unwrap();
+    let origin = Instant::now();
+    for pair in 0..23 {
+        let phase = if pair < 3 { "warmup" } else { "measured" };
+        let output = outputs.join(format!("retry-{pair}.wav"));
+        let mut attempt = Attempt {
+            phase,
+            pair,
+            pass: "disk",
+            stage: "cancel",
+        };
+        eprintln!("exchange-start,{phase},{pair},disk");
+        // Every Cancel is issued with a completed, unpublished staged WAV.
+        // This measures late cancellation, not interruption of a running engine.
+        let cancellation = cancel_before_publication(cx, &mut view, &output);
+        attempt.stage = "retry";
+        let retry = Instant::now();
+        render(cx, &mut view, &output);
+        wait_until(&mut view, "retry did not publish", || output.is_file());
+        let published = Instant::now();
+        wait_for_render_worker(cx, &mut view);
+        let released = Instant::now();
+        assert!(cx.read(|cx| cx.global::<Workers>().failed.is_none()));
+
+        attempt.stage = "pcm";
+        let frames = verify_audio(&fs::read(&output).unwrap());
+        click(&mut view, "offline-dismiss");
+        attempt.stage = "cleanup";
+        fs::remove_file(&output).unwrap();
+        assert!(directory_entries(&outputs).is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+        cx.read(|cx| {
+            let history = project.read(cx).history().unwrap();
+            assert!(!history.dirty());
+            assert!(history.position() == position);
+        });
+
+        let micros = |t: Instant| t.duration_since(origin).as_micros();
+        let [command, staged, cancel, seen, cleanup] = cancellation.map(micros);
+        let [retry, published, released] = [retry, published, released].map(micros);
+        let cancel_us = cleanup - cancel;
+        let render_us = published - retry;
+        let speed = frames as f64 / 48_000. * 1_000_000. / render_us as f64;
+        eprintln!(
+            "exchange-disk,{phase},{pair},{command},{staged},{cancel},{seen},{cleanup},{cancel_us},{retry},{published},{released},{render_us},{frames},{speed}"
+        );
+    }
 }

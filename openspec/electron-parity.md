@@ -68,7 +68,7 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Packaged Linux recovery](specs/desktop-workbench/evidence.md#phase-352-packaged-linux-recovery) preserved a marker through a crash, Save As and a previous Rust build. The paired Electron render control remains open.
 
-[Linux replay](specs/rust-development/evidence.md#phase-354-linux-stop-and-replay) confirms the same first note in 46 paced null captures. Physical latency remains unmeasured.
+[Linux replay](specs/rust-development/evidence.md#phase-354-linux-stop-and-replay) confirms the same first note in 46 paced null captures. [macOS startup and render checks](specs/rust-development/evidence.md#phase-354-desktop-render-and-startup) cover late cancellation, clean retry and playback observations. Physical latency remains unmeasured.
 
 [Linux composition diagnostics](specs/rust-development/evidence.md#phase-355-linux-composition-diagnostics) cover headless progress, range edits and history across three projects. Next, profile dense Score presentation on a release build.
 

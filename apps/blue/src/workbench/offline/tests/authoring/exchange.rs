@@ -304,7 +304,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn verify_audio(wave: &[u8]) {
+fn verify_audio(wave: &[u8]) -> usize {
     let (rate, samples) = test_support::interleaved_pcm16(wave);
     assert_eq!(rate, 48000);
     assert!((samples.len() / 2).abs_diff(192000) <= 64);
@@ -373,16 +373,22 @@ fn verify_audio(wave: &[u8]) {
         }
     }
     assert!(samples[(previous + 64) * 2..].iter().all(|v| *v == 0));
+    samples.len() / 2
 }
 
-#[gpui::test]
-#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null playback and disposable WAV only"]
-fn exchanged_study_stop_replay_cancel_and_retry(cx: &mut TestAppContext) {
+fn saved_study(
+    cx: &mut TestAppContext,
+    root: &Path,
+) -> (
+    VisualTestContext,
+    Entity<Workbench>,
+    Entity<ProjectEditor>,
+    String,
+) {
     test_support::init(cx);
-    let temp = tempfile::tempdir().unwrap();
-    cx.update(|cx| crate::recents::install_at(temp.path().join("recent.json"), cx));
-    recording(&temp.path().join("source.wav"));
-    let path = temp.path().join("study.blue");
+    cx.update(|cx| crate::recents::install_at(root.join("recent.json"), cx));
+    recording(&root.join("source.wav"));
+    let path = root.join("study.blue");
     fs::write(&path, STUDY).unwrap();
     let (mut view, shell, project) = open(cx, &path);
     receiver_edits(&mut view, &shell);
@@ -393,6 +399,15 @@ fn exchanged_study_stop_replay_cancel_and_retry(cx: &mut TestAppContext) {
         check(doc, true);
         assert_eq!(doc.project().unwrap().save_xml(), saved);
     });
+    (view, shell, project, saved)
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null playback and disposable WAV only"]
+fn exchanged_study_stop_replay_cancel_and_retry(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("study.blue");
+    let (mut view, shell, project, saved) = saved_study(cx, temp.path());
     let stopped = temp.path().join("first.pcm");
     let player = capture(&shell, &mut view, &stopped);
     click(&mut view, "blue-play");
@@ -441,43 +456,8 @@ fn exchanged_study_stop_replay_cancel_and_retry(cx: &mut TestAppContext) {
             .any(|sample| f64::from_le_bytes(*sample).abs() > 0.01)
     );
 
-    // A pre-existing path is refused before staging. Simulate a competing
-    // publisher arriving at the chosen destination while the render runs.
-    let (staged, arrived) = mpsc::channel();
-    let (cancel_seen, observed) = mpsc::channel();
-    cx.update(|cx| {
-        cx.global_mut::<Workers>().before_wave_publication = Some(Box::new(move |cancel| {
-            staged.send(()).map_err(io::Error::other)?;
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while !cancel.cancelled() {
-                if Instant::now() >= deadline {
-                    return Err(io::Error::other(
-                        "Timed out waiting for the test to cancel.",
-                    ));
-                }
-                thread::sleep(Duration::from_millis(1));
-            }
-            cancel_seen.send(()).map_err(io::Error::other)
-        }));
-    });
-
     let output = temp.path().join("study.wav");
-    let before = directory_entries(temp.path());
-    render(cx, &mut view, &output);
-    wait_until(&mut view, "render did not reach publication", || {
-        arrived.try_recv().is_ok()
-    });
-    assert!(!output.exists());
-    fs::write(&output, b"sentinel").unwrap();
-    click(&mut view, "offline-dismiss");
-    wait_for_render_worker(cx, &mut view);
-    observed
-        .try_recv()
-        .expect("worker did not see cancellation");
-    click(&mut view, "offline-dismiss");
-    assert_eq!(fs::read(&output).unwrap(), b"sentinel");
-    fs::remove_file(&output).unwrap();
-    assert_eq!(directory_entries(temp.path()), before);
+    cancel_before_publication(cx, &mut view, &output);
     render(cx, &mut view, &output);
     wait_until(&mut view, "retry did not publish", || output.is_file());
     wait_for_render_worker(cx, &mut view);
@@ -498,4 +478,71 @@ fn exchanged_study_stop_replay_cancel_and_retry(cx: &mut TestAppContext) {
     click(&mut view, "offline-dismiss");
     assert_eq!(fs::read_to_string(&path).unwrap(), saved);
     cx.read(|cx| assert!(!project.read(cx).history().unwrap().dirty()));
+}
+
+fn cancel_before_publication(
+    cx: &mut TestAppContext,
+    view: &mut VisualTestContext,
+    output: &Path,
+) -> [Instant; 5] {
+    use std::io::Write as _;
+    // A pre-existing path is refused before staging. Simulate a competing
+    // publisher arriving at the chosen destination while the render runs.
+    let (staged, arrived) = mpsc::channel();
+    let (cancel_seen, observed) = mpsc::channel();
+    cx.update(|cx| {
+        cx.global_mut::<Workers>().before_wave_publication = Some(Box::new(move |cancel| {
+            staged.send(Instant::now()).map_err(io::Error::other)?;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !cancel.cancelled() {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::other(
+                        "Timed out waiting for the test to cancel.",
+                    ));
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            cancel_seen.send(Instant::now()).map_err(io::Error::other)
+        }));
+    });
+
+    let directory = output.parent().unwrap();
+    let before = directory_entries(directory);
+    let command = Instant::now();
+    render(cx, view, output);
+    let staged = loop {
+        match arrived.try_recv() {
+            Ok(time) => break time,
+            Err(mpsc::TryRecvError::Disconnected) => panic!("render failed before publication"),
+            Err(mpsc::TryRecvError::Empty) => {
+                assert!(
+                    command.elapsed() < Duration::from_secs(15),
+                    "render did not reach publication"
+                );
+                drive(view);
+            }
+        }
+    };
+    assert!(!output.exists());
+    fs::File::create_new(output)
+        .unwrap()
+        .write_all(b"sentinel")
+        .unwrap();
+    let cancel = Instant::now();
+    click(view, "offline-dismiss");
+    wait_for_render_worker(cx, view);
+    let cleanup = Instant::now();
+    let seen = observed
+        .try_recv()
+        .expect("worker did not see cancellation");
+    click(view, "offline-dismiss");
+    assert_eq!(
+        cx.update(|cx| cx.global_mut::<Workers>().failed.take())
+            .as_deref(),
+        Some("Cancelled")
+    );
+    assert_eq!(fs::read(output).unwrap(), b"sentinel");
+    fs::remove_file(output).unwrap();
+    assert_eq!(directory_entries(directory), before);
+    [command, staged, cancel, seen, cleanup]
 }
