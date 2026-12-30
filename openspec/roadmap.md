@@ -1112,7 +1112,7 @@ Assess one recorded installed candidate across platforms. Reconcile the parity i
 
 ### Phase 405 — Keep keyboard focus in decision prompts
 
-[Linux X11 checks](specs/desktop-workbench/evidence.md#phase-405-linux-decision-prompts-and-output) exposed a focus escape and verified the fix in a rebuilt executable. Keep signed or packaged binaries, physical input and native prompts distinct.
+[Linux X11 checks](specs/desktop-workbench/evidence.md#phase-405-linux-decision-prompts-and-output) exposed a focus escape and verified the fix in the unmodified Debian payload. Keep physical input and native prompts separate.
 
 ### Platform checks
 

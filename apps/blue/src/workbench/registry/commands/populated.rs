@@ -449,7 +449,15 @@ fn check_focused_node(view: &mut VisualTestContext, key: PanelKey, binding: &str
         (BlueLive, "tab") => (Button, "Live Space"),
         (Properties, "tab") => (TextInput, "Name"),
         (Libraries, "tab") => (Button, "Retry"),
-        (AudioPlayer | ProjectSounds | UndoHistory, "tab") => (Button, "Previous marker"),
+        // Leaving the last stop in the inspector wraps to the first window
+        // button. Only macOS puts the menu outside the Workbench.
+        (AudioPlayer | ProjectSounds | UndoHistory, "tab") => {
+            if cfg!(target_os = "macos") {
+                (Button, "Previous marker")
+            } else {
+                (Button, "File")
+            }
+        }
         (SoundFontViewer, "tab") => (Button, "Choose SoundFont file"),
         (Markers, "tab") => (Button, "Marker time base"),
         (MidiInput, "tab") => (Button, "Key Mapping"),
