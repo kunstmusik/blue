@@ -20,7 +20,6 @@ use gpui_kit::{
     component::{
         WindowExt,
         button::{Button, ButtonRounded},
-        dialog::DialogEntrance,
         dock::DockArea,
     },
     *,
@@ -202,13 +201,8 @@ fn open(
         crate::style::dialog(dialog)
             .title("Choose Font")
             .centered()
-            .entrance(DialogEntrance::None)
             .w(unit(420.).to_pixels(window.rem_size()))
             .close_button(false)
-            .p(unit(20.))
-            .rounded(unit(8.))
-            .bg(rgb(palette::SURFACE))
-            .border_color(rgb(palette::SURFACE_EDGE))
             .text_color(rgb(palette::BRIGHT))
             .on_ok(move |_, window, cx| {
                 let _ = confirm.update(cx, |form, cx| form.confirm_key(window, cx));

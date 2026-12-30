@@ -11,7 +11,7 @@ use gpui_kit::{
     component::{
         Icon, IconName, WindowExt,
         button::{Button, ButtonCustomVariant, ButtonVariants},
-        dialog::{DialogClose, DialogEntrance, DialogId},
+        dialog::{DialogClose, DialogId},
         input::{Editor, EditorState, GutterStyle, TabSize},
     },
     *,
@@ -146,7 +146,6 @@ impl OpcodePanel {
             crate::style::dialog(dialog)
                 .title(TITLE)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(viewport.width * 0.8)
                 .h(crate::window_frame::dialog_height(
                     viewport.height * 0.8,
@@ -158,9 +157,6 @@ impl OpcodePanel {
                 .pt(unit(14.))
                 .pb_0()
                 .gap_0()
-                .rounded(unit(8.))
-                .bg(rgb(EDITOR_FILL))
-                .border_color(rgba(palette::MENU_BORDER))
                 .text_color(rgb(palette::EMPHASIS))
                 .close_button(false)
                 .on_ok(|_, _, _| false)

@@ -18,7 +18,7 @@ use blue_data::project::{
 use gpui_kit::{
     component::{
         WindowExt,
-        dialog::{DialogEntrance, DialogId},
+        dialog::DialogId,
         input::{InputEvent, InputState},
     },
     *,
@@ -314,7 +314,6 @@ impl Timeline {
             let rem = window.rem_size();
             crate::style::dialog(dialog)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(760.).to_pixels(rem))
                 .h(crate::window_frame::dialog_height(
                     unit(400.)
@@ -324,9 +323,6 @@ impl Timeline {
                     window,
                 ))
                 .p_0()
-                .rounded(unit(8.))
-                .bg(rgb(palette::BACKGROUND))
-                .border_color(rgba(palette::MENU_BORDER))
                 .close_button(false)
                 .on_ok(move |_, w, cx| {
                     let _ = ok.update(cx, |s, cx| {

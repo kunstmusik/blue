@@ -7,7 +7,7 @@ use crate::style::{palette, unit};
 use gpui_kit::{
     component::{
         button::{Button, ButtonVariants},
-        dialog::{DialogEntrance, DialogId},
+        dialog::DialogId,
         input::{Editor, EditorState, Input, InputState, Textarea, TextareaState},
     },
     prelude::FluentBuilder,
@@ -134,13 +134,9 @@ impl Clips {
             let closed = child.clone();
             crate::style::dialog(dialog)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(if wide { 650. } else { 410. })
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.93))
-                .rounded(unit(8.))
-                .bg(rgb(palette::POPOVER))
-                .border_color(rgba(palette::MENU_BORDER))
                 .close_button(false)
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, _, cx| !cancel.read(cx).composing(cx))

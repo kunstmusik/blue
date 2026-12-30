@@ -108,14 +108,10 @@ impl Timeline {
             let closed = view.downgrade();
             crate::style::dialog(dialog)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(448.)
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.94))
                 .p_0()
-                .rounded(unit(8.))
-                .bg(rgb(palette::POPOVER))
-                .border_color(rgba(palette::MENU_BORDER))
                 .close_button(false)
                 .on_ok(move |_, window, cx| {
                     let _ = key.update(cx, |form, cx| {
@@ -360,11 +356,13 @@ impl Render for Ruler {
                     .border_color(rgba(palette::DIVIDER))
                     .child(
                         view::button("score-ruler-cancel", "Cancel")
+                            .outline()
                             .track_focus(&self.cancel)
                             .on_click(cx.listener(|form, _, window, cx| form.close(window, cx))),
                     )
                     .child(
                         view::button("score-ruler-ok", "OK")
+                            .primary()
                             .track_focus(&self.save)
                             .on_click(cx.listener(|form, _, window, cx| form.apply(window, cx))),
                     ),

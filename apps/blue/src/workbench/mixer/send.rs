@@ -11,17 +11,13 @@ use blue_data::project::{
     MixerTap,
 };
 use gpui_kit::{
-    component::{
-        Theme, WindowExt,
-        dialog::{DialogEntrance, DialogId},
-    },
+    component::{Theme, WindowExt, dialog::DialogId},
     *,
 };
 use std::{cell::Cell, rc::Rc};
 use view::SendForm;
 
 // Electron's app-overlay token.
-const OVERLAY: u32 = 0x0d1524;
 
 pub(super) struct SendDialog {
     id: DialogId,
@@ -418,12 +414,7 @@ impl MixerPanel {
             crate::style::dialog(dialog)
                 .title(title)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(320.).to_pixels(window.rem_size()))
-                .p(unit(16.))
-                .rounded(unit(4.))
-                .bg(rgb(OVERLAY))
-                .border_color(rgb(palette::SURFACE_EDGE))
                 .close_button(false)
                 .on_ok(|_, _, _| false)
                 .on_close(move |_, _, cx| {

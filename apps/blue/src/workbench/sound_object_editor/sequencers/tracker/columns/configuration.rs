@@ -93,7 +93,6 @@ impl ColumnConfiguration {
             crate::style::dialog(dialog)
                 .title("Column Configuration")
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(520.)
                     .to_pixels(rem)
                     .min(window.viewport_size().width * 0.94))
@@ -104,10 +103,6 @@ impl ColumnConfiguration {
                     px(0.),
                     window,
                 ))
-                .p(unit(12.))
-                .rounded(unit(8.))
-                .bg(rgb(palette::POPOVER))
-                .border_color(rgba(palette::MENU_BORDER))
                 .close_button(false)
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, _, cx| {

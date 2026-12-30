@@ -17,11 +17,7 @@ use blue_data::{
     time::{Curve, MeterChange, TempoPoint},
 };
 use gpui_kit::{
-    component::{
-        WindowExt,
-        dialog::{DialogEntrance, DialogId},
-        input::InputState,
-    },
+    component::{WindowExt, dialog::DialogId, input::InputState},
     *,
 };
 
@@ -172,14 +168,10 @@ impl Timeline {
             let width = if map == TimingMap::Tempo { 456. } else { 404. };
             crate::style::dialog(dialog)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(width)
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.94))
                 .p_0()
-                .rounded(unit(8.))
-                .bg(rgb(palette::POPOVER))
-                .border_color(rgba(palette::MENU_BORDER))
                 .close_button(false)
                 .on_ok(move |_, window, cx| {
                     let _ = accept.update(cx, |form, cx| form.confirm_key(window, cx));

@@ -3,7 +3,7 @@
 use super::*;
 use gpui_kit::component::{
     button::{Button, ButtonVariants},
-    dialog::{DialogEntrance, DialogId},
+    dialog::DialogId,
     input::{Input, InputEvent, InputState},
 };
 
@@ -83,14 +83,10 @@ impl StepLength {
             let cancel = ok.clone();
             crate::style::dialog(dialog)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(332.)
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.92))
                 .p_0()
-                .rounded(unit(8.))
-                .bg(rgb(palette::POPOVER))
-                .border_color(rgba(palette::MENU_BORDER))
                 .close_button(false)
                 .on_ok(move |_, w, cx| {
                     let _ = ok.update(cx, |s, cx| {

@@ -1002,7 +1002,7 @@ Keyboard users can choose named color presets and navigate line rows without los
 
 ### Phase 382 — Shared dialog presentation
 
-Unify frame defaults while preserving names and deliberate layouts.
+Shared modal frames use a common inset, edge, radius and predictable opening. Primary and destructive choices remain visually distinct. [Evidence](specs/desktop-workbench/evidence.md#phase-382-shared-dialog-presentation).
 
 ### Phase 383 — Consistent action icons
 

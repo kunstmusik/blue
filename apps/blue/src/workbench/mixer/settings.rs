@@ -7,11 +7,7 @@ use crate::style::{palette, unit};
 use blue_data::project::MixerEdit;
 use gpui_kit::{
     base::{Checkbox, CheckboxState},
-    component::{
-        Icon, IconName, WindowExt,
-        button::Button,
-        dialog::{DialogEntrance, DialogId},
-    },
+    component::{Icon, IconName, WindowExt, button::Button, dialog::DialogId},
     prelude::FluentBuilder,
     *,
 };
@@ -101,11 +97,7 @@ impl MixerPanel {
             crate::style::dialog(dialog)
                 .title(TITLE)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(512.).to_pixels(window.rem_size()))
-                .p(unit(16.))
-                .bg(rgb(palette::BACKGROUND))
-                .border_color(rgba(palette::DIVIDER))
                 .close_button(false)
                 .on_ok(|_, _, _| false)
                 .on_close(move |_, _, cx| {

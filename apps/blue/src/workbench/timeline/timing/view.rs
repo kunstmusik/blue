@@ -92,11 +92,13 @@ impl Render for MapEditor {
                     .py(unit(8.))
                     .border_t_1()
                     .border_color(rgba(palette::DIVIDER))
-                    .child(button("timing-map-add", "Add").on_click(cx.listener(
-                        |form, _, window, cx| {
-                            form.add(window, cx);
-                        },
-                    )))
+                    .child(
+                        button("timing-map-add", "Add")
+                            .outline()
+                            .on_click(cx.listener(|form, _, window, cx| {
+                                form.add(window, cx);
+                            })),
+                    )
                     .child(
                         div()
                             .flex()
@@ -104,6 +106,7 @@ impl Render for MapEditor {
                             .gap(unit(8.))
                             .child(
                                 button("timing-map-cancel", "Cancel")
+                                    .outline()
                                     .track_focus(&self.cancel)
                                     .on_click(cx.listener(|form, _, window, cx| {
                                         form.dismiss(window, cx);
@@ -111,6 +114,7 @@ impl Render for MapEditor {
                             )
                             .child(
                                 button("timing-map-ok", "OK")
+                                    .primary()
                                     .track_focus(&self.save)
                                     .on_click(
                                         cx.listener(|form, _, window, cx| form.confirm(window, cx)),
@@ -213,7 +217,6 @@ fn action_column() -> Div {
 pub(super) fn button(id: &'static str, text: &'static str) -> Button {
     Button::new(id)
         .debug_selector(move || id.into())
-        .outline()
         .blue_label(text)
         .h(unit(26.))
         .px(unit(12.))

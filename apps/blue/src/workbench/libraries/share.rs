@@ -16,7 +16,7 @@ use blue_host::libraries::{
 use gpui_kit::{
     component::{
         WindowExt as _,
-        dialog::{DialogEntrance, DialogId},
+        dialog::DialogId,
         input::{InputEvent, InputState, TextareaState},
     },
     *,
@@ -88,15 +88,10 @@ fn mount(
         let width = (window.viewport_size().width * 0.9).min(unit(1152.).to_pixels(rem));
         crate::style::dialog(dialog)
             .centered()
-            .entrance(DialogEntrance::None)
             .w(width)
             .p_0()
-            .rounded(unit(8.))
             .overflow_hidden()
-            .bg(rgb(palette::SURFACE))
-            .border_color(rgb(palette::SURFACE_EDGE))
             .close_button(false)
-            .overlay_closable(false)
             .on_ok(|_, _, _| false)
             .on_cancel(move |_, window, cx| {
                 _ = cancel.update(cx, |body, cx| body.dismiss(window, cx));

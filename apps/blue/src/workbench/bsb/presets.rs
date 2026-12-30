@@ -15,7 +15,7 @@ use gpui_kit::{
     component::{
         Disableable, WindowExt,
         button::{Button, ButtonVariants},
-        dialog::{DialogEntrance, DialogId},
+        dialog::DialogId,
         input::{Input, InputEvent, InputState},
     },
     *,
@@ -136,13 +136,8 @@ impl BsbSurface {
                     crate::style::dialog(dialog)
                         .title(if folder { "Add Folder" } else { "Add Preset" })
                         .centered()
-                        .entrance(DialogEntrance::None)
                         .w(unit(420.).to_pixels(window.rem_size()))
                         .close_button(false)
-                        .p(unit(20.))
-                        .rounded(unit(8.))
-                        .bg(rgb(palette::SURFACE))
-                        .border_color(rgb(palette::SURFACE_EDGE))
                         .text_color(rgb(palette::BRIGHT))
                         .on_ok(move |_, window, cx| {
                             let _ = submit.update(cx, |form, cx| form.finish(true, window, cx));

@@ -1,10 +1,7 @@
 //! Import MIDI into an independent project after reviewing stream mappings.
 use super::{Workbench, files::alert};
 use blue_host::midi_import::{MidiImportPreview, preview_file};
-use gpui_kit::{
-    component::{WindowExt, dialog::DialogEntrance},
-    *,
-};
+use gpui_kit::{component::WindowExt, *};
 use std::{path::PathBuf, sync::Arc};
 
 mod dialog;
@@ -79,7 +76,6 @@ impl Workbench {
             let close = origin.clone();
             crate::style::dialog(dialog)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(crate::style::unit(960.)
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.94))
@@ -87,12 +83,8 @@ impl Workbench {
                 .px(crate::style::unit(16.))
                 .pt(crate::style::unit(16.))
                 .gap_0()
-                .rounded(crate::style::unit(8.))
-                .bg(rgb(crate::style::palette::POPOVER))
-                .border_color(rgba(crate::style::palette::MENU_BORDER))
                 .title("MIDI Import Settings")
                 .close_button(false)
-                .overlay_closable(false)
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, window, cx| {
                     let _ = cancel.update(cx, |dialog, cx| dialog.dismiss(window, cx));

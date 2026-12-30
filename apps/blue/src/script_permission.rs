@@ -16,7 +16,7 @@ use gpui_kit::{
     component::{
         WindowExt as _,
         button::{Button, ButtonVariants as _},
-        dialog::{DialogEntrance, DialogId},
+        dialog::DialogId,
     },
     *,
 };
@@ -738,14 +738,11 @@ pub(crate) fn choice_dialog(
         let (enter, escape, focused) = (answer.clone(), answer.clone(), focus.clone());
         crate::style::dialog(view)
             .centered()
-            .entrance(DialogEntrance::None)
             .w(crate::style::unit(520.)
                 .to_pixels(window.rem_size())
                 .min(window.viewport_size().width * 0.90))
-            .bg(rgb(crate::style::palette::POPOVER))
             .title(title)
             .close_button(false)
-            .overlay_closable(false)
             .on_ok(move |_, window, cx| {
                 let choice = focused.iter().position(|focus| focus.is_focused(window));
                 enter(choice.unwrap_or(0), window, cx);

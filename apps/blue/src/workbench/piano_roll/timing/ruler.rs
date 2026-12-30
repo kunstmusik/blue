@@ -8,7 +8,6 @@ use gpui_kit::{
         Icon, IconName, Sizable, Size as InputSize,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
-        dialog::DialogEntrance,
         menu::{DropdownMenu, PopupMenuItem},
     },
     prelude::FluentBuilder,
@@ -92,12 +91,8 @@ impl PianoRollEditor {
             crate::style::dialog(dialog)
                 .title(TITLE)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(384.).to_pixels(window.rem_size()))
                 .close_button(false)
-                .p(unit(16.))
-                .bg(rgb(palette::POPOVER))
-                .border_color(rgba(palette::MENU_BORDER))
                 .on_ok(move |_, window, cx| {
                     let _ = apply.update(cx, |editor, cx| {
                         editor.finish_ruler(form_id, RulerExit::ConfirmKey, window, cx);
@@ -335,13 +330,15 @@ impl RulerForm {
                     .debug_selector(|| "piano-roll-ruler-ok".into())
                     .rounded(unit(4.))
                     .bg(rgba(palette::SELECTION))
-                    .child(footer_button("piano-roll-ruler-ok", "OK").on_click(
-                        move |_, window, cx| {
-                            let _ = apply.update(cx, |editor, cx| {
-                                editor.finish_ruler(form_id, RulerExit::Apply, window, cx)
-                            });
-                        },
-                    )),
+                    .child(
+                        footer_button("piano-roll-ruler-ok", "OK")
+                            .primary()
+                            .on_click(move |_, window, cx| {
+                                let _ = apply.update(cx, |editor, cx| {
+                                    editor.finish_ruler(form_id, RulerExit::Apply, window, cx)
+                                });
+                            }),
+                    ),
             )
             .when(!self.current_for_display(cx), |el| el.opacity(0.5))
     }

@@ -293,8 +293,36 @@ fn populated_ruler_settings_distinguish_equal_formats_and_keep_the_draft_local(
         metrics.assert_label(heading, TextRole::Headline, rgb(palette::FOREGROUND).into());
     }
     metrics.assert_label("Enabled", TextRole::Body, rgb(palette::FOREGROUND).into());
-    metrics.assert_dialog_button(&mut view, "score-ruler-cancel", "Cancel", palette::BRIGHT);
-    metrics.assert_dialog_button(&mut view, "score-ruler-ok", "OK", palette::BRIGHT);
+    let cancel =
+        metrics.assert_dialog_button(&mut view, "score-ruler-cancel", "Cancel", palette::BRIGHT);
+    let ok = metrics.assert_dialog_button(&mut view, "score-ruler-ok", "OK", palette::ON_PRIMARY);
+    assert!(cancel.bounds().right() <= ok.bounds().left());
+    let frame = view.debug_bounds("dialog-0").unwrap();
+    view.update(|window, _| {
+        // GPUI snaps the frame edges to device pixels and paints the
+        // background and rounded border as separate masked quads.
+        let scale = window.scale_factor();
+        let bounds = frame.scale(scale);
+        let radius = crate::style::unit(8.)
+            .to_pixels(window.rem_size())
+            .scale(scale);
+        let quads = window.painted_quads();
+        let mut frame_quads = quads.iter().filter(|q| {
+            (q.bounds.left().0 - bounds.left().0).abs() <= 0.51
+                && (q.bounds.right().0 - bounds.right().0).abs() <= 0.51
+                && (q.bounds.top().0 - bounds.top().0).abs() <= 0.51
+                && (q.bounds.bottom().0 - bounds.bottom().0).abs() <= 0.51
+        });
+        assert!(
+            frame_quads
+                .clone()
+                .any(|q| q.background.as_solid() == Some(rgb(palette::DIALOG_BACKGROUND).into()))
+        );
+        assert!(
+            frame_quads.any(|q| q.border_color == rgb(palette::DIALOG_DIVIDER).into()
+                && q.corner_radii.top_left == radius)
+        );
+    });
     crate::test_support::press_key(&mut view, "escape");
     assert!(view.debug_bounds("score-ruler-editor").is_none());
     cx.read(|cx| {

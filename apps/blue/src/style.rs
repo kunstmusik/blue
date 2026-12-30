@@ -335,6 +335,8 @@ pub(crate) fn apply_theme(cx: &mut App) {
         t.button_primary_hover = t.primary_hover;
         t.button_primary_active = t.primary_active;
         t.button_primary_foreground = t.primary_foreground;
+        // Preserve the red destructive fill while maintaining contrast on press.
+        t.button_danger_foreground = rgb(palette::BRIGHT).into();
         let style = &mut std::sync::Arc::make_mut(&mut t.highlight_theme).style;
         style.editor_background = Some(rgb(palette::CANVAS).into());
         style.editor_active_line = Some(rgb(palette::ACTIVE_LINE).into());

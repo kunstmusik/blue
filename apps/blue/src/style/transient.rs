@@ -3,7 +3,11 @@ use super::{BlueTypography, TextRole};
 use gpui_kit::{
     Div, FontWeight, InteractiveElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled,
-    component::{dialog::Dialog, text::Text, tooltip::Tooltip},
+    component::{
+        dialog::{Dialog, DialogEntrance},
+        text::Text,
+        tooltip::Tooltip,
+    },
     div,
 };
 
@@ -23,6 +27,11 @@ pub(crate) fn drag_root(cx: &gpui_kit::App) -> gpui_kit::Div {
 pub(crate) fn dialog(dialog: Dialog) -> Dialog {
     dialog
         .overlay_closable(false)
+        .entrance(DialogEntrance::None)
+        .bg(gpui_kit::rgb(super::palette::DIALOG_BACKGROUND))
+        .border_color(gpui_kit::rgb(super::palette::DIALOG_DIVIDER))
+        .rounded(super::unit(8.))
+        .p(super::unit(16.))
         .text_color(gpui_kit::rgb(super::palette::FOREGROUND))
         .blue_text(TextRole::Body)
         .font_weight(FontWeight::NORMAL)

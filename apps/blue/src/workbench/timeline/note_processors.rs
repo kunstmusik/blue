@@ -12,7 +12,7 @@ use blue_data::project::{
 };
 use gpui_kit::component::{
     Icon, IconName, WindowExt,
-    dialog::{DialogEntrance, DialogId},
+    dialog::DialogId,
     input::InputState,
     menu::{DropdownMenu, PopupMenuItem},
 };
@@ -504,14 +504,10 @@ impl Timeline {
             let closed = content.downgrade();
             crate::style::dialog(dialog)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(420.)
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.94))
                 .p_0()
-                .rounded(unit(8.))
-                .bg(rgb(palette::BACKGROUND))
-                .border_color(rgba(palette::MENU_BORDER))
                 .close_button(false)
                 .on_ok(move |_, window, cx| {
                     _ = accept.update(cx, |form, cx| {

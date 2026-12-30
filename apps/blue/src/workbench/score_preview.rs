@@ -15,7 +15,6 @@ use gpui_kit::{
     component::{
         WindowExt,
         button::Button,
-        dialog::DialogEntrance,
         input::{Editor, EditorState},
     },
     *,
@@ -672,7 +671,6 @@ pub(super) fn show(
         let margin = unit(32.).to_pixels(window.rem_size());
         crate::style::dialog(dialog)
             .centered()
-            .entrance(DialogEntrance::None)
             .w(width.min(viewport.width - margin))
             .h(crate::window_frame::dialog_height(
                 height.min(viewport.height - margin),
@@ -682,9 +680,6 @@ pub(super) fn show(
             .min_h_0()
             .p_0()
             .gap_0()
-            .rounded(unit(8.))
-            .bg(rgb(palette::POPOVER))
-            .border_color(rgb(palette::BORDER))
             .title(
                 crate::style::dialog_heading(title)
                     .w_full()

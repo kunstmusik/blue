@@ -619,6 +619,7 @@ impl Fields {
             )
             .child(
                 footer_button("effect-definition-ok", "OK", radius)
+                    .primary()
                     .track_focus(&self.ok_focus)
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::protect_preedit))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Accept))),
@@ -835,9 +836,5 @@ fn footer_button(id: &'static str, label: &'static str, radius: Pixels) -> Butto
         .px(unit(10.))
         .py_0()
         .rounded(radius)
-        .bg(rgb(palette::SURFACE_EDGE))
-        .text_color(rgb(palette::BRIGHT))
-        .blue_text(TextRole::Callout)
-        .font_weight(FontWeight::MEDIUM)
-        .blue_label_role(label, TextRole::Callout)
+        .blue_label(label)
 }

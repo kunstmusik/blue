@@ -250,9 +250,6 @@ impl View<'_, '_> {
                         window,
                     ))
                     .min_h_0()
-                    .p(unit(12.))
-                    .bg(rgb(palette::BACKGROUND))
-                    .border_color(rgb(palette::SURFACE_EDGE))
                     .close_button(false)
                     .on_ok(|_, _, _| false)
                     .child(crate::style::dialog_heading("Select Algorithm (1–32)"))

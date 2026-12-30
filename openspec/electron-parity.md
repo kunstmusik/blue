@@ -20,6 +20,8 @@ Start with [composing from scratch](#cumulative-desktop-acceptance), [Window pan
 
 [Keyboard access to colors and lines](specs/desktop-workbench/evidence.md#phase-381-keyboard-access-to-colors-and-lines) Keyboard users can choose named color presets and navigate line rows without losing the active input.
 
+[Shared dialog presentation](specs/desktop-workbench/evidence.md#phase-382-shared-dialog-presentation) Shared modal frames use a common inset, edge, radius and predictable opening. Primary and destructive choices remain visually distinct.
+
 [Legacy Audio Layers](specs/project-xml/evidence.md#phase-209d-legacy-audio-layers) migrate to Tracks. [Issue 770](specs/project-xml/evidence.md#phase-209e-java-envelope-order) reopens in Rust with a Java envelope warning. The [maintained Electron reader](specs/project-xml/evidence.md#phase-221-bsb-exchange) also retains it. Earlier builds can still refuse the segment. [Pattern layers, panning and full scale](specs/project-xml/evidence.md#phase-210c-project-upgrades) are covered by the [project loading audit](specs/project-xml/migration-audit.md). The [loader inventory](specs/project-xml/loader-inventory.md) distinguishes source coverage from the [executed comparisons](specs/project-xml/evidence.md#phase-219d-migration-audit). [Release limits](specs/project-xml/migration-audit.md#audit-disposition) remain for affected files.
 
 [Resource aliases](specs/project-xml/evidence.md#phase-210d-resource-aliases) cover historical processor, PolyObject and direct time-unit forms.

@@ -16,7 +16,7 @@ use gpui_kit::{
     component::{
         Disableable, Size as InputSize, WindowExt,
         button::Button,
-        dialog::{Dialog, DialogEntrance, DialogId},
+        dialog::{Dialog, DialogId},
         input::{Editor, EditorState, TabSize},
         scroll::ScrollableElement as _,
     },
@@ -136,7 +136,6 @@ fn shell(dialog: Dialog, title: &'static str, window: &Window) -> Dialog {
     crate::style::dialog(dialog)
         .title(title)
         .centered()
-        .entrance(DialogEntrance::None)
         .w(unit(700.)
             .to_pixels(window.rem_size())
             .min(viewport.width * 0.9))
@@ -146,11 +145,7 @@ fn shell(dialog: Dialog, title: &'static str, window: &Window) -> Dialog {
             window,
         ))
         .min_h_0()
-        .p(unit(16.))
         .gap(unit(12.))
-        .rounded(unit(8.))
-        .bg(rgb(palette::POPOVER))
-        .border_color(rgba(palette::MENU_BORDER))
         .text_color(rgb(palette::EMPHASIS))
         .on_ok(|_, _, _| false)
 }

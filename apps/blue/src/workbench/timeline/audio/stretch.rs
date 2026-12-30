@@ -5,7 +5,7 @@ use crate::style::{BlueButton, BlueTypography, TextRole};
 use blue_data::project::{AudioClipSpeedMode, EditError};
 use gpui_kit::component::{
     WindowExt,
-    dialog::{DialogEntrance, DialogId},
+    dialog::DialogId,
     input::{Input, InputEvent, InputState},
 };
 
@@ -158,9 +158,7 @@ impl FitTarget {
             crate::style::dialog(dialog)
                 .title("Fit Audio Clip to Beats")
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(360.).to_pixels(window.rem_size()))
-                .overlay_closable(false)
                 .close_button(false)
                 .on_ok(move |_, window, cx| {
                     let _ = confirm.update(cx, |draft, cx| draft.finish(true, window, cx));

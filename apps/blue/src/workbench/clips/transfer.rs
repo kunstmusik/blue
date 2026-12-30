@@ -13,7 +13,7 @@ use blue_host::libraries::LibraryType;
 use gpui_kit::component::{
     Disableable,
     button::{Button, ButtonCustomVariant, ButtonVariants},
-    dialog::{DialogEntrance, DialogId},
+    dialog::DialogId,
     input::{Input, InputState},
 };
 use gpui_kit::prelude::FluentBuilder;
@@ -465,13 +465,9 @@ fn show(
         let child = child.clone();
         crate::style::dialog(dialog)
             .centered()
-            .entrance(DialogEntrance::None)
             .w(unit(448.)
                 .to_pixels(window.rem_size())
                 .min(window.viewport_size().width * 0.93))
-            .rounded(unit(8.))
-            .bg(rgb(palette::SIDEBAR))
-            .border_color(rgba(palette::MENU_BORDER))
             .close_button(false)
             .on_ok(|_, _, _| false)
             .on_cancel(move |_, _, cx| {

@@ -4,7 +4,7 @@ use gpui_kit::{
     component::{
         WindowExt,
         button::{Button, ButtonVariants},
-        dialog::{DialogEntrance, DialogId},
+        dialog::DialogId,
         input::{Textarea, TextareaState},
     },
     prelude::*,
@@ -54,13 +54,11 @@ impl BlueLive {
             let cancel = content.downgrade();
             crate::style::dialog(dialog)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(390.)
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.92))
                 .title("Rename Live SoundObject")
                 .close_button(false)
-                .overlay_closable(false)
                 .on_ok(move |_, window, cx| {
                     let _ = confirm.update(cx, |form, cx| form.confirm(window, cx));
                     false

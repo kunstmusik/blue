@@ -9,7 +9,7 @@ use blue_data::project::{BsbEdit, BsbPresetEdit, BsbPresetNode};
 use gpui_kit::{
     component::{
         WindowExt,
-        dialog::{DialogEntrance, DialogId},
+        dialog::DialogId,
         input::{InputEvent, InputState},
     },
     *,
@@ -88,13 +88,9 @@ pub(super) fn open(surface: &mut BsbSurface, window: &mut Window, cx: &mut Conte
         );
         crate::style::dialog(dialog)
             .centered()
-            .entrance(DialogEntrance::None)
             .w(unit(672.).to_pixels(rem))
             .h(height)
             .p_0()
-            .rounded(unit(8.))
-            .bg(rgb(crate::style::palette::POPOVER))
-            .border_color(rgba(crate::style::palette::MENU_BORDER))
             .close_button(false)
             .on_ok(move |_, window, cx| {
                 let _ = accept.update(cx, |manager, cx| manager.accept_key(window, cx));

@@ -167,10 +167,10 @@ impl Manager {
             .child(
                 button("bsb-preset-confirm", action)
                     .track_focus(&self.confirm_focus)
-                    .when(
-                        matches!(self.prompt, Some(Prompt::Delete { .. })),
-                        |button| button.text_color(rgb(palette::DANGER)),
-                    )
+                    .map(|button| match self.prompt {
+                        Some(Prompt::Delete { .. }) => button.danger(),
+                        _ => button.primary(),
+                    })
                     .on_click(cx.listener(move |manager, _, window, cx| {
                         if manager.valid(&binding, window, cx) {
                             manager.confirm(window, cx);
@@ -542,7 +542,6 @@ fn button(id: &'static str, label: &'static str) -> Button {
         .px(unit(12.))
         .py_0()
         .rounded(ButtonRounded::Small)
-        .bg(rgb(palette::SURFACE))
         .blue_text(TextRole::Body)
         .blue_label(label)
 }

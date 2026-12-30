@@ -46,7 +46,6 @@ impl Draft {
             let viewport = window.viewport_size();
             crate::style::dialog(dialog)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(760.).to_pixels(rem).min(viewport.width * 0.94))
                 .h(crate::window_frame::dialog_height(
                     (viewport.height * 0.75)
@@ -56,9 +55,6 @@ impl Draft {
                     window,
                 ))
                 .p_0()
-                .rounded(unit(8.))
-                .bg(rgb(palette::BACKGROUND))
-                .border_color(rgba(palette::MENU_BORDER))
                 .close_button(false)
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, window, cx| {

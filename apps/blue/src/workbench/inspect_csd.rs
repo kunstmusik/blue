@@ -2,14 +2,10 @@
 //! writes the playback cache or the disk export destination.
 use super::{Playback, Workbench, files};
 use crate::style::{BlueTypography, TextRole};
-use crate::{
-    csound,
-    style::{palette, unit},
-};
+use crate::{csound, style::palette};
 use gpui_kit::{
     component::{
         WindowExt,
-        dialog::DialogEntrance,
         input::{Editor, EditorState},
     },
     prelude::*,
@@ -159,7 +155,6 @@ impl Workbench {
             crate::style::dialog(dialog)
                 .title("Generated CSD")
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(size.width * 0.8)
                 .h(crate::window_frame::dialog_height(
                     size.height * 0.8,
@@ -167,10 +162,7 @@ impl Workbench {
                     window,
                 ))
                 .min_h_0()
-                .rounded(unit(8.).to_pixels(window.rem_size()))
                 .pb_0()
-                .bg(rgb(palette::CODE_BACKGROUND))
-                .border_color(rgb(palette::SURFACE_EDGE))
                 .on_ok(|_, _, _| false)
                 .on_close(move |_, _, cx| {
                     cancel.store(true, Ordering::Release);

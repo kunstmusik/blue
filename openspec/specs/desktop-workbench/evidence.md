@@ -4347,3 +4347,7 @@ Compared against Blue’s contrast guide and the supplied desktop audit of the 9
 ## Phase 381 Keyboard access to colors and lines
 
 Each inactive line exposes a named action, while selected fields keep their own semantics. Focus transitions reveal offscreen entries without repeatedly undoing manual scrolling. Review caught the initial low-contrast ring against some fills and offscreen focus in longer tables. The corrected indicator uses a dark separator. Tests cover 12 swatches at 50%, 100% and 300%, actual Tab traversal, and selection across a constrained 12-row list. The integrated desktop run passed 3,025 tests with 288 opt-in cases skipped. Native screen reader checks and matched captures remain open.
+
+## Phase 382 Shared dialog presentation
+
+The shared frame uses the dialog surface, structural divider, eight-unit corners, a 16-unit inset and no entrance motion. Edge-to-edge layouts retain local insets, and close controls follow each dialog’s dismissal policy. Kit still needs plain titles for accessible dialog names. Custom headings use Title 2. Preserve the order of inline tools adjacent to edited values. The ruler test checks the painted frame, OK emphasis and button order. Review found destructive hover and press contrast could fail. A brighter foreground now passes 4.5:1 over composited rest, hover and press fills on the dialog, popover and panel surfaces. The integrated suite passed 3,025 tests with 288 ignored. Fresh screenshot comparisons and the existing Kit title work remain open.

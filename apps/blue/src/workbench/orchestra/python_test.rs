@@ -14,7 +14,7 @@ use gpui_kit::{
     component::{
         WindowExt,
         button::{Button, ButtonVariants},
-        dialog::{DialogEntrance, DialogId},
+        dialog::DialogId,
         input::{Editor, EditorState, InputEvent},
     },
     prelude::FluentBuilder,
@@ -484,10 +484,9 @@ impl Orchestra {
             let view = view.clone();
             let ticket = ticket.clone();
             let viewport = window.viewport_size();
-            dialog
+            crate::style::dialog(dialog)
                 .title("Generated Instrument")
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(760.)
                     .to_pixels(window.rem_size())
                     .min(viewport.width * 0.94))
@@ -495,9 +494,6 @@ impl Orchestra {
                     .to_pixels(window.rem_size())
                     .min(viewport.height * 0.88))
                 .min_h_0()
-                .rounded(unit(8.).to_pixels(window.rem_size()))
-                .bg(rgb(EDITOR_FILL))
-                .border_color(rgb(palette::SURFACE_EDGE))
                 .on_ok(|_, _, _| false)
                 .on_close(move |_, _, cx| {
                     let view = view.clone();

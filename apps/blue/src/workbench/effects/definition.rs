@@ -16,10 +16,7 @@ use super::super::{
 use blue_data::project::{EffectEdit, MixerEdit, MixerPatch, ProjectDocument, ProjectOperation};
 use fields::{Action, Fields};
 use gpui_kit::{
-    component::{
-        WindowExt,
-        dialog::{DialogEntrance, DialogId},
-    },
+    component::{WindowExt, dialog::DialogId},
     *,
 };
 use std::{
@@ -208,14 +205,10 @@ fn open_draft(
         let top = (viewport.height - pad.top - pad.bottom - height) * 0.5;
         crate::style::dialog(dialog)
             .margin_top(top)
-            .entrance(DialogEntrance::None)
             .w((viewport.width * 0.88).min(window.rem_size() * 80.))
             .h(height)
             .p_0()
             .gap_0()
-            .rounded(crate::style::unit(8.))
-            .bg(rgb(crate::style::palette::PANEL_HEADER))
-            .border_color(rgba(crate::style::palette::MENU_BORDER))
             .close_button(false)
             // Let buttons, code editors and BSB controls handle Enter first.
             // Escape bubbles to Fields after inline edits and selection.

@@ -12,7 +12,7 @@ use gpui_kit::{
     component::{
         WindowExt as _,
         button::{Button, ButtonCustomVariant, ButtonVariants},
-        dialog::{Confirm, DialogEntrance},
+        dialog::Confirm,
     },
     *,
 };
@@ -407,14 +407,9 @@ impl Review {
                 .child(actions);
             crate::style::dialog(dialog)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(width)
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.92))
-                .p(unit(16.).to_pixels(window.rem_size()))
-                .rounded(unit(8.))
-                .bg(rgb(palette::BACKGROUND))
-                .border_color(rgb(palette::BORDER))
                 .on_ok(|_, _, _| false)
                 .on_close(move |_, _, _| close.done.set(true))
                 .child(body)

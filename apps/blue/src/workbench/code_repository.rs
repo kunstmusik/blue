@@ -21,7 +21,7 @@ use gpui_kit::{
     component::{
         WindowExt,
         button::{Button, ButtonVariants},
-        dialog::{DialogEntrance, DialogId},
+        dialog::DialogId,
         input::{EditorState, TabSize, TextareaState},
     },
     *,
@@ -138,7 +138,6 @@ fn open_with(
         let viewport = window.viewport_size();
         crate::style::dialog(dialog)
             .centered()
-            .entrance(DialogEntrance::None)
             .w(unit(if capturing { 760. } else { 900. })
                 .to_pixels(window.rem_size())
                 .min(viewport.width * 0.94))
@@ -158,11 +157,7 @@ fn open_with(
             .min_h_0()
             .p_0()
             .gap_0()
-            .rounded(unit(8.))
-            .bg(rgb(palette::POPOVER))
-            .border_color(rgb(palette::SURFACE_EDGE))
             .close_button(false)
-            .overlay_closable(false)
             .on_ok(move |_, window, cx| {
                 let _ = accept.update(cx, |editor, cx| editor.insert_snippet(window, cx));
                 false
@@ -303,14 +298,11 @@ impl Editor {
             let keep = answer.clone();
             crate::style::dialog(dialog)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(420.)
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.90))
-                .bg(rgb(palette::POPOVER))
                 .title("Discard Unsaved Changes?")
                 .close_button(false)
-                .overlay_closable(false)
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, window, cx| {
                     cancel(false, window, cx);

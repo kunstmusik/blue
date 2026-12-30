@@ -17,11 +17,7 @@ use crate::{
 };
 use blue_data::project::{ProjectDocument, ProjectProperties};
 use gpui_kit::{
-    component::{
-        ActiveTheme, Disableable, WindowExt,
-        button::Button,
-        dialog::{DialogEntrance, DialogId},
-    },
+    component::{ActiveTheme, Disableable, WindowExt, button::Button, dialog::DialogId},
     prelude::*,
     *,
 };
@@ -797,16 +793,11 @@ impl Workbench {
             let escape = body.clone();
             crate::style::dialog(view)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(490.)
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.93))
-                .rounded(unit(8.))
-                .bg(rgb(palette::POPOVER))
-                .border_color(rgba(palette::MENU_BORDER))
                 .title(title)
                 .close_button(false)
-                .overlay_closable(false)
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, window, cx| {
                     escape.update(cx, |status, cx| status.dismiss(window, cx));

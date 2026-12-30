@@ -1,10 +1,10 @@
 //! A confirmation belongs to one draft dialog, including a nested code editor.
-use crate::style::{BlueButton, palette, unit};
+use crate::style::{BlueButton, unit};
 use gpui_kit::{
     component::{
         WindowExt,
         button::{Button, ButtonVariants},
-        dialog::{DialogEntrance, DialogId},
+        dialog::DialogId,
     },
     *,
 };
@@ -59,11 +59,9 @@ impl DiscardPrompt {
             let keep = answer.clone();
             crate::style::dialog(dialog)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(420.)
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.90))
-                .bg(rgb(palette::POPOVER))
                 .title("Discard Unsaved Changes?")
                 .close_button(false)
                 .on_ok(|_, _, _| false)

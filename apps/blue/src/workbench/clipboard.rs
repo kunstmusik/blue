@@ -14,7 +14,6 @@ use gpui_kit::{
     component::{
         WindowExt,
         button::{Button, ButtonCustomVariant, ButtonVariants},
-        dialog::DialogEntrance,
     },
     prelude::FluentBuilder,
     *,
@@ -375,11 +374,7 @@ impl Workbench {
             let width = unit(384.).to_pixels(window.rem_size());
             crate::style::dialog(dialog)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(width)
-                .rounded(unit(4.))
-                .bg(rgb(palette::PANEL_HEADER))
-                .border_color(rgba(palette::MENU_BORDER))
                 .close_button(false)
                 .title(format!("Add {}", paste.value.name))
                 .on_ok(|_, _, _| false)

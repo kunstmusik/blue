@@ -8,7 +8,7 @@ use gpui_kit::{
     component::{
         Sizable, Size, WindowExt as _,
         button::{Button, ButtonCustomVariant, ButtonVariants},
-        dialog::{DialogEntrance, DialogId},
+        dialog::DialogId,
     },
     prelude::FluentBuilder,
     *,
@@ -65,14 +65,9 @@ impl Libraries {
             let closed = owner.clone();
             crate::style::dialog(dialog)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(416.)
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.92))
-                .p(unit(16.).to_pixels(window.rem_size()))
-                .rounded(unit(4.))
-                .bg(rgb(palette::SIDEBAR))
-                .border_color(rgb(palette::SURFACE_EDGE))
                 .close_button(false)
                 .on_ok(|_, _, _| false)
                 .on_close(move |_, _, cx| {

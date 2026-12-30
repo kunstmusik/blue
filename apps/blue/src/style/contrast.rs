@@ -127,6 +127,22 @@ fn applied_theme_controls_and_focus(cx: &mut TestAppContext) {
             check(state, action, t.background.to_rgb(), INDICATOR);
         }
 
+        for state in [
+            tokens.button_danger,
+            tokens.button_danger_hover,
+            tokens.button_danger_active,
+        ] {
+            for surface in [p::DIALOG_BACKGROUND, p::POPOVER, p::SURFACE] {
+                let face = rgb(surface).blend(state.color.to_rgb());
+                check(
+                    "destructive action",
+                    t.button_danger_foreground.to_rgb(),
+                    face,
+                    TEXT,
+                );
+            }
+        }
+
         // Kit TabVariant::Tab is transparent until selected.
         let bar = tokens.tab_bar.color.to_rgb();
         check("dock tab", t.tab_foreground.to_rgb(), bar, TEXT);

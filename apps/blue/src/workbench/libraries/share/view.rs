@@ -929,14 +929,8 @@ impl ShareDialog {
             let publish = weak.clone();
             crate::style::dialog(dialog)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(440.).to_pixels(window.rem_size()))
-                .p(unit(16.).to_pixels(window.rem_size()))
-                .rounded(unit(8.))
-                .bg(rgb(palette::SURFACE))
-                .border_color(rgb(palette::SURFACE_EDGE))
                 .close_button(false)
-                .overlay_closable(false)
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, window, cx| {
                     _ = escape.update(cx, |this, cx| this.close_review(window, cx));

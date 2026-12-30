@@ -8,7 +8,7 @@ mod tests;
 use super::*;
 use blue_data::project::{TrackerColumn, TrackerColumnKind};
 use configuration::ColumnConfiguration;
-use gpui_kit::component::dialog::{DialogEntrance, DialogId};
+use gpui_kit::component::dialog::DialogId;
 
 pub(in crate::workbench) struct TrackerColumns {
     editor: WeakEntity<SoundObjectEditor>,
@@ -141,7 +141,6 @@ impl SoundObjectEditor {
             crate::style::dialog(dialog)
                 .title("Track Properties")
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(unit(760.)
                     .to_pixels(rem)
                     .min(window.viewport_size().width * 0.94))
@@ -152,10 +151,6 @@ impl SoundObjectEditor {
                     px(0.),
                     window,
                 ))
-                .rounded(unit(8.))
-                .p(unit(12.))
-                .bg(rgb(palette::POPOVER))
-                .border_color(rgba(palette::MENU_BORDER))
                 .close_button(false)
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, _, cx| {

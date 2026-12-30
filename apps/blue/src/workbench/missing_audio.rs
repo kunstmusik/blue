@@ -15,7 +15,7 @@ use gpui_kit::{
     component::{
         Sizable, Size, WindowExt,
         button::{Button, ButtonCustomVariant, ButtonVariants},
-        dialog::{DialogEntrance, DialogId},
+        dialog::DialogId,
     },
     prelude::FluentBuilder,
     *,
@@ -198,13 +198,9 @@ impl Workbench {
             let cancel = content.downgrade();
             crate::style::dialog(dialog)
                 .centered()
-                .entrance(DialogEntrance::None)
                 .w(window.viewport_size().width * 0.80)
                 .p_0()
                 .gap_0()
-                .rounded(unit(8.))
-                .bg(rgb(palette::DIALOG_BACKGROUND))
-                .border_color(rgb(palette::DIALOG_DIVIDER))
                 .close_button(false)
                 .on_ok(move |_, window, cx| {
                     let _ = accept.update(cx, |repair, cx| repair.apply(window, cx));
