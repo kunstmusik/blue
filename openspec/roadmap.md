@@ -914,6 +914,19 @@ Plan a desktop-workbench OpenSpec change for source editors that know the script
 
 Evaluate the pinned Kit's JavaScript and Python grammar features and review grammar and query licenses, desktop inventory and packaged notices. Test actual token colors, incomplete and Unicode input, incremental edits and language switches. Preserve text, selection, focus, drafts, undo and dirty state. Highlighting must never run code, ask for execution permission or change project XML.
 
+### Phase 360 — Note Processors in Score Object Properties
+
+Restore the inline chain below Repeat Point in [Score Object Properties](../apps/blue/src/workbench/properties/form.rs), including an empty state for eligible placements. Compare the Electron properties form and the [Score Manager controls](../apps/blue/src/workbench/timeline/manager/view.rs). Show only **▲ ▼ + −** in the toolbar, with accessible names and disabled boundaries. Offer all supported families from +. Put Copy, Cut, Paste, Clear, Import and Save As… in a right-click menu that also works over empty space and from the keyboard.
+
+Extend [Score note processor chains](specs/desktop-workbench/spec.md#requirement-score-note-processor-chains) in OpenSpec. Reuse the [chain editor](../apps/blue/src/workbench/timeline/note_processors.rs), parameter editors, clipboard and presets. Preserve staged Save and Cancel in existing dialogs. Commit each accepted inline project edit as one undoable change. Opening menus and copying leave history unchanged. Resolve the placement independently of the general properties binding, including a chain-only view for eligible Instances. Keep referenced definitions and other scopes unchanged. Test GenericScore, nested placements, Instances, Machine mode changes, exclusions, stale callbacks, IME, detached windows, constrained zoom, Undo/Redo, savepoint, reload and generated order.
+
+### Phase 361 — Sound layer group headers and spacing
+
+- Show the authored name alone on a darker header with muted text. Remove the “Sound layers ·” prefix and keep a readable fallback for unnamed groups. Double-clicking the label starts name editing for that exact group. Reuse the [group rename operation](../apps/blue/src/workbench/timeline/manager.rs) with Enter, Escape and one-step Undo.
+- Move the compact group **N** from the [add-layer spacer](../apps/blue/src/workbench/timeline/structure.rs) to the right of the group name. Keep layer buttons independent and highlight only populated chains. Preserve group access through the Root menu when the default single-group banner is hidden. Retain Pattern group processor access and existing Track behavior where these groups share the spacer. Never route a nested edit to the root.
+- Reduce the spacer height on both sides. Keep its dark background unchanged on hover and reveal only a centered **+**. Keep double-click to append one layer, the group context menu and blank canvas selection. Fill the band opposite the group heading with the normal Score canvas color.
+- Extend the [header](specs/desktop-workbench/spec.md#requirement-score-layer-headers) and [direct creation](specs/desktop-workbench/spec.md#requirement-direct-layer-creation-from-the-score) scenarios. Verify aligned rows, pointer targets and drag geometry at multiple zoom levels, empty and repeated names, scrolling, cancellation and history. Keep the rename, processor and add gestures separate.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.
