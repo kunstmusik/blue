@@ -64,7 +64,7 @@ Use a new study directory for every run. Only compare successful captures. Both 
 
 Open `review.html` locally. The self-contained report includes the original images and their SHA-256 digests. Check the normal and constrained pairs side by side. Use **Full image size** for edge detail and **Difference overlay** to locate changes. Verify actual text, line breaks, focus, clipping, borders, icons and control state. Record the revisions, host, paths or hashes, observations, intended differences with reasons, and outstanding checks in the capability evidence. A completed report still needs inspection.
 
-All studies use dark appearance, 100% app zoom and 1200 × 900 for the normal viewport. Properties uses 690 × 780 to cross the responsive breakpoint. The others use 900 × 768. To repeat another study, replace the GPUI flag, renderer filename and `--case` together.
+The single-zoom studies use dark appearance, 100% app zoom and 1200 × 900 for the normal viewport. Properties uses 690 × 780 to cross the responsive breakpoint. The other single-zoom studies use 900 × 768. Follow the [Score and Blue Live instructions](control-boundaries.md) for the separate 100% and 120% comparison. To repeat another study, replace the GPUI flag, renderer filename and `--case` together.
 
 | Case             | GPUI flag                  | Renderer under `rust/parity/desktop-audit/` | Selected views                                                                                                            |
 | ---------------- | -------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
@@ -74,6 +74,7 @@ All studies use dark appearance, 100% app zoom and 1200 × 900 for the normal vi
 | scripts          | `--script-audit`           | `scripts.mjs`                               | Populated JavaScript and Python editors                                                                                   |
 | csound           | `--completion-audit`       | `csound.mjs`                                | Completion for osc and help for oscili                                                                                    |
 | clips            | `--clips-repeat-audit`     | `clips.mjs`                                 | Simulated playing and edited loop at half progress                                                                        |
+| boundaries       | `--visual-audit`           | `boundaries.mjs`                            | [Score and Blue Live](control-boundaries.md) control outlines at 1200 × 768 and 900 × 650                                 |
 
 GPUI renders native offscreen windows. Chromium renders the historical Electron components in isolation with a simulated display scale matching GPUI’s measured 1× or 2×. Revisions are supplied by the operator. No physical input, native Electron shell, audio device, other platform or unselected state is verified. Retain the separate [zoom and interaction checklist](#route-and-comparison-checklist).
 

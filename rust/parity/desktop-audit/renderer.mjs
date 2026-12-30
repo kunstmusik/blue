@@ -20,7 +20,7 @@ const root = join(app, 'src/renderer');
 export async function captureRenderer(
   entry,
   inspect,
-  { minify = true, small = [900, 768], fixture, typography = false } = {},
+  { minify = true, small = [900, 768], fixture, typography = false, scenarios } = {},
 ) {
   const { output } = await build({
     root,
@@ -57,7 +57,7 @@ export async function captureRenderer(
   let browser;
   try {
     browser = await chromium.launch({ env: { ...process.env, HOME: home } });
-    const scenarios = typography
+    scenarios ??= typography
       ? [
           ['wide', 1200, 768],
           ['small', 900, 650],
@@ -102,7 +102,7 @@ export async function captureRenderer(
       await inspect(page, dir);
       assert.deepEqual(errors, []);
       const density = await page.evaluate(() => devicePixelRatio);
-      assert.equal(density, Number(scale) * factor);
+      assert.equal(density, Math.fround(Number(scale) * factor));
       assert.deepEqual(page.viewportSize(), viewport);
       for (const file of (await readdir(dir)).sort()) {
         assert.match(file, /^[A-Za-z0-9_-]+\.png$/);
@@ -115,8 +115,8 @@ export async function captureRenderer(
             height,
             zoom,
             Number(scale),
-            viewport.width * density,
-            viewport.height * density,
+            Math.round(viewport.width * density),
+            Math.round(viewport.height * density),
             createHash('sha256')
               .update(await readFile(join(dir, file)))
               .digest('hex'),

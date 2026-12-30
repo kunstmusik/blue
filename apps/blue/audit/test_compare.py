@@ -59,6 +59,34 @@ class ComparisonTests(unittest.TestCase):
                          "Night Signals", "Realtime", "native offscreen", "simulated display"):
             self.assertIn(expected, html)
 
+    def test_control_boundaries_constrained_zoom(self):
+        for directory, app in [(self.gpui, "gpui"), (self.electron, "electron")]:
+            path = directory / "capture.tsv"
+            rows = [path.read_text().splitlines()[0]]
+            for size, w, h, zoom in [("wide", 1200, 768, 100), ("small", 900, 650, 120)]:
+                for panel, route in [("Score", "cmd-1"), ("BlueLive", "cmd-8")]:
+                    actual = 2 * h
+                    if app == "gpui":
+                        panel += "TopComponent"
+                    else:
+                        route = "renderer"
+                        if size == "small":
+                            actual = 1301  # 542 CSS pixels at simulated 2.4x.
+                    data = image(2 * w, actual, len(rows) + (10 if app == "electron" else 0))
+                    (directory / f"{app}-{size}" / f"{panel}.png").write_bytes(data)
+                    rows.append("\t".join(map(str, [size, panel, route, w, h, zoom, 2, 2 * w,
+                                                     actual, hashlib.sha256(data).hexdigest(), "-"])))
+            path.write_text("\n".join(rows) + "\n")
+
+        def compare():
+            return report(self.gpui, self.electron, "boundaries", "fe12a33", "ab34567", "macOS")
+        html = compare()
+        self.assertEqual(html.count("data:image/png;base64,"), 8)
+        self.assertIn("900 × 650 · 120% · 2×", html)
+        path.write_text(path.read_text().replace("\t1301\t", "\t1300\t"))
+        with self.assertRaisesRegex(ValueError, "pixel size"):
+            compare()
+
     def test_converter_zoom_and_rounding(self):
         for directory, app in [(self.gpui, "gpui"), (self.electron, "electron")]:
             path = directory / "capture.tsv"

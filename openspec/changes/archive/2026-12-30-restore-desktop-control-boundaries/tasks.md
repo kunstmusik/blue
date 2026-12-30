@@ -10,4 +10,4 @@
 - [x] 2.3 Review — Resolve independent findings, check helper scope and rerun affected tests.
 - [x] 2.4 Evidence — Record results and remaining limits in `openspec/specs/desktop-workbench/evidence.md`.
 
-- [ ] 2.5 Visual — Compare matched Electron and GPUI screenshots at normal and constrained sizes and record unavailable evidence. Compare the Score and Blue Live outlines at 1200×768 at 100% and 900×650 at 120%. Phase 388 paired Project Defaults only.
+- [x] 2.5 Visual — Compare matched Electron and GPUI screenshots of Score and Blue Live at 1200×768 at 100% and 900×650 at 120%. See the [matched 1× study and remaining limits](../../../../apps/blue/audit/control-boundaries.md).

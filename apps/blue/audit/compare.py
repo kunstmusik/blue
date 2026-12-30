@@ -12,6 +12,13 @@ PROPERTIES = Path(__file__).resolve().parents[3] / "rust/fixtures/properties-aud
 
 # GPUI panel and route, reference panel, fixture and review focus.
 CASES = {
+    "boundaries": [
+        ("ScoreTopComponent", "cmd-1", "Score",
+         "Sine Phrase on Layer 1 from beat 0 to 2. Check Use Tempo, the splitter and quiet layer actions."),
+        ("BlueLiveTopComponent", "cmd-8", "BlueLive",
+         "Live Space with Tempo 60, repeat interval 4, audio off and eight empty cells. "
+         "Check input and Repeat outlines, disabled triggers and the wrapped status."),
+    ],
     "converter": [
         ("Dialog", "converter", "Dialog",
          "Empty FTable Converter. Check title, placeholder code, Convert and Close. "
@@ -131,6 +138,8 @@ def report(gpui, electron, case, gpui_revision, electron_revision, platform):
     scale = None
     small = (690, 780) if case == "properties" else (900, 768)
     scenarios = [("wide", 1200, 900, 100), ("small", *small, 100)]
+    if case == "boundaries":
+        scenarios = [("wide", 1200, 768, 100), ("small", 900, 650, 120)]
     if case == "converter":
         scenarios = [(f"{size}-{zoom}", width, height, zoom)
                      for size, width, height in (("wide", 1200, 768), ("small", 900, 650))
@@ -149,13 +158,17 @@ def report(gpui, electron, case, gpui_revision, electron_revision, platform):
                 if density not in (1, 2) or (scale is not None and scale != density):
                     raise ValueError(f"Display scale mismatch {path}")
                 scale = int(density)
-                raster_height = 651 if app == "electron" and height == 650 and zoom == 300 else height
+                raster_height = height * scale
+                if app == "electron":
+                    # Chromium uses whole CSS pixels, then rounds to physical pixels.
+                    css_height = (height * 100 + zoom - 1) // zoom
+                    raster_height = round(css_height * zoom * scale / 100)
                 dimensions = ("width", "height", "zoom_percent", "png_width", "png_height")
                 if tuple(float(row[key]) for key in dimensions) != (
-                    width, height, zoom, width * scale, raster_height * scale
+                    width, height, zoom, width * scale, raster_height
                 ):
                     raise ValueError(f"Viewport, zoom or pixel size mismatch {path}")
-                data = inspect_png(path, width * scale, raster_height * scale)
+                data = inspect_png(path, width * scale, raster_height)
                 digest = hashlib.sha256(data).hexdigest()
                 if row.get("sha256") != digest:
                     raise ValueError(f"Screenshot SHA-256 mismatch {path}")

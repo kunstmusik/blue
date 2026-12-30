@@ -1074,6 +1074,10 @@ Assess one recorded installed candidate across platforms. Reconcile the parity i
 
 [Candidate decision](specs/rust-development/migration-readiness.md#phase-395-candidate-assessment) — Continue tester builds. Keep promotion, tagged workflow changes and Electron archival separate. [Reconciliation](specs/rust-development/evidence.md#phase-395-installed-candidate-reassessment) leaves 19 active changes with 38 unchecked tasks.
 
+### Phase 396 — Score and Blue Live control boundaries
+
+[Four matched comparisons](specs/desktop-workbench/evidence.md#phase-396-control-boundaries) verified the Score and Blue Live outlines at 100% and 120% zoom. Native 2× inspection remains separate.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.
