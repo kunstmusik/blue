@@ -1176,3 +1176,16 @@ All 3,285 sorted discovery names and the 287 ignored names matched across checko
 Three fresh Phase 355 workload runs on the Ubuntu N100 software Vulkan host repeated the delay. The extracted executable SHA-256 was `efabb4ec4943e0d048eed4927e55cb0dc4b8ae06edcc0df1123f6595f9656b6f`. Add Marker dispatch to dirty title took 35.176, 37.512 and 35.292 ms. Immediate Undo took 1152.925, 1100.421 and 1088.732 ms. Subsequent Save took 46.576, 47.429 and 49.581 ms. All three exited cleanly. These are title observations. The Workbench updates its title before the next draw, so the interval can include earlier work.
 
 The [opt-in workload](../../../scripts/performance/linux-packaged-workload.py) pairs each immediate command with a fresh and reused private Mesa cache and samples framebuffer and CPU separately. Seven deterministic checks cover this extension. The host XWD has a 160-byte header, 256 color entries and 4,800 bytes per row. Reject incompatible masks and count recognized payloads separately from index files. A populated cache is insufficient evidence of a cache hit. Use the [predeclared comparison](../../changes/measure-desktop-composition-workloads/design.md#phase-372-first-edit).
+
+## Phase 375 Installed Linux rollback
+
+On the Ubuntu x86-64 host, used two published blue-test packages. The table gives the GitHub Actions artifact ID and SHA-256 of the unpacked Debian package.
+
+| Revision | Artifact | Debian SHA-256 |
+| --- | --- | --- |
+| 12a64f8a7b78 | 18202239685 | `0e88c2d9768ec248aa60e34414291b6f45a6a9d5324f8b79aaede800f88da6a6` |
+| 1a0534d9c660 | 18211540031 | `f475102143a0075c968b51605ceb6d868777c0267eeae823379c3cf328c4db6c` |
+
+Checked the trusted package control contents before installation. Installed previous → current → previous using dpkg with `--root` in one disposable user directory and an independent package database. Used `--force-not-root --force-depends` because the private database had no system packages. No administrator installation or dependency resolution claim. At each step dpkg-query returned the expected version and a recursive diff of opt/blue-test against the matching separate installation was empty. Both executables resolved their shared libraries on the host.
+
+[Rollback verification](../../../scripts/performance/linux-packaged-rollback.py) accepts those installed binaries and extracted AppRun launchers. Its migration check observes the live database and lease after the startup coordinator closes. Two deterministic tests cover delayed completion, missing payload and duplicate imports. The separate live Electron and Rust SQLite comparison and disposable profile rollback passed on macOS. Keep desktop picker, administrator installation and native recovery on other platforms separate.

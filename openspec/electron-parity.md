@@ -72,6 +72,8 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Linux composition diagnostics](specs/rust-development/evidence.md#phase-355-linux-composition-diagnostics) cover headless progress, range edits and history across three projects. Next, profile dense Score presentation on a release build.
 
+[Installed Linux package rollback](specs/rust-development/evidence.md#phase-375-installed-linux-rollback) separates package replacement from profile and migration checks.
+
 [Populated dialogs](specs/desktop-workbench/evidence.md#phase-374-populated-dialogs) have simulated bounds and accessible name checks for audio repair and ruler settings.
 
 [First edit latency](specs/rust-development/evidence.md#phase-372-first-edit-latency) reproduced on the Linux software renderer. Timing remains diagnostic.

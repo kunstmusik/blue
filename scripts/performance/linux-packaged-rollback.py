@@ -1,6 +1,6 @@
-"""Exercise two extracted AppImages on a disposable Linux test host.
+"""Exercise two installed Blue binaries or extracted AppImages on a disposable Linux test host.
 
-python3 scripts/performance/linux-packaged-rollback.py OLD/AppRun CURRENT/AppRun
+python3 scripts/performance/linux-packaged-rollback.py /old/opt/blue-test/Blue /new/opt/blue-test/Blue
 Requires the same X11 tools and software Vulkan environment as linux-packaged-workload.
 Folder writes are synthetic. Recovery reopens a copy of verified XML, bypassing the picker.
 """
@@ -80,7 +80,7 @@ def opened(launcher, env, project, media=False):
     app = subprocess.Popen([*args, project], cwd=project.parent, env=env, stdin=subprocess.DEVNULL)
     try:
         focus(app, f"{project.name}  —  Blue")
-        require(Path(f"/proc/{app.pid}/exe").samefile(launcher.parent / "blue-test/Blue"),
+        require(Path(f"/proc/{app.pid}/exe").samefile(WORKLOAD["executable"](launcher)),
                 "unexpected executable")
         yield app
         if not media:
@@ -163,10 +163,18 @@ def zoom(app, config, percent, key="ctrl+shift+equal"):
          f"zoom to {percent}%")
 
 
+def ready_handles(config, handles):
+    # The startup coordinator opens before migration and drops only once
+    # the live repository holds the lifetime lease.
+    return (config / DB in handles and config / (DB + ".lease.sqlite") in handles
+            and config / (DB + ".startup.sqlite") not in handles)
+
+
 def database_open(app, config):
-    path = config / DB
-    wait(app, lambda: any(fd.resolve() == path for fd in Path(f"/proc/{app.pid}/fd").iterdir()),
-         "Libraries database handle")
+    def ready():
+        handles = {fd.resolve() for fd in Path(f"/proc/{app.pid}/fd").iterdir()}
+        return ready_handles(config, handles)
+    wait(app, ready, "Libraries startup and lifetime lease")
 
 
 def rows(path):
@@ -192,6 +200,61 @@ def add_folder(path, name, position):
                    "updated_at=? where singleton_id=1", (stamp,))
 
 
+LEGACY_ITEM = ('<instrument type="blue.orchestra.UnknownFutureInstrument">'
+               '<name>Legacy</name><custom attr="1">raw</custom></instrument>')
+
+
+def migration_complete(config):
+    state = config / "blue-libraries-state.json"
+    if not state.is_file():
+        return False
+    data = json.loads(state.read_text())
+    return (data["version"] == 1 and data["legacyMigrationState"] == "completed"
+            and data["attemptStatus"] == "idle" and data["lastResultKind"] == "complete"
+            and data.get("lastError") is None)
+
+
+def migrated_snapshot(config):
+    require(migration_complete(config), "migration did not complete")
+    state = json.loads((config / "blue-libraries-state.json").read_text())
+    path = config / DB
+    nodes = rows(path)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        batches = db.execute("select id, mode, status from import_batches").fetchall()
+        require(batches == [(state["lastImportBatchId"], "automatic", "completed")],
+                "expected one automatic import")
+        payloads = db.execute("select node_id, support_status, payload_xml "
+                              "from library_item_payloads").fetchall()
+    folders = [n for n in nodes if n[1:3] == ("instrument", "folder") and n[4] == "Archive"]
+    items = [n for n in nodes if n[1:3] == ("instrument", "item") and n[4] == "Legacy"]
+    require(len(nodes) == 6 and len(folders) == len(items) == 1
+            and items[0][3] == folders[0][0]
+            and payloads == [(items[0][0], "unsupported", LEGACY_ITEM)],
+            "missing or changed legacy payload")
+    return nodes, batches, payloads
+
+
+def migration(old, current, project, layout, row):
+    env, config = profile("migration")
+    shutil.copyfile(layout, config / layout.name)
+    legacy = Path(env["BLUE_LIBRARY_LEGACY"])
+    (legacy / "userInstrumentLibrary.xml").write_text(
+        '<instrumentLibrary><instrumentCategory categoryName="Root" isRoot="true">'
+        '<instrumentCategory categoryName="Archive" isRoot="false">'
+        + LEGACY_ITEM + '</instrumentCategory></instrumentCategory></instrumentLibrary>')
+    before = manifest(legacy)
+    snapshots = []
+    for launcher in (current, old, current):
+        with opened(launcher, env, project) as app:
+            database_open(app, config)
+            wait(app, lambda: migration_complete(config), "completed migration")
+        snapshots.append(migrated_snapshot(config))
+        require(manifest(legacy) == before, "changed legacy source")
+    require(snapshots[0] == snapshots[1] == snapshots[2], "migration changed on rollback")
+    row.update(migration_opens=len(snapshots), migration_batches=len(snapshots[0][1]),
+               legacy_source=before)
+
+
 def library(old, current, row):
     project = Path.cwd() / "sine.blue"
     env, config = profile("library")
@@ -211,6 +274,9 @@ def library(old, current, row):
     }, "expected only Project SoundObjects in the open right dock")
     right[0]["tree"]["panels"][0] = "LibrariesTopComponent"
     layout.write_text(json.dumps(saved))
+    row["stage"] = "migration"
+    migration(old, current, project, layout, row)
+    row["stage"] = "library"
     with opened(old, env, project) as app:
         database_open(app, config)
     db = config / DB
@@ -281,8 +347,7 @@ def main():
     if len(sys.argv) != 3 or sys.platform != "linux":
         sys.exit(__doc__)
     paths = [Path(arg).resolve(strict=True) for arg in sys.argv[1:]]
-    require(all(p.name == "AppRun" for p in paths), "expected extracted AppRun launchers")
-    hashes = [digest(p.parent / "blue-test/Blue") for p in paths]
+    hashes = [digest(WORKLOAD["executable"](p)) for p in paths]
     require(hashes[0] != hashes[1], "expected distinct binaries")
     fixture = WORKLOAD["FIXTURE"]
     require(digest(fixture) == WORKLOAD["SINE_SHA256"], "unrecognized sine fixture")

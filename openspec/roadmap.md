@@ -974,7 +974,7 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 ### Phase 375 — Installed recovery and rollback
 
-Exercise installed upgrades and downgrades, crash recovery and migration with disposable profiles and previously published packages.
+[Verified replacement and downgrade](specs/rust-development/evidence.md#phase-375-installed-linux-rollback) under a private dpkg root. Rehearse recovery, WAL restore and legacy migration with the same installed binaries.
 
 ### Phase 376 — Sustained workloads
 
