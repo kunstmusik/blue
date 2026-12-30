@@ -8,7 +8,6 @@ pub(super) struct ProjectMessages {
     pub(super) count: usize,
     pub(super) text: SharedString,
     pub(super) visible: bool,
-    pub(super) selected: bool,
     scroll: ScrollHandle,
 }
 
@@ -21,7 +20,8 @@ impl Output {
     pub(crate) fn show_project_messages(&mut self, show: bool, cx: &mut Context<Self>) {
         if !self.project.text.is_empty() && self.project.visible != show {
             self.project.visible = show;
-            self.project.selected = false;
+            self.selected = None;
+            self.drag = None;
             cx.notify();
         }
     }
@@ -92,26 +92,17 @@ impl Output {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     this.focus.focus(window, cx);
-                    if this.project.selected {
-                        this.project.selected = false;
+                    this.drag = None;
+                    if this.selected.take().is_some() {
                         cx.notify();
                     }
                 }),
             )
-            .child(
-                div()
-                    .w_full()
-                    .py_2()
-                    .text_color(rgb(palette::WARNING))
-                    .child(StyledText::new(text.clone()).with_highlights(
-                        self.project.selected.then_some((
-                            0..text.len(),
-                            HighlightStyle {
-                                background_color: Some(rgba(palette::SELECTION).into()),
-                                ..Default::default()
-                            },
-                        )),
-                    )),
-            )
+            .child(self.selectable(
+                div().w_full().py_2().text_color(rgb(palette::WARNING)),
+                Stream::Project,
+                text,
+                cx,
+            ))
     }
 }

@@ -256,11 +256,20 @@ pub(crate) fn row_rem(height: Pixels, rem: Pixels) -> f32 {
 }
 
 pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> Div {
+    row_with_preview(window, cx, checks, None)
+}
+
+pub(crate) fn row_with_preview(
+    window: &mut Window,
+    cx: &mut App,
+    checks: PlaybackChecks,
+    preview: Option<Entity<crate::panels::Output>>,
+) -> Div {
     // The popover builds while GPUI is rebuilding the dispatch tree. Capture
     // enabled commands on the last complete frame, before focus moves.
     use crate::style::BlueButton;
     let commands = window.use_keyed_state("menu-commands", cx, |_, _| {
-        (None, Rc::<[Box<dyn Action>]>::default(), false)
+        (None, Rc::<[Box<dyn Action>]>::default(), false, None)
     });
     let state = commands.clone();
     let capture = move |window: &mut Window, cx: &mut App| {
@@ -275,6 +284,10 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
                 window.focused(cx),
                 window.available_actions(cx).into(),
                 can_open_recent,
+                preview
+                    .as_ref()
+                    .filter(|output| output.read(cx).focus.is_focused(window))
+                    .map(Entity::downgrade),
             );
         });
     };
@@ -314,12 +327,13 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
             .h(height)
             .blue_label(title)
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, cx| {
-                let (target, actions, can_open_recent) = commands.read(cx).clone();
+                let (target, actions, can_open_recent, output) = commands.read(cx).clone();
                 let mut menu = bounded_popup(menu, window)
                     .when_some(target.clone(), |menu, focus| menu.action_context(focus));
                 let context = command::CommandContext {
                     target,
                     trigger: trigger.clone(),
+                    output,
                 };
                 let recents = crate::recents::paths(cx);
                 for (i, group) in with_checks(checks, recents).into_iter().enumerate().skip(1) {

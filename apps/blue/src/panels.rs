@@ -20,6 +20,8 @@ use std::{cell::Cell, rc::Rc};
 #[cfg(test)]
 mod output_tests;
 mod project_messages;
+mod selection;
+use selection::{Drag, Layouts, Stream};
 
 enum OutputTarget {
     Notice,
@@ -30,7 +32,9 @@ pub struct Output {
     pub(crate) focus: FocusHandle,
     published: (u64, LogPosition),
     cleared: (u64, LogPosition),
-    selected: Option<(LogPosition, std::ops::Range<usize>)>,
+    selected: Option<(Stream, std::ops::Range<usize>)>,
+    drag: Option<Drag>,
+    layouts: Layouts,
     scroll: ScrollHandle,
     line_height: Pixels,
     has_notice: bool,
@@ -59,6 +63,7 @@ impl Output {
                 return;
             }
             if this.status != status {
+                this.discard_stream(Stream::Status);
                 this.heading = format!("blue-engine  /  {status}").into();
                 this.status = status;
             }
@@ -73,6 +78,8 @@ impl Output {
             published: player.read(cx).output_position(),
             cleared: Default::default(),
             selected: None,
+            drag: None,
+            layouts: Layouts::default(),
             scroll: ScrollHandle::new(),
             has_notice: player.read(cx).has_output_notice(),
             target: if player.read(cx).has_output_notice() {
@@ -104,7 +111,10 @@ impl Output {
         // logical pixels. GPUI applies the bottom request after layout.
         let near_end = self.scroll.max_offset().y + offset.y
             < self.line_height * (40. / TextRole::Body.line_height());
-        if replaced || self.messages.is_empty() || (near_end && self.selected.is_none()) {
+        if replaced
+            || self.messages.is_empty()
+            || (near_end && self.selected.is_none() && self.drag.is_none())
+        {
             self.target = Some(
                 if self.has_notice
                     && (replaced
@@ -122,31 +132,77 @@ impl Output {
             let rows = |s: &str| s.bytes().filter(|&b| b == b'\n').count() as i64;
             let lost = rows(&self.messages) + published.1.appended_lines(self.published.1) as i64
                 - rows(&messages);
-            if lost != 0 {
+            let mut x = offset.x;
+            // Horizontal scroll is shared by all rows. Offset a truncated
+            // line only when it contains the reader's current anchor.
+            let reading = if let Some(drag) = &self.drag {
+                (drag.stream == Stream::Engine).then_some(drag.anchor.start)
+            } else if let Some((stream, range)) = &self.selected {
+                (*stream == Stream::Engine).then_some(range.start)
+            } else {
+                (!self.messages.contains('\n')).then_some(self.messages.len())
+            };
+            if x < px(0.)
+                && !self.project.visible
+                && let Some(anchor) = reading
+                && let Some(prefix) = published.1.discarded_prefix(
+                    self.published.1,
+                    self.cleared.1,
+                    &self.messages,
+                    anchor,
+                )
+                && let Some(width) = self.layouts.removed_width(prefix)
+            {
+                x = (x + width).min(px(0.));
+            }
+            if lost != 0 || x != offset.x {
                 let y = (offset.y + self.line_height * lost as f32).min(px(0.));
-                self.scroll.set_offset(point(offset.x, y));
+                self.scroll.set_offset(point(x, y));
             }
         }
         if replaced {
-            self.selected = None;
+            self.discard_stream(Stream::Engine);
             self.cleared = Default::default();
             self.scroll.set_offset(point(px(0.), px(0.)));
-        } else if let Some((selected, _)) = self.selected.take() {
-            self.selected = player
-                .retained_output(self.cleared.1, selected, &messages)
-                .map(|range| (selected, range));
+        } else {
+            let retain = |range| {
+                player.retained_output(
+                    self.cleared.1,
+                    self.published.1,
+                    &self.messages,
+                    &messages,
+                    range,
+                )
+            };
+            if let Some((Stream::Engine, range)) = &self.selected {
+                self.selected = retain(range.clone()).map(|range| (Stream::Engine, range));
+            }
+            // The press precedes the first movement. Its anchor can be
+            // empty, or a whole word that a reverse drag must still include.
+            if let Some(drag) = self
+                .drag
+                .as_mut()
+                .filter(|drag| drag.stream == Stream::Engine)
+            {
+                if let Some(anchor) = retain(drag.anchor.clone()) {
+                    drag.anchor = anchor;
+                } else {
+                    self.drag = None;
+                }
+            }
         }
         self.published = published;
         self.messages = messages;
     }
 
-    fn copy(&self, cx: &mut Context<Self>) {
-        if !self.project.visible
-            && let Some((_, selected)) = &self.selected
-        {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.messages[selected.clone()].to_owned(),
-            ));
+    pub(crate) fn copy(&self, cx: &mut Context<Self>) {
+        if let Some((stream, range)) = &self.selected {
+            if let Some(text) = self
+                .stream(*stream)
+                .and_then(|text| text.get(range.clone()))
+            {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+            }
         } else {
             self.copy_all(cx);
         }
@@ -169,18 +225,21 @@ impl Output {
             self.has_notice = false;
             self.target = None;
             self.messages = SharedString::default();
-            self.selected = None;
+            self.discard_stream(Stream::Engine);
             self.scroll.set_offset(point(px(0.), px(0.)));
             cx.notify();
         }
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
-        if self.project.visible {
-            self.project.selected = true;
-            cx.notify();
-        } else if !self.messages.is_empty() {
-            self.selected = Some((self.published.1, 0..self.messages.len()));
+        self.drag = None;
+        let target = if self.project.visible {
+            Stream::Project
+        } else {
+            Stream::Engine
+        };
+        if let Some(text) = self.stream(target).filter(|text| !text.is_empty()) {
+            self.selected = Some((target, 0..text.len()));
             cx.notify();
         }
     }
@@ -196,15 +255,11 @@ impl Output {
         match event.keystroke.key.as_str() {
             "a" if shortcut => self.select_all(cx),
             "c" if shortcut => self.copy(cx),
-            "escape" if self.project.selected && m == Modifiers::default() => {
-                self.project.selected = false;
-                cx.notify();
-            }
             "escape"
-                if !self.project.visible
-                    && self.selected.is_some()
+                if (self.selected.is_some() || self.drag.is_some())
                     && m == Modifiers::default() =>
             {
+                self.drag = None;
                 self.selected = None;
                 cx.notify();
             }
@@ -218,6 +273,14 @@ impl Output {
         let diagnostics = &project.diagnostics()[project.load_warnings().len()..];
         if self.diagnostics == diagnostics && self.message == project.message {
             return false;
+        }
+        if self.message != project.message {
+            self.discard_stream(Stream::Message);
+        }
+        for i in 0..self.diagnostics.len() {
+            if diagnostics.get(i).map(String::as_str) != Some(self.diagnostics[i].as_ref()) {
+                self.discard_stream(Stream::Diagnostic(i));
+            }
         }
         self.diagnostics.clear();
         self.diagnostics
@@ -244,6 +307,7 @@ impl Output {
         cx.observe(source, |this, source, cx| {
             let status = source.read(cx).status();
             if this.syntax.as_ref() != Some(&status) {
+                this.discard_stream(Stream::Syntax);
                 this.syntax = Some(status);
                 cx.notify();
             }
@@ -256,6 +320,8 @@ impl Render for Output {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.line_height =
             window.pixel_snap(unit(TextRole::Body.line_height()).to_pixels(window.rem_size()));
+        self.check_drag_host(window);
+        self.layouts.reset();
         let root = div()
             .id("output-log")
             .debug_selector(|| "output-log".into())
@@ -278,6 +344,7 @@ impl Render for Output {
             .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
             .p_2()
             .on_key_down(cx.listener(Self::key))
+            .child(Self::capture_selection(cx))
             .on_action(cx.listener(|this, _: &crate::ClearOutput, _, cx| this.clear(cx)))
             .on_action(cx.listener(|this, _: &input::Copy, _, cx| this.copy(cx)))
             .on_action(cx.listener(|this, _: &input::SelectAll, _, cx| this.select_all(cx)))
@@ -303,18 +370,23 @@ impl Render for Output {
             .items_center()
             .gap_1()
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_ellipsis()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .debug_selector(|| "output-status".into())
-                    .text_color(if self.failed {
-                        rgb(palette::DANGER)
-                    } else {
-                        rgb(palette::PRIMARY)
-                    })
-                    .child(self.heading.clone()),
+                self.selectable(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .debug_selector(|| "output-status".into())
+                        .text_color(if self.failed {
+                            rgb(palette::DANGER)
+                        } else {
+                            rgb(palette::PRIMARY)
+                        }),
+                    Stream::Status,
+                    self.heading.clone(),
+                    cx,
+                ),
             )
             .when(self.has_notice, |toolbar| {
                 toolbar.child(
@@ -371,59 +443,66 @@ impl Render for Output {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     this.focus.focus(window, cx);
+                    this.drag = None;
                     if this.selected.take().is_some() {
                         cx.notify();
                     }
                 }),
             )
             .children(self.syntax.iter().map(|(label, color)| {
-                div()
-                    .debug_selector(|| "syntax-status".into())
-                    .flex_none()
-                    .w_full()
-                    .py_2()
-                    .text_color(*color)
-                    .child(label.clone())
-            }))
-            .when(!self.message.is_empty(), |view| {
-                view.child(
+                self.selectable(
                     div()
-                        .debug_selector(|| "project-message".into())
+                        .debug_selector(|| "syntax-status".into())
                         .flex_none()
                         .w_full()
                         .py_2()
-                        .text_color(rgb(palette::WARNING))
-                        .child(self.message.clone()),
+                        .text_color(*color),
+                    Stream::Syntax,
+                    label.clone().into(),
+                    cx,
+                )
+            }))
+            .when(!self.message.is_empty(), |view| {
+                view.child(
+                    self.selectable(
+                        div()
+                            .debug_selector(|| "project-message".into())
+                            .flex_none()
+                            .w_full()
+                            .py_2()
+                            .text_color(rgb(palette::WARNING)),
+                        Stream::Message,
+                        self.message.clone(),
+                        cx,
+                    ),
                 )
             })
-            .children(self.diagnostics.iter().map(|message| {
-                div()
-                    .debug_selector(|| "project-diagnostics".into())
-                    .flex_none()
-                    .w_full()
-                    .pt_2()
-                    .text_color(rgb(palette::WARNING))
-                    .child(message.clone())
+            .children(self.diagnostics.iter().enumerate().map(|(i, message)| {
+                self.selectable(
+                    div()
+                        .debug_selector(|| "project-diagnostics".into())
+                        .flex_none()
+                        .w_full()
+                        .pt_2()
+                        .text_color(rgb(palette::WARNING)),
+                    Stream::Diagnostic(i),
+                    message.clone(),
+                    cx,
+                )
             }))
             .child(
-                div()
-                    .debug_selector(|| "output-messages".into())
-                    // Let ScrollHandle measure the full unwrapped line width.
-                    .flex_none()
-                    .py_2()
-                    .blue_text(TextRole::Body)
-                    .whitespace_nowrap()
-                    .child(StyledText::new(self.messages.clone()).with_highlights(
-                        self.selected.clone().map(|(_, range)| {
-                            (
-                                range,
-                                HighlightStyle {
-                                    background_color: Some(rgba(palette::SELECTION).into()),
-                                    ..Default::default()
-                                },
-                            )
-                        }),
-                    )),
+                self.selectable(
+                    div()
+                        .debug_selector(|| "output-messages".into())
+                        // Let ScrollHandle measure the full unwrapped line width.
+                        .flex_none()
+                        .py_2()
+                        .blue_text(TextRole::Body)
+                        .whitespace_nowrap(),
+                    Stream::Engine,
+                    self.messages.clone(),
+                    cx,
+                ),
             );
         root.child(toolbar).child(log)
     }

@@ -17,6 +17,8 @@ GPUI also embeds Roboto SemiBold 3.015, Copyright 2011 The Roboto Project Author
 Blue converted the Latin 600 WOFF from [@fontsource/roboto 5.3.0](https://registry.npmjs.org/@fontsource/roboto/-/roboto-5.3.0.tgz) to TrueType.
 Keep `Roboto-NOTICE.txt` and [Roboto-SemiBold-OFL.txt](apps/blue/assets/fonts/Roboto-SemiBold-OFL.txt) in the bundle. The converted font remains under SIL OFL 1.1.
 
+Desktop Output uses [unicode-segmentation 1.14.0](https://github.com/unicode-rs/unicode-segmentation/tree/35ee5c10a5ff119d9e9197a475bd27fbe260978f), Copyright 2012–2018 The Rust Project Developers, under [Apache-2.0](LICENSES/Apache-2.0.txt).
+
 Desktop script highlighting includes [tree-sitter-javascript 0.23.1](apps/blue/assets/tree-sitter-javascript-MIT.txt) and [tree-sitter-python 0.23.6](apps/blue/assets/tree-sitter-python-MIT.txt) under MIT. GPUI Kit 1.2.0 supplies JavaScript highlight and injection queries, Copyright 2024 - 2026 Longbridge <https://longbridge.com>, under [Apache-2.0](LICENSES/Apache-2.0.txt).
 
 The local GPUI bundle includes the original [Lucide ISC and Feather MIT notices](apps/blue/assets/LICENSE-LUCIDE) from GPUI Kit Assets 1.2.0, [Tree-sitter 0.27.3 MIT](apps/blue/assets/tree-sitter-MIT.txt) and [tree-sitter-csound 1.6.10 MIT](apps/blue/assets/tree-sitter-csound-MIT.txt). See [desktop provenance](apps/blue/README.md#provenance) for the exact sources and [Rust dependency and bundle review](LICENSING.md#rust-dependency-and-bundle-review) for both dependency inventories and the local packaging check.

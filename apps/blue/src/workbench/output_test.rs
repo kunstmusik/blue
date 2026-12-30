@@ -212,3 +212,102 @@ fn output_copies_a_rolling_csound_log_during_score_playback(cx: &mut TestAppCont
     assert_eq!(status, "Finished", "{log}");
     assert!(!log.contains(&copied));
 }
+
+#[gpui::test]
+fn output_drag_copy_tracks_the_dock_preview_and_detached_host(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, MouseButton::Left, component::input};
+    let (_dir, shell, mut main) = open_score(cx, SINE, true);
+    main.dispatch_action(crate::ShowOutput);
+    main.run_until_parked();
+    let (output, id, project) = main.update(|_, cx| {
+        let owner = shell.read(cx);
+        let Playback::Project(project) = &owner.playback else {
+            unreachable!()
+        };
+        let pane = owner.pane_for(PanelKey::Output, cx).unwrap();
+        let output = pane
+            .read(cx)
+            .content
+            .clone()
+            .downcast::<crate::panels::Output>()
+            .ok()
+            .unwrap();
+        let id = owner.output;
+        let project = project.clone();
+        owner.player.clone().update(cx, |p, cx| {
+            p.report_input("some edits\nheld notes".into(), cx)
+        });
+        (output, id, project)
+    });
+    let check = |view: &mut VisualTestContext| {
+        view.run_until_parked();
+        let (start, end) = view.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let out = output.read(cx);
+            (
+                out.message_point(5).unwrap(),
+                out.message_point(15).unwrap(),
+            )
+        });
+        view.simulate_mouse_down(start, Left, Modifiers::default());
+        view.simulate_mouse_move(end, Left, Modifiers::default());
+        view.simulate_mouse_up(end, Left, Modifiers::default());
+        for menu in [false, true] {
+            view.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("stale".into())));
+            if menu {
+                view.dispatch_action(input::Copy);
+            } else {
+                view.simulate_keystrokes(OUTPUT_KEYS.1);
+            }
+            view.run_until_parked();
+            view.update(|_, cx| {
+                assert_eq!(
+                    cx.read_from_clipboard().unwrap().text().unwrap(),
+                    "edits\nheld"
+                )
+            });
+        }
+    };
+    check(&mut main);
+    main.update(|window, cx| shell.update(cx, |owner, cx| owner.minimize(id, false, window, cx)));
+    main.run_until_parked();
+    let click = |view: &mut VisualTestContext, id: &'static str| {
+        let center = view.debug_bounds(id).unwrap().center();
+        view.simulate_click(center, Modifiers::default());
+        view.run_until_parked();
+    };
+    click(&mut main, "blue-rail-Output");
+    check(&mut main);
+    click(&mut main, "blue-slideout-pin");
+    main.update(|window, cx| {
+        shell.update(cx, |owner, cx| owner.float_panels(id, false, window, cx))
+    });
+    main.run_until_parked();
+    let host = cx.read(|cx| shell.read(cx).frames.host(id).unwrap().0);
+    let mut child = VisualTestContext::from_window(host, cx);
+    child.update(|window, _| window.activate_window());
+    check(&mut child);
+    main.update(|window, _| window.activate_window());
+    main.simulate_keystrokes(PanelKey::GlobalScore.shortcut().unwrap());
+    main.run_until_parked();
+    main.update(|window, cx| {
+        let editor = project
+            .read(cx)
+            .project_code_editor(blue_data::project::ProjectCodeField::GlobalScore)
+            .unwrap()
+            .clone();
+        editor.update(cx, |input, cx| {
+            input.set_value("neighbor", window, cx);
+            input.set_selected_range(0..5, cx);
+            input.focus(window, cx);
+        });
+    });
+    main.simulate_keystrokes(OUTPUT_KEYS.1);
+    main.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "neigh");
+        let history = project.read(cx).history().unwrap();
+        assert!(!history.dirty());
+        assert!(history.undo_label().is_none() && history.redo_label().is_none());
+    });
+}

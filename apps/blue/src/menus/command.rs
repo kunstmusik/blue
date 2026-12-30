@@ -12,6 +12,7 @@ use gpui_kit::{
 pub(super) struct CommandContext {
     pub target: Option<FocusHandle>,
     pub trigger: FocusHandle,
+    pub output: Option<WeakEntity<crate::panels::Output>>,
 }
 
 impl CommandContext {
@@ -25,12 +26,21 @@ impl CommandContext {
         let target = self.target.clone();
         let label = name.clone();
         let binding = action.boxed_clone();
+        let output = self.output.clone();
         PopupMenuItem::element(move |window, cx| {
             let shortcut = context.shortcut(&*binding, &popup, window);
             command_label(label.clone(), shortcut, cx)
         })
         .accessibility_label(name)
         .on_click(move |_, window, cx| {
+            // Pressing the menu dismisses an Output preview. Its entity
+            // still owns the range but its focus handle no longer dispatches.
+            if action.as_any().is::<gpui_kit::component::input::Copy>()
+                && let Some(output) = &output
+            {
+                let _ = output.update(cx, |output, cx| output.copy(cx));
+                return;
+            }
             if let Some(target) = &target {
                 target.focus(window, cx);
             }

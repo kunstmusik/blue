@@ -926,9 +926,7 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 ### Phase 363 — Select and copy Output text
 
-Extend [Output log commands](specs/desktop-workbench/spec.md#requirement-output-log-commands-and-focus) with pointer selection. The [current log](../apps/blue/src/panels.rs) clears selection on mouse-down. The [rolling log tests](specs/desktop-workbench/evidence.md#phase-344-output-during-playback) exercise Select All and Copy. Add visible, reversible-direction drag selection across characters, words and multiple lines, including horizontally scrolled and Unicode text. Copy precisely the highlighted text with Cmd+C on macOS or Ctrl+C on Windows and Linux, including through Edit → Copy. Keep Copy All, Select All and Clear. Ensure status and diagnostic text can be selected without mixing unrelated streams into the clipboard.
-
-Test docked, detached and minimized previews. Preserve selection and reading position during appends, trim only evicted text and handle Clear safely. Check shortcuts from Output and neighboring editors, clipboard contents and project history. Keep simulated input separate from native clipboard and pointer checks.
+[Implemented](specs/desktop-workbench/evidence.md#phase-363-output-selection) pointer and word selection across Output text surfaces, focused Copy, rolling log retention and preview menu handling.
 
 ### Phase 364 — Share layout persistence machinery
 

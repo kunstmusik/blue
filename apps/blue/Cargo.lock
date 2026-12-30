@@ -877,6 +877,7 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-csound",
  "ttf-parser",
+ "unicode-segmentation",
 ]
 
 [[package]]

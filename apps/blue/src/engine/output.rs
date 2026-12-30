@@ -26,6 +26,8 @@ pub(crate) struct LogPosition {
     output_at: u64,
     mixer_at: u64,
     lines: u64,
+    header: usize,
+    newest_header: usize,
 }
 
 impl LogPosition {
@@ -35,6 +37,38 @@ impl LogPosition {
 
     pub(crate) fn notice_changed(self, previous: Self) -> bool {
         self.notices != previous.notices
+    }
+
+    /// Byte range discarded from the previous UTF-8 tail. A display that
+    /// substituted invalid bytes needs a separate mapping, so skip it.
+    pub(crate) fn discarded_prefix(
+        self,
+        previous: Self,
+        cleared: Self,
+        old_text: &str,
+        anchor: usize,
+    ) -> Option<std::ops::Range<usize>> {
+        let old_bytes = previous
+            .bytes
+            .saturating_sub(cleared.bytes)
+            .min(LOG_LIMIT as u64);
+        let remaining =
+            (LOG_LIMIT as u64).saturating_sub(self.bytes.saturating_sub(previous.bytes));
+        let lost = old_bytes.checked_sub(remaining)? as usize;
+        let start = previous.visible_header(cleared);
+        if lost == 0 || old_text.len() - start != old_bytes as usize {
+            return None;
+        }
+        let end = old_text.ceil_char_boundary(start + lost);
+        // Whole discarded lines affect Y only. The remaining prefix belongs
+        // to the one row that can move horizontally under the selection.
+        let row = old_text[start..end]
+            .rfind('\n')
+            .map_or(start, |i| start + i + 1);
+        if row == end || anchor < row || old_text[row..anchor].contains('\n') {
+            return None;
+        }
+        Some(row..end)
     }
 
     pub(crate) fn appended_lines(self, previous: Self) -> u64 {
@@ -75,41 +109,86 @@ impl super::Player {
     }
 
     pub(crate) fn has_output_notice(&self) -> bool {
-        self.messages.header != 0
+        self.messages.position.header != 0
     }
 
-    /// Select All captures the notice and stream end at command time.
-    /// Intersect that snapshot with what is still visible. A repeated
-    /// notice or repeated lines must never select newly delivered text.
+    /// Map surviving slices from the preceding display. Identical lines and
+    /// reissued notices are separate deliveries, never text-search matches.
     pub(crate) fn retained_output(
         &self,
         cleared: LogPosition,
-        selected: LogPosition,
+        previous: LogPosition,
+        before: &str,
         displayed: &str,
+        selected: std::ops::Range<usize>,
     ) -> Option<std::ops::Range<usize>> {
         let log = &self.messages;
         let current = log.position;
-        let header = log.visible_header(cleared);
-        let start = log.visible_header(selected).min(header);
+        let header = current.visible_header(cleared);
+        let old_header = previous.visible_header(cleared);
+        let mut result: Option<std::ops::Range<usize>> = None;
+        let mut keep = |from: usize, to: usize, len: usize| {
+            let start = selected.start.max(from);
+            let end = selected.end.min(from + len);
+            // A caret belongs to the following byte, except at end-of-log.
+            let caret = selected.is_empty()
+                && len > 0
+                && start == end
+                && (start < from + len || start == before.len());
+            if start < end || caret {
+                let range = (to + (start - from))..(to + (end - from));
+                if let Some(existing) = &mut result {
+                    existing.end = range.end;
+                } else {
+                    result = Some(range);
+                }
+            }
+        };
+        for (id, old) in previous.headers(cleared) {
+            if let Some((_, new)) = current
+                .headers(cleared)
+                .into_iter()
+                .find(|(next, range)| *next == id && !range.is_empty())
+            {
+                keep(old.start, new.start, old.len());
+            }
+        }
         let bytes = log.visible_bytes(cleared);
         let appended = current
             .bytes
-            .saturating_sub(selected.bytes)
+            .saturating_sub(previous.bytes)
             .min(LOG_LIMIT as u64) as usize;
-        // Recompute the displayed prefix from its actual bytes. Clear or
-        // truncation can land inside a multi-byte character.
         let retained = &bytes[..bytes.len().saturating_sub(appended)];
         let prefix = String::from_utf8_lossy(retained);
-        // A split scalar may now be complete. Its temporary replacement
-        // glyph is gone, but all preceding text (including invalid bytes)
-        // still belongs to the selection.
-        let prefix = if displayed[header..].starts_with(prefix.as_ref()) {
-            prefix.as_ref()
+        // Completing a split scalar removes the old temporary replacement.
+        let (old, mut common) = if displayed[header..].starts_with(prefix.as_ref()) {
+            (&before[old_header..], prefix.as_ref())
         } else {
-            prefix.strip_suffix(char::REPLACEMENT_CHARACTER)?
+            (
+                before[old_header..].strip_suffix(char::REPLACEMENT_CHARACTER)?,
+                prefix.strip_suffix(char::REPLACEMENT_CHARACTER)?,
+            )
         };
-        let end = header + prefix.len();
-        (start < end).then_some(start..end)
+        let retained_end = header + common.len();
+        // Eviction inside a scalar can add up to three replacement glyphs
+        // at the start of the new display. Do not select those new bytes.
+        for _ in 0..3 {
+            if old.ends_with(common) {
+                break;
+            }
+            let Some(rest) = common.strip_prefix(char::REPLACEMENT_CHARACTER) else {
+                break;
+            };
+            common = rest;
+        }
+        if old.ends_with(common) {
+            keep(
+                old_header + old.len() - common.len(),
+                retained_end - common.len(),
+                common.len(),
+            );
+        }
+        result
     }
 }
 
@@ -117,27 +196,33 @@ impl super::Player {
 pub(super) struct PublishedLog {
     pub(super) text: SharedString,
     pub(super) position: LogPosition,
-    header: usize,
-    newest_header: usize,
     mixer_warning: Option<SharedString>,
     // Only an invalid UTF-8 stream needs its original byte offsets retained.
     raw: Option<Vec<u8>>,
 }
 
-impl PublishedLog {
-    // The newest header comes first. Clear and Select All are therefore
-    // both cuts between headers, even after one is replaced or withdrawn.
-    fn visible_header(&self, cutoff: LogPosition) -> usize {
-        let position = self.position;
-        if !position.has_notice_since(cutoff) {
+impl LogPosition {
+    fn headers(self, cutoff: Self) -> [(u64, std::ops::Range<usize>); 2] {
+        let end = self.visible_header(cutoff);
+        let split = self.newest_header.min(end);
+        [
+            (self.output_at.max(self.mixer_at), 0..split),
+            (self.output_at.min(self.mixer_at), split..end),
+        ]
+    }
+
+    fn visible_header(self, cutoff: Self) -> usize {
+        if !self.has_notice_since(cutoff) {
             0
-        } else if position.output_at.min(position.mixer_at) <= cutoff.notices {
+        } else if self.output_at.min(self.mixer_at) <= cutoff.notices {
             self.newest_header
         } else {
             self.header
         }
     }
+}
 
+impl PublishedLog {
     fn visible_bytes(&self, cleared: LogPosition) -> &[u8] {
         let count = self
             .position
@@ -147,7 +232,7 @@ impl PublishedLog {
         let bytes = self
             .raw
             .as_deref()
-            .unwrap_or(&self.text.as_bytes()[self.header..]);
+            .unwrap_or(&self.text.as_bytes()[self.position.header..]);
         &bytes[bytes.len().saturating_sub(count)..]
     }
 
@@ -155,7 +240,7 @@ impl PublishedLog {
         if cleared == LogPosition::default() {
             return self.text.clone();
         }
-        let prefix = &self.text[..self.visible_header(cleared)];
+        let prefix = &self.text[..self.position.visible_header(cleared)];
         let tail = String::from_utf8_lossy(self.visible_bytes(cleared));
         format!("{prefix}{tail}").into()
     }
@@ -263,10 +348,13 @@ impl LogTail {
         Some(PublishedLog {
             text,
             raw,
-            header,
-            newest_header,
+
             mixer_warning: self.mixer_warning.clone(),
-            position: self.position,
+            position: LogPosition {
+                header,
+                newest_header,
+                ..self.position
+            },
         })
     }
 }
@@ -498,12 +586,19 @@ mod notice_tests {
         player.append_test_output(b"old");
         player.preview_mixer_warning("Pending");
         let selected = player.messages.position;
+        let original = player.messages();
         player.log.lock().unwrap().notice("Error".into());
         player.append_test_output(b"new");
         let retained = |player: &crate::engine::Player| {
             let text = player.messages();
             let range = player
-                .retained_output(Default::default(), selected, &text)
+                .retained_output(
+                    Default::default(),
+                    selected,
+                    &original,
+                    &text,
+                    0..original.len(),
+                )
                 .unwrap();
             text[range].to_string()
         };

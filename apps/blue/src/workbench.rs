@@ -789,6 +789,14 @@ impl Workbench {
             cx,
         );
         output_pane.update(cx, |pane, cx| pane.focus = output.read(cx).focus.clone());
+        output.update(cx, |_, cx| {
+            cx.subscribe(&output_pane, |output, _, activity: &PaneActivity, _| {
+                if !activity.0 {
+                    output.cancel_selection_drag();
+                }
+            })
+            .detach();
+        });
         let output = PanelId::from(output_pane.entity_id());
         bottom.push(output_pane);
         if let Some(view) = &mixer {
@@ -2608,7 +2616,10 @@ impl Render for Workbench {
         .bg(cx.theme().background)
         .text_color(cx.theme().foreground)
         .when(!cfg!(target_os = "macos"), |el| {
-            el.child(crate::menus::row(window, cx, checks))
+            let preview = self.slideout(cx).and_then(|(_, _, _, pane)| {
+                pane.read(cx).content.clone().downcast::<Output>().ok()
+            });
+            el.child(crate::menus::row_with_preview(window, cx, checks, preview))
         })
         .child(self.transport_bar(transport::Layout::new(window), cx))
         .children(self.project_messages(window, cx))

@@ -673,3 +673,69 @@ fn rendered_command_uses_the_editors_binding_and_dispatches_once(cx: &mut TestAp
         assert!(host.read(cx).editor.is_focused(window));
     });
 }
+
+#[gpui::test]
+fn output_preview_copy_survives_in_window_edit_menu_dismissal(cx: &mut TestAppContext) {
+    use crate::panels::Output;
+    struct Preview {
+        output: Entity<Output>,
+        open: bool,
+    }
+    impl Render for Preview {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(super::row_with_preview(
+                    window,
+                    cx,
+                    Default::default(),
+                    self.open.then(|| self.output.clone()),
+                ))
+                .children(self.open.then(|| {
+                    div()
+                        .flex_1()
+                        .child(self.output.clone())
+                        .on_mouse_down_out(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                            this.open = false;
+                            cx.notify();
+                        }))
+                }))
+        }
+    }
+
+    crate::test_support::init(cx);
+    let player = cx.new(|_| crate::engine::Player::default());
+    player.update(cx, |player, _| {
+        player.append_test_output(b"only this selection")
+    });
+    let output = cx.new(|cx| Output::new(&player, cx));
+    let (_, view) = cx.add_window_view(|window, cx| {
+        let content = cx.new(|_| Preview {
+            output: output.clone(),
+            open: true,
+        });
+        Root::new(content, window, cx)
+    });
+    view.simulate_resize(size(px(1000.), px(480.)));
+    view.run_until_parked();
+    let (start, end) = view.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        (
+            output.read(cx).message_point(5).unwrap(),
+            output.read(cx).message_point(9).unwrap(),
+        )
+    });
+    view.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    view.run_until_parked();
+    let edit = view.debug_bounds("blue-edit").unwrap().center();
+    view.simulate_click(edit, Modifiers::default());
+    view.run_until_parked();
+    assert!(view.debug_bounds("output-log").is_none());
+    // Only Copy and Select All were available on the Output host.
+    view.simulate_keystrokes("home enter");
+    view.run_until_parked();
+    view.update(|_, cx| assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "this"));
+}
