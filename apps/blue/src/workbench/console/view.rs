@@ -4,7 +4,7 @@ use crate::style::{palette, unit};
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme, Disableable, Icon,
+        ActiveTheme, Disableable, Icon, Sizable, Size as ControlSize,
         button::{Button, ButtonVariants},
         input::Textarea,
     },
@@ -128,20 +128,26 @@ impl Render for Console {
                             }))
                             .child(text.clone());
                         match kind {
-                            Kind::Command => self.row().child(self.prompt()).child(text),
+                            Kind::Command => self
+                                .row()
+                                .child(self.prompt())
+                                .child(text.debug_selector(|| "repl-command".into())),
                             _ => self.row().pl(unit(self.prompt_indent())).child(text),
                         }
                     }))
                     .child(
                         self.row()
                             .items_start()
-                            .child(self.prompt())
+                            .child(self.prompt().debug_selector(|| "repl-live-prompt".into()))
                             .when_some(unavailable, |row, message| {
                                 row.child(div().text_color(rgb(palette::MUTED)).child(message))
                             })
                             .when(unavailable.is_none(), |row| {
                                 row.child(
                                     Textarea::new(&self.input)
+                                        // Kit pads multiline text internally even without its frame.
+                                        .with_size(ControlSize::XSmall)
+                                        .ml(-ControlSize::XSmall.input_px())
                                         .aria_label(format!("{} command", self.language.title()))
                                         .disabled(!enabled)
                                         .appearance(false)

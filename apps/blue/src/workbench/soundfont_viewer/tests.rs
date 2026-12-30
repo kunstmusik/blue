@@ -193,6 +193,13 @@ fn split_orientation_follows_panel_width(cx: &mut TestAppContext) {
             view.debug_bounds("soundfont-presets").unwrap(),
         )
     };
+    view.simulate_resize(size(px(280.), px(560.)));
+    view.run_until_parked();
+    let hint = view.debug_bounds("soundfont-path-or-hint").unwrap();
+    assert!(
+        hint.size.height > px(16.),
+        "wrap the empty hint at narrow widths: {hint:?}"
+    );
     let (instruments, presets) = tables(&mut view);
     assert_eq!(instruments.left(), presets.left());
     assert!(instruments.top() < presets.top());

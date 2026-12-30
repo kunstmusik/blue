@@ -56,6 +56,8 @@ impl Workbench {
             .unwrap_or(match edge {
                 DockPlacement::Left => 240.,
                 DockPlacement::Right => 310.,
+                // Room for the header, toolbar, channel strips, pan and meters.
+                DockPlacement::Bottom if panel == PanelKey::Mixer => 480.,
                 _ => 245.,
             })
             .max(minimum(edge))

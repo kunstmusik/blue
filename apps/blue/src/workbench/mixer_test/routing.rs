@@ -217,7 +217,7 @@ fn long_output_menu_xml() -> String {
 fn mixer_preview_owns_output_choices_above_the_panel(cx: &mut TestAppContext) {
     let (_dir, shell, mut view) =
         crate::test_support::open_score(cx, &long_output_menu_xml(), true);
-    view.update(|window, _| window.activate_window());
+    super::short_mixer_preview(&shell, &mut view);
     view.run_until_parked();
     click(&mut view, "blue-rail-Mixer");
     let preview = view.debug_bounds("blue-slideout").unwrap();

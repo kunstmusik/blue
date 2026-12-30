@@ -815,10 +815,25 @@ fn mixer_preview_retains_rejected_text_until_explicit_cancellation(cx: &mut Test
     }));
 }
 
+// These menu ownership tests need the pointer above a short, customized preview.
+fn short_mixer_preview(shell: &Entity<Workbench>, view: &mut VisualTestContext) {
+    view.update(|window, cx| {
+        window.activate_window();
+        shell.update(cx, |shell, cx| {
+            shell.save_preview_size(
+                super::PanelKey::Mixer,
+                gpui::component::dock::DockPlacement::Bottom,
+                245.,
+                cx,
+            );
+        });
+    });
+}
+
 #[gpui::test]
 fn mixer_preview_owns_insert_menu_above_panel(cx: &mut TestAppContext) {
-    let (_dir, _shell, mut view) = open_score(cx, &linked_study_xml(), true);
-    view.update(|window, _| window.activate_window());
+    let (_dir, shell, mut view) = open_score(cx, &linked_study_xml(), true);
+    short_mixer_preview(&shell, &mut view);
     view.run_until_parked();
     click(&mut view, "blue-rail-Mixer");
     let preview = view.debug_bounds("blue-slideout").unwrap();

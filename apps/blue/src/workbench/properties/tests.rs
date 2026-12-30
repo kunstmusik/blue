@@ -106,6 +106,11 @@ fn property_menus_open_across_the_label_center_and_chevron(cx: &mut TestAppConte
     }
 
     let repeat = view.debug_bounds("score-properties-repeat-format").unwrap();
+    let start = view.debug_bounds("score-properties-start-format").unwrap();
+    assert_eq!(
+        repeat.size.height, start.size.height,
+        "disabled units retain their height"
+    );
     view.simulate_click(
         point(repeat.right() - px(15.), repeat.center().y),
         Default::default(),

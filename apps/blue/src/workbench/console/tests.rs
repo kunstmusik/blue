@@ -185,6 +185,40 @@ fn detached_reply_is_ignored_and_reopen_starts_clean(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn command_and_prompt_keep_their_alignment(cx: &mut TestAppContext) {
+    for language in [Language::Python, Language::Clojure, Language::JavaScript] {
+        let (_directory, console, mut frame) = open_console(cx, language, true, true);
+        frame.update(|window, cx| {
+            window.focus(&console.focus_handle(cx), cx);
+            console.update(cx, |view, cx| {
+                view.transcript.push_back((Kind::Command, "example".into()));
+                cx.notify();
+            });
+        });
+        frame.run_until_parked();
+        let prompt = frame.debug_bounds("repl-live-prompt").unwrap();
+        let command = frame.debug_bounds("repl-command").unwrap();
+        let caret = cx.read(|cx| {
+            console
+                .read(cx)
+                .input
+                .read(cx)
+                .prepaint_caret_geometry()
+                .unwrap()
+                .cursor_bounds()
+        });
+        assert!(
+            (caret.left() - command.left()).abs() <= px(1.),
+            "{caret:?} {command:?}"
+        );
+        assert!(
+            (caret.center().y - prompt.center().y).abs() <= px(1.),
+            "{caret:?} {prompt:?}"
+        );
+    }
+}
+
+#[gpui::test]
 fn pasted_commands_preserve_source_through_enter_and_history(cx: &mut TestAppContext) {
     const PASTED: &str = "# café\r\nif True:\r\n\tprint('indent')";
     const NEXT_LINE: &str = "print('next')";

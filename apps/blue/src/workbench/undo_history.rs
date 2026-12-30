@@ -8,10 +8,7 @@ use crate::{
 };
 use gpui_kit::{
     base::Disableable,
-    component::{
-        WindowExt,
-        button::{Button, ButtonVariants},
-    },
+    component::{WindowExt, button::Button},
     prelude::FluentBuilder,
     *,
 };
@@ -236,7 +233,6 @@ fn history_button(
     let tooltip = action.map_or_else(|| label.to_owned(), |action| format!("{label} {action}"));
     div().debug_selector(move || id.into()).child(
         Button::new(id)
-            .secondary()
             .compact()
             .h(unit(24.))
             .px(unit(10.))

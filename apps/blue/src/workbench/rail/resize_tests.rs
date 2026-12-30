@@ -93,6 +93,10 @@ fn mixer_resizes_over_three_tabs_without_moving_the_coincident_dock(cx: &mut Tes
         )
     };
     let before = cx.read(dock);
+    // Put the two splitter hit regions exactly on top of each other.
+    edit(&shell, &mut view, |s, _, cx| {
+        s.save_preview_size(PanelKey::Mixer, BOTTOM, f32::from(before.1), cx);
+    });
     click(&mut view, MIXER);
     let original = preview(&mut view);
     assert_eq!(original.bottom(), before.0.bottom());
@@ -129,7 +133,16 @@ fn distinct_preview_heights_survive_pinning_group_resize_and_reopening(cx: &mut 
     let (_dir, shell, mut view) = test_support::open_score_in_app(cx, SINE, true);
     view.simulate_resize(size(px(1200.), px(900.)));
     view.run_until_parked();
-    let heights = [(MIXER, -88.), (OUTPUT, 32.)].map(|(rail, dy)| {
+    click(&mut view, MIXER);
+    let default_mixer = preview(&mut view).size.height;
+    let channels = view.debug_bounds("mixer-main").unwrap();
+    let strip = view.debug_bounds("mixer-strip-0").unwrap();
+    assert!(
+        strip.top() >= channels.top() && strip.bottom() <= channels.bottom() + px(1.),
+        "{strip:?} in {channels:?}"
+    );
+    click(&mut view, MIXER);
+    let heights = [(MIXER, 88.), (OUTPUT, 32.)].map(|(rail, dy)| {
         click(&mut view, rail);
         let height = preview(&mut view).size.height;
         let end = drag(&mut view, 0., dy);
@@ -164,7 +177,7 @@ fn distinct_preview_heights_survive_pinning_group_resize_and_reopening(cx: &mut 
     fresh.dispatch_action(crate::ResetLayout);
     fresh.run_until_parked();
     click(&mut fresh, MIXER);
-    assert_eq!(preview(&mut fresh).size.height, initial);
+    assert_eq!(preview(&mut fresh).size.height, default_mixer);
 }
 
 #[gpui::test]

@@ -246,7 +246,7 @@ impl ScoreObjectProperties {
             .child(menu(
                 field.format_selector(),
                 format!("{} format", field.label()),
-                if disabled { "" } else { selected },
+                selected,
                 disabled || self.suspended,
                 options,
                 interaction,
@@ -350,7 +350,7 @@ impl ScoreObjectProperties {
                     .flex_none()
                     .rounded(unit(4.))
                     .border_1()
-                    .border_color(rgb(palette::SURFACE_EDGE))
+                    .border_color(rgb(palette::CONTROL_EDGE))
                     .child(swatch),
             )
             .child(div().truncate().child(label))
@@ -370,7 +370,7 @@ fn row(label: &'static str, content: impl IntoElement) -> Div {
                 .w(unit(112.))
                 .min_w(unit(64.))
                 .text_right()
-                .child(format!("{label}:")),
+                .child(label),
         )
         .child(div().flex_1().min_w(unit(60.)).child(content))
 }
@@ -382,7 +382,7 @@ fn control() -> Div {
         .items_center()
         .rounded(unit(4.))
         .border_1()
-        .border_color(rgb(palette::SURFACE_EDGE))
+        .border_color(rgb(palette::CONTROL_EDGE))
 }
 
 fn menu(
@@ -407,10 +407,10 @@ fn menu(
                 .compact()
                 .w_full()
                 .min_w_0()
-                .min_h(unit(if disabled { 18. } else { 24. }))
+                .min_h(unit(24.))
                 .h_auto()
                 .px(unit(6.))
-                .py(unit(if disabled { 0. } else { 3. }))
+                .py(unit(3.))
                 .disabled(disabled)
                 .accessibility_label(label)
                 .child(

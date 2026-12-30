@@ -6,7 +6,7 @@ use crate::workbench::keyboard::RoutingSelector;
 use blue_data::project::{MidiInputScale, MidiKeyMapping, MidiVelocityMapping};
 use gpui_kit::{
     component::{
-        ActiveTheme, Disableable, Icon, IconName,
+        ActiveTheme, Disableable,
         button::{Button, ButtonVariants},
         menu::{ContextMenuExt, DropdownMenu},
     },
@@ -298,54 +298,45 @@ fn mapping<T: Copy + PartialEq + 'static, const N: usize>(
         .iter()
         .find_map(|(value, label)| (*value == current).then_some(*label))
         .unwrap_or_default();
-    control().debug_selector(move || id.into()).child(
-        Button::new(id)
-            .ghost()
-            .compact()
-            .w_full()
-            .min_w_0()
-            .min_h(unit(24.))
-            .h_auto()
-            .px(unit(8.))
-            .py(unit(4.))
-            .accessibility_label(label)
-            .disabled(!enabled)
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(unit(3.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .text_left()
-                            .blue_text(TextRole::Body)
-                            .font_weight(FontWeight::NORMAL)
-                            .child(selected),
-                    )
-                    .child(
-                        Icon::new(IconName::ChevronDown)
-                            .size(unit(12.))
-                            .text_color(rgb(palette::MUTED)),
-                    ),
-            )
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, popup_window, _| {
-                let menu = crate::menus::bounded_popup(menu, popup_window);
-                options.into_iter().fold(menu, |menu, (value, label)| {
-                    let view = view.clone();
-                    let scope = scope.clone();
-                    menu.item(popup::item(label).checked(value == current).on_click(
-                        move |_, window, cx| {
-                            _ = view.update(cx, |view, cx| {
-                                view.apply(&scope, edit(value), window, cx);
-                            });
-                        },
-                    ))
-                })
-            }),
-    )
+    control()
+        .flex_col()
+        .items_stretch()
+        .debug_selector(move || id.into())
+        .child(
+            Button::new(id)
+                .ghost()
+                .compact()
+                .w_full()
+                .min_w_0()
+                .min_h(unit(24.))
+                .h_auto()
+                .px(unit(8.))
+                .py(unit(4.))
+                .accessibility_label(label)
+                .disabled(!enabled)
+                .dropdown_caret(true)
+                .child(
+                    div()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_left()
+                        .blue_text(TextRole::Body)
+                        .font_weight(FontWeight::NORMAL)
+                        .child(selected),
+                )
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, popup_window, _| {
+                    let menu = crate::menus::bounded_popup(menu, popup_window);
+                    options.into_iter().fold(menu, |menu, (value, label)| {
+                        let view = view.clone();
+                        let scope = scope.clone();
+                        menu.item(popup::item(label).checked(value == current).on_click(
+                            move |_, window, cx| {
+                                _ = view.update(cx, |view, cx| {
+                                    view.apply(&scope, edit(value), window, cx);
+                                });
+                            },
+                        ))
+                    })
+                }),
+        )
 }

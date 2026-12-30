@@ -4355,3 +4355,9 @@ The shared frame uses the dialog surface, structural divider, eight-unit corners
 ## Phase 383 Consistent action icons
 
 Replaced visual character stand-ins for menus, disclosure, movement, add, remove and close on the audited surfaces. Text and musical notation keep their meaning. Kit’s button icon slot could override an explicit small size. Direct children now preserve that geometry. The constrained Piano Roll test measures a 12×12 icon within the 15-unit control. MIDI import exposes its disclosure state independently of the icon. Independent review confirmed both corrections. The expanded focused subset passed 138 tests. Matched screenshot and native assistive technology checks remain open.
+
+## Phase 384 Panel layout corrections
+
+The console uses Kit’s zero vertical inset and compensates for its fixed inner horizontal padding. Tests compare the live caret with echoed commands in Python, Clojure and JavaScript. The new dropdown wrappers stretch to their field edges. Disabled Repeat Point retains its units and height. The SoundFont hint wraps at 280 units and history buttons use the shared theme. The initial bottom Mixer preview is 480 logical units instead of 245. A real rendered strip fits in the standard fixture. Two popup tests explicitly select a short saved preview to keep exercising out-of-panel clicks. The resize, independent height, pin, reset, zoom and menu ownership checks passed.
+
+Keep the 80% viewport cap, scrolling for tall strips, saved user sizes and the shared dock height. The emergency action remains available in detached keyboards. The transport also clears Blue Live state. Keep the dedicated list surface shared by list panels and the hierarchy of dock versus inner tabs described in DESIGN.md. Matched visual comparison remains open.

@@ -157,7 +157,9 @@ impl SoundFontViewer {
                     )
                     .child(
                         div()
-                            .truncate()
+                            .debug_selector(|| "soundfont-path-or-hint".into())
+                            .when(self.path.is_some(), |text| text.truncate())
+                            .when(self.path.is_none(), |text| text.whitespace_normal())
                             .text_color(rgb(palette::MUTED))
                             .child(display_path),
                     ),

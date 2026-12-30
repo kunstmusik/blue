@@ -5,7 +5,7 @@ use crate::style::{palette, unit};
 use crate::workbench::{PanelKey, Playback, file_drop::window_owner};
 use gpui_kit::{
     component::{
-        Disableable, Icon, IconName, Sizable, Size as ControlSize,
+        Disableable, Sizable, Size as ControlSize,
         button::{Button, ButtonRounded},
         checkbox::Checkbox,
         input::{InputEvent, InputState, NumberInput},
@@ -389,11 +389,7 @@ impl RoutingSelector {
             .py_0()
             .gap(unit(6.))
             .blue_label(selected.label())
-            .child(
-                Icon::new(IconName::ChevronDown)
-                    .size(unit(12.))
-                    .text_color(rgb(palette::MUTED)),
-            )
+            .dropdown_caret(true)
             .accessibility_label("MIDI routing mode for Virtual Keyboard and physical input")
             .compact()
             .h(unit(26.))

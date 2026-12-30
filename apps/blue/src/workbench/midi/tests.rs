@@ -195,6 +195,23 @@ fn mapping_and_keyboard_share_live_routing_without_project_edits(cx: &mut TestAp
         })
     });
     view.run_until_parked();
+    for (id, label) in [
+        ("midi-input-key-mapping", "Key Mapping"),
+        ("midi-input-velocity-mapping", "Velocity Mapping"),
+    ] {
+        let field = view.debug_bounds(id).unwrap();
+        let button = view.update(|window, _| {
+            gpui::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|node| node.role() == Some(gpui::Role::Button) && node.label() == Some(label))
+                .unwrap()
+                .bounds()
+        });
+        assert!(
+            (button.right() - field.right()).abs() <= gpui::px(2.),
+            "{label} {button:?} {field:?}"
+        );
+    }
     let mode = |cx: &App| project.read(cx).midi_routing.mode();
     assert_eq!(view.read(mode), Mode::Focused);
     click(&mut view, "midi-input-routing");

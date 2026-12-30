@@ -1010,7 +1010,7 @@ Compact toolbars use shared drawn icons and retain accessible action names. [Evi
 
 ### Phase 384 — Panel layout corrections
 
-Check narrow layouts, console alignment, dropdowns and state affordances.
+Console commands, MIDI selectors and repeat units align. Unsized bottom Mixer previews open taller. [Evidence](specs/desktop-workbench/evidence.md#phase-384-panel-layout-corrections).
 
 ### Phase 385 — Desktop wording
 
