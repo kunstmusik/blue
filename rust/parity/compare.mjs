@@ -83,9 +83,12 @@ function elapsed(stage, since) {
 }
 elapsed('Reference', start);
 
-function verifySelected(host, result) {
+async function verifySelected(host, result, runProjects) {
   if (cases.length) verify(host, result.results);
-  if (projectCases.length) projects.verifyProjects(host, result.projects);
+  if (projectCases.length) {
+    projects.verifyProjects(host, result.projects);
+    await projects.verifyReturns(host, result.projects, runProjects);
+  }
   if (resources.length) standalone.verifyResources(host, result.resources);
 }
 
@@ -102,14 +105,18 @@ function native() {
       }),
     );
   }
-  verifySelected('Native Rust', {
-    results: run('resolve', cases),
-    projects: run('project_xml', projectCases),
-    resources: run('resources', resources),
-  });
+  return verifySelected(
+    'Native Rust',
+    {
+      results: run('resolve', cases),
+      projects: run('project_xml', projectCases),
+      resources: run('resources', resources),
+    },
+    (fixtures) => run('project_xml', fixtures),
+  );
 }
 
-function node() {
+async function node() {
   const dir = options.dev ? 'node-dev' : 'node';
   const require = createRequire(import.meta.url);
   const since = performance.now();
@@ -117,7 +124,13 @@ function node() {
   const initMs = performance.now() - since;
   const host = options.dev ? 'Node WASM (development)' : 'Node WASM';
   const result = exerciseSelected(wasm, input);
-  verifySelected(host, result);
+  await verifySelected(
+    host,
+    result,
+    (projectCases) =>
+      exerciseSelected(wasm, { cases: [], resources: [], projectCases, setup: input.setup })
+        .projects,
+  );
   if (options.full) {
     // Repeat a real filtered run with the same identity seeds. This checks
     // independence from omitted projects, including replacement recovery.
@@ -172,7 +185,16 @@ async function chromiumHost() {
       },
       { input, measuring },
     );
-    verifySelected('Chromium WASM', result);
+    await verifySelected('Chromium WASM', result, (projectCases) =>
+      page.evaluate(
+        async (input) => {
+          const driver = await import('/exercise.mjs');
+          const wasm = await import('/blue_data_wasm.js');
+          return driver.exerciseSelected(wasm, input).projects;
+        },
+        { cases: [], resources: [], projectCases, setup: input.setup },
+      ),
+    );
     const meterIndex = projectCases.findIndex((fixture) => fixture.meters);
     if (meterIndex !== -1) {
       assert.deepEqual(

@@ -113,3 +113,56 @@ function instrumentExchange(source, path, compilePair) {
     },
   };
 }
+
+// Use the verified host save, not the TypeScript prediction. Replaying the
+// original Rust operation then reverses just this last TypeScript edit.
+export function returnEdit(fixture, result, load, compilePair, instrumentReference) {
+  const label = fixture.name + ' return edit';
+  const xml = result.arrangement?.reopened.xml ?? result.edited;
+  const diagnostics = result.arrangement?.diagnostics ?? result.reopen;
+  const previous = result.arrangement?.reopened.csd ?? result.csd.at(-1);
+  const project = load(xml, diagnostics);
+  const save = () => project.saveToString();
+  if (result.arrangement) {
+    const instrument = project.getArrangement().getInstrument(1);
+    const text = instrument.getText();
+    const quieter = fixture.name.endsWith('/pianoRoll.blue')
+      ? text.replaceAll(' * .2', ' * .1')
+      : text.replace('ampdb(p5) * 0.5', 'ampdb(p5) * 0.25');
+    assert.notEqual(quieter, text, label);
+    instrument.setText(quieter);
+  } else {
+    const event = project.getScore()[0][0][0];
+    const text = event.getScoreText();
+    const shorter = text.replace(
+      /^(i-?1 0\.125) (1|0\.01) /,
+      (_, start, duration) => start + ' ' + Number(duration) / 2 + ' ',
+    );
+    assert.notEqual(shorter, text, label);
+    event.setScoreText(shorter);
+  }
+  const edited = save();
+  const csd = compilePair(project, save);
+  for (const method of ['toCSD', 'toDiskCSD'])
+    assert.notEqual(csd[method], previous[method], label + ' ' + method);
+  const reopened = load(edited, diagnostics);
+  assert.equal(reopened.saveToString(), edited, label + ' TypeScript re-save');
+  assert.deepEqual(
+    compilePair(reopened, () => reopened.saveToString()),
+    csd,
+    label,
+  );
+  const expected = result.arrangement
+    ? {
+        ...result,
+        arrangement: {
+          ...result.arrangement,
+          before: { xml: edited, csd, targets: instrumentReference(reopened) },
+        },
+      }
+    : { ...result, before: edited, csd: [csd, csd, previous, previous] };
+  return {
+    fixture: { ...fixture, xml: edited },
+    verify: (actual) => assert.deepEqual(actual, expected, label + ' and Rust restoration'),
+  };
+}

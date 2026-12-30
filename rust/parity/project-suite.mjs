@@ -1,4 +1,4 @@
-import { prepareExchange, reviewedExamples } from './bundled-exchange.mjs';
+import { prepareExchange, returnEdit, reviewedExamples } from './bundled-exchange.mjs';
 import { withHeapDraws } from './jmask.mjs';
 import {
   moveRangeWithAnchors,
@@ -576,6 +576,18 @@ export function projectSuite(matches, prefixes = new Map()) {
     setup,
     matched: selected.filter((f) => matches(f.family, f.name)).length,
     verifyProjects: (host, results) => verifyProjects(host, results, cases, expected),
+    async verifyReturns(host, results, run) {
+      const edits = cases.flatMap((fixture, index) =>
+        expected[index]?.verifyExchange
+          ? [returnEdit(fixture, results[index], load, compilePair, instrumentReference)]
+          : [],
+      );
+      if (!edits.length) return;
+      const actual = await run(edits.map((edit) => edit.fixture));
+      assert.equal(actual.length, edits.length, host);
+      edits.forEach((edit, i) => edit.verify(actual[i]));
+      console.log(host + ' passed ' + edits.length + ' TypeScript return edits');
+    },
   };
 
   // Every successful XML fixture also exercises generation unless the case

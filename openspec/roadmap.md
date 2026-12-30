@@ -1040,6 +1040,8 @@ Finish the [dialog and transient checks](changes/unify-dialog-and-transient-typo
 
 Extend the [bundled inventory](specs/project-xml/evidence.md#bundled-project-inventory) on disposable copies. Exercise bidirectional edits, saves, reopening, nested references, media, generation and measured audio. Retain per-project grants and separate external execution, unrun cases, rejections and failures.
 
+[Return edits and audio](specs/csd-generation/evidence.md#phase-390-real-project-return-edits) distinguish portable generation, reviewed playback and excluded runtime paths.
+
 ### Phase 391 — End-to-end composition
 
 Extend [cumulative desktop acceptance](electron-parity.md#cumulative-desktop-acceptance) from Welcome and New Project through instruments, Score, nested objects, timing edits, history, clean-state restoration, save, reopen, playback, replay, rendering and safe cancellation. Identify typed setup and substituted pickers at each boundary.

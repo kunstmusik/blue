@@ -34,6 +34,8 @@ Start with [composing from scratch](#cumulative-desktop-acceptance), [Window pan
 
 [Phase 389](specs/desktop-workbench/visual-audit.md#phase-389-dialog-zoom-and-command-coverage) compares converter zoom, completion and help. Kit’s accessible title slot has a documented typography exception.
 
+[Phase 390](specs/csd-generation/evidence.md#phase-390-real-project-return-edits) extends the four reviewed exchanges. The additional edit is checked through generation. The five desktop audio cases use the packaged Mac engine.
+
 [Legacy Audio Layers](specs/project-xml/evidence.md#phase-209d-legacy-audio-layers) migrate to Tracks. [Issue 770](specs/project-xml/evidence.md#phase-209e-java-envelope-order) reopens in Rust with a Java envelope warning. The [maintained Electron reader](specs/project-xml/evidence.md#phase-221-bsb-exchange) also retains it. Earlier builds can still refuse the segment. [Pattern layers, panning and full scale](specs/project-xml/evidence.md#phase-210c-project-upgrades) are covered by the [project loading audit](specs/project-xml/migration-audit.md). The [loader inventory](specs/project-xml/loader-inventory.md) distinguishes source coverage from the [executed comparisons](specs/project-xml/evidence.md#phase-219d-migration-audit). [Release limits](specs/project-xml/migration-audit.md#audit-disposition) remain for affected files.
 
 [Resource aliases](specs/project-xml/evidence.md#phase-210d-resource-aliases) cover historical processor, PolyObject and direct time-unit forms.
