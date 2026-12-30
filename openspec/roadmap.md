@@ -1102,6 +1102,10 @@ Assess one recorded installed candidate across platforms. Reconcile the parity i
 
 [Populated Window checks](specs/desktop-workbench/evidence.md#phase-402-populated-panel-focus-and-history) exposed and fixed missing named focus destinations in Clips and Blue Live. Keep native traversal and screen-reader checks open.
 
+### Phase 403 — Render cancellation at smaller blocks
+
+[64-frame cancellation study](specs/rust-development/evidence.md#phase-403-render-cancellation-at-smaller-blocks) retained all five missed windows in the original fixture. Both workloads passed destination protection, cleanup and retry checks.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.

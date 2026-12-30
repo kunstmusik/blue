@@ -258,32 +258,82 @@ impl Drop for Attempt {
 #[gpui::test]
 #[ignore = "opt-in desktop timing with BLUE_ENGINE_PATH and Csound 7; disposable WAV only"]
 fn desktop_exchange_cancel_and_render(cx: &mut TestAppContext) {
-    disk_trials(cx, false)
+    disk_trials(cx, DiskTrial::Publication)
 }
 
 #[gpui::test]
 #[ignore = "opt-in desktop timing with BLUE_ENGINE_PATH and Csound 7; disposable WAV only"]
 fn desktop_exchange_cancel_at_progress(cx: &mut TestAppContext) {
-    disk_trials(cx, true)
+    disk_trials(cx, DiskTrial::OneFrame)
 }
 
-fn disk_trials(cx: &mut TestAppContext, progress: bool) {
+#[gpui::test]
+#[ignore = "opt-in desktop timing with BLUE_ENGINE_PATH and Csound 7; short 64-frame cancellation window"]
+fn desktop_exchange_cancel_original_64(cx: &mut TestAppContext) {
+    disk_trials(cx, DiskTrial::Original)
+}
+
+#[gpui::test]
+#[ignore = "opt-in desktop timing with BLUE_ENGINE_PATH and Csound 7; stacked oscillators and disposable WAV only"]
+fn desktop_exchange_cancel_stacked_64(cx: &mut TestAppContext) {
+    disk_trials(cx, DiskTrial::Stacked)
+}
+
+enum DiskTrial {
+    Publication,
+    OneFrame,
+    Original,
+    Stacked,
+}
+
+const BLOCK: &str = "<diskKsmps>64</diskKsmps>";
+const SINGLE: &str = "<diskKsmps>1</diskKsmps>";
+
+// Change only the Pulse source. Retry timing includes CSD generation and
+// compilation. Averaging 256 in-phase oscillators preserves the
+// expected stereo, pitch, gain, timing and silence.
+fn stacked_study() -> String {
+    let tone = "aTone poscil p5 * &lt;gain&gt;, p4";
+    assert_eq!(super::STUDY.matches(tone).count(), 1);
+    let mut stack = String::from("aTone = 0\n");
+    for i in 0..256 {
+        stack.push_str(&format!(
+            "aVoice{i} poscil p5 * &lt;gain&gt;, p4\naTone += aVoice{i}\n"
+        ));
+    }
+    stack.push_str("aTone = aTone / 256");
+    super::STUDY.replace(tone, &stack)
+}
+
+#[test]
+fn stacked_control_preserves_the_exchange_score_and_block_size() {
+    let study = stacked_study();
+    assert_eq!(study.matches(" poscil ").count(), 256);
+    assert_eq!(study.matches(BLOCK).count(), 1);
+    assert_eq!(
+        study.split_once("</instrumentText>").unwrap().1,
+        super::STUDY.split_once("</instrumentText>").unwrap().1
+    );
+}
+
+fn disk_trials(cx: &mut TestAppContext, trial: DiskTrial) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("study.blue");
-    // At 64 frames per control period the short study can finish before
-    // the progress reader yields to GPUI. Run the same four authored seconds
-    // with sample-rate control updates for the progress trial only.
-    let study = if progress {
-        let original = "<diskKsmps>64</diskKsmps>";
-        assert_eq!(super::STUDY.matches(original).count(), 1);
-        super::STUDY.replace(original, "<diskKsmps>1</diskKsmps>")
-    } else {
-        super::STUDY.to_owned()
+    assert_eq!(super::STUDY.matches(BLOCK).count(), 1);
+    let study = match trial {
+        DiskTrial::Publication | DiskTrial::Original => super::STUDY.to_owned(),
+        DiskTrial::OneFrame => super::STUDY.replace(BLOCK, SINGLE),
+        DiskTrial::Stacked => stacked_study(),
     };
     let (mut view, _, project, saved) = saved_study(&study, cx, temp.path());
-    if progress {
-        assert!(saved.contains("<diskKsmps>1</diskKsmps>"));
-    }
+    let block = if matches!(trial, DiskTrial::OneFrame) {
+        SINGLE
+    } else {
+        BLOCK
+    };
+    assert_eq!(saved.matches(block).count(), 1);
+    let progress = !matches!(trial, DiskTrial::Publication);
+    let mut missed = Vec::new();
     let position = cx.read(|cx| project.read(cx).history().unwrap().position());
     // Keep asynchronous recents writes outside the staging directory.
     let outputs = temp.path().join("renders");
@@ -300,7 +350,12 @@ fn disk_trials(cx: &mut TestAppContext, progress: bool) {
         };
         eprintln!("exchange-start,{phase},{pair},disk");
         let cancellation = if progress {
-            cancel_at_progress(cx, &mut view, &output, origin, phase, pair)
+            let (times, late) = cancel_at_progress(cx, &mut view, &output, origin, phase, pair);
+            if late {
+                eprintln!("exchange-missed,{phase},{pair},end-observed");
+                missed.push(pair);
+            }
+            times
         } else {
             cancel_before_publication(cx, &mut view, &output)
         };
@@ -332,11 +387,22 @@ fn disk_trials(cx: &mut TestAppContext, progress: bool) {
         let cancel_us = cleanup - cancel;
         let render_us = published - retry;
         let speed = frames as f64 / 48_000. * 1_000_000. / render_us as f64;
-        let kind = if progress { "progress" } else { "disk" };
+        let kind = match trial {
+            DiskTrial::Publication => "disk",
+            DiskTrial::OneFrame => "progress",
+            DiskTrial::Original => "original64",
+            DiskTrial::Stacked => "stacked64",
+        };
         eprintln!(
             "exchange-{kind},{phase},{pair},{command},{trigger},{cancel},{seen},{cleanup},{cancel_us},{retry},{published},{released},{render_us},{frames},{speed}"
         );
     }
+    // Finish cleanup and recovery checks even when a progress window was
+    // missed. A failed safety or PCM assertion still stops immediately.
+    assert!(
+        missed.is_empty(),
+        "end observed by Cancel in pairs {missed:?}"
+    );
 }
 
 // Hold only before startup to attach to this job. Never pause synthesis,
@@ -348,7 +414,7 @@ fn cancel_at_progress(
     origin: Instant,
     phase: &str,
     pair: usize,
-) -> [Instant; 5] {
+) -> ([Instant; 5], bool) {
     let directory = output.parent().unwrap();
     assert!(directory_entries(directory).is_empty());
     let release = cx.update(crate::workbench::offline::hold_next_job);
@@ -407,10 +473,6 @@ fn cancel_at_progress(
         requested.duration_since(origin).as_micros(),
         cleanup.duration_since(origin).as_micros()
     );
-    assert!(
-        through_request < 4_000_000,
-        "already observed the end of the study"
-    );
     click(view, "offline-dismiss");
     assert_eq!(
         cx.update(|cx| cx.global_mut::<Workers>().failed.take())
@@ -420,5 +482,8 @@ fn cancel_at_progress(
     assert_eq!(fs::read(output).unwrap(), b"sentinel");
     fs::remove_file(output).unwrap();
     assert!(directory_entries(directory).is_empty());
-    [command, trigger, requested, click_return, cleanup]
+    (
+        [command, trigger, requested, click_return, cleanup],
+        through_request >= 4_000_000,
+    )
 }
