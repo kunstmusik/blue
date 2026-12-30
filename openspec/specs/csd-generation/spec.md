@@ -2014,3 +2014,17 @@ For a single numeric Global Score tempo table with digit-leading fields starting
 - **WHEN** a compact statement has missing fields, literals starting with a sign or decimal point, decreasing beats, nonfinite numbers, nonpositive BPM or a competing clock
 - **THEN** ordinary playback planning fails without publishing a partial plan or changing the saved project
 - **AND** compact syntax alone does not authorize scheduled playback or suppression of a competing project map during CSD generation
+
+### Requirement: Return edits on reviewed desktop projects
+
+A compatibility study SHALL identify the exact original, verify sequential edits and reopened data, and classify each execution boundary as passed, failed, rejected or unrun. No new execution authorization follows from successful loading.
+
+#### Scenario: Compare an exchanged study
+
+- **WHEN** both implementations have saved a reviewed study
+- **THEN** reopen it and verify its edits, unchanged references and generation results before interpreting measured audio
+
+#### Scenario: Reject drift before audio
+
+- **WHEN** an input no longer matches its reviewed digest
+- **THEN** refuse the comparison without executing a script or starting an unreviewed render

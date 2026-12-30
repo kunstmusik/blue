@@ -1339,3 +1339,11 @@ The [Windows desktop](https://github.com/kunstmusik/blue/actions/runs/5277369001
 The Windows host job skipped its opt-in credential and per-launch key rotation case. Confirm that case with the installed DLL on a subsequent push. Exercise the installed desktop with its own process and device lifecycle separately. Require physical audio output, MIDI input and unplug, native keyboard, pointing devices and assistive technology in isolated test environments. A file-backed volume cannot establish physical device removal or reliability.
 
 After the candidate run, the Windows smoke step increased from 13 to 14 required tests and the installer job gained an explicit check using its own DLL after upload and cleanup. Locally 37 validator tests and 130 workflow contracts passed, including rejection of incorrect shell, working directory, missing test names and empty runs. The corresponding two desktop cases and the exact library test passed on Apple silicon.
+
+## Phase 395 Installed candidate reassessment
+
+The [assessment](migration-readiness.md#phase-395-candidate-assessment) is for [ee570a411](#phase-394-candidate-platform-and-runner-checks). The later branch includes visible changes. Repeat package qualification for a new candidate before treating those changes as installed.
+
+At the installed revision, 20 active changes had 39 unchecked tasks including 13 visual comparisons. The reconciled tree has 19 changes, 38 unchecked tasks and twelve visual comparisons. Count only top-level change directories and lines starting with `- [ ]` in their tasks.md, with `Visual —` for the visual subset. One existing change and five new changes qualified for archive. The completed Project Properties comparison covers its own fields. Project Defaults and MIDI Import are useful samples but leave the Score and Blue Live outlines and the 2× Sine ruler comparison open. Those two changes remain active. The count includes new checks for individual title glyphs and hosted Windows evidence.
+
+The [inventory](../../electron-parity.md) still has unresolved cells in 67 of 69 workflows and all 50 matrix rows. The five-step cumulative scenario remains partial. An unresolved row can describe an unobserved platform interaction even when the operation works in a simulated desktop. Resolve each named case on its own evidence.

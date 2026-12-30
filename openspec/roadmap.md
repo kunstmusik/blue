@@ -2,7 +2,7 @@
 
 Use [current capabilities](specs/) for behavior, [active changes](changes/) for scope and [delivery](delivery.md) for the workflow. Review this page when a capability lands or priorities change. Keep detailed plans in their changes and verification in capability evidence. The sequence below is provisional and never authorizes edits or commits by itself.
 
-**Current direction.** [Blue for Rust/GPUI](../apps/blue/README.md) is the main desktop app. The Electron beta is retired as the development target. Keep it available for compatibility checks, beta maintenance and the existing tag workflow. See the [current assessment](specs/rust-development/migration-readiness.md#phase-357-candidate-assessment) and [remaining work](#remaining-automation).
+**Current direction.** [Blue for Rust/GPUI](../apps/blue/README.md) is the main desktop app. The Electron beta is retired as the development target. Keep it available for compatibility checks, beta maintenance and the existing tag workflow. See the [current assessment](specs/rust-development/migration-readiness.md#phase-395-candidate-assessment) and [remaining work](#remaining-automation).
 
 **Migration goal.** A composer can open an existing Electron composition in Rust, continue editing, save, reopen in either application and produce equivalent audio without losing authored data. Release promotion and physical archival require separate decisions.
 
@@ -890,6 +890,8 @@ Continue this work alongside the numbered phases. Record results and outstanding
 
 ## Remaining automation
 
+After Phase 395, confirm the [expanded Windows checks](changes/add-windows-engine-transport/tasks.md) on the next push. Repeat the [matched visual comparisons](../apps/blue/audit/README.md) for remaining workflow states and add missing capture fixtures. After default-branch deployment, verify the [recovery listener](changes/reduce-macos-runner-contention/tasks.md) against an eligible run. Keep physical and installed checks in the [platform assessment](specs/rust-development/migration-readiness.md#phase-395-candidate-assessment).
+
 ### Phases 348–358 and remaining checks
 
 Completed the automated checks in order 353, 350, 351, 354, 355, 356, 352 and 348. See [release checks](changes/archive/2026-12-29-automate-desktop-release-checks/tasks.md) and the individual workstreams below.
@@ -1069,6 +1071,8 @@ Check the installed Windows launcher, engine transport and desktop client. Recor
 ### Phase 395 — Release-readiness reassessment
 
 Assess one recorded installed candidate across platforms. Reconcile the parity inventory, capability evidence, migration-readiness report and active changes. Archive only verified work and separate release blockers from enhancements. Preserve independent decisions on release promotion, tagged workflows and Electron archival.
+
+[Candidate decision](specs/rust-development/migration-readiness.md#phase-395-candidate-assessment) — Continue tester builds. Keep promotion, tagged workflow changes and Electron archival separate. [Reconciliation](specs/rust-development/evidence.md#phase-395-installed-candidate-reassessment) leaves 19 active changes with 38 unchecked tasks.
 
 ### Platform checks
 

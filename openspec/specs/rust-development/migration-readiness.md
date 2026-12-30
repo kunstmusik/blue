@@ -1,6 +1,6 @@
 # Desktop migration readiness
 
-**Rust is the main desktop app. The existing tag workflow still targets the Electron beta.** Start with the [Phase 357 assessment](#phase-357-candidate-assessment). Earlier assessments describe their recorded revisions. Their counts and platform findings are historical.
+**Rust is the main desktop app. The existing tag workflow still targets the Electron beta.** Start with the [Phase 395 assessment](#phase-395-candidate-assessment). Earlier assessments describe their recorded revisions. Their counts and platform findings are historical.
 
 ## Phase 180 migration readiness assessment
 
@@ -105,3 +105,18 @@ At `d2e3f05bd` the [inventory](../../electron-parity.md) still has a partial dim
 4. **Qualify interaction and responsiveness.** Repeat native keyboard and accessibility checks, constrained dialogs, display changes and physical Score gestures. Profile [dense Score edits](evidence.md#phase-355-linux-composition-diagnostics) and measure installed launch, memory retention and [audio retirement](evidence.md#phase-354-linux-stop-and-replay). Headless times alone cannot establish these outcomes.
 
 Apply the [decision gates](#phase-260c-decision-gates) again before changing tagged releases. Keep archiving Electron and removing comparison tools separate.
+
+## Phase 395 Candidate assessment
+
+**Continue tester builds. Hold promotion.** The [inventory](../../electron-parity.md) records partial coverage in 67 of 69 workflows and all 50 matrix rows. [Cumulative acceptance](../../electron-parity.md#cumulative-desktop-acceptance) remains Partial. These totals include verification gaps.
+
+**Tested revision `ee570a411`.** [Develop and four package digests](evidence.md#phase-394-candidate-platform-and-runner-checks) identify the build. Windows NSIS installation and host loopback with the installed engine and DLL passed. The arm64 Mac app passed ad hoc signature checks and its engine passed host loopback. On Linux, [private Debian downgrade and extracted AppRun recovery](evidence.md#phase-393-candidate-downgrade-and-recovery) retained linked media and library edits with the committed WAL. The database-only copy omitted the latest folder. The [117 verified saves](evidence.md#phase-392-installed-and-simulated-workload-results) used Xvfb and software Vulkan.
+
+**Later work.** Phases 388–394 through `aab85c2b6` were unpushed at assessment. [Paired forms](../desktop-workbench/evidence.md#phase-388-matched-desktop-forms) used offscreen and simulated views. [Modal fixes](../desktop-workbench/evidence.md#phase-389-accessible-modal-names-and-transient-checks) postdate the packages. [Four return edits](../csd-generation/evidence.md#phase-390-real-project-return-edits) matched both CSD profiles through generation. [Composition cancellation and retry](../desktop-workbench/evidence.md#phase-391-composition-after-cancellation) used simulated desktop input, substituted pickers and a real packaged engine with null output.
+
+### Release blockers
+
+1. Repeat desktop, installer and audio checks on one final revision, including the added Windows DLL credential and key rotation check. Verify installed process teardown, physical audio and [MIDI loss and reconnect](platforms.md#physical-midi-input), removable storage, keyboard access, assistive technology and native graphics responsiveness.
+2. Rehearse [installed migration and rollback](#evaluation-and-rollback) in isolated accounts, including Electron exchange, interrupted writes and native recovery prompts. Resolve the nested Piano Roll reference step and compare render progress. Stop on data loss, unintended execution, failed recovery or unexplained audio differences.
+
+**Secondary work.** Further visual alignment of usable forms and default-branch runner retry automation can proceed separately. Apply the [decision gates](#phase-260c-decision-gates) independently to release promotion, changing the tagged workflow and archiving Electron. This assessment authorizes none of them.

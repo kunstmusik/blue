@@ -425,3 +425,40 @@ The desktop push and pull request workflows SHALL request read-only checks, test
 
 - **WHEN** a contributor requests just the acoustic workflow
 - **THEN** the same audio matrix runs without triggering installer builds or publishing a release
+
+### Requirement: Matched desktop visual acceptance
+
+A desktop comparison SHALL identify both source revisions, the populated case, logical sizes, zoom, scale and capture methods. The report MUST reject incomplete or mismatched pairs and record intentional differences.
+
+#### Scenario: Inspect populated project metadata
+
+- **WHEN** the reviewer captures Project Properties at normal and constrained sizes
+- **THEN** the report pairs the Title, Author, long Notes and advanced settings views with the same historical fixture
+
+#### Scenario: A frame is missing
+
+- **WHEN** a required view or geometry is missing or inconsistent
+- **THEN** verification fails without claiming a matched comparison
+
+### Requirement: Candidate upgrade and recovery evidence
+
+Candidate qualification SHALL separate exercised upgrade and rollback paths from simulations and from untested system or account changes.
+
+#### Scenario: Reopen a preserved project
+
+- **WHEN** an older package is reopened after a candidate save in a disposable profile
+- **THEN** check the expected settings, referenced media and project state and record which recovery path was exercised
+
+#### Scenario: Rollback needs further access
+
+- **WHEN** a system installation or separate account cannot be exercised safely
+- **THEN** preserve that platform gap explicitly without using a real profile
+
+### Requirement: Installed desktop candidate assessment
+
+A candidate assessment SHALL distinguish evidence for the exact build from later source checks, historical comparisons and pending manual steps.
+
+#### Scenario: Reconcile candidate evidence
+
+- **WHEN** the installed desktop is assessed for release
+- **THEN** record blockers and separate enhancements, retaining incomplete work and making no release or archival decision for the historical application

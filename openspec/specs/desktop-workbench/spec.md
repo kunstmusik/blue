@@ -1541,6 +1541,17 @@ The workbench SHALL open Project Properties in the owning project with access to
 - **WHEN** a setting fails validation
 - **THEN** its draft remains available without partial publication
 
+#### Scenario: Read and edit long fields
+
+- **WHEN** inactive Notes or realtime or disk Advanced Settings contain more lines than fit in a wide or narrow layout
+- **THEN** the first line is visible at the top, long lines wrap and excess content stays inside the field
+- **AND** entering edit mode retains the full value
+
+#### Scenario: Compare metadata fields
+
+- **WHEN** a project displays single-line Title and Author in wide or narrow layouts
+- **THEN** the fields share the same height, insets and text baseline in read-only and editable states, including while editing Author
+
 ### Requirement: Score timing controls
 
 The Score SHALL expose tempo and meter editing and project committed map changes to the ruler and transport.
@@ -8264,3 +8275,12 @@ The desktop SHALL color JavaScript and Python source using the field's declared 
 
 - **WHEN** an External object omits its syntaxType
 - **THEN** use the model's Python default while leaving execution permissions and the separate command line untouched
+
+### Requirement: Cumulative composition and recovery
+
+The desktop composition study SHALL check the reopened authored state against earlier history and verify playback and output independently of the saved flag.
+
+#### Scenario: Render after returning to a saved state
+
+- **WHEN** the composer authors a nested study, saves, edits, undoes to clean and reopens
+- **THEN** the playback and disk checks use that reopened study and cancellation leaves the prior output intact
