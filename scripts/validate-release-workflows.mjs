@@ -469,6 +469,29 @@ export function checkDesktopWorkflow(name, workflow) {
       'Build the Windows desktop in its own workspace before running Windows checks',
     );
     const desktopSteps = desktop?.steps ?? [];
+    const compilerIndex = desktopSteps.findIndex((s) => s.id === 'desktop_compiler');
+    const compiler = desktopSteps[compilerIndex];
+    check(
+      'DESKTOP_CHECKS',
+      required(compiler, windows) &&
+        !compiler.shell &&
+        !compiler['working-directory'] &&
+        compilerIndex < desktopSteps.findIndex((s) => s.id === 'desktop_build') &&
+        compiler.run?.trim() ===
+          [
+            'set -eo pipefail',
+            '[[ -z "${RUSTC:-}" ]] || exit 1',
+            "pin=$(awk -F'\"' '/^channel = / {print $2}' rust-toolchain.toml)",
+            '[[ "$pin" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]] || exit 1',
+            'sysroot=$(rustup run "$pin" rustc --print sysroot | tr -d \'\\r\')',
+            '[[ "$sysroot" == [A-Za-z]:\\\\* && "$sysroot" != *$\'\\n\'* ]] || exit 1',
+            'compiler="$sysroot\\bin\\rustc.exe"',
+            'version=$("$compiler" --version)',
+            '[[ "$version" == "rustc $pin "* ]] || exit 1',
+            'printf \'RUSTC=%s\\n\' "$compiler" >> "$GITHUB_ENV"',
+          ].join('\n'),
+      'Select the verified native Windows compiler before warming the desktop',
+    );
     const fullWindowsTest = /^cargo test --locked --bin Blue \| tee "\$log" \|\| result=\$\?$/m;
     const fullIndex = commandIndex(desktopSteps, fullWindowsTest, windowsBuilt);
     const launcher = desktopSteps.findIndex((step) => step.run?.includes('blue-dev.exe'));
@@ -488,6 +511,9 @@ export function checkDesktopWorkflow(name, workflow) {
             'rustc --edition=2024 ../../rust/blue-dev.rs -o ../../rust/target/blue-dev.exe',
             'rustc --edition=2024 --test ../../rust/blue-dev.rs -o ../../rust/target/blue-dev-tests.exe',
             '../../rust/target/blue-dev-tests.exe',
+            'if ../../rust/target/blue-dev.exe gpui check > "$RUNNER_TEMP/override.log" 2>&1; then exit 1; fi',
+            "tr -d '\\r' < \"$RUNNER_TEMP/override.log\" | grep -Fx 'blue-dev: Unset RUSTC before running blue-dev'",
+            'unset RUSTC',
             'case_name=launch::tests::reject_ambiguous_grants_and_compile_options_before_loading',
             'log="$RUNNER_TEMP/blue-dev-gpui.log"',
             '{',

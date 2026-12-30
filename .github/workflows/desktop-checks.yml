@@ -251,6 +251,21 @@ jobs:
             !apps/blue/target/debug/build/blue-gpui
             !apps/blue/target/debug/build/blue-host
           key: ${{ runner.os }}-${{ runner.arch }}-gpui-build-${{ hashFiles('apps/blue/rust-toolchain.toml', 'apps/blue/Cargo.toml', 'apps/blue/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/blue-*/Cargo.toml') }}
+      # Match blue-dev's native sysroot path from the first Cargo fingerprint.
+      - name: Select the pinned Windows desktop compiler
+        id: desktop_compiler
+        if: runner.os == 'Windows'
+        run: |
+          set -eo pipefail
+          [[ -z "${RUSTC:-}" ]] || exit 1
+          pin=$(awk -F'"' '/^channel = / {print $2}' rust-toolchain.toml)
+          [[ "$pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          sysroot=$(rustup run "$pin" rustc --print sysroot | tr -d '\r')
+          [[ "$sysroot" == [A-Za-z]:\\* && "$sysroot" != *$'\n'* ]] || exit 1
+          compiler="$sysroot\bin\rustc.exe"
+          version=$("$compiler" --version)
+          [[ "$version" == "rustc $pin "* ]] || exit 1
+          printf 'RUSTC=%s\n' "$compiler" >> "$GITHUB_ENV"
       # On Windows, the renderer uses fxc.exe from the runner's Windows SDK.
       - name: Build the desktop binary
         id: desktop_build
@@ -326,6 +341,9 @@ jobs:
           rustc --edition=2024 ../../rust/blue-dev.rs -o ../../rust/target/blue-dev.exe
           rustc --edition=2024 --test ../../rust/blue-dev.rs -o ../../rust/target/blue-dev-tests.exe
           ../../rust/target/blue-dev-tests.exe
+          if ../../rust/target/blue-dev.exe gpui check > "$RUNNER_TEMP/override.log" 2>&1; then exit 1; fi
+          tr -d '\r' < "$RUNNER_TEMP/override.log" | grep -Fx 'blue-dev: Unset RUSTC before running blue-dev'
+          unset RUSTC
           case_name=launch::tests::reject_ambiguous_grants_and_compile_options_before_loading
           log="$RUNNER_TEMP/blue-dev-gpui.log"
           {

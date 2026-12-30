@@ -322,10 +322,44 @@ test('Windows provisions the portable graph and proves the pinned frozen check f
   }
 });
 
+test('Windows warms the desktop with the native pinned launcher compiler', () => {
+  const desktop = (draft) => draft.jobs['gpui-cross-platform'];
+  const select = (draft) => desktop(draft).steps.find((step) => step.id === 'desktop_compiler');
+  for (const fragment of ['rustup run "$pin"', '"$compiler" --version', '>> "$GITHUB_ENV"']) {
+    requireCommand(checks, 'DESKTOP_CHECKS', desktop, fragment);
+  }
+  rejected(checks, 'DESKTOP_CHECKS', (draft) => {
+    const { steps } = desktop(draft);
+    steps.push(...steps.splice(steps.indexOf(select(draft)), 1));
+  });
+  const step = select(workflow(checks));
+  // Exercise the real Bash path assembly and CRLF handling with a simulated Windows compiler.
+  step.run = [
+    'printf \'channel = "%s"\\r\\n\' "$PIN" > rust-toolchain.toml',
+    'rustup() { [[ "$*" == "run 1.99.0 rustc --print sysroot" ]] || return 1; printf "%s\\r\\n" "$ROOT"; }',
+    'compilerVersion() { printf "rustc %s (test)\\r\\n" "$VERSION"; }',
+    step.run.replace('"$compiler" --version', 'compilerVersion'),
+  ].join('\n');
+  const root = 'D:\\Rust Tools\\1.99.0';
+  const env = { PIN: '1.99.0', ROOT: root, VERSION: '1.99.0', GITHUB_ENV: 'summary' };
+  const run = (extra) =>
+    cargoResult(step, 'RUSTC=' + root + '\\bin\\rustc.exe', 0, { ...env, ...extra });
+  assert.equal(run({}), 0);
+  for (const extra of [
+    { PIN: 'stable' },
+    { VERSION: '1.99.01' },
+    { RUSTC: 'caller' },
+    { ROOT: 'relative' },
+    { ROOT: root + '\nOTHER=1' },
+  ]) {
+    assert.notEqual(run(extra), 0);
+  }
+});
+
 test('Windows launcher diagnostics report cpufeatures reasons without fingerprint values', () => {
   const job = workflow(checks).jobs['gpui-cross-platform'];
   const step = job.steps.find((s) => s.run?.includes('blue-dev.exe'));
-  const filter = step.run.slice(step.run.indexOf("awk '"), step.run.indexOf('grep -Fx'));
+  const filter = step.run.slice(step.run.indexOf("awk '"), step.run.lastIndexOf('grep -Fx'));
   const prefix =
     'INFO prepare_target{force=false package_id=cpufeatures v0.3.2 target="build-script-build"}: cargo::compiler::fingerprint:     dirty: ';
   const run = spawnSync('bash', ['-c', filter], {
@@ -352,6 +386,9 @@ test('the offline Windows launcher requires a warm desktop and one named test pa
   for (const fragment of [
     'rustc --edition=2024 --test',
     '../../rust/target/blue-dev-tests.exe\n',
+    'gpui check > "$RUNNER_TEMP/override.log"',
+    'Unset RUSTC before running blue-dev',
+    'unset RUSTC',
     name,
     'CARGO_LOG=cargo::compiler::fingerprint=info',
     'blue-dev.exe gpui test',
