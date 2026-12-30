@@ -359,6 +359,12 @@ jobs:
           grep -Fx "test $case_name ... ok" "$log" >> "$GITHUB_STEP_SUMMARY"
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Verify WAV publication on a disposable Windows exFAT image
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && github.repository == 'kunstmusik/blue' && github.event_name == 'push' && github.ref == 'refs/heads/codex/rust-gpui'
+        timeout-minutes: 5
+        shell: pwsh
+        run: ../../scripts/test-windows-exfat.ps1
+
   reference:
     name: Reference workspace (${{ matrix.os }})
     if: github.ref == 'refs/heads/develop' || github.base_ref == 'develop' || github.base_ref == 'main'

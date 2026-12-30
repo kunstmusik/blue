@@ -289,6 +289,87 @@ test('Windows lint and headless steps cannot be dropped or made optional', () =>
   }
 });
 
+test('the disposable exFAT image is exclusive to warmed, hosted Windows branch pushes', () => {
+  const desktop = (draft) => draft.jobs['gpui-cross-platform'].steps;
+  const image = (draft) => desktop(draft).find((step) => step.run?.includes('test-windows-exfat'));
+  for (const change of [
+    { if: "runner.os == 'Windows'" },
+    { if: image(workflow(checks)).if.replace("'push'", "'pull_request'") },
+    { 'continue-on-error': true },
+    { 'timeout-minutes': undefined },
+    { run: '../../scripts/test-windows-exfat.ps1 E:' },
+    { shell: 'bash' },
+    { env: { RUNNER_TEMP: 'C:\\' } },
+  ]) {
+    rejected(checks, 'WINDOWS_EXFAT', (draft) => Object.assign(image(draft), change));
+  }
+  rejected(checks, 'WINDOWS_EXFAT', (draft) => {
+    const steps = desktop(draft);
+    steps.unshift(...steps.splice(steps.indexOf(image(draft)), 1));
+  });
+  rejected(checks, 'WINDOWS_EXFAT', (draft) => {
+    draft.jobs.parity.steps.push({ run: image(draft).run });
+  });
+});
+
+test('only the newly created image can supply a partition to the exFAT fixture', () => {
+  const source = readFileSync(new URL('./test-windows-exfat.ps1', import.meta.url), 'utf8');
+  assert.doesNotMatch(
+    source,
+    /select (disk|volume)|-DiskNumber|-DriveLetter\b|\bnoerr\b|Remove-Item|-Recurse/i,
+  );
+  assert.match(source, /^\$command = "create vdisk file=.+" maximum=128 type=expandable.+"$/m);
+  const steps = [
+    "$env:RUNNER_ENVIRONMENT -cne 'github-hosted'",
+    "$env:GITHUB_EVENT_NAME -cne 'push'",
+    "$env:GITHUB_REF -cne 'refs/heads/codex/rust-gpui'",
+    'if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))',
+    "$case = 'engine::offline::tests::offline_wave_publication_on_selected_volume'",
+    '--ignored --exact $case --list',
+    '[guid]::NewGuid()',
+    'Test-Path -LiteralPath $file',
+    'diskpart.exe" /s $plan',
+    '$identity = Get-ImageIdentity',
+    'Mount-DiskImage -ImagePath $file -NoDriveLetter',
+    '$devicePath = (Get-OwnedImage).DevicePath',
+    '$disk = Get-OwnedDisk',
+    "$disk.PartitionStyle -ne 'RAW'",
+    'Initialize-Disk -InputObject $disk -PartitionStyle MBR',
+    'New-Partition -InputObject (Get-OwnedDisk)',
+    'Format-Volume -Partition (Get-OwnedPartition) -FileSystem exFAT',
+    "$drive.DriveFormat -ne 'exFAT'",
+    'cargo test --frozen --bin Blue -- --ignored --exact $case |',
+    '$result -cnotcontains "test $case ... ok"',
+    '1 passed; 0 failed; 0 ignored;',
+    'Get-ChildItem -LiteralPath $folder.FullName -Force',
+    '} finally {',
+    'Dismount-DiskImage -InputObject (Get-OwnedImage)',
+    'Wait-Job -Job $detach -Timeout 30',
+    '$detached = @(Get-DiskImage -ImagePath $file)',
+    '$detached.Count -ne 1 -or $detached[0].ImagePath -ne $file',
+    '$detached[0].Attached -isnot [bool] -or $detached[0].Attached -or',
+    '(Get-ImageIdentity) -ne $identity',
+    '[IO.File]::Delete($file)',
+    '[IO.Directory]::Delete($root.FullName)',
+  ];
+  let offset = 0;
+  for (const guard of steps) {
+    const found = source.indexOf(guard, offset);
+    assert.notEqual(found, -1, guard);
+    offset = found + guard.length;
+  }
+  assert.ok(source.includes('$fileId -isnot [string] -or $fileId -notmatch'));
+  assert.ok(source.includes('$image[0].DevicePath -ne $devicePath'));
+  assert.ok(source.includes("foreach ($flag in 'IsBoot', 'IsSystem', 'IsOffline', 'IsReadOnly')"));
+  assert.ok(source.includes('$device.$flag -isnot [bool] -or $device.$flag'));
+  assert.ok(source.includes('Assert-NotInUse $disk'));
+  assert.ok(source.includes('Assert-NotInUse $partitions[0]'));
+  assert.ok(source.includes("$disk.BusType -ne 'File Backed Virtual'"));
+  assert.ok(source.includes('$disk.Size -ne 128MB'));
+  assert.ok(source.includes('$disk.UniqueId -ne $diskId'));
+  assert.ok(source.includes('$partitions[0].ObjectId -ne $created.ObjectId'));
+});
+
 test('Windows provisions the portable graph and proves the pinned frozen check finished', () => {
   const host = (draft) => draft.jobs['physical-midi'];
   for (const fragment of [

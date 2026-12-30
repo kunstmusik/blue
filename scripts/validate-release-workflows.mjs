@@ -531,6 +531,27 @@ export function checkDesktopWorkflow(name, workflow) {
           ].join('\n'),
       'Exercise the Windows offline launcher after the full suite and require a named pass',
     );
+    const exfatSteps = jobs
+      .flatMap((job) => job.steps ?? [])
+      .filter((step) => step.run?.includes('test-windows-exfat'));
+    const [exfat] = exfatSteps;
+    const hostedPush =
+      windows +
+      " && runner.environment == 'github-hosted' && github.repository == 'kunstmusik/blue' && github.event_name == 'push' && github.ref == 'refs/heads/codex/rust-gpui'";
+    check(
+      'WINDOWS_EXFAT',
+      exfatSteps.length === 1 &&
+        launcher > fullIndex &&
+        fullIndex >= 0 &&
+        desktopSteps.indexOf(exfat) > launcher &&
+        required(exfat, hostedPush) &&
+        exfat.shell === 'pwsh' &&
+        exfat['timeout-minutes'] === 5 &&
+        !exfat['working-directory'] &&
+        !exfat.env &&
+        exfat.run === '../../scripts/test-windows-exfat.ps1',
+      'Run the disposable exFAT test only on a warmed hosted Windows branch push',
+    );
     requireChecks(
       'gpui-cross-platform',
       ['ubuntu', 'windows'],
