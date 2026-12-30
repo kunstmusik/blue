@@ -9,4 +9,4 @@
 - [x] 2.2 Licensing — Confirm original code in the existing license scope and unchanged inventories.
 - [x] 2.3 Review — Resolve independent review findings and rerun affected checks.
 - [x] 2.4 Evidence — Record checks and limits in `openspec/specs/desktop-workbench/evidence.md` and update inventory and roadmap.
-- [ ] 2.5 Visual — Compare matched Electron and GPUI screenshots of keyboard focus, distinguishing simulated accessibility from physical assistive technology.
+- [x] 2.5 Visual — Compare matched Electron and GPUI screenshots of keyboard focus, distinguishing simulated accessibility from physical assistive technology. [Compared preset and line focus](../../../../apps/blue/audit/dialogs.md#keyboard-line-focus) at 1×. Physical input and screen reader checks remain separate.

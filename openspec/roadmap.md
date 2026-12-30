@@ -1080,7 +1080,11 @@ Assess one recorded installed candidate across platforms. Reconcile the parity i
 
 ### Phase 397 — Populated Window command routing
 
-[All 26 shared panels](specs/desktop-workbench/visual-audit.md#phase-397-window-command-routing) passed simulated routing from text and Score on Apple silicon. Check the Control bindings on Windows and Linux. Extend the [panel audit](changes/audit-populated-panel-commands/tasks.md) to remaining populated layouts, native focus and assistive technology.
+[All 26 shared panels](specs/desktop-workbench/visual-audit.md#phase-397-window-command-routing) passed simulated routing from text and Score on Apple silicon. The [next hosted run](https://github.com/kunstmusik/blue/actions/runs/52814826416) passed the Control bindings on Windows and Linux. Extend the [panel audit](changes/audit-populated-panel-commands/tasks.md) to remaining populated layouts, native focus and assistive technology.
+
+### Phase 398 — Dialog, focus and panel comparisons
+
+[Compared 31 pairs](specs/desktop-workbench/evidence.md#phase-398-matched-desktop-controls) at normal and constrained sizes. Repeat with native 2× hardware, system prompts and assistive technology.
 
 ### Platform checks
 

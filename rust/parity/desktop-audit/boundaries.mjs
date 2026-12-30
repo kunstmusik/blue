@@ -51,6 +51,7 @@ root.render(<div style={{height:'100vh'}}><ScorePanel/></div>);
     await page.screenshot({ path: join(dir, 'BlueLive.png'), animations: 'disabled' });
   },
   {
+    fixture: xml,
     minify: false,
     scenarios: [
       ['wide', 1200, 768, 100],

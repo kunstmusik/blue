@@ -185,6 +185,34 @@ fn file_manager_open_supersedes_picker_and_queued_reads_and_close_retires_result
 }
 
 #[gpui::test]
+fn stacked_empty_hints_fit_the_constrained_dock_at_120_percent(cx: &mut TestAppContext) {
+    let (_, mut view) = viewer(cx);
+    view.update(|_, cx| {
+        gpui::component::Theme::global_mut(cx).font_size = px(19.2);
+    });
+    // Right dock content in the 900 × 650 workbench, below the wrapped transport.
+    view.simulate_resize(size(px(371.), px(433.)));
+    view.run_until_parked();
+    let panel = view.debug_bounds("soundfont-viewer").unwrap();
+    for (id, hint_id) in [
+        ("soundfont-instruments", "soundfont-instruments-empty"),
+        ("soundfont-presets", "soundfont-presets-empty"),
+    ] {
+        let table = view.debug_bounds(id).unwrap();
+        let hint = view.debug_bounds(hint_id).unwrap();
+        assert!(
+            hint.bottom() <= table.bottom(),
+            "{id}: {hint:?} in {table:?}"
+        );
+        assert!(hint.size.height >= px(17.), "{id}: {hint:?}");
+        assert!(
+            hint.bottom() <= panel.bottom(),
+            "{id}: {hint:?} in {panel:?}"
+        );
+    }
+}
+
+#[gpui::test]
 fn split_orientation_follows_panel_width(cx: &mut TestAppContext) {
     let (_, mut view) = viewer(cx);
     let tables = |view: &mut VisualTestContext| {

@@ -1,6 +1,8 @@
 //! Opt-in macOS capture using GPUI's native offscreen windows on the main thread.
 //! Only install in-memory application defaults and a temporary zoom profile.
 mod completion;
+mod dialogs;
+mod line_focus;
 mod midi;
 mod mixer_moves;
 mod permissions;
@@ -46,6 +48,9 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
     let mut args = env::args_os().skip(1);
     let command = args.next();
     let command = command.as_deref().and_then(|value| value.to_str());
+    let line = command == Some("--line-focus-audit");
+    let restore = command == Some("--restore-audit");
+    let dialogs = command == Some("--dialogs-audit");
     let clips = command == Some("--clips-repeat-audit");
     let midi = command == Some("--midi-import-audit");
     let scripts = command == Some("--script-audit");
@@ -57,7 +62,10 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
     let assignment = command == Some("--assignment-audit");
     let (extended, moves) = match command {
         Some(
-            "--permissions-audit"
+            "--line-focus-audit"
+            | "--restore-audit"
+            | "--dialogs-audit"
+            | "--permissions-audit"
             | "--properties-audit"
             | "--project-defaults-audit"
             | "--clips-repeat-audit"
@@ -81,7 +89,12 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         return Err(io::Error::other("visual audit requires an empty directory"));
     }
     let scratch = tempfile::tempdir()?;
-    let (name, source) = if properties {
+    let (name, source) = if line {
+        (
+            "line-focus.blue",
+            include_str!("../../audit/line-focus.blue"),
+        )
+    } else if properties {
         (
             "properties-audit.blue",
             include_str!("../../../../rust/fixtures/properties-audit.blue"),
@@ -99,7 +112,8 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
     } else {
         ("sine.blue", if moves { mixer_moves::STUDY } else { SINE })
     };
-    let fixture_sha256 = if properties {
+    let panels = command == Some("--visual-audit");
+    let fixture_sha256 = if properties || dialogs || restore || line || panels {
         blue_host::sha256_hex(source.as_bytes())
     } else {
         "-".to_owned()
@@ -126,6 +140,9 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
             ("small".into(), 900, 768, 100),
         ];
     }
+    if dialogs {
+        scenarios.push(("small-100".into(), 900, 650, 100));
+    }
     if moves {
         scenarios.extend([
             ("wide-focus".into(), 1440, 900, 100),
@@ -146,6 +163,11 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         let folder = output.join(format!("gpui-{scenario}"));
         fs::create_dir(&folder)?;
         let mut record = |name: &str, route: &str, scale: f32, w: u32, h: u32| {
+            let fixture_sha256 = if name == "Welcome" {
+                "-"
+            } else {
+                fixture_sha256.as_str()
+            };
             let sha256 = blue_host::sha256_file_hex(&folder.join(format!("{name}.png")))?;
             writeln!(
                 manifest,
@@ -228,7 +250,19 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         }
         let mut baseline_pixels = None;
         let mut visits = std::collections::BTreeSet::new();
-        let captures = if properties {
+        let preferences = scratch.path().join(format!("layout-{scenario}"));
+        let layout = preferences.join("workbench-project.json");
+        let captures = if line {
+            vec![samples::Sample::LineFocus]
+        } else if restore {
+            // Each viewport gets a new profile. Never install the normal preferences directory.
+            fs::create_dir(&preferences)?;
+            fs::write(&layout, b"{")?;
+            app.update(|cx| super::preferences::storage::install(cx, Some(preferences)));
+            vec![samples::Sample::InvalidLayout]
+        } else if dialogs {
+            dialogs::Case::ALL.map(samples::Sample::Study).to_vec()
+        } else if properties {
             [false, true].map(samples::Sample::Properties).to_vec()
         } else if clips {
             [false, true].map(samples::Sample::Clips).to_vec()
@@ -296,6 +330,9 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                 image.pixels().any(|pixel| pixel != image.get_pixel(0, 0)),
                 "{scenario}/{name} blank"
             );
+            if matches!(sample, samples::Sample::Study(dialogs::Case::Color)) {
+                dialogs::assert_orange_focus(image.as_raw(), w, scale);
+            }
             if extended
                 || properties
                 || assignment
@@ -379,6 +416,13 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
             ]) {
                 assert!(visits.contains(name), "missing visit {scenario}/{name}");
             }
+        } else if line {
+            assert_eq!(visits.len(), 1);
+        } else if restore {
+            app.update(|cx| super::preferences::storage::install(cx, None));
+            assert_eq!(fs::read(&layout)?, b"{");
+        } else if dialogs {
+            assert_eq!(visits.len(), dialogs::Case::ALL.len());
         } else if midi {
             assert_eq!(visits.len(), midi::Case::ALL.len());
         } else if permissions {
@@ -398,7 +442,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         }
         app.update(zoom::finish_writes);
     }
-    if properties || orchestra || clips {
+    if properties || orchestra || clips || dialogs || restore || line || panels {
         assert_eq!(fs::read_to_string(&fixture)?, source);
     }
     manifest.persist_noclobber(output.join("capture.tsv"))?;

@@ -309,8 +309,9 @@ impl SoundFontViewer {
                     .when(count == 0, |body| {
                         body.child(
                             div()
+                                .debug_selector(move || format!("{id}-empty"))
                                 .px(unit(12.))
-                                .py(unit(32.))
+                                .mt(unit(12.))
                                 .text_center()
                                 .blue_text(TextRole::Callout)
                                 .text_color(rgb(palette::MUTED))

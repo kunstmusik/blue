@@ -12,6 +12,42 @@ PROPERTIES = Path(__file__).resolve().parents[3] / "rust/fixtures/properties-aud
 
 # GPUI panel and route, reference panel, fixture and review focus.
 CASES = {
+    "dialogs": [
+        ("Ruler", "sine-ruler", "Ruler",
+         "Sine Ruler Configuration, secondary off. Compare title, format, unchecked state and footer."),
+        ("Tempo", "tempo-105", "Tempo",
+         "Edit Tempo Map with a focused, uncommitted 105 BPM. Check field, heading and actions."),
+        ("Meter", "meter-9-8", "Meter",
+         "Edit Time Signature Map with a focused 9/8 draft in the first measure."),
+        ("Keep", "tempo-discard", "Closed",
+         "After Cancel on the same draft. GPUI protects the edit with Keep Editing focused. "
+         "Electron closes immediately."),
+        ("Color", "tab-orange", "Color",
+         "Color #467db6, second preset after Tab. Compare focus against the orange fill. "
+         "The GPUI study mounts the picker in a test frame. Compare only its contents."),
+    ],
+    "restore": [
+        ("Restored", "invalid-panel-layout", "Restored",
+         "Malformed saved layout with the Sine project. Check the default Score and the GPUI restore notice."),
+    ],
+    "line-focus": [
+        ("Line", "tab-pan", "Line",
+         "Tab from the gain maximum to pan. Check focus separately from row selection."),
+    ],
+    "panels": [
+        ("SoundFontViewerTopComponent", "action", "SoundFont",
+         "Check drop hint wrapping and Choose file."),
+        ("UndoHistoryTopComponent", "action", "History",
+         "Empty history with Undo and Redo disabled."),
+        ("MidiInputPanelTopComponent", "action", "Midi",
+         "Check Key and Velocity selectors at the trailing edge."),
+        ("JythonConsoleTopComponent", "action", "Console",
+         "Python prompt, no interpreter connected in Chromium."),
+        ("ClipsTopComponent", "action", "Clips",
+         "Compare Create Scene and compact actions."),
+        ("OrchestraTopComponent", "cmd-2", "Orchestra",
+         "One Sine instrument. Check count and Add."),
+    ],
     "boundaries": [
         ("ScoreTopComponent", "cmd-1", "Score",
          "Sine Phrase on Layer 1 from beat 0 to 2. Check Use Tempo, the splitter and quiet layer actions."),
@@ -132,14 +168,24 @@ def report(gpui, electron, case, gpui_revision, electron_revision, platform):
     if platform != "macOS":
         raise ValueError("Only the macOS offscreen harness is supported")
     sources = [("gpui", gpui, manifest(gpui)), ("electron", electron, manifest(electron))]
-    fixture = hashlib.sha256(PROPERTIES.read_bytes()).hexdigest() if case == "properties" else "-"
+    source = {
+        "properties": PROPERTIES,
+        "dialogs": PROPERTIES.with_name("sine.blue"),
+        "panels": PROPERTIES.with_name("sine.blue"),
+        "boundaries": PROPERTIES.with_name("sine.blue"),
+        "restore": PROPERTIES.with_name("sine.blue"),
+        "line-focus": Path(__file__).with_name("line-focus.blue"),
+    }.get(case)
+    fixture = hashlib.sha256(source.read_bytes()).hexdigest() if source else "-"
     sections = []
     seen = set()
     scale = None
     small = (690, 780) if case == "properties" else (900, 768)
     scenarios = [("wide", 1200, 900, 100), ("small", *small, 100)]
-    if case == "boundaries":
+    if case in ("boundaries", "dialogs", "panels", "restore", "line-focus"):
         scenarios = [("wide", 1200, 768, 100), ("small", 900, 650, 120)]
+    if case == "dialogs":
+        scenarios.append(("small-100", 900, 650, 100))
     if case == "converter":
         scenarios = [(f"{size}-{zoom}", width, height, zoom)
                      for size, width, height in (("wide", 1200, 768), ("small", 900, 650))

@@ -15,4 +15,4 @@
 - [x] 3.2 Licensing — Confirm original GPUI changes reuse existing dependencies and assets without new notice requirements.
 - [x] 3.3 Review — Independently review the integrated keyboard and owner guards, resolve findings and rerun affected tests.
 - [x] 3.4 Evidence — Record verification and native coverage limits in `openspec/specs/desktop-workbench/evidence.md`.
-- [ ] 3.5 Visual — Compare matched Electron and GPUI screenshots of the pending edits and Revert prompts and record deliberate differences.
+- [ ] 3.5 Visual — Compare matched Electron and GPUI screenshots of the pending edits and Revert prompts and record deliberate differences. [GPUI Revert only](../../../apps/blue/audit/dialogs.md). Native sheet comparisons remain open.

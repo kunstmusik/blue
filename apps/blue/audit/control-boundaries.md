@@ -4,7 +4,7 @@ Phase 396 compares the `restore-desktop-control-boundaries` change at both reque
 
 ## Reproduce
 
-Follow the [paired study prerequisites](README.md#compare-populated-desktop-views). Run from one clean checkout. The existing GPUI visual audit embeds [sine.blue](../../../rust/fixtures/sine.blue) at build time. The reference reads it at capture time. Keep its bytes unchanged between commands. This older GPUI manifest records the image hashes and routes but does not attest to the fixture digest. Check the fixture and visible phrase separately.
+Follow the [paired study prerequisites](README.md#compare-populated-desktop-views). Run from one clean checkout. The existing GPUI visual audit embeds [sine.blue](../../../rust/fixtures/sine.blue) at build time. The reference reads it at capture time. Keep its bytes unchanged between commands. The original Phase 396 captures predate fixture digest checks. Regenerate both manifests for Phase 398 and later so the comparison can verify the image and fixture digests together.
 
 ```sh
 node rust/toolchain.mjs gpui build --locked --features visual-audit --bin Blue

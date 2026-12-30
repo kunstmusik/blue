@@ -60,6 +60,7 @@ class ComparisonTests(unittest.TestCase):
             self.assertIn(expected, html)
 
     def test_control_boundaries_constrained_zoom(self):
+        fixture = hashlib.sha256(PROPERTIES.with_name("sine.blue").read_bytes()).hexdigest()
         for directory, app in [(self.gpui, "gpui"), (self.electron, "electron")]:
             path = directory / "capture.tsv"
             rows = [path.read_text().splitlines()[0]]
@@ -75,7 +76,7 @@ class ComparisonTests(unittest.TestCase):
                     data = image(2 * w, actual, len(rows) + (10 if app == "electron" else 0))
                     (directory / f"{app}-{size}" / f"{panel}.png").write_bytes(data)
                     rows.append("\t".join(map(str, [size, panel, route, w, h, zoom, 2, 2 * w,
-                                                     actual, hashlib.sha256(data).hexdigest(), "-"])))
+                                                     actual, hashlib.sha256(data).hexdigest(), fixture])))
             path.write_text("\n".join(rows) + "\n")
 
         def compare():
@@ -85,6 +86,37 @@ class ComparisonTests(unittest.TestCase):
         self.assertIn("900 × 650 · 120% · 2×", html)
         path.write_text(path.read_text().replace("\t1301\t", "\t1300\t"))
         with self.assertRaisesRegex(ValueError, "pixel size"):
+            compare()
+
+    def test_dialog_decisions_and_sine_identity(self):
+        fixture = hashlib.sha256(PROPERTIES.with_name("sine.blue").read_bytes()).hexdigest()
+        for directory, app in [(self.gpui, "gpui"), (self.electron, "electron")]:
+            path = directory / "capture.tsv"
+            rows = [path.read_text().splitlines()[0]]
+            for size, w, h, zoom in [("wide", 1200, 768, 100), ("small", 900, 650, 120),
+                                    ("small-100", 900, 650, 100)]:
+                (directory / f"{app}-{size}").mkdir(exist_ok=True)
+                for panel, route in [("Ruler", "sine-ruler"), ("Tempo", "tempo-105"),
+                                     ("Meter", "meter-9-8"), ("Keep", "tempo-discard"),
+                                     ("Color", "tab-orange")]:
+                    if app == "electron":
+                        panel = "Closed" if panel == "Keep" else panel
+                        route = "renderer"
+                    data = image(w, h, len(rows) + (20 if app == "electron" else 0))
+                    (directory / f"{app}-{size}" / f"{panel}.png").write_bytes(data)
+                    rows.append("\t".join(map(str, [size, panel, route, w, h, zoom, 1, w,
+                                                    h, hashlib.sha256(data).hexdigest(), fixture])))
+            path.write_text("\n".join(rows) + "\n")
+
+        def compare():
+            return report(self.gpui, self.electron, "dialogs", "fe12a33", "ab34567", "macOS")
+        html = compare()
+        self.assertEqual(html.count("data:image/png;base64,"), 30)
+        self.assertIn("900 × 650 · 100%", html)
+        self.assertIn("electron/Closed", html)
+        self.assertIn("gpui/Keep", html)
+        path.write_text(path.read_text().replace(fixture, self.fixture))
+        with self.assertRaisesRegex(ValueError, "Fixture SHA-256"):
             compare()
 
     def test_converter_zoom_and_rounding(self):

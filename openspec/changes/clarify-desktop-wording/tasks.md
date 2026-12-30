@@ -12,4 +12,4 @@ Focused GPUI checks on Apple silicon passed 211 tests, including chooser command
 - [x] 2.2 Licensing — Check the original work against existing licenses and notices.
 - [x] 2.3 Review — Independently review text, owner and format preservation and retest corrections.
 - [x] 2.4 Evidence — Record results in `openspec/specs/desktop-workbench/evidence.md`.
-- [ ] 2.5 Visual — Compare matched Electron and GPUI screenshots and document intentional differences.
+- [ ] 2.5 Visual — Compare matched Electron and GPUI screenshots and document intentional differences. [Orchestra and Python](../../../apps/blue/audit/panels.md#controls) are covered. Check native menu wording and the remaining permission and error prompts separately.

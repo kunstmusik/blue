@@ -9,6 +9,9 @@ use gpui_kit::component::{
 
 #[derive(Clone, Copy)]
 pub(super) enum Sample {
+    LineFocus,
+    InvalidLayout,
+    Study(dialogs::Case),
     Midi(midi::Case),
     Clips(bool),
     Completion(bool),
@@ -62,6 +65,9 @@ pub(super) fn samples(extended: bool, percent: u16) -> impl Iterator<Item = Samp
 impl Sample {
     pub(super) fn label(self) -> (&'static str, &'static str) {
         match self {
+            Self::LineFocus => ("Line", "tab-pan"),
+            Self::InvalidLayout => ("Restored", "invalid-panel-layout"),
+            Self::Study(case) => case.label(),
             Self::Midi(case) => case.label(),
             Self::Clips(false) => ("Playing", "controlled-loop-440"),
             Self::Clips(true) => ("Edited", "controlled-loop-880"),
@@ -99,6 +105,8 @@ impl Sample {
         fixture: &Path,
     ) -> io::Result<(AnyWindowHandle, Option<AnyWindowHandle>)> {
         let input = match self {
+            Self::LineFocus => return Ok((line_focus::open(app, viewport, fixture)?, None)),
+            Self::Study(case) => return Ok((case.open(app, viewport, fixture)?, None)),
             Self::Midi(case) => return Ok((case.open(app, viewport, fixture)?, None)),
             Self::Script(python) => return Ok((completion::script(app, viewport, python)?, None)),
             Self::Completion(help) => return Ok((completion::open(app, viewport, help)?, None)),
@@ -241,6 +249,17 @@ impl Sample {
                 };
                 app.run_until_parked();
                 return Ok((child, Some(main)));
+            }
+            Self::InvalidLayout => {
+                app.update_window(main, |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    assert_eq!(window.notifications(cx).len(), 1);
+                    assert!(!window.has_active_prompt());
+                })
+                .map_err(io::Error::other)?;
+                app.advance_clock(std::time::Duration::from_millis(450));
+                app.run_until_parked();
             }
             Self::Dialog | Self::Notification => {
                 app.update_window(main, |_, window, cx| {

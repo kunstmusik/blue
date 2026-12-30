@@ -10,4 +10,4 @@
 - [x] 2.2 Licensing — Confirm unchanged license scope, dependencies and inventories.
 - [x] 2.3 Review — Resolve independent review findings and repeat affected tests.
 - [x] 2.4 Evidence — Record results and limits in `openspec/specs/desktop-workbench/evidence.md`, the inventory and the roadmap.
-- [ ] 2.5 Visual — Compare matched Electron and GPUI screenshots of recovered layouts and record the additional desktop notice.
+- [x] 2.5 Visual — Compare matched Electron and GPUI screenshots of recovered layouts and record the additional desktop notice. [Phase 398 comparison](../../../../apps/blue/audit/panels.md#layout-recovery) at both sizes.

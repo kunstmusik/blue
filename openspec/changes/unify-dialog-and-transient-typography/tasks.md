@@ -28,4 +28,4 @@
 - [x] 2.2 Licensing — Confirm fonts, imports, Node boundary, dependencies and notices match the design.
 - [x] 2.3 Review — Obtain independent adversarial review of integrated metrics, accessibility and behavior. Resolve findings and rerun affected checks.
 - [x] 2.4 Evidence — Update `openspec/specs/desktop-workbench/evidence.md` and `openspec/electron-parity.md` with measurements, differences and open checks. Update `docs/typography.md` for any exception or policy changes.
-- [ ] 2.5 Visual — Compare matched Electron and GPUI screenshots at normal and constrained sizes, 50%, 100%, 200% and 300% zoom. Check 1× and 2×, contrast, clipping, focus, keyboard and pointer alignment. Record unavailable cases separately.
+- [ ] 2.5 Visual — Compare matched Electron and GPUI screenshots at normal and constrained sizes, 50%, 100%, 200% and 300% zoom. Check 1× and 2×, contrast, clipping, focus, keyboard and pointer alignment. Record unavailable cases separately. [Compared Sine dialogs](../../../apps/blue/audit/dialogs.md) at 1× and 100% or 120% zoom. Other conditions remain open.

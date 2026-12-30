@@ -8284,3 +8284,75 @@ The desktop composition study SHALL check the reopened authored state against ea
 
 - **WHEN** the composer authors a nested study, saves, edits, undoes to clean and reopens
 - **THEN** the playback and disk checks use that reopened study and cancellation leaves the prior output intact
+
+### Requirement: Named action icons
+
+The desktop SHALL use consistent bundled icons for compact add, remove, move, close, menu and Clips playback actions while exposing descriptive names independently of the artwork.
+
+#### Scenario: Operate a compact action
+
+- **WHEN** a user discovers an icon action by pointer, keyboard or assistive technology
+- **THEN** the control retains its command name, disabled and focus behavior, and previous activation semantics
+- **AND** icon sizing follows application zoom independently of label text
+
+#### Scenario: Distinguish clip actions
+
+- **WHEN** a clip or scene changes between available, queued and playing states
+- **THEN** its action indicator and accessible name identify the current action and distinguish an empty slot from a stop marker
+
+### Requirement: Actionable desktop layout recovery
+
+The desktop SHALL explain failed layout restoration without blocking use of the recovered workspace or exposing raw errors.
+
+#### Scenario: A saved layout cannot be used
+
+- **WHEN** a workbench first needs a layout file that could not be read or accepted
+- **THEN** it identifies the affected layout, explains session-only changes and points to Reset Windows without repeated prompts
+- **AND** automatic writes preserve the rejected file until explicit reset and unrelated profiles can still persist changes
+
+#### Scenario: Reset releases saved settings
+
+- **WHEN** the current workbench or a sibling resets the layout
+- **THEN** the notice stops reporting settings released by that reset
+- **AND** a different profile’s panel layout stays protected and its visible notice still identifies that file
+
+#### Scenario: A floating window fails to reopen
+
+- **WHEN** the current workbench returns stranded panels to the dock during restoration
+- **THEN** it gives one nonblocking notice explaining where to find the panels and how to float them again
+- **AND** stale or cancelled restoration does not report a failure
+
+### Requirement: Protect desktop dialog drafts
+
+The desktop SHALL ignore backdrop clicks on shared modal dialogs by default. An explicit outside-dismiss opt-in MAY be used for transient choosers. Changed Mixer effect definitions, tempo and time signature maps, Note Processor chains and code, and Missing Audio replacement choices SHALL require confirmation before intentional dismissal by Escape, Cancel or an available close control. Clean drafts and simple decisions SHALL retain direct explicit dismissal.
+
+#### Scenario: Preserve unsaved work
+
+- **WHEN** the user clicks outside a changed editor or its confirmation
+- **THEN** the draft and the active dialog remain open and no project action occurs
+
+#### Scenario: Dismiss only the requested draft
+
+- **WHEN** a user cancels a changed nested code editor
+- **THEN** Keep Editing is the initial safe choice, Escape returns to editing and Discard Changes closes only that code editor without changing the chain or history
+
+#### Scenario: Retire pending work
+
+- **WHEN** a draft is retired or a pending Missing Audio validation completes after a cancellation request
+- **THEN** stale decisions and work cannot publish, dismiss a replacement editor or change project history
+
+### Requirement: Keyboard access to color and line choices
+
+The desktop SHALL provide named, visibly focusable actions for preset colors and selectable inactive LineObject and ZakLineObject rows.
+
+#### Scenario: Traverse and choose a preset
+
+- **WHEN** the user tabs between color presets
+- **THEN** focus identifies the preset by its hex value without changing the project
+- **AND** Enter or Space activates the same choice as a click exactly once
+
+#### Scenario: Inspect another line
+
+- **WHEN** the user tabs to a selectable line and activates it with Enter or Space
+- **THEN** the editor exposes that line's fields without editing the project
+- **AND** focus movement alone leaves the selection and drafts intact
