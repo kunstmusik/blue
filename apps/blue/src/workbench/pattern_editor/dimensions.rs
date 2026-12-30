@@ -307,9 +307,9 @@ impl PatternEditor {
             .child(
                 div()
                     .debug_selector(|| "pattern-step-count".into())
-                    .child(format!(
-                        "{} steps",
-                        grid.beats.saturating_mul(grid.subdivisions)
+                    .child(crate::style::count(
+                        grid.beats.saturating_mul(grid.subdivisions),
+                        "step",
                     )),
             )
             .child(

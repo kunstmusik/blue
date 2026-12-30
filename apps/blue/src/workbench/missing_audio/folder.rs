@@ -255,7 +255,7 @@ impl Workbench {
                         let claim = crate::recovery::claim_project_question(editor.entity_id(), cx);
                         let answer = window.prompt(
                             PromptLevel::Warning,
-                            "Blue project",
+                            "Cannot Open Audio Folder",
                             Some(&format!("Cannot open the audio folder. {e}\nTry again from Missing Audio Assets.")),
                             &["OK"],
                             cx,

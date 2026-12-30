@@ -698,10 +698,15 @@ impl Render for Form {
         } else if let Some(preview) = &fields.preview {
             root = root
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
-                    "{} placements · Beat {} · {} beats",
-                    preview.placements.len(),
+                    "{} · Beat {} · {} {}",
+                    crate::style::count(preview.placements.len(), "placement"),
                     preview.start_beat,
-                    preview.duration_beats
+                    preview.duration_beats,
+                    if preview.duration_beats == 1.0 {
+                        "beat"
+                    } else {
+                        "beats"
+                    }
                 )))
                 .children(preview.blockers.iter().map(|message| {
                     div()

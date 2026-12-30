@@ -125,7 +125,7 @@ fn with_checks(checks: PlaybackChecks, recents: &[PathBuf]) -> [Menu; 9] {
         Menu::new("Blue").items([
             MenuItem::action("About Blue", crate::ShowAbout),
             MenuItem::separator(),
-            MenuItem::action("Settings...", crate::ShowSettings),
+            MenuItem::action("Settings…", crate::ShowSettings),
             MenuItem::separator(),
             MenuItem::action("Quit Blue", crate::Quit),
         ]),
@@ -156,7 +156,7 @@ fn with_checks(checks: PlaybackChecks, recents: &[PathBuf]) -> [Menu; 9] {
         Menu::new(PROJECT_MENU).items([
             MenuItem::action("Generate CSD to Screen", crate::ShowDiskCsd),
             MenuItem::action("Generate Realtime CSD to Screen", crate::ShowRealtimeCsd),
-            MenuItem::action("Generate CSD to File", crate::ExportGeneratedCsd),
+            MenuItem::action("Generate CSD to File…", crate::ExportGeneratedCsd),
             MenuItem::action("Render/Stop Project", crate::RenderStopProject),
             MenuItem::action("Play, Pause, Resume or Stop", crate::ToggleCsd),
             MenuItem::action("Audition ScoreObjects", crate::AuditionScoreObjects),
@@ -169,8 +169,8 @@ fn with_checks(checks: PlaybackChecks, recents: &[PathBuf]) -> [Menu; 9] {
             MenuItem::action("Navigate to Previous Marker", crate::PreviousMarker),
             MenuItem::action("Rewind to Start", crate::Rewind),
             MenuItem::separator(),
-            MenuItem::action("Edit Tempo Map...", crate::EditTempoMap),
-            MenuItem::action("Edit Time Signature Map...", crate::EditMeterMap),
+            MenuItem::action("Edit Tempo Map…", crate::EditTempoMap),
+            MenuItem::action("Edit Time Signature Map…", crate::EditMeterMap),
             MenuItem::action("Add Marker", crate::AddMarker),
             MenuItem::separator(),
             MenuItem::action(LOOP_RENDERING, crate::ToggleLoop).checked(checks.looping),
@@ -180,7 +180,10 @@ fn with_checks(checks: PlaybackChecks, recents: &[PathBuf]) -> [Menu; 9] {
                 "Reinitialize JavaScript Interpreter",
                 crate::ReinitializeJavaScript,
             ),
-            MenuItem::action("Reinitialize Jython Interpreter", crate::ReinitializeJython),
+            MenuItem::action(
+                "Reinitialize Python Interpreter (Jython)",
+                crate::ReinitializeJython,
+            ),
         ]),
         Menu::new("Tools").items([
             MenuItem::action("Code Repository Editor", crate::OpenCodeRepository),

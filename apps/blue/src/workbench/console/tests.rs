@@ -657,3 +657,38 @@ fn a_project_with_only_a_source_folder_still_names_it(cx: &mut TestAppContext) {
         expected
     );
 }
+
+#[test]
+fn project_comments_use_the_console_language() {
+    for (language, prefix) in [
+        (Language::JavaScript, "//"),
+        (Language::Python, "#"),
+        (Language::Clojure, ";;"),
+    ] {
+        assert_eq!(
+            language.project_comment("My Score"),
+            format!("{prefix} project: My Score")
+        );
+    }
+}
+
+#[test]
+fn project_comments_keep_every_line_of_a_multiline_title_commented() {
+    let title = "First\nsecond\r\nthird\rfourth\u{2028}fifth\u{2029}sixth\n\n";
+    for (language, prefix) in [
+        (Language::JavaScript, "//"),
+        (Language::Python, "#"),
+        (Language::Clojure, ";;"),
+    ] {
+        assert_eq!(
+            language.project_comment(title),
+            format!(
+                "{prefix} project: First\n{prefix} second\r\n{prefix} third\r{prefix} fourth\u{2028}{prefix} fifth\u{2029}{prefix} sixth\n{prefix} \n{prefix} "
+            )
+        );
+        let room =
+            super::MAX_TEXT_BYTES - language.project_comment("").len() - "… [truncated]".len();
+        let long = format!("{}\r\nnext", "a".repeat(room - 2));
+        assert!(!language.project_comment(&long).contains('\n'));
+    }
+}

@@ -57,8 +57,8 @@ impl DefaultUdoStyle {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Classic => "CLASSIC",
-            Self::Modern => "MODERN",
+            Self::Classic => "Classic",
+            Self::Modern => "Modern",
         }
     }
 
@@ -97,6 +97,16 @@ impl TimeBaseChoice {
     ];
 
     pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Beats => "Beats",
+            Self::Time => "Time",
+            Self::Seconds => "Seconds",
+            Self::Frame => "Samples",
+            _ => self.token(),
+        }
+    }
+
+    fn token(self) -> &'static str {
         match self {
             Self::Beats => "BEATS",
             Self::Bbt => "BBT",
@@ -155,6 +165,10 @@ impl SnapValueChoice {
     ];
 
     pub(crate) fn label(self) -> &'static str {
+        crate::workbench::snap::snap_label(self.token()).1
+    }
+
+    fn token(self) -> &'static str {
         match self {
             Self::Bar => "BAR",
             Self::Half => "HALF",
@@ -313,11 +327,11 @@ impl ProjectDefaults {
         NewProjectDefaults {
             layer_group: self.layer_group.to_model(),
             layer_height_index: self.layer_height_default,
-            primary_time_base: self.primary_time_base.label().into(),
+            primary_time_base: self.primary_time_base.token().into(),
             secondary_ruler_enabled: self.secondary_ruler_enabled,
-            secondary_time_base: self.secondary_time_base.label().into(),
+            secondary_time_base: self.secondary_time_base.token().into(),
             snap_enabled: self.snap_enabled,
-            snap_value: self.snap_value.label().into(),
+            snap_value: self.snap_value.token().into(),
             smpte_frame_rate: self.smpte_format.frame_rate(),
             smpte_drop_frame: self.smpte_format.drop_frame(),
         }
@@ -510,5 +524,44 @@ impl Settings {
                 false,
                 cx,
             ))
+    }
+}
+
+#[cfg(test)]
+mod wording {
+    use super::{DefaultUdoStyle, ProjectDefaults, SnapValueChoice, TimeBaseChoice};
+
+    #[test]
+    fn project_labels_leave_settings_and_new_document_tokens_intact() {
+        assert_eq!(DefaultUdoStyle::Modern.label(), "Modern");
+        assert_eq!(
+            serde_json::to_value(DefaultUdoStyle::Modern).unwrap(),
+            "MODERN"
+        );
+        for (base, label) in TimeBaseChoice::ALL.into_iter().zip([
+            "Beats", "BBT", "BBST", "BBF", "Time", "Seconds", "SMPTE", "Samples",
+        ]) {
+            assert_eq!(base.label(), label);
+            let model = ProjectDefaults {
+                primary_time_base: base,
+                secondary_time_base: base,
+                ..Default::default()
+            }
+            .to_new_project_defaults();
+            assert_eq!(serde_json::to_value(base).unwrap(), model.primary_time_base);
+            assert_eq!(model.secondary_time_base, model.primary_time_base);
+        }
+        for (snap_value, label) in SnapValueChoice::ALL.into_iter().zip([
+            "Bar", "1/2", "Beat", "1/8", "1/16", "1/32", "1/64", "1/4T", "1/8T", "1/16T", "1 sec",
+            "100 ms", "10 ms", "1 ms", "Frame", "Sample", "Auto",
+        ]) {
+            let model = ProjectDefaults {
+                snap_value,
+                ..Default::default()
+            }
+            .to_new_project_defaults();
+            assert_eq!(snap_value.label(), label);
+            assert_eq!(serde_json::to_value(snap_value).unwrap(), model.snap_value);
+        }
     }
 }

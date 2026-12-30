@@ -161,7 +161,7 @@ fn script_menu_matches_interpreter_order_and_targets() {
     );
     assert!(
         matches!(&script.items[1], gpui::MenuItem::Action { name, action, .. }
-        if name == "Reinitialize Jython Interpreter" && action.as_any().is::<crate::ReinitializeJython>())
+        if name == "Reinitialize Python Interpreter (Jython)" && action.as_any().is::<crate::ReinitializeJython>())
     );
 }
 
@@ -738,4 +738,37 @@ fn output_preview_copy_survives_in_window_edit_menu_dismissal(cx: &mut TestAppCo
     view.simulate_keystrokes("home enter");
     view.run_until_parked();
     view.update(|_, cx| assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "this"));
+}
+
+#[test]
+fn chooser_labels_keep_their_command_bindings() {
+    let menus = super::application();
+    let label = |kind: std::any::TypeId| {
+        menus
+            .iter()
+            .flat_map(|menu| &menu.items)
+            .find_map(|item| match item {
+                gpui::MenuItem::Action { name, action, .. }
+                    if action.as_any().type_id() == kind =>
+                {
+                    Some(name.as_str())
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    use std::any::TypeId;
+    assert_eq!(label(TypeId::of::<crate::ShowSettings>()), "Settings…");
+    assert_eq!(
+        label(TypeId::of::<crate::EditTempoMap>()),
+        "Edit Tempo Map…"
+    );
+    assert_eq!(
+        label(TypeId::of::<crate::EditMeterMap>()),
+        "Edit Time Signature Map…"
+    );
+    assert_eq!(
+        label(TypeId::of::<crate::ExportGeneratedCsd>()),
+        "Generate CSD to File…"
+    );
 }

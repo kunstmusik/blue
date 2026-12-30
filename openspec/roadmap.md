@@ -1014,7 +1014,7 @@ Console commands, MIDI selectors and repeat units align. Unsized bottom Mixer pr
 
 ### Phase 385 — Desktop wording
 
-Use readable labels, counts, menu punctuation and language-specific comments.
+Desktop labels use readable values, singular counts and consistent menu punctuation. Console headers follow the selected language. [Evidence](specs/desktop-workbench/evidence.md#phase-385-desktop-wording).
 
 ### Phase 386 — Layout recovery diagnostics
 

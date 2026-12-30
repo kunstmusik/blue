@@ -185,12 +185,12 @@ impl SoundObjectEditor {
             let details =
                 if let SoundObjectContent::ZakLineObject { lines, .. } = &state.binding.content {
                     format!(
-                        "channel {}   {} points",
+                        "channel {}   {}",
                         lines[state.active].channel,
-                        curve.points.len()
+                        crate::style::count(curve.points.len(), "point")
                     )
                 } else {
-                    format!("{} points", curve.points.len())
+                    crate::style::count(curve.points.len(), "point")
                 };
             let link = scope.clone();
             let right = scope.clone();

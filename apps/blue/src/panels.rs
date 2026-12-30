@@ -574,7 +574,7 @@ impl Render for ScoreEditor {
                 .px_4()
                 .text_center()
                 .text_color(cx.theme().muted_foreground)
-                .child("No GenericScore selected.");
+                .child("No Generic Score selected.");
         };
         let revision = p.history().map(|history| history.document().revision());
         let target_id = target.id.clone();
@@ -626,16 +626,19 @@ impl Render for ScoreEditor {
                     .overflow_hidden()
                     .bg(rgb(palette::PANEL_HEADER))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(div().px_3().py_1().min_w_0().truncate().child(format!(
-                        "{}   {}  ·  GenericScore",
-                        index + 1,
-                        target.name
-                    )))
+                    .child(
+                        div()
+                            .px_3()
+                            .py_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(score_heading(index, &target.name)),
+                    )
                     .children(button),
             )
             .child(
                 self.viewport
-                    .element(&draft.score, "Selected GenericScore")
+                    .element(&draft.score, "Selected Generic Score")
                     .debug_selector(|| "project-score".into()),
             )
     }
@@ -740,5 +743,22 @@ impl CodeViewport {
                     });
                 });
             })
+    }
+}
+
+fn score_heading(index: usize, name: &str) -> String {
+    format!("{}   {name}  ·  Generic Score", index + 1)
+}
+
+#[cfg(test)]
+mod wording {
+    use super::score_heading;
+
+    #[test]
+    fn score_heading_preserves_an_authored_type_name() {
+        assert_eq!(
+            score_heading(0, "GenericScore"),
+            "1   GenericScore  ·  Generic Score"
+        );
     }
 }

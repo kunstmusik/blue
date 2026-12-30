@@ -1,6 +1,6 @@
 //! Display labels shared by the project and piano roll grids.
 //! The two editors resolve their snap intervals in different time contexts.
-pub(super) fn snap_label(value: &str) -> (&'static str, &'static str) {
+pub(crate) fn snap_label(value: &str) -> (&'static str, &'static str) {
     match value {
         "BAR" => ("Musical", "Bar"),
         "HALF" => ("Musical", "1/2"),

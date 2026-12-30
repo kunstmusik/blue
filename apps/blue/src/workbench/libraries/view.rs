@@ -318,7 +318,7 @@ impl Libraries {
                 *depth,
                 node.node_kind != NodeKind::Item,
             ),
-            Row::More { depth, .. } => ("Load more".into(), *depth, false),
+            Row::More { depth, .. } => ("Load More".into(), *depth, false),
         };
         let expanded = self.expanded.contains(&id);
         let indicator = if expanded {

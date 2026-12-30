@@ -111,6 +111,11 @@ pub(crate) fn scale(rem: Pixels) -> f32 {
     rem / px(BASE_REM)
 }
 
+/// Counts of regular English nouns in desktop labels.
+pub(crate) fn count(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
 pub(crate) mod palette {
     pub(crate) const KEYBOARD_EDGE: u32 = 0x000000;
     pub(crate) const KEYBOARD_WHITE_PRESSED: u32 = 0x3b82f6;
@@ -348,6 +353,13 @@ pub(crate) fn apply_theme(cx: &mut App) {
 mod tests {
     use super::{Theme, palette};
     use gpui_kit::{self as gpui, Hsla, TestAppContext, linear_color_stop, linear_gradient, rgb};
+
+    #[test]
+    fn desktop_counts_only_use_singular_for_one() {
+        assert_eq!(super::count(0, "instrument"), "0 instruments");
+        assert_eq!(super::count(1, "instrument"), "1 instrument");
+        assert_eq!(super::count(2, "audio clip"), "2 audio clips");
+    }
 
     #[gpui::test]
     fn control_tokens_keep_state_colors_and_the_full_tab_edge(cx: &mut TestAppContext) {

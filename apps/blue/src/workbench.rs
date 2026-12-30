@@ -38,7 +38,7 @@ pub(crate) mod piano_roll;
 mod properties;
 mod score_panel;
 pub(crate) mod score_preview;
-mod snap;
+pub(crate) mod snap;
 pub(crate) mod sound_object_editor;
 #[cfg(all(feature = "visual-audit", target_os = "macos"))]
 pub(crate) mod visual_audit;

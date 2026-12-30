@@ -15,14 +15,14 @@ use gpui_kit::{
 };
 
 const TIME_BASES: [(ObjectTimeBase, &str); 8] = [
-    (ObjectTimeBase::Beats, "BEATS"),
+    (ObjectTimeBase::Beats, "Beats"),
     (ObjectTimeBase::Bbt, "BBT"),
     (ObjectTimeBase::Bbst, "BBST"),
     (ObjectTimeBase::Bbf, "BBF"),
-    (ObjectTimeBase::Time, "TIME"),
-    (ObjectTimeBase::Seconds, "SECONDS"),
+    (ObjectTimeBase::Time, "Time"),
+    (ObjectTimeBase::Seconds, "Seconds"),
     (ObjectTimeBase::Smpte, "SMPTE"),
-    (ObjectTimeBase::Frame, "FRAME"),
+    (ObjectTimeBase::Frame, "Samples"),
 ];
 
 impl Render for MarkersPanel {
@@ -78,7 +78,7 @@ impl Render for MarkersPanel {
                         .bg(rgb(palette::SURFACE).opacity(0.5))
                         .text_color(rgb(palette::MUTED))
                         .font_weight(FontWeight::MEDIUM)
-                        .child(header("TimeBase").w(unit(112.)))
+                        .child(header("Time Base").w(unit(112.)))
                         .child(header("Time").w(unit(160.)))
                         .child(header("Label").flex_1())
                         .child(div().flex_none().w(unit(96.))),
@@ -336,4 +336,21 @@ fn row_button(
                     }
                 })),
         )
+}
+
+#[cfg(test)]
+mod wording {
+    use super::{ObjectTimeBase, TIME_BASES};
+
+    #[test]
+    fn marker_labels_keep_their_time_bases() {
+        for (base, label) in [
+            (ObjectTimeBase::Beats, "Beats"),
+            (ObjectTimeBase::Time, "Time"),
+            (ObjectTimeBase::Frame, "Samples"),
+            (ObjectTimeBase::Smpte, "SMPTE"),
+        ] {
+            assert!(TIME_BASES.contains(&(base, label)));
+        }
+    }
 }

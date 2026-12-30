@@ -249,7 +249,10 @@ async fn ask(mut files: Vec<Candidate>, owner: Option<EntityId>, cx: &mut AsyncW
             .map(|f| f.path().display().to_string())
             .collect::<Vec<_>>()
             .join("\n");
-        let detail = format!("{notice}\n\n{} files in this list\n{paths}", batch.len());
+        let detail = format!(
+            "{notice}\n\n{} in this list\n{paths}",
+            crate::style::count(batch.len(), "file")
+        );
         loop {
             let Ok(Some(prompt)) = cx.update(|window, cx| {
                 if window_content_id(window, cx) != owner {

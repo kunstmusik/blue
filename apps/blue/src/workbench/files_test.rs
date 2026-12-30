@@ -1388,7 +1388,7 @@ fn import_csd_save_as_different_folder_prompts_cancel_and_save(cx: &mut TestAppC
     view.run_until_parked();
     assert_eq!(
         cx.pending_prompt().expect("expected folder warning").0,
-        "Save in a Different Folder?"
+        "Save in a different folder?"
     );
     cx.simulate_prompt_answer("Cancel");
     view.run_until_parked();
@@ -1408,7 +1408,7 @@ fn import_csd_save_as_different_folder_prompts_cancel_and_save(cx: &mut TestAppC
     view.run_until_parked();
     assert_eq!(
         cx.pending_prompt().expect("expected folder warning").0,
-        "Save in a Different Folder?"
+        "Save in a different folder?"
     );
     cx.simulate_prompt_answer("Save");
     view.run_until_parked();

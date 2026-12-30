@@ -60,7 +60,7 @@ impl Orchestra {
                                 div()
                                     .truncate()
                                     .blue_text(TextRole::Callout)
-                                    .child(format!("{} instruments", rows.len())),
+                                    .child(crate::style::count(rows.len(), "instrument")),
                             ),
                     )
                     .child(self.add_button(cx)),

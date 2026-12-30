@@ -111,7 +111,7 @@ impl Settings {
             .children(self.allowed.iter().enumerate().map(|(index, entry)| {
                 let path = visible(&entry.path.display().to_string());
                 let kind = entry.kind;
-                let name = format!("Remove {} permission for {path}", permission_label(kind));
+                let name = format!("Withdraw {} permission for {path}", permission_label(kind));
                 let target = entry.path.clone();
                 div()
                     .flex()
@@ -144,7 +144,7 @@ impl Settings {
                             .py(unit(5.))
                             .hover(|style| style.border_color(rgb(palette::PRIMARY)))
                             .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
-                            .child("Remove")
+                            .child("Withdraw")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.error = store::remove(cx, &target, kind)
                                     .err()

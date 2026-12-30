@@ -198,7 +198,7 @@ pub(crate) fn check_backup(
                     lease,
                     window.prompt(
                         PromptLevel::Warning,
-                        "Blue project",
+                        "Project Recovery Warning",
                         Some(&message),
                         &["OK"],
                         cx,

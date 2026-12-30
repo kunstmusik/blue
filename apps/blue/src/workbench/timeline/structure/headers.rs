@@ -408,8 +408,10 @@ fn summary(
         ""
     };
     format!(
-        "{}. {name}{status} — {} layers, {objects} objects, {clips} audio clips{linked}",
+        "{}. {name}{status} — {}, {}, {}{linked}",
         index + 1,
-        rows.len()
+        crate::style::count(rows.len(), "layer"),
+        crate::style::count(objects, "object"),
+        crate::style::count(clips, "audio clip")
     )
 }

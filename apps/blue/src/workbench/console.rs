@@ -53,6 +53,36 @@ impl Language {
         }
     }
 
+    fn project_comment(self, title: &str) -> String {
+        let prefix = match self {
+            Self::JavaScript => "//",
+            Self::Python => "#",
+            Self::Clojure => ";;",
+        };
+        const TRUNCATED: &str = "… [truncated]";
+        let mut comment = format!("{prefix} project: ");
+        let mut chars = title.chars().peekable();
+        while let Some(ch) = chars.next() {
+            let start = comment.len();
+            comment.push(ch);
+            // Keep the authored separators intact, treating CRLF as one break.
+            if ch == '\r' && chars.next_if_eq(&'\n').is_some() {
+                comment.push('\n');
+            }
+            if matches!(ch, '\r' | '\n' | '\u{2028}' | '\u{2029}') {
+                comment.push_str(prefix);
+                comment.push(' ');
+            }
+            // The transcript limit must not split a separator from its prefix.
+            if comment.len() + TRUNCATED.len() > MAX_TEXT_BYTES {
+                comment.truncate(start);
+                comment.push_str(TRUNCATED);
+                break;
+            }
+        }
+        comment
+    }
+
     fn native(self) -> Option<ConsoleLanguage> {
         match self {
             Self::JavaScript => None,
@@ -356,7 +386,7 @@ impl Console {
 
     fn project_line(&mut self) {
         if self.unavailable().is_none() {
-            self.push(Kind::Status, &format!("// project: {}", self.title));
+            self.push(Kind::Status, &self.language.project_comment(&self.title));
         }
     }
 

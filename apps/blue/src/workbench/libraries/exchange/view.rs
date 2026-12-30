@@ -198,8 +198,8 @@ impl Libraries {
                         }))
                         .when(preview.unrepresentable_count > 0, |div| {
                             div.child(format!(
-                                "{} items cannot be represented in legacy XML.",
-                                preview.unrepresentable_count
+                                "{} cannot be represented in legacy XML.",
+                                count(preview.unrepresentable_count, "item")
                             ))
                         }),
                     overwrites,

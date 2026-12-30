@@ -74,7 +74,7 @@ fn warning(source: EntityId, message: &str, window: &mut Window, cx: &mut App) -
     };
     let answer = window.prompt(
         PromptLevel::Warning,
-        "Blue project",
+        "Open Project Warning",
         Some(message),
         &["OK"],
         cx,

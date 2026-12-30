@@ -75,7 +75,7 @@ pub(crate) fn menu(recents: &[PathBuf]) -> Menu {
         entries.splice(
             settings_pos..settings_pos,
             [
-                MenuItem::action("Settings...", crate::ShowSettings),
+                MenuItem::action("Settings…", crate::ShowSettings),
                 MenuItem::separator(),
             ],
         );
@@ -126,7 +126,7 @@ pub(crate) fn pick_project(
 pub(crate) fn alert(message: &str, window: &mut Window, cx: &mut App) {
     let answer = window.prompt(
         PromptLevel::Warning,
-        "Blue project",
+        "Project Warning",
         Some(message),
         &["OK"],
         cx,
@@ -450,7 +450,7 @@ impl Workbench {
                             (crate::window_content_id(window, cx) == Some(owner)).then(|| {
                                 window.prompt(
                                     PromptLevel::Warning,
-                                    "Save in a Different Folder?",
+                                    "Save in a different folder?",
                                     Some("Relative media, includes, and other resources will resolve from the new folder. Copy or relink any files the project needs."),
                                     &["Cancel", "Save"],
                                     cx,
