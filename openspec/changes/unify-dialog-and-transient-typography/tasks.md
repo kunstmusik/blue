@@ -12,6 +12,7 @@
 - [x] 1.4b Keep opcode categories legible in the completion list without changing inserted text, help or catalog data. Compare the same osc menu at both widths.
 - [x] 1.4c Expose custom titles as named headings, identify the Score Manager removal alert and check the Effect Definition title and footer at constrained height. See [simulated coverage](../../specs/desktop-workbench/evidence.md#phase-344-dialog-headings).
 - [x] 1.4d Center instrument IDs and note templates vertically and check other compact textareas for the same padding issue. Preserve tab-aware paste and multiline layout.
+- [x] 1.4e Exercise [managed popup bounds and dismissal](../../specs/desktop-workbench/evidence.md#phase-351-managed-overlays) with actual Kit completion, opcode hover and transport hint surfaces.
 - [ ] 1.5 Resolve the Kit plain-title constraint without losing the dialog name. Supply missing dialog names where headings are content. Exercise screen reader output, long forms, managed tooltips and completion matches and documentation on an unmodified runtime.
 
 ## Delivery

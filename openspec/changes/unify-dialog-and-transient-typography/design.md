@@ -71,3 +71,7 @@ This extends the simulated checks only. Full glyph visibility, Kit plain title m
 `pnpm rust:ui:test prompt::tests:: -- dismissal_confirms_pending_buffers` passed all ten cases on macOS with the GPUI test backend. The test installs Blue’s Linux fallback directly. In `narrow_zoom_reveals_last_cancel_and_scrolls_detail`, a 32-unit rem and long CSD path exercise the Title 2 heading and Body detail. The AccessKit tree identifies Review files as the focused dialog and Cancel as its active button at 450×360 and after resizing to 400×300. Page Down reaches the end of the detail. Tab selects First and Shift-Tab returns to Cancel. Both selected rows stay inside the scrollable choices area, and Enter returns the original Cancel index.
 
 The checks use existing text probes and leave application code unchanged. They do not measure the button glyphs or establish physical Linux rendering, window manager behavior or screen reader speech.
+
+## Phase 351 managed overlays
+
+Use a controlled catalog and real Kit editor for the constrained completion list and subsequent opcode hover card. Verify popup-specific content and bounds, rendered dismissal and continued editor focus. For the managed All Notes Off hint, isolate the actual control near a right edge and observe its accessible description, popup role and painted background independently. Keep the label probe on Blue-owned text. Kit's internal match styling, plain hint text and native accessibility output require separate observations. No runtime or dependency change.

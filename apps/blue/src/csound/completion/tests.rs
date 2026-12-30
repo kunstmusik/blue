@@ -1116,3 +1116,5 @@ fn stale_manual_reply_discarded_on_focus_setting_and_scope_changes(cx: &mut Test
     );
     assert!(wait_task(&mut visual, task3).unwrap().is_none());
 }
+
+mod overlays;

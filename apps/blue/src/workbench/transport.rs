@@ -2,6 +2,8 @@
 //! guarded document operations, even when high zoom moves controls off the bar.
 mod display;
 mod readout;
+#[cfg(test)]
+mod tooltip_test;
 pub(super) use readout::{FORMATS, Readout};
 pub(super) mod format;
 use super::{Command, Playback, ProjectEditor, Workbench};
