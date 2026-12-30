@@ -137,8 +137,7 @@ fn revert_replaces_messages_only_on_success_and_rejects_late_reveal(cx: &mut Tes
     std::fs::write(&file, "<broken>").unwrap();
     view.dispatch_action(crate::RevertProject);
     view.run_until_parked();
-    cx.simulate_prompt_answer("Revert");
-    view.run_until_parked();
+    crate::prompt::answer_revert(&mut view, true);
     assert!(cx.pending_prompt().unwrap().1.contains("Could not revert"));
     cx.simulate_prompt_answer("OK");
     view.run_until_parked();
@@ -147,8 +146,7 @@ fn revert_replaces_messages_only_on_success_and_rejects_late_reveal(cx: &mut Tes
     std::fs::write(file, SINE).unwrap();
     view.dispatch_action(crate::RevertProject);
     view.run_until_parked();
-    cx.simulate_prompt_answer("Revert");
-    view.run_until_parked();
+    crate::prompt::answer_revert(&mut view, true);
     view.update(|window, cx| old.update(cx, |s, cx| s.view_project_messages(window, cx)));
     view.run_until_parked();
     assert!(view.debug_bounds("view-project-messages").is_none());

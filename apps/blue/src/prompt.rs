@@ -1,12 +1,81 @@
-//! Linux has no native GPUI prompt. Keep the overlay in GPUI's existing
-//! prompt slot so that close guards and restoration of focus still apply.
+//! Native decisions and Blue’s in-window prompt for Linux and project Revert.
+//! Use GPUI’s prompt slot to preserve close guards and focus restoration.
 use crate::style::{BlueTypography, TextRole, palette, unit};
 use gpui_kit::{component::ActiveTheme, prelude::FluentBuilder, *};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::answer_revert;
 
-pub(crate) fn install(cx: &mut App) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Decision {
+    Cancel,
+    Discard,
+    Commit,
+}
+
+pub(crate) enum Pending {
+    Apply,
+    Save,
+}
+
+impl Pending {
+    pub(crate) fn ask(
+        self,
+        message: &str,
+        detail: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl Future<Output = Decision> + use<> {
+        let (discard, commit) = match self {
+            Self::Apply => ("Discard", "Apply"),
+            Self::Save => ("Don't Save", "Save"),
+        };
+        // Windows defaults to the first choice. GPUI on macOS explicitly
+        // targets the last non-cancel button for initial keyboard focus.
+        let choices = [
+            (Decision::Cancel, PromptButton::cancel("Cancel")),
+            (Decision::Discard, PromptButton::new(discard)),
+            (Decision::Commit, PromptButton::new(commit)),
+        ];
+        let buttons = choices.each_ref().map(|(_, button)| button.clone());
+        let reply = window.prompt(PromptLevel::Warning, message, Some(detail), &buttons, cx);
+        async move {
+            reply
+                .await
+                .ok()
+                .and_then(|index| choices.get(index))
+                .map_or(Decision::Cancel, |(action, _)| *action)
+        }
+    }
+}
+
+pub(crate) fn confirm_revert(
+    window: &mut Window,
+    cx: &mut App,
+) -> impl Future<Output = bool> + use<> {
+    // Neither native two-button ordering guarantees safe Return and Space.
+    // GPUI consumes the builder synchronously and stores the resulting view
+    // on this window. Restore the platform default before awaiting a reply.
+    let temporary = !cx.has_global::<InWindowPrompts>();
+    if temporary {
+        use_overlay(cx);
+    }
+    let reply = window.prompt(
+        PromptLevel::Warning,
+        "Are you sure you want to revert to the last saved version of this project?",
+        Some("You will lose your current work if you proceed."),
+        &[PromptButton::cancel("Cancel"), PromptButton::new("Revert")],
+        cx,
+    );
+    if temporary {
+        cx.reset_prompt_builder();
+    }
+    async move { matches!(reply.await, Ok(1)) }
+}
+
+pub(crate) fn guard_keys(cx: &mut App) {
     // Bindings run before on_key_down. Only allow the prompt's own
     // navigation and activation keys through to normal dispatch.
     cx.intercept_keystrokes(|event, window, cx| {
@@ -15,6 +84,18 @@ pub(crate) fn install(cx: &mut App) {
         }
     })
     .detach();
+}
+
+struct InWindowPrompts;
+impl Global for InWindowPrompts {}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn install(cx: &mut App) {
+    cx.set_global(InWindowPrompts);
+    use_overlay(cx);
+}
+
+fn use_overlay(cx: &mut App) {
     cx.set_prompt_builder(|_, message, detail, choices, handle, window, cx| {
         let view = cx.new(|cx: &mut Context<PromptView>| {
             let focus = cx.focus_handle();
@@ -84,6 +165,12 @@ impl Focusable for PromptView {
 impl EventEmitter<PromptResponse> for PromptView {}
 
 impl PromptView {
+    fn cancelling(&self) -> bool {
+        self.armed
+            .as_ref()
+            .is_some_and(|(pressed, _)| pressed == "escape")
+    }
+
     fn reset_keys(&mut self) {
         self.down.clear();
         self.armed = None;
@@ -95,6 +182,8 @@ impl PromptView {
         // X11 can send multiple non-held downs before a single release.
         if event.is_held
             || !prompt_key(key)
+            // Escape owns the decision until release, even if Return overlaps it.
+            || self.cancelling()
             || self.down.contains(&key.key)
             || self.choices.is_empty()
         {
@@ -192,8 +281,11 @@ impl Render for PromptView {
                 .hover(|s| s.bg(rgb(palette::BUTTON_HOVER)))
                 .cursor_pointer()
                 .child(choice.label().clone())
-                .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     cx.stop_propagation();
+                    if this.cancelling() {
+                        return;
+                    }
                     // GPUI can deliver a click after another button is released.
                     if let ClickEvent::Mouse(mouse) = event
                         && (mouse.down.button != MouseButton::Left
@@ -213,7 +305,9 @@ impl Render for PromptView {
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .on_any_mouse_down(cx.listener(|this, _, window, cx| {
-                this.armed = None;
+                if !this.cancelling() {
+                    this.armed = None;
+                }
                 window.prevent_default();
                 cx.stop_propagation();
             }))

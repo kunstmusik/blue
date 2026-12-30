@@ -89,21 +89,18 @@ fn revert_confirms_and_preserves_edits_on_stale_or_failed_reload(cx: &mut TestAp
     edit(&mut view, &p, "i1 0 1 610");
     view.dispatch_action(crate::RevertProject);
     view.run_until_parked();
-    cx.simulate_prompt_answer("Cancel");
-    view.run_until_parked();
+    crate::prompt::answer_revert(&mut view, false);
     assert!(cx.read(|cx| p.read(cx).pending(cx)));
     view.dispatch_action(crate::RevertProject);
     view.run_until_parked();
     edit(&mut view, &p, "i1 0 1 630");
-    cx.simulate_prompt_answer("Revert");
-    view.run_until_parked();
+    crate::prompt::answer_revert(&mut view, true);
     assert!(cx.pending_prompt().unwrap().1.contains("changed"));
     cx.simulate_prompt_answer("OK");
     fs::write(&file, "<broken>").unwrap();
     view.dispatch_action(crate::RevertProject);
     view.run_until_parked();
-    cx.simulate_prompt_answer("Revert");
-    view.run_until_parked();
+    crate::prompt::answer_revert(&mut view, true);
     assert!(cx.pending_prompt().unwrap().1.contains("Could not revert"));
     cx.simulate_prompt_answer("OK");
     assert!(cx.read(|cx| p.read(cx).pending(cx)));
@@ -115,8 +112,7 @@ fn revert_confirms_and_preserves_edits_on_stale_or_failed_reload(cx: &mut TestAp
     view.update(|window, cx| {
         window.open_dialog(cx, |dialog, _, _| dialog.title("Project settings"));
     });
-    cx.simulate_prompt_answer("Revert");
-    view.run_until_parked();
+    crate::prompt::answer_revert(&mut view, true);
     assert_eq!(workbench(&mut view), shell);
     view.update(|window, cx| {
         assert!(window.has_active_dialog(cx));
@@ -128,8 +124,7 @@ fn revert_confirms_and_preserves_edits_on_stale_or_failed_reload(cx: &mut TestAp
     fs::write(&file, &disk).unwrap();
     view.dispatch_action(crate::RevertProject);
     view.run_until_parked();
-    cx.simulate_prompt_answer("Revert");
-    view.run_until_parked();
+    crate::prompt::answer_revert(&mut view, true);
     let loaded = project(cx, &workbench(&mut view));
     assert_ne!(loaded, p);
     view.dispatch_action(crate::ShowOrchestra);
@@ -1278,8 +1273,7 @@ fn open_example_copies_to_user_library_edits_saves_reopens_and_reverts(cx: &mut 
     example_view.run_until_parked();
     example_view.dispatch_action(crate::RevertProject);
     example_view.run_until_parked();
-    cx.simulate_prompt_answer("Revert");
-    example_view.run_until_parked();
+    crate::prompt::answer_revert(&mut example_view, true);
     let reverted = project(cx, &workbench(&mut example_view));
     cx.read(|cx| {
         let editor = reverted.read(cx);
@@ -2182,8 +2176,7 @@ fn revert_rejects_a_replacement_link_to_a_backup_without_discarding_edits(cx: &m
     view.run_until_parked();
     fs::remove_file(&original).unwrap();
     std::os::unix::fs::symlink(&backup, &original).unwrap();
-    cx.simulate_prompt_answer("Revert");
-    view.run_until_parked();
+    crate::prompt::answer_revert(&mut view, true);
     assert!(cx.pending_prompt().unwrap().1.contains("symbolic link"));
     assert_eq!(workbench(&mut view), shell);
     assert!(cx.read(|cx| editor.read(cx).pending(cx)));

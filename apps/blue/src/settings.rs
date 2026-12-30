@@ -27,6 +27,7 @@ pub(crate) use store::{
     save_follow,
 };
 
+use crate::prompt::Decision;
 use controls::ControlFields;
 use disk::DiskFields;
 use gpui_kit::{
@@ -584,11 +585,10 @@ impl Settings {
             return true;
         }
         self.close_prompt = true;
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let answer = crate::prompt::Pending::Apply.ask(
             "Apply changes to Settings before closing?",
-            Some("You can apply the draft, discard it, or continue editing."),
-            &["Apply", "Discard", "Cancel"],
+            "You can apply the draft, discard it, or continue editing.",
+            window,
             cx,
         );
         let owner = cx.weak_entity();
@@ -603,9 +603,9 @@ impl Settings {
                         settings.close_prompt = false;
                         if settings.draft(cx) == draft
                             && match answer {
-                                Ok(0) => settings.apply(window, cx),
-                                Ok(1) => true,
-                                _ => false,
+                                Decision::Commit => settings.apply(window, cx),
+                                Decision::Discard => true,
+                                Decision::Cancel => false,
                             }
                         {
                             window.remove_window();

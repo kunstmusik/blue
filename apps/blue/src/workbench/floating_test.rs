@@ -777,10 +777,9 @@ fn detached_revert_reloads_the_main_project_after_child_refresh(cx: &mut TestApp
     for answer in ["Cancel", "Revert"] {
         child.dispatch_action(crate::RevertProject);
         child.run_until_parked();
-        assert!(cx.has_pending_prompt());
+        assert!(main.update(|w, _| w.has_active_prompt()));
         refresh_detached(&mut child);
-        cx.simulate_prompt_answer(answer);
-        main.run_until_parked();
+        crate::prompt::answer_revert(&mut main, answer == "Revert");
         if answer == "Cancel" {
             assert_eq!(current_editor(&mut main), initial);
             assert!(cx.read(|cx| initial.read(cx).pending(cx)));
@@ -883,15 +882,14 @@ fn detached_revert_releases_the_retained_draft_after_owner_removal(cx: &mut Test
     child.run_until_parked();
     child.dispatch_action(crate::RevertProject);
     child.run_until_parked();
-    assert!(cx.has_pending_prompt());
+    assert!(main.update(|w, _| w.has_active_prompt()));
     refresh_detached(&mut child);
     assert!(cx.read(|cx| project.read(cx).prompt_active()));
     main.update(|window, _| window.remove_window());
     cx.run_until_parked();
     drop(shell);
     cx.run_until_parked();
-    cx.simulate_prompt_answer("Revert");
-    cx.run_until_parked();
+
     cx.read(|cx| {
         assert!(cx.windows().is_empty());
         let editor = project.read(cx);
@@ -990,4 +988,58 @@ fn project_navigation_wraps_across_main_windows_from_a_detached_panel(cx: &mut T
     middle.dispatch_action(crate::PreviousProject);
     middle.run_until_parked();
     active(&shell);
+}
+
+#[gpui::test]
+fn detached_switch_releases_prompt_when_its_window_disappears(cx: &mut TestAppContext) {
+    use crate::project::Target;
+    let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let project = current_editor(&mut main);
+    main.dispatch_action(crate::ShowScoreEditor);
+    main.run_until_parked();
+    let id = cx.read(|cx| panel(&shell, PanelKey::ScoreEditor, cx));
+    float(&shell, &mut main, id, false);
+    let mut child = detached(&shell, id, cx);
+    let text = "i1 0 1 610";
+    let target = child.update(|window, cx| {
+        let draft = project.read(cx).draft.as_ref().unwrap().score.clone();
+        draft.update(cx, |e, cx| e.set_value(text, window, cx));
+        project.update(cx, |p, cx| {
+            let next = p
+                .document()
+                .unwrap()
+                .score_targets()
+                .into_iter()
+                .find(|t| Some(t.id.as_str()) != p.selected_score())
+                .unwrap();
+            p.request_switch(Target::Score(next.id.clone()), window, cx);
+            next.id
+        })
+    });
+    child.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    child.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Discard");
+    cx.run_until_parked();
+    main.update(|window, cx| {
+        project.update(cx, |p, cx| {
+            assert!(!p.prompt_active());
+            assert!(p.pending(cx));
+            assert_ne!(p.selected_score(), Some(target.as_str()));
+            assert_eq!(
+                p.draft.as_ref().unwrap().score.read(cx).value().as_ref(),
+                text
+            );
+            p.request_switch(Target::Score(target.clone()), window, cx);
+        })
+    });
+    main.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Discard");
+    main.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(project.read(cx).selected_score(), Some(target.as_str()));
+        assert!(!project.read(cx).pending(cx));
+    });
 }

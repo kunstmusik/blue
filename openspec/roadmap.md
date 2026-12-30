@@ -990,7 +990,7 @@ Long notes and advanced options wrap from the top. Title and Author share field 
 
 ### Phase 379 — Safe confirmation choices
 
-Make cancellation safe for destructive operations.
+Save and Apply use shared decision roles. Revert starts on Cancel. [Evidence](specs/desktop-workbench/evidence.md#phase-379-safe-confirmation-choices).
 
 ### Phase 380 — Restore control contrast and zoom
 

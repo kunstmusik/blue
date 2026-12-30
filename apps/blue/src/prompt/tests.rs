@@ -387,3 +387,134 @@ fn rendered_error_and_recovery_choices_share_the_window_type_roles(cx: &mut Test
         assert_eq!(answer.try_recv().unwrap(), Some(0));
     }
 }
+
+pub(crate) fn answer_revert(view: &mut VisualTestContext, confirm: bool) {
+    let choice = if confirm { "prompt-1" } else { "prompt-0" };
+    let bounds = view.debug_bounds(choice).expect("project Revert prompt");
+    view.simulate_click(bounds.center(), Modifiers::default());
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn revert_requires_explicit_choice_and_restores_the_platform_builder(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    let view = cx.add_empty_window();
+    for (keys, expected) in [
+        ("enter", false),
+        ("space", false),
+        ("tab escape", false),
+        ("tab enter", true),
+        ("shift-tab space", true),
+    ] {
+        let answer = Rc::new(Cell::new(None));
+        let result = answer.clone();
+        view.update(|window, cx| {
+            let reply = super::confirm_revert(window, cx);
+            cx.spawn(async move |_| result.set(Some(reply.await)))
+                .detach();
+        });
+        view.run_until_parked();
+        for key in keys.split_whitespace() {
+            press(view, key);
+        }
+        view.run_until_parked();
+        assert_eq!(answer.get(), Some(expected), "{keys}");
+        assert!(!view.update(|w, _| w.has_active_prompt()));
+    }
+    let mut next =
+        view.update(|window, cx| window.prompt(PromptLevel::Info, "Next", None, &["OK"], cx));
+    view.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    assert_eq!(next.try_recv().unwrap(), Some(0));
+}
+
+#[gpui::test]
+fn apply_and_save_place_discard_between_cancel_and_commit(cx: &mut TestAppContext) {
+    use super::{Decision, Pending};
+    test_support::init(cx);
+    cx.update(super::install);
+    let view = cx.add_empty_window();
+    for (keys, expected) in [
+        ("enter", Decision::Cancel),
+        ("space", Decision::Cancel),
+        ("tab escape", Decision::Cancel),
+        ("tab enter", Decision::Discard),
+        ("shift-tab space", Decision::Commit),
+    ] {
+        for question in [Pending::Apply, Pending::Save] {
+            let answer = Rc::new(Cell::new(None));
+            let result = answer.clone();
+            view.update(|window, cx| {
+                let reply = question.ask("Pending", "Details", window, cx);
+                cx.spawn(async move |_| result.set(Some(reply.await)))
+                    .detach();
+            });
+            view.run_until_parked();
+            for key in keys.split_whitespace() {
+                press(view, key);
+            }
+            view.run_until_parked();
+            assert_eq!(answer.get(), Some(expected), "{keys}");
+        }
+    }
+}
+
+#[gpui::test]
+fn escape_keeps_cancellation_when_return_or_space_overlap_revert(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    let view = cx.add_empty_window();
+    for key in ["enter", "space"] {
+        for release_first in [true, false] {
+            let answer = Rc::new(Cell::new(None));
+            let result = answer.clone();
+            view.update(|window, cx| {
+                let reply = super::confirm_revert(window, cx);
+                cx.spawn(async move |_| result.set(Some(reply.await)))
+                    .detach();
+            });
+            view.run_until_parked();
+            press(view, "tab");
+            down(view, "escape");
+            down(view, key);
+            if release_first {
+                up(view, "escape");
+                up(view, key);
+            } else {
+                up(view, key);
+                up(view, "escape");
+            }
+            view.run_until_parked();
+            assert_eq!(answer.get(), Some(false));
+        }
+    }
+}
+
+#[gpui::test]
+fn escape_takes_priority_over_a_revert_click_in_either_press_order(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    let view = cx.add_empty_window();
+    for escape_first in [false, true] {
+        let answer = Rc::new(Cell::new(None));
+        let result = answer.clone();
+        view.update(|window, cx| {
+            let reply = super::confirm_revert(window, cx);
+            cx.spawn(async move |_| result.set(Some(reply.await)))
+                .detach();
+        });
+        view.run_until_parked();
+        let at = view.debug_bounds("prompt-1").unwrap().center();
+        if escape_first {
+            down(view, "escape");
+        }
+        view.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        if !escape_first {
+            down(view, "escape");
+        }
+        view.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        view.run_until_parked();
+        assert_eq!(answer.get(), None);
+        up(view, "escape");
+        view.run_until_parked();
+        assert_eq!(answer.get(), Some(false));
+    }
+}

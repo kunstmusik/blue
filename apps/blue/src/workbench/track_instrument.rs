@@ -10,6 +10,7 @@ use super::{
     orchestra::{BeginField, FinishField},
 };
 use crate::project::{Command, ProjectEditor};
+use crate::prompt::Decision;
 use blue_data::project::{LayerEdit, ProjectOperation};
 use blue_host::libraries::LibraryType;
 use gpui_kit::{
@@ -465,12 +466,10 @@ impl Workbench {
         let main = self.main_window;
         let source = view.entity_id();
         let Ok(answer) = handle.update(cx, |_, win, cx| {
-            win.prompt(
-                PromptLevel::Warning,
+            crate::prompt::Pending::Apply.ask(
                 "Close with pending instrument edits?",
-                Some(PENDING_CLOSE),
-                // AppKit initially focuses the last non-cancel choice for Space.
-                &["Cancel", "Discard", "Apply"],
+                PENDING_CLOSE,
+                win,
                 cx,
             )
         }) else {
@@ -483,7 +482,7 @@ impl Workbench {
             let answer = answer.await;
             cx.update(|cx| {
                 if !project.update(cx, |p, cx| p.finish_prompt(snapshot, cx))
-                    || !matches!(answer, Ok(1 | 2))
+                    || answer == Decision::Cancel
                 {
                     return;
                 }
@@ -499,7 +498,7 @@ impl Workbench {
                     {
                         return;
                     }
-                    if matches!(answer, Ok(2))
+                    if answer == Decision::Commit
                         && !this.run_prepared_project_command(
                             Command::ApplyTrack(&track),
                             super::EditOwner::TrackText,

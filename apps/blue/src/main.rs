@@ -18,7 +18,6 @@ mod menus;
 mod panels;
 mod preference_warnings;
 mod project;
-#[cfg(any(target_os = "linux", test))]
 mod prompt;
 mod recents;
 mod recovery;
@@ -427,6 +426,7 @@ fn open_input(path: Option<PathBuf>) -> std::io::Result<Input> {
 fn configure(cx: &mut App) {
     workbench::offline::install(cx);
     gpui::init(cx);
+    prompt::guard_keys(cx);
     csound::register();
     Theme::change(ThemeMode::Dark, None, cx);
     fonts::install(cx);

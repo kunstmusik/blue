@@ -1,6 +1,7 @@
 //! One close intent follows the decision through optional Save As. A Quit
 //! pass advances only when its current owner has actually agreed to close.
 use super::{Command, Playback, Workbench};
+use crate::prompt::Decision;
 use gpui_kit::*;
 use std::rc::{Rc, Weak};
 
@@ -219,12 +220,10 @@ impl Workbench {
         let Some(snapshot) = project.update(cx, |p, cx| p.begin_prompt(cx)) else {
             return false;
         };
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let answer = crate::prompt::Pending::Save.ask(
             "Save changes before proceeding?",
-            Some(&detail),
-            // AppKit initially focuses the last non-cancel choice for Space.
-            &["Cancel", "Don't Save", "Save"],
+            &detail,
+            window,
             cx,
         );
         cx.spawn_in(window, async move |owner, cx| {
@@ -241,13 +240,15 @@ impl Workbench {
                         return;
                     }
                     match answer {
-                        Ok(2) if project.read(cx).path().is_none() => {
+                        Decision::Commit if project.read(cx).path().is_none() => {
                             shell.pick_save_as(Some(intent), window, cx)
                         }
-                        Ok(2) if shell.apply_project_command(Command::Save, window, cx) => {
+                        Decision::Commit
+                            if shell.apply_project_command(Command::Save, window, cx) =>
+                        {
                             shell.finish_close(intent, window, cx)
                         }
-                        Ok(1) => shell.finish_close(intent, window, cx),
+                        Decision::Discard => shell.finish_close(intent, window, cx),
                         _ => {}
                     }
                 });

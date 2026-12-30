@@ -7,6 +7,7 @@ pub(crate) use instrument::InstrumentTab;
 pub(super) use instrument::InstrumentTabs;
 
 use super::{ProjectEditor, ScoreTarget};
+use crate::prompt::Decision;
 use blue_data::project::{
     EditError, ProjectCodeField, ProjectCodePatch, ProjectEdit, ProjectOperation, ProjectPatch,
     StructureChange,
@@ -801,33 +802,35 @@ impl ProjectEditor {
         let project = cx.weak_entity();
         let owner = crate::window_content_id(window, cx);
         let focus = window.focused(cx);
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let answer = crate::prompt::Pending::Apply.ask(
             "Switch with pending project edits?",
-            Some("Apply or discard all pending project text before switching."),
-            &["Cancel", "Apply", "Discard"],
+            "Apply or discard all pending project text before switching.",
+            window,
             cx,
         );
         window
             .spawn(cx, async move |cx| {
                 let answer = answer.await;
+                // A detached frame may disappear while the shared project lives on.
+                if !matches!(
+                    project.update(cx, |p, cx| p.finish_prompt(snapshot, cx)),
+                    Ok(true)
+                ) {
+                    return;
+                }
                 let _ = cx.update(|window, cx| {
-                    let _ = project.update(cx, |p, cx| {
-                        if !p.finish_prompt(snapshot, cx)
-                            || owner != crate::window_content_id(window, cx)
-                        {
-                            return;
-                        }
-                        match answer {
-                            Ok(1) => cx.emit(Selection {
-                                apply: true,
-                                ..selection
-                            }),
-                            Ok(2) => cx.emit(selection),
-                            _ => {
-                                if let Some(focus) = focus {
-                                    window.focus(&focus, cx);
-                                }
+                    if owner != crate::window_content_id(window, cx) {
+                        return;
+                    }
+                    let _ = project.update(cx, |_, cx| match answer {
+                        Decision::Commit => cx.emit(Selection {
+                            apply: true,
+                            ..selection
+                        }),
+                        Decision::Discard => cx.emit(selection),
+                        Decision::Cancel => {
+                            if let Some(focus) = focus {
+                                window.focus(&focus, cx);
                             }
                         }
                     });

@@ -4335,3 +4335,7 @@ At 9e26a0e7e the Kit backdrop default could drop unsaved content. The shared mod
 ## Phase 378 Align Project Properties fields
 
 Compared with the Electron information form and Phase 91 observations. Kit’s centered button content prevented wrapping. The read-only preview now contains wrapped lines, with the full value retained for editing. The Title editor accounts for the internal six-pixel gutter even without line numbers. Ten Project Properties tests passed including narrow and wide layout, caret and draft transitions. Independent review found no blocker. Integrated headless verification passed 3,008 with 288 ignored. Fresh matched screenshots remain open.
+
+## Phase 379 Safe confirmation choices
+
+At 9e26a0e7e a real inactive macOS GPUI sheet assigned Discard as initial responder for Settings and project switching. [Native observations](../../../docs/confirmation-dialogs.md#phase-379-native-inspection) distinguish assignments from key events. A shared choice order keeps discard away from that slot. Blue’s Revert prompt uses explicit selection and starts on Cancel on all desktops. Review identified a stranded project reservation on detached frame loss and overlapping Escape and confirmation input. The project releases its reservation before window lookup and Escape stays armed across overlapping keyboard and pointer gestures. The focused suite passed 140 with five engine cases skipped and the final 13 prompt tests passed including both pointer press orders. Active macOS, Linux and Windows keyboard checks and matched captures remain open.

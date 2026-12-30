@@ -1144,9 +1144,7 @@ fn library_shutdown_revert_waits_for_library_then_project_confirmation(cx: &mut 
     );
     cx.simulate_prompt_answer("Discard");
     view.run_until_parked();
-    assert!(cx.pending_prompt().unwrap().0.contains("revert"));
-    cx.simulate_prompt_answer("Cancel");
-    view.run_until_parked();
+    crate::prompt::answer_revert(&mut view, false);
     cx.read(|cx| {
         assert!(!shell.read(cx).library_pending(cx));
         let Playback::Project(project) = &shell.read(cx).playback else {

@@ -359,20 +359,12 @@ impl Workbench {
             return;
         };
         self.picking = true;
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "Are you sure you want to revert to the last saved version of this project?",
-            Some("You will lose your current work if you proceed."),
-            &["Revert", "Cancel"],
-            cx,
-        );
+        let answer = crate::prompt::confirm_revert(window, cx);
         cx.spawn_in(window, async move |owner, cx| {
             let answer = answer.await;
             let current = project.update(cx, |p, cx| p.finish_prompt(snapshot, cx));
             Self::finish_file_prompt(owner, cx, |shell, window, cx| {
-                if !matches!(answer, Ok(0))
-                    || shell.project_has_modal(window, cx)
-                    || !Self::owns_window(window, cx)
+                if !answer || shell.project_has_modal(window, cx) || !Self::owns_window(window, cx)
                 {
                     return;
                 }
