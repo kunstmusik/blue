@@ -1,7 +1,9 @@
+mod inspector;
 use super::*;
 use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use gpui_kit::component::input::{Input, InputEvent};
+use inspector::{MenuTarget, import_menu};
 
 #[derive(Clone, Copy)]
 enum Action {
@@ -70,8 +72,23 @@ fn processor_menu(
 impl Render for Draft {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let owner = cx.weak_entity();
-        let add = button("processors-add", "+ Add")
-            .debug_selector(|| "processors-add".into())
+        let inline = self.inline.is_some();
+        let target = MenuTarget::capture(self);
+        let id = if inline {
+            "inline-processors-add"
+        } else {
+            "processors-add"
+        };
+        let add = button(id, if inline { "+" } else { "+ Add" })
+            .debug_selector(move || id.into())
+            .when(inline, |button| {
+                button
+                    .w(unit(26.))
+                    .px_0()
+                    .accessibility_label("Add processor")
+                    .tooltip("Add processor")
+                    .disabled(self.inline_pending())
+            })
             .dropdown_menu(move |menu, window, _| {
                 let menu = processor_menu(menu, window);
                 NoteProcessorKind::ALL
@@ -87,7 +104,9 @@ impl Render for Draft {
                             )
                             .on_click(move |_, window, cx| {
                                 _ = owner.update(cx, |draft, cx| {
-                                    draft.append([kind.authored()], window, cx)
+                                    if target.matches(draft) {
+                                        draft.append([kind.authored()], window, cx)
+                                    }
                                 });
                             }),
                         )
@@ -96,107 +115,74 @@ impl Render for Draft {
         let owner = cx.weak_entity();
         let import = button("processors-import", "Import")
             .debug_selector(|| "processors-import".into())
-            .dropdown_menu(move |menu, window, cx| {
-                let menu = processor_menu(menu, window);
-                let Some(entity) = owner.upgrade() else {
-                    return menu;
-                };
-                entity.read(cx).presets.iter().fold(menu, |menu, preset| {
-                    let owner = owner.clone();
-                    let name = preset.name.clone();
-                    let label = name.clone();
-                    menu.item(
-                        crate::style::popup::identified(
-                            name.clone(),
-                            format!("processors-import-{label}"),
-                        )
-                        .on_click(move |_, window, cx| {
-                            _ = owner.update(cx, |draft, cx| {
-                                if let Some(preset) =
-                                    draft.presets.iter().find(|preset| preset.name == name)
-                                {
-                                    draft.append(preset.processors.clone(), window, cx);
-                                }
-                            });
-                        }),
-                    )
-                })
-            });
+            .dropdown_menu(move |menu, window, cx| import_menu(menu, window, cx, &owner, target));
         let chosen = self.selected.and_then(|index| self.rows.get(index));
-        let controls = div()
-            .flex()
-            .flex_none()
-            .flex_wrap()
-            .gap(unit(4.))
-            .child(add)
-            .children(
-                [
-                    Action::Remove,
-                    Action::Up,
-                    Action::Down,
-                    Action::Copy,
-                    Action::Cut,
-                    Action::Paste,
-                    Action::Clear,
-                ]
-                .into_iter()
-                .map(|action| {
-                    let disabled = match action {
-                        Action::Remove | Action::Copy | Action::Cut => chosen.is_none(),
-                        Action::Up => !self.selected.is_some_and(|index| index > 0),
-                        Action::Down => !self
-                            .selected
-                            .is_some_and(|index| index + 1 < self.rows.len()),
-                        Action::Paste => cx.try_global::<Clipboard>().is_none(),
-                        Action::Clear => self.rows.is_empty(),
-                        _ => false,
-                    };
-                    button(action.id(), action.label())
-                        .debug_selector(move || action.id().into())
-                        .disabled(disabled)
-                        .on_click(
-                            cx.listener(move |form, _, window, cx| form.action(action, window, cx)),
-                        )
-                }),
-            )
-            .when(!self.presets.is_empty(), |controls| controls.child(import))
-            .child(
-                button(Action::Preset.id(), Action::Preset.label())
-                    .debug_selector(|| "processors-save-as".into())
-                    .disabled(self.rows.is_empty() && self.preset.is_none())
-                    .on_click(
-                        cx.listener(|form, _, window, cx| form.action(Action::Preset, window, cx)),
-                    ),
-            )
-            .children(self.preset.as_ref().map(|input| {
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(unit(4.))
-                    .child(
-                        div()
-                            .w(unit(96.))
-                            .debug_selector(|| "processors-preset-name".into())
-                            .child(
-                                Styled::h(Input::new(input), unit(22.))
-                                    .px(unit(6.))
-                                    .py(unit(1.))
-                                    .aria_label("Chain name")
-                                    .blue_text(TextRole::Body),
-                            ),
-                    )
-                    .child(
-                        button("processors-preset-ok", "OK")
-                            .debug_selector(|| "processors-preset-ok".into())
-                            .disabled(
-                                self.rows.is_empty() || input.read(cx).value().trim().is_empty(),
-                            )
-                            .on_click(
-                                cx.listener(|form, _, window, cx| form.save_preset(window, cx)),
-                            ),
-                    )
-            }));
+        let controls = if inline {
+            self.inline_controls(add, cx)
+        } else {
+            div()
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .gap(unit(4.))
+                .child(add)
+                .children(
+                    [
+                        Action::Remove,
+                        Action::Up,
+                        Action::Down,
+                        Action::Copy,
+                        Action::Cut,
+                        Action::Paste,
+                        Action::Clear,
+                    ]
+                    .into_iter()
+                    .map(|action| {
+                        let disabled = action.disabled(self, cx);
+                        button(action.id(), action.label())
+                            .debug_selector(move || action.id().into())
+                            .disabled(disabled)
+                            .on_click(cx.listener(move |form, _, window, cx| {
+                                form.action(action, window, cx)
+                            }))
+                    }),
+                )
+                .when(!self.presets.is_empty(), |controls| controls.child(import))
+                .child(
+                    button(Action::Preset.id(), Action::Preset.label())
+                        .debug_selector(|| "processors-save-as".into())
+                        .disabled(self.rows.is_empty() && self.preset.is_none())
+                        .on_click(cx.listener(|form, _, window, cx| {
+                            form.action(Action::Preset, window, cx)
+                        })),
+                )
+        }
+        .children(self.preset.as_ref().map(|input| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(unit(4.))
+                .child(
+                    div()
+                        .w(unit(96.))
+                        .min_w_0()
+                        .debug_selector(|| "processors-preset-name".into())
+                        .child(
+                            Styled::h(Input::new(input), unit(22.))
+                                .px(unit(6.))
+                                .py(unit(1.))
+                                .aria_label("Chain name")
+                                .blue_text(TextRole::Body),
+                        ),
+                )
+                .child(
+                    button("processors-preset-ok", "OK")
+                        .debug_selector(|| "processors-preset-ok".into())
+                        .disabled(self.rows.is_empty() || input.read(cx).value().trim().is_empty())
+                        .on_click(cx.listener(|form, _, window, cx| form.save_preset(window, cx))),
+                )
+        }));
         let row_list = div()
             .id("score-processor-list")
             .flex_none()
@@ -229,17 +215,61 @@ impl Render for Draft {
                     .hover(|style| style.bg(rgb(palette::ACTIVE_LINE)))
                     .when(selected, |row| row.bg(rgba(palette::PROPERTY_SELECTED)))
                     .child(label)
-                    .on_click(cx.listener(move |form, _, window, cx| {
-                        if form.current(window, cx)
-                            && !form.busy(cx)
-                            && let Some(index) = form.rows.iter().position(|row| row.id == id)
-                        {
-                            form.selected = Some(index);
-                            form.error = None;
-                            cx.notify();
-                        }
-                    }))
+                    .when(inline, |row| {
+                        row.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |draft, _, window, cx| {
+                                // Kit builds the list menu as this press bubbles.
+                                draft.select_row(id, window, cx);
+                            }),
+                        )
+                    })
+                    .on_click(
+                        cx.listener(move |draft, _, window, cx| draft.select_row(id, window, cx)),
+                    )
             }));
+        if inline {
+            return div()
+                .id("inline-note-processors")
+                .debug_selector(|| "inline-note-processors".into())
+                .flex()
+                .flex_col()
+                .flex_none()
+                .min_w_0()
+                .gap(unit(4.))
+                .mt(unit(8.))
+                .px(unit(12.))
+                .py(unit(8.))
+                .border_t_1()
+                .border_color(rgb(palette::BORDER))
+                .blue_text(TextRole::Body)
+                .on_key_down(cx.listener(|form, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape"
+                        && event.keystroke.modifiers == Modifiers::default()
+                        && form.inline_pending()
+                        && !form.busy(cx)
+                    {
+                        form.reset_inline(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(div().blue_text(TextRole::Headline).child("Note Processors"))
+                .child(controls)
+                .child(self.inline_list(row_list, cx))
+                .children(
+                    chosen.map(|row| {
+                        row.render(self.preset.is_some() || !self.current(window, cx), cx)
+                    }),
+                )
+                .children(self.error.as_ref().map(|message| {
+                    div()
+                        .flex_none()
+                        .debug_selector(|| "inline-processors-error".into())
+                        .text_color(rgb(palette::DANGER))
+                        .child(message.clone())
+                }))
+                .into_any_element();
+        }
         div()
             .debug_selector(|| "score-note-processor-dialog".into())
             .flex()
@@ -287,7 +317,7 @@ impl Render for Draft {
                     .p(unit(16.))
                     .child(controls)
                     .child(row_list)
-                    .children(chosen.map(|row| row.render(cx)))
+                    .children(chosen.map(|row| row.render(false, cx)))
                     .children(self.error.as_ref().map(|message| {
                         div()
                             .flex_none()
@@ -322,15 +352,35 @@ impl Render for Draft {
                             .on_click(cx.listener(|form, _, window, cx| form.save(window, cx))),
                     ),
             )
+            .into_any_element()
     }
 }
 
 impl Draft {
+    fn select_row(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current(window, cx)
+            && !self.busy(cx)
+            && !self.inline_pending()
+            && let Some(index) = self.rows.iter().position(|row| row.id == id)
+        {
+            self.selected = Some(index);
+            if self.inline.is_some() {
+                self.save_focus.focus(window, cx);
+            }
+            self.error = None;
+            cx.notify();
+        }
+    }
+
     fn action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.current(window, cx) || self.busy(cx) {
+        if !self.current(window, cx) || self.busy(cx) || self.inline_pending() {
             return;
         }
         self.error = None;
+        if self.inline.is_some() && !matches!(action, Action::Copy | Action::Preset) {
+            self.inline_action(action, window, cx);
+            return;
+        }
         match action {
             Action::Remove => self.remove(),
             Action::Up => self.move_row(false),
@@ -386,6 +436,7 @@ impl Draft {
                     .detach();
                     input.focus_handle(cx).focus(window, cx);
                     self.preset = Some(input);
+                    self.pending(true);
                 }
             }
         }

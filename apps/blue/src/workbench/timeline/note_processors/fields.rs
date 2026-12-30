@@ -325,6 +325,68 @@ impl Row {
         }
     }
 
+    pub(super) fn listen(&self, window: &Window, cx: &mut Context<Draft>) {
+        use gpui_kit::component::input::InputEvent;
+        let id = self.id;
+        for field in &self.fields {
+            crate::workbench::listeners::listen(
+                cx,
+                &field.input,
+                window,
+                move |draft, source, event: &InputEvent, window, cx| {
+                    if draft.preset.is_some()
+                        || !draft
+                            .selected
+                            .and_then(|i| draft.rows.get(i))
+                            .is_some_and(|row| {
+                                row.id == id && row.fields.iter().any(|f| &f.input == source)
+                            })
+                    {
+                        return;
+                    }
+                    match event {
+                        InputEvent::Change => {
+                            draft.pending(
+                                draft
+                                    .rows
+                                    .iter()
+                                    .flat_map(|r| r.fields.iter())
+                                    .any(|f| f.input.read(cx).text() != f.clean.as_str())
+                                    || draft.composing(cx),
+                            );
+                            draft.error = None;
+                            cx.notify();
+                        }
+                        InputEvent::PressEnter { .. } | InputEvent::Blur
+                            if draft.inline_pending()
+                                && (!matches!(event, InputEvent::Blur)
+                                    || !source.focus_handle(cx).is_focused(window)) =>
+                        {
+                            draft.accept_fields(window, cx)
+                        }
+                        _ => (),
+                    }
+                },
+            )
+            .detach();
+        }
+    }
+
+    // Retain the inputs themselves. A blur may already be moving focus to
+    // another parameter, so replacing them here would lose the next edit.
+    pub(super) fn accepted(&mut self, value: NoteProcessor, cx: &App) {
+        self.original = value;
+        for field in &mut self.fields {
+            field.clean = field.input.read(cx).text().to_string();
+        }
+    }
+
+    pub(super) fn focused(&self, window: &Window, cx: &App) -> bool {
+        self.fields
+            .iter()
+            .any(|field| field.input.focus_handle(cx).is_focused(window))
+    }
+
     pub(super) fn composing(&self, cx: &App) -> bool {
         self.fields
             .iter()
@@ -370,7 +432,7 @@ impl Row {
         Ok(note)
     }
 
-    pub(super) fn render(&self, cx: &Context<Draft>) -> Div {
+    pub(super) fn render(&self, disabled: bool, cx: &Context<Draft>) -> Div {
         let id = self.id;
         let mut properties = div()
             .flex_none()
@@ -394,15 +456,24 @@ impl Row {
                     "Use Seed",
                     Checkbox::new(("processor-use-seed", id))
                         .checked(checked)
+                        .disabled(disabled)
                         .debug_selector(|| "processor-use-seed".into())
                         .accessibility_label("Use Seed")
                         .on_click(cx.listener(move |draft, checked: &bool, window, cx| {
                             if draft.current(window, cx)
                                 && !draft.busy(cx)
+                                && !draft.inline_pending()
                                 && let Some(row) = draft.selected_row_mut(id)
                             {
+                                let previous = row.use_seed;
                                 row.use_seed = Some(*checked);
                                 draft.error = None;
+                                draft.accept_fields(window, cx);
+                                if draft.error.is_some()
+                                    && let Some(row) = draft.selected_row_mut(id)
+                                {
+                                    row.use_seed = previous;
+                                }
                                 cx.notify();
                             }
                         })),
@@ -415,7 +486,9 @@ impl Row {
                     .min_w_0()
                     .debug_selector(move || key.selector().into())
                     .child(crate::style::compact_textarea(
-                        Textarea::new(&field.input).aria_label(key.name()),
+                        Textarea::new(&field.input)
+                            .disabled(disabled)
+                            .aria_label(key.name()),
                         23.,
                     )),
             ));
@@ -468,6 +541,7 @@ impl Row {
                     )
                     .child(
                         view::button("processor-edit-code", "Edit Code…")
+                            .disabled(disabled)
                             .debug_selector(|| "processor-edit-code".into())
                             .on_click(cx.listener(move |draft, _, window, cx| {
                                 draft.open_code(id, window, cx);

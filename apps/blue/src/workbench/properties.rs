@@ -1,6 +1,7 @@
 //! The inspector buffers one field against the selected placement and revision.
 //! Workbench owns selection, dock lifetime and command publication.
 mod form;
+use super::timeline::note_processors::Inline;
 use crate::color_picker::{ColorChosen, ColorPicker, parse_hex};
 use blue_data::project::{
     ObjectProperties, ObjectPropertiesPatch, ObjectPropertyEdit, ObjectTime, ObjectTimeBase,
@@ -157,6 +158,7 @@ struct ColorDraft {
 
 pub(super) struct ScoreObjectProperties {
     pub(super) roll_error: bool,
+    pub(super) processors: Option<Inline>,
     host: AnyWindowHandle,
     suspended: bool,
     binding: Option<PropertiesBinding>,
@@ -206,6 +208,7 @@ impl ScoreObjectProperties {
             color: None,
             interaction: 0,
             roll_error: false,
+            processors: None,
             _escape: escape,
             activation,
         }
@@ -321,11 +324,24 @@ impl ScoreObjectProperties {
         self.suspended
     }
 
+    pub(super) fn processor_ready(&self) -> bool {
+        self.processors.is_some()
+            && self.pending.is_none()
+            && self.color.is_none()
+            && !self.suspended
+            && !self.roll_error
+    }
+
     pub(super) fn has_draft(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.processors.as_ref().is_some_and(Inline::pending)
     }
 
     pub(super) fn prepare_draft(&self, cx: &App) -> Result<Option<ProjectOperation>, String> {
+        if self.processors.as_ref().is_some_and(Inline::pending) {
+            return Err(
+                "Finish editing Note Processors or press Escape in the processor field.".into(),
+            );
+        }
         match self.pending {
             Some(field) => self.prepare_field(field, cx),
             None => Ok(None),

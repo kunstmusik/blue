@@ -82,7 +82,11 @@ impl Render for ScoreObjectProperties {
             .bg(rgb(palette::BACKGROUND))
             .text_color(rgb(palette::FOREGROUND))
             .blue_text(TextRole::Body);
+        let chain = || self.processors.as_ref().map(|inline| inline.draft.clone());
         let Some(binding) = &self.binding else {
+            if let Some(chain) = chain() {
+                return panel.overflow_y_scroll().child(chain);
+            }
             return panel
                 .items_center()
                 .justify_center()
@@ -166,12 +170,14 @@ impl Render for ScoreObjectProperties {
                     ])
                 },
             )
+            .children(chain())
     }
 }
 
 impl ScoreObjectProperties {
     fn text_input(&self, field: Field, disabled: bool, window: &Window, cx: &App) -> Div {
         let disabled = disabled
+            || self.processors.as_ref().is_some_and(Inline::pending)
             || (self.roll_error && !self.has_draft())
             || (self.suspended && self.pending != Some(field));
         let input = &self.input(field).state;

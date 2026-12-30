@@ -914,9 +914,7 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 ### Phase 360 — Note Processors in Score Object Properties
 
-Restore the inline chain below Repeat Point in [Score Object Properties](../apps/blue/src/workbench/properties/form.rs), including an empty state for eligible placements. Compare the Electron properties form and the [Score Manager controls](../apps/blue/src/workbench/timeline/manager/view.rs). Show only **▲ ▼ + −** in the toolbar, with accessible names and disabled boundaries. Offer all supported families from +. Put Copy, Cut, Paste, Clear, Import and Save As… in a right-click menu that also works over empty space and from the keyboard.
-
-Extend [Score note processor chains](specs/desktop-workbench/spec.md#requirement-score-note-processor-chains) in OpenSpec. Reuse the [chain editor](../apps/blue/src/workbench/timeline/note_processors.rs), parameter editors, clipboard and presets. Preserve staged Save and Cancel in existing dialogs. Commit each accepted inline project edit as one undoable change. Opening menus and copying leave history unchanged. Resolve the placement independently of the general properties binding, including a chain-only view for eligible Instances. Keep referenced definitions and other scopes unchanged. Test GenericScore, nested placements, Instances, Machine mode changes, exclusions, stale callbacks, IME, detached windows, constrained zoom, Undo/Redo, savepoint, reload and generated order.
+[Implemented](specs/desktop-workbench/evidence.md#phase-360-placement-note-processors) the placement chain in Score Object Properties. The inline toolbar contains ▲ ▼ + −. Right-click the list or press Shift+F10 for clipboard and preset commands. Existing dialogs retain Save and Cancel.
 
 ### Phase 361 — Sound layer group headers and spacing
 

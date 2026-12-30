@@ -24,7 +24,7 @@ mod multi;
 pub(super) use multi::RangeRequest;
 use multi::{MultiLine, RangeItem, RangeLayout};
 pub(super) mod marks;
-mod note_processors;
+pub(super) mod note_processors;
 mod pattern_layers;
 mod pattern_transfer;
 pub(super) use pattern_transfer::CellEdit;

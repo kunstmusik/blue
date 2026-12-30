@@ -1,6 +1,8 @@
-//! The Score frame owns an independent processor chain draft until Save.
+//! Shared chain editing. Score dialogs stage until Save. Properties commits accepted edits inline.
 mod code;
 mod fields;
+mod inline;
+pub(in crate::workbench) use inline::Inline;
 mod view;
 
 use super::*;
@@ -15,7 +17,7 @@ use gpui_kit::component::{
     menu::{DropdownMenu, PopupMenuItem},
 };
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Scope {
     target: NoteProcessorTarget,
     title: String,
@@ -27,6 +29,7 @@ pub(super) struct Scope {
     prompt: Option<u64>,
     host: AnyWindowHandle,
     root: EntityId,
+    inline: bool,
 }
 
 impl Scope {
@@ -40,7 +43,7 @@ impl Scope {
         // Failed submissions also advance the editor revision. Observe selection
         // changes directly so validation errors leave this draft recoverable.
         self.in_frame(window, cx)
-            && timeline.curve_host(window, cx)
+            && (self.inline || timeline.curve_host(window, cx))
             && self.path == timeline.path
             && self.selected.as_ref() == project.inspected_object()
             && self.selection == project.score_selection()
@@ -76,6 +79,7 @@ impl Timeline {
             prompt: project.prompt_epoch(),
             host: window.window_handle(),
             root: crate::window_content_id(window, cx)?,
+            inline: false,
         })
     }
 
@@ -469,6 +473,8 @@ impl Timeline {
             .detach();
             let next_id = processors.len();
             Draft {
+                inline: None,
+                list_scroll: ScrollHandle::new(),
                 title: scope.title.clone(),
                 scope,
                 source: source.downgrade(),
@@ -543,7 +549,9 @@ impl Timeline {
 struct Clipboard(NoteProcessor);
 impl Global for Clipboard {}
 
-struct Draft {
+pub(in crate::workbench) struct Draft {
+    inline: Option<Rc<std::cell::Cell<bool>>>,
+    list_scroll: ScrollHandle,
     title: String,
     scope: Scope,
     source: WeakEntity<Timeline>,
@@ -562,11 +570,18 @@ struct Draft {
 
 impl Draft {
     fn current(&self, window: &Window, cx: &App) -> bool {
-        self.dialog.is_some()
-            && self
-                .source
-                .upgrade()
-                .is_some_and(|timeline| self.scope.current(timeline.read(cx), window, cx))
+        (if self.inline.is_some() {
+            self.owner.upgrade().is_some_and(|owner| {
+                owner
+                    .read(cx)
+                    .processor_inspector_current(&self.scope.target, window, cx)
+            })
+        } else {
+            self.dialog.is_some()
+        }) && self
+            .source
+            .upgrade()
+            .is_some_and(|timeline| self.scope.current(timeline.read(cx), window, cx))
     }
 
     fn check_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -587,6 +602,7 @@ impl Draft {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending(false);
         let code = self.code_dialog.take();
         let dialog = self.dialog.take();
         if self.scope.in_frame(window, cx) {
@@ -668,7 +684,13 @@ impl Draft {
             cx.notify();
             return;
         }
-        let result = self.values(cx).and_then(|processors| {
+        let values = if self.inline.is_some() {
+            // A saved inline preset represents only committed parameters.
+            Ok(self.rows.iter().map(|r| r.original.clone()).collect())
+        } else {
+            self.values(cx)
+        };
+        let result = values.and_then(|processors| {
             self.publish(
                 NoteProcessorEdit::SavePreset { name, processors },
                 window,
@@ -682,6 +704,10 @@ impl Draft {
                 self.scope.revision = revision;
                 self.presets = presets;
                 self.preset = None;
+                if self.inline.is_some() {
+                    let originals = self.rows.iter().map(|row| row.original.clone()).collect();
+                    self.rebind(originals, self.selected, window, cx);
+                }
                 self.error = None;
             }
             Err(error) => self.error = Some(error),
@@ -700,6 +726,10 @@ impl Draft {
         cx: &mut Context<Self>,
     ) {
         if !self.current(window, cx) || self.busy(cx) {
+            return;
+        }
+        if self.inline.is_some() {
+            self.append_inline(values, window, cx);
             return;
         }
         for value in values {
@@ -731,7 +761,11 @@ impl Workbench {
             .document();
         if !self.owns_project_window(window, cx)
             || !scope.in_frame(window, cx)
-            || self.timeline_host(cx) != Some(scope.host)
+            || if scope.inline {
+                !self.processor_inspector_current(&scope.target, window, cx)
+            } else {
+                self.timeline_host(cx) != Some(scope.host)
+            }
             || !project.read(cx).transport().is_some_and(|transport| {
                 transport.patch.document == scope.document
                     && transport.patch.revision == scope.revision
@@ -740,7 +774,11 @@ impl Workbench {
             return Err("The Score changed. Reopen Note Processors.".into());
         }
         if !project.read(cx).can_set_range(cx)
-            || self.competing_project_draft(cx)
+            || if scope.inline {
+                self.score_editor_draft(cx)
+            } else {
+                self.competing_project_draft(cx)
+            }
             || self.timeline_renaming(cx)
         {
             return Err(

@@ -14,7 +14,7 @@ pub(super) struct CodeDialog {
 
 impl Draft {
     pub(super) fn open_code(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.current(window, cx) || self.busy(cx) {
+        if !self.current(window, cx) || self.busy(cx) || self.inline_pending() {
             return;
         }
         let Some(fields::Row {
@@ -86,6 +86,7 @@ impl Draft {
             initial,
         });
         input.focus_handle(cx).focus(window, cx);
+        self.pending(true);
         self.error = None;
         cx.notify();
     }
@@ -97,6 +98,7 @@ impl Draft {
             .is_some_and(|state| state.input.entity_id() == id)
         {
             self.code_dialog = None;
+            self.pending(false);
             cx.notify();
         }
     }
@@ -126,7 +128,16 @@ impl Draft {
         let row = state.row;
         if accept {
             let text = state.input.read(cx).text().to_string();
-            if text != state.initial
+            if text != state.initial && self.inline.is_some() {
+                let Some(index) = self.selected.filter(|i| self.rows[*i].id == row) else {
+                    return;
+                };
+                let mut processors: Vec<_> = self.rows.iter().map(|r| r.original.clone()).collect();
+                processors[index] = NoteProcessor::Python { code: text };
+                if !self.replace_inline(processors, Some(index), window, cx) {
+                    return;
+                }
+            } else if text != state.initial
                 && let Some(fields::Row {
                     original: NoteProcessor::Python { code },
                     ..

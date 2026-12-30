@@ -1,10 +1,12 @@
 //! The dock owns visibility. The editor owns accepted placement identity.
 //! A field may publish only while both still match its gesture.
+use super::timeline::note_processors::Inline;
 use super::{
     Pane, PaneFocus, Playback, ProjectOperation, Workbench, files, pane,
     properties::{PROJECT_DRAFT_MESSAGE, PropertiesBinding, ScoreObjectProperties},
 };
 use crate::project::ProjectEditor;
+use blue_data::project::NoteProcessorTarget;
 use gpui_kit::{component::dock::PanelId, *};
 
 pub(super) struct PaneActivity(pub bool);
@@ -14,6 +16,23 @@ pub(super) struct Inspector {
     pub(super) id: PanelId,
     pub(super) active: bool,
     view: Entity<ScoreObjectProperties>,
+}
+
+impl ProjectEditor {
+    // Instances have a selectable placement but no general properties binding.
+    pub(super) fn processor_placement(&self) -> Option<blue_data::project::PlacementKey> {
+        if self.inspected_source_row().is_some()
+            || self.inspected_bin().is_some()
+            || self.inspected_live_cell().is_some()
+        {
+            return None;
+        }
+        match self.score_selection() {
+            [id] => self.history()?.document().score_selection_placement_key(id),
+            [] => self.inspected_object().cloned(),
+            _ => None,
+        }
+    }
 }
 
 impl Inspector {
@@ -135,16 +154,54 @@ impl Workbench {
         self.in_panel_window(inspector.id, window, cx, |window, cx| {
             inspector.view.update(cx, |view, cx| {
                 view.set_projection(binding, blocked, window, cx);
+                Inline::refresh(
+                    &mut view.processors,
+                    self.timeline.as_ref().filter(|_| inspector.active),
+                    window,
+                    cx,
+                );
             });
         });
+    }
+
+    pub(super) fn processor_inspector_current(
+        &self,
+        target: &NoteProcessorTarget,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        let (
+            Some(inspector),
+            Playback::Project(project),
+            NoteProcessorTarget::Placement { target },
+        ) = (self.inspector(), &self.playback, target)
+        else {
+            return false;
+        };
+        inspector.active
+            && self.active_panel(inspector.id, cx)
+            && self.panel_window(inspector.id, cx) == window.window_handle()
+            && inspector.view.read(cx).is_hosted_in(window)
+            && inspector.view.read(cx).processor_ready()
+            && project.read(cx).can_set_range(cx)
+            && project
+                .read(cx)
+                .processor_placement()
+                .is_some_and(|k| k.to_opaque_id() == *target)
     }
 
     pub(super) fn inspector_host_changed(&self, window: &mut Window, cx: &mut App) {
         if let Some(inspector) = self.inspector() {
             self.in_panel_window(inspector.id, window, cx, |window, cx| {
-                inspector
-                    .view
-                    .update(cx, |view, cx| view.set_host(window, cx));
+                inspector.view.update(cx, |view, cx| {
+                    view.set_host(window, cx);
+                    Inline::refresh(
+                        &mut view.processors,
+                        self.timeline.as_ref().filter(|_| inspector.active),
+                        window,
+                        cx,
+                    );
+                });
             });
         }
     }
