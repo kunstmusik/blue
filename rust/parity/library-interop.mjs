@@ -88,6 +88,7 @@ try {
     stdin: {
       contents: `
     export { UnifiedLibraryRepositoryClient } from './${library}/repository-client';
+    export { createVerifiedRepositoryBackup } from './${library}/recovery';
     export { openUnifiedLibraryRepository } from './${library}/startup';
     export { UnifiedLibraryImportExportService } from './${library}/import-export-service';
     export { parseLegacyLibraryDocument, exportLegacyLibraryDocument } from '@blue/data';
@@ -124,7 +125,7 @@ try {
     project,
     instruments,
     profile: () => instrumentProfile(electron),
-    open: (paths) => open(electron, paths),
+    open: (paths, replacement) => open(electron, paths, replacement),
     run,
     snapshot,
     database,

@@ -135,6 +135,20 @@ fn restore_backup() {
 
 #[test]
 #[ignore = "requires the live Electron peer"]
+fn reject_incomplete_backup() {
+    let backup = home().join("backup.sqlite");
+    let result = Client::recover(&profile(), Arc::default(), RecoveryAction::Restore(&backup));
+    let error = result.err().expect("accepted an incomplete backup");
+    assert!(
+        error
+            .to_string()
+            .contains("Unrecognized or incomplete Unified Library schema"),
+        "{error}"
+    );
+}
+
+#[test]
+#[ignore = "requires the live Electron peer"]
 fn reject_open() {
     let error = Client::open(&profile(), Arc::default())
         .err()

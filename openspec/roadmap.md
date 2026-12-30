@@ -1058,6 +1058,8 @@ Keep timing opt-in and retain raw samples. Measure cold and warm startup, open a
 
 Extend disposable Linux qualification across supported systems. Exercise settings, library journals, legacy migration, referenced media, interrupted saves and renders, downgrade and reopen. Protect existing installations and profiles.
 
+[Upgrade and recovery](specs/rust-development/evidence.md#phase-393-candidate-downgrade-and-recovery) passed on isolated Linux packages and shared library components. Whole-system and live-write interruption checks remain open.
+
 ### Phase 394 — Platform and engine qualification
 
 Check the installed Windows launcher, engine transport and desktop client. Record audio, MIDI, storage, input and Apple silicon CI recovery results. Identify outstanding hardware, display, isolated account and default-branch requirements.

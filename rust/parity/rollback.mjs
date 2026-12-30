@@ -2,7 +2,7 @@
 // engine, project execution or network access. All paths come from the harness.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { silentWav } from './audio-host.mjs';
 import { runCorpus } from './corpus-process.mjs';
@@ -104,6 +104,48 @@ async function inspect(harness, paths) {
   });
 }
 
+// A readable SQLite image with a revision can still be missing part of the
+// library schema. Keep the failed destination and the selected backup apart.
+async function rejectIncompleteBackup({ run, open, database, electron }, paths) {
+  const selected = join(paths.home, 'backup.sqlite');
+  const stagedPath = join(paths.home, 'staged.sqlite');
+  save(paths, 'backup.sqlite', bytes(paths, store));
+  database({ databasePath: selected }, (db) => {
+    db.exec('PRAGMA journal_mode=DELETE; DROP TABLE import_changes');
+    assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  });
+  const selectedHash = hash(paths, 'backup.sqlite');
+  // Closed, damaged destination. Distinct sentinels make swapped files visible.
+  writeFileSync(paths.databasePath, 'failed destination');
+  const sidecars = ['-wal', '-shm', '-journal'].map((suffix) => store + suffix);
+  for (const name of sidecars) save(paths, name, 'original ' + name);
+  const retained = [...files, store, ...sidecars];
+  const hashes = () => Object.fromEntries(retained.map((name) => [name, hash(paths, name)]));
+  const before = hashes();
+  function unchanged(peer) {
+    assert.deepEqual(hashes(), before, peer);
+    assert.equal(hash(paths, 'backup.sqlite'), selectedHash, peer);
+    assert.deepEqual(
+      readdirSync(paths.home).filter((name) => /\.(failed|restore)-|^staged\.sqlite/.test(name)),
+      [],
+      peer,
+    );
+  }
+  await isolated(paths, async () => {
+    // Rust rejects the staged schema before replacing the destination.
+    run(paths, 'reject_incomplete_backup');
+    unchanged('Rust recovery');
+    // Electron validates the image, then discovers the schema error after
+    // swapping in the staged database. Startup must restore every companion.
+    await electron.createVerifiedRepositoryBackup(selected, stagedPath);
+    await assert.rejects(
+      open(paths, { stagedPath }).then((client) => client.close()),
+      /Unrecognized or incomplete Unified Library schema/,
+    );
+    unchanged('Electron recovery');
+  });
+}
+
 export async function rehearseRollback(harness) {
   const { profile, project, instruments, archive, snapshot, database, open, run } = harness;
   const original = profile();
@@ -158,6 +200,7 @@ export async function rehearseRollback(harness) {
     return destination;
   }
 
+  await rejectIncompleteBackup(harness, restore());
   const trial = restore();
   await isolated(trial, async () => {
     const client = await open(trial);
@@ -214,6 +257,6 @@ export async function rehearseRollback(harness) {
   assert.deepEqual(manifest(backup), verified);
   assert.deepEqual(manifest(trial), failed);
   console.log(
-    'Disposable rollback passed: verified SQLite, nested payloads, unresolved XML, migration state, recovery copy, media and retained trial',
+    'Disposable rollback passed: verified SQLite, nested payloads, unresolved XML, migration state, recovery copy, media, incomplete backup refusal, preserved sidecars and retained trial',
   );
 }

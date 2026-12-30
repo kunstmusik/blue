@@ -1296,3 +1296,15 @@ Run `pnpm rust:ui:test -- --ignored --nocapture --test-threads=1 desktop_dense_s
 | Nested BSB  |     1.76 / 1.87 |   1.58 / 1.65 |   1.62 / 1.66 |
 
 Dense pan took 27.90 / 28.44 and selection 106.89 / 112.81. All 2,000 positions were checked after 23 retained edits. The other probes undo to their original state between samples. No elapsed-time gates. Repeat with release binaries and presented frames before inferring user latency.
+
+## Phase 393 Candidate downgrade and recovery
+
+Used Ubuntu 24.04.4 with Xvfb and software Vulkan. Compared 1a0534d9c660 (artifact 18211540031, [pinned digest](#phase-375-installed-linux-rollback)) with ee570a411699. Both Debian control archives contained only control metadata. A separate private dpkg database cycled older → candidate → older. Each step reported the expected package version and recursively matched a separate installation. This used `--root`, `--force-not-root` and `--force-depends` without system writes. It does not establish dependency resolution or privileged installation.
+
+Ran the [package driver](../../../scripts/performance/linux-packaged-rollback.py) separately with the two installed executables and with the older executable and the candidate’s extracted AppRun. Both [observations](phase393-rollback.jsonl) passed. The candidate was killed after both autosaves appeared. Checksum, path, private snapshot and sibling XML agreed. The original project and WAV survived. The earlier executable opened a recovered copy with the same relative media, accepted another marker, undid and quit. Recovery used the verified copy in place of the native picker.
+
+Across three launches the legacy instrument imported once. Downgrade retained six library nodes with the 20,632-byte WAL and 120% zoom. The initial backup restored five nodes at 110%. The database alone missed the latest folder. Layout and folder changes used synthetic inputs. Both backups and legacy sources stayed intact.
+
+On Apple silicon the two Linux driver unit tests and 70 desktop cases passed with one ignored. Four separate engine runs covered publication, cancellation and retry. These include failed-save recovery, competing windows, render cleanup and destination protection at test seams. Forced interruption during actual disk writes, a native recovery picker and whole-system rollback on Windows and macOS remain open. Use isolated accounts and preserved profiles there.
+
+The [cross-client rollback harness](../../../rust/parity/rollback.mjs) also passed separately and in `pnpm rust:libraries:test` with all 22 library integration tests. A backup lacking import_changes passed SQLite integrity checks. Rust refused the staged image. The Electron repository refused startup and restored the damaged destination and its distinct WAL, SHM and journal sentinels. Both retained the selected backup, settings, XML and media by digest. These companions were controlled closed-file inputs. The Linux trial used a committed, uncheckpointed WAL left by a synthetic writer after exit.
