@@ -1039,3 +1039,24 @@ At `96e11ead0` the [Windows suite](https://github.com/kunstmusik/blue/actions/ru
 The Score comparison used release test binaries. Installer checks cover the packaged applications separately.
 
 The workflow finished with 16 successful jobs and one reference job skipped by branch policy. The [macOS MIDI simulation](https://github.com/kunstmusik/blue/actions/runs/52624439678/job/162870531824) passed 13 tests with two ignored after a runner capacity cancellation and targeted retry. The stock Csound jobs on [Windows](https://github.com/kunstmusik/blue/actions/runs/52624439678/job/162846863198), [Linux](https://github.com/kunstmusik/blue/actions/runs/52624439678/job/162846863375) and [macOS](https://github.com/kunstmusik/blue/actions/runs/52624439678/job/162846862727) each passed 25 native tests and both Rust loopback tests. Physical audio and MIDI devices remain unverified by these jobs.
+
+## Phase 358g Windows Generated CSD isolation
+
+The [original Windows study](#windows-server-2022-x86-64) measured a 10.05% increase in the median time to change a dense project's range with Generated CSD visible (32.031 to 35.250 ms). That interval includes the command, preview update, observers and headless frame. The largest increase was in the remaining work after subtracting command and pane time per sample (14.516 to 16.233 ms). The two revisions changed Score control creation and menu handling. They share the same generation and preview code. The original test always exercised Score before activating Generated CSD.
+
+The [Windows Server 2022 repeat](https://github.com/kunstmusik/blue/actions/runs/52638059073/job/162892611464) used the [panel order protocol](../../changes/measure-desktop-composition-workloads/design.md#windows-generated-csd-isolation) at `95ce095b8` with release builds of A (`da39aa7cc`) and B (`522dcd196`), Rust 1.101.0 and four logical processors. This AMD runner was family 25 model 17. The earlier runner was family 26 model 2. Compare revisions within each run. The same ignored test was instrumented in both checkouts to verify both panel states and optionally skip the preceding 69 Score actions. Both paths initially open Score. The direct path switches immediately. The other path carries the earlier edits, history and allocations into the Generated CSD phase.
+
+The [archive](https://github.com/kunstmusik/blue/actions/runs/52638059073/artifacts/18197205544) matched SHA-256 `0b23718f4c366cacdc0b5e24b38626db79c0412a84238d999bf602540fa06d9f`. All ten CSVs rebuilt byte for byte from 40 fresh processes. The [combined samples](score-panel-order-windows-x64.csv) retain each series in execution order with four labeled runs per row. The order column records A and B chronology. Within each build the first occurrence is run 1 and the second is run 2. All 4,800 generated lengths matched the original Windows data for the corresponding workload. This checks workload size only.
+
+Pooled range edit times in milliseconds, with nearest-rank p95. Each isolated dense condition has eight before/after pairs. Each process contributes 20 measured edits after three warmup sequences.
+
+| Visible panel and preceding work   | Edits per build | Median A | Median B |  p95 A | p95 B |
+| ---------------------------------- | --------------: | -------: | -------: | -----: | ----: |
+| Generated CSD immediately          |             160 |    38.11 |    38.20 |  40.41 | 40.83 |
+| Generated CSD after Score exercise |             160 |    38.34 |    38.32 |  40.92 | 41.65 |
+| Generated CSD in full suite        |              40 |    38.48 |    38.72 |  40.90 | 42.05 |
+| Score in isolated dense exercise   |             160 |   128.62 |    37.59 | 132.29 | 42.96 |
+
+The original slowdown did not repeat. The median paired change in process medians was +0.037 ms direct and +0.057 ms after Score. For command, pane and remaining work respectively, the direct changes were +0.118, −0.123 and −0.124 ms and the changes after Score were +0.012, +0.011 and −0.027 ms. Compute each median independently. Undo and Redo medians with Generated CSD visible fell by 0.7–1.7% in the isolated conditions. The small increases in edit p95 and the original host-specific observation remain unexplained. Score-visible edits improved in all eight pairs (70.8% lower pooled median).
+
+The tapePiece Score control changed direction between the suite (19.92 to 19.40 ms) and a fresh process (19.62 to 20.01 ms). Its two isolated pairs also differed in direction. Retain the viewport optimization. These results do not justify a runtime change. If a slowdown recurs on a dedicated Windows machine, time parsing, editor replacement and deferred frame work separately and compare on that same machine. Installed presentation and physical input latency remain open.

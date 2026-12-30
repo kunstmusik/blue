@@ -17,7 +17,7 @@ See the [measurement protocol and current results](../../specs/rust-development/
 
 - [x] 1.7 Compare the [optimized headless Score workload](../../specs/rust-development/evidence.md#phase-358e-optimized-score-comparison) on Linux and Windows with identical pinned revisions, both run orders and complete raw sample checks. Record timing limits and preserve the existing manual debug workflow.
 
-- [ ] 1.8 Isolate the Windows Generated CSD result with and without preceding Score edits. Repeat tapePiece independently, retain raw observations and review the component timings before considering runtime changes.
+- [x] 1.8 Isolate the [Windows Generated CSD result](../../specs/rust-development/evidence.md#phase-358g-windows-generated-csd-isolation) with and without preceding Score edits. Repeat tapePiece independently, retain raw observations and review the component timings before considering runtime changes.
 
 ## Delivery
 
