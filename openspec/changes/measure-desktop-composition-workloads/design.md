@@ -27,3 +27,7 @@ No visible change. This work adds verification and evidence for existing behavio
 ## Constitution and license review
 
 Original GPL-3.0-or-later verification within Blue. Preserve fixture provenance and existing notices under LICENSING.md. No new runtime, build or packaging dependencies, native integration, Node requirement, bundled assets or helper operations. Preserve Principle IV. Hosts own grants and execution, GPUI Project Play uses a committed snapshot and its private qualified server. Keep standalone execution separate.
+
+### Phase 355 packaged Linux trial
+
+Use five fresh process launches in separate Xvfb sessions with independent temporary profiles and unchanged copies of sine.blue. Observe the first named project window, Add Marker, Undo, Redo, Save, Close Project and Quit from xdotool. Verify the saved project separately. Use monotonic observations, per-process resident pages including observable descendants, peak sampled RSS and RSS five seconds after returning to Welcome. Keep failed trials, record hashes and report descriptive results without a p95. System file caching, shared pages, display presentation and short-lived workers limit interpretation. This measures the packaged Rust process. The controlled paired protocol stays open.
