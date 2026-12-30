@@ -19,6 +19,8 @@ See the [measurement protocol and current results](../../specs/rust-development/
 
 - [x] 1.8 Isolate the [Windows Generated CSD result](../../specs/rust-development/evidence.md#phase-358g-windows-generated-csd-isolation) with and without preceding Score edits. Repeat tapePiece independently, retain raw observations and review the component timings before considering runtime changes.
 
+- [x] 1.9 Measure [five fresh Linux package launches](../../specs/rust-development/evidence.md#phase-355-fresh-packaged-linux-sessions) with edits, save and retained process RSS. Keep presented frames and paired comparisons open.
+
 ## Delivery
 
 - [ ] 2.1 Checks — Run `node scripts/check-electron-parity.mjs`, `pnpm spec:check` and `git diff --check`. Separate simulated, runtime and physical results on macOS, Linux and Windows. Keep unavailable checks open with a next step in platforms.md.

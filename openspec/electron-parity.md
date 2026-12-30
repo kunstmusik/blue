@@ -76,6 +76,8 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Offscreen Score controls](specs/desktop-workbench/evidence.md#phase-358b-dense-score-controls) retain full marquee and placement geometry. Simulated coverage includes focus after a menu scrolls out of view and dragging newly visible objects. [Optimized Linux and Windows measurements](specs/rust-development/evidence.md#phase-358e-optimized-score-comparison) cover range edits, Undo and Redo. The [Windows repeat](specs/rust-development/evidence.md#phase-358g-windows-generated-csd-isolation) isolates preceding Score work from Generated CSD measurements. Installed input-to-display comparisons remain open.
 
+The [Linux package observations](specs/rust-development/evidence.md#phase-355-fresh-packaged-linux-sessions) cover launch, edit, save and memory after Close Project. Compare native presentation separately.
+
 ## Window panels
 
 [Constrained dialogs](specs/desktop-workbench/evidence.md#phase-351-constrained-dialogs) have simulated control and focus checks. [Completion and managed hints](specs/desktop-workbench/evidence.md#phase-351-managed-overlays) have simulated popup checks. Full label fit and screen reader output remain open.
