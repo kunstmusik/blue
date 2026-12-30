@@ -80,6 +80,8 @@ The [Linux package observations](specs/rust-development/evidence.md#phase-355-fr
 
 The [packaged Linux rollback check](specs/desktop-workbench/evidence.md#phase-352-automated-package-rollback) covers two Rust builds, including retained media and library journals. Electron profile migration remains separate.
 
+[Windows exFAT exports](specs/rust-development/platforms.md#phase-348-wav-publication-on-disposable-storage) passed on a hosted virtual disk. Rust preserved competing WAV and CSD destinations. Physical USB storage and Electron publication remain separate.
+
 ## Window panels
 
 [Constrained dialogs](specs/desktop-workbench/evidence.md#phase-351-constrained-dialogs) have simulated control and focus checks. [Completion and managed hints](specs/desktop-workbench/evidence.md#phase-351-managed-overlays) have simulated popup checks. Full label fit and screen reader output remain open.

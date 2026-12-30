@@ -23,7 +23,7 @@ See the [measurement protocol and current results](../../specs/rust-development/
 
 ## Delivery
 
-- [ ] 2.1 Checks — Run `node scripts/check-electron-parity.mjs`, `pnpm spec:check` and `git diff --check`. Separate simulated, runtime and physical results on macOS, Linux and Windows. Keep unavailable checks open with a next step in platforms.md.
-- [ ] 2.2 Licensing — Verify provenance, notices and unchanged distribution inventories against design.md.
-- [ ] 2.3 Review — Obtain independent adversarial review of failures, scope, evidence, new Node requirements and expanded helper responsibilities. Resolve findings and rerun affected checks.
+- [x] 2.1 Checks — Run `node scripts/check-electron-parity.mjs`, `pnpm spec:check` and `git diff --check`. Separate simulated, runtime and physical results on macOS, Linux and Windows. Keep unavailable checks open with a next step in platforms.md.
+- [x] 2.2 Licensing — Verify provenance, notices and unchanged distribution inventories against design.md.
+- [x] 2.3 Review — Obtain independent adversarial review of failures, scope, evidence, new Node requirements and expanded helper responsibilities. Resolve findings and rerun affected checks.
 - [ ] 2.4 Evidence — Update `openspec/specs/rust-development/evidence.md`, electron-parity.md and the roadmap with results and limits. Run `pnpm spec:ready measure-desktop-composition-workloads` before archive.
