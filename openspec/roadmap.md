@@ -930,7 +930,7 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 ### Phase 364 — Share layout persistence machinery
 
-Share the bounded regular-file reader and coalescing writer used by [workbench preferences](../apps/blue/src/workbench/preferences/storage.rs) and [window bounds](../apps/blue/src/window_layout/storage.rs). Keep independent owners and latest snapshots per profile. Verify in-flight replacement, competing profiles, bounded reads, atomic writes, error reporting, poison handling and shutdown drains. Zoom needs individual results and Recents merges ordered operations. Leave those stores alone.
+[Shared bounded reads and coalesced publication](specs/rust-development/evidence.md#phase-364-layout-persistence) across panel and window layouts. Each owner retains its worker, revisions, warnings and quit hook. Zoom and Recents remain independent.
 
 ### Phase 365 — Consolidate dynamic Mixer contracts
 

@@ -3,26 +3,18 @@
 //! quit flush, and monotonic revision tracking.
 use super::{FILENAME, Snapshot, parse_snapshot};
 use crate::{
-    atomic_file,
+    layout_storage::{self, MAX_FILE_BYTES, Writer},
     preference_warnings::{Preference, Reporter},
 };
 use gpui_kit::{App, Global};
-use std::{
-    fs::{self, File},
-    io::{self, Read, Write},
-    path::{Path, PathBuf},
-    sync::{Arc, Condvar, LockResult, Mutex, MutexGuard},
-    thread::{self, JoinHandle},
-};
-
-const MAX_FILE_BYTES: usize = 256 * 1024;
+use std::{io, path::PathBuf, thread::JoinHandle};
 
 #[derive(Default)]
 struct State {
     snapshot: Snapshot,
     revision: u64,
     window_revisions: [u64; 2],
-    writer: Option<Writer>,
+    writer: Option<Writer<1>>,
 }
 
 impl Global for State {}
@@ -47,7 +39,7 @@ pub(crate) fn install(cx: &mut App, directory: Option<PathBuf>) {
 
     let state = if let Some(directory) = directory {
         let path = directory.join(FILENAME);
-        let snapshot = match read(&path) {
+        let snapshot = match layout_storage::read(&path, "window layout exceeds the byte limit") {
             Ok(bytes) => parse_snapshot(&bytes).unwrap_or_else(|| {
                 eprintln!(
                     "Ignoring unreadable or incompatible window layout from {}",
@@ -62,9 +54,14 @@ pub(crate) fn install(cx: &mut App, directory: Option<PathBuf>) {
                 Snapshot::default()
             }
         };
-        let writer = Writer::start(directory, Reporter::get(cx))
-            .inspect_err(|error| eprintln!("Cannot start window layout writer: {error}"))
-            .ok();
+        let writer = Writer::start(
+            "window-layout",
+            directory,
+            Reporter::get(cx),
+            [(FILENAME, Preference::Windows)],
+        )
+        .inspect_err(|error| eprintln!("Cannot start window layout writer: {error}"))
+        .ok();
         State {
             snapshot,
             revision: 0,
@@ -127,7 +124,7 @@ pub(crate) fn update(
     if state
         .writer
         .as_ref()
-        .is_none_or(|writer| !writer.queue.save(bytes.into()))
+        .is_none_or(|writer| !writer.save(0, bytes.into()))
     {
         reporter.published(Preference::Windows, false);
     }
@@ -157,7 +154,7 @@ pub(crate) fn reset(cx: &mut App) {
         state
             .writer
             .as_ref()
-            .is_some_and(|writer| writer.queue.save(bytes.into()))
+            .is_some_and(|writer| writer.save(0, bytes.into()))
     }) {
         reporter.published(Preference::Windows, false);
     }
@@ -169,43 +166,8 @@ pub(crate) fn reset(cx: &mut App) {
 #[cfg(test)]
 pub(crate) fn flush(cx: &App) {
     if let Some(writer) = cx.try_global::<State>().and_then(|s| s.writer.as_ref()) {
-        writer.queue.flush();
+        writer.flush();
     }
-}
-
-fn read(path: &Path) -> io::Result<Vec<u8>> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected a regular layout file",
-        ));
-    }
-    if metadata.len() > MAX_FILE_BYTES as u64 {
-        return Err(too_large());
-    }
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(MAX_FILE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_FILE_BYTES {
-        return Err(too_large());
-    }
-    Ok(bytes)
-}
-
-fn too_large() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        "window layout exceeds the byte limit",
-    )
-}
-
-fn replace(directory: &Path, bytes: &[u8]) -> io::Result<()> {
-    fs::create_dir_all(directory)?;
-    let path = directory.join(FILENAME);
-    atomic_file::stage(&path, |file| file.write_all(bytes))?.persist(path)?;
-    Ok(())
 }
 
 fn stop(cx: &mut App) -> Option<JoinHandle<()>> {
@@ -215,115 +177,5 @@ fn stop(cx: &mut App) -> Option<JoinHandle<()>> {
 fn join(worker: JoinHandle<()>) {
     if worker.join().is_err() {
         eprintln!("Window layout writer stopped unexpectedly");
-    }
-}
-
-#[derive(Default)]
-struct Queue {
-    state: Mutex<Pending>,
-    ready: Condvar,
-}
-
-#[derive(Default)]
-struct Pending {
-    bytes: Option<Arc<[u8]>>,
-    closed: bool,
-    #[cfg(test)]
-    writing: bool,
-}
-
-impl Queue {
-    fn wait_while(
-        &self,
-        predicate: impl FnMut(&mut Pending) -> bool,
-    ) -> LockResult<MutexGuard<'_, Pending>> {
-        self.ready.wait_while(self.state.lock()?, predicate)
-    }
-
-    fn save(&self, bytes: Arc<[u8]>) -> bool {
-        let accepted = if let Ok(mut pending) = self.state.lock()
-            && !pending.closed
-        {
-            pending.bytes = Some(bytes);
-            true
-        } else {
-            false
-        };
-        self.ready.notify_all();
-        accepted
-    }
-
-    fn close(&self) {
-        if let Ok(mut pending) = self.state.lock() {
-            pending.closed = true;
-        }
-        self.ready.notify_all();
-    }
-
-    #[cfg(test)]
-    fn flush(&self) {
-        drop(self.wait_while(|pending| pending.writing || pending.bytes.is_some()));
-    }
-}
-
-struct Writer {
-    queue: Arc<Queue>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Writer {
-    fn start(directory: PathBuf, reporter: Reporter) -> io::Result<Self> {
-        let queue = Arc::new(Queue::default());
-        let pending = queue.clone();
-        let thread = thread::Builder::new()
-            .name("window-layout".into())
-            .spawn(move || {
-                run(&pending, |bytes| {
-                    reporter.published(Preference::Windows, replace(&directory, bytes).is_ok());
-                });
-            })?;
-        Ok(Self {
-            queue,
-            thread: Some(thread),
-        })
-    }
-
-    fn stop(&mut self) -> Option<JoinHandle<()>> {
-        let thread = self.thread.take()?;
-        self.queue.close();
-        Some(thread)
-    }
-}
-
-impl Drop for Writer {
-    fn drop(&mut self) {
-        drop(self.stop());
-    }
-}
-
-fn run(queue: &Queue, mut write: impl FnMut(&[u8])) {
-    loop {
-        let Ok(mut pending) =
-            queue.wait_while(|pending| !pending.closed && pending.bytes.is_none())
-        else {
-            eprintln!("Window layout writer stopped: layout queue poisoned");
-            return;
-        };
-        let Some(bytes) = pending.bytes.take() else {
-            return;
-        };
-        #[cfg(test)]
-        {
-            pending.writing = true;
-        }
-        drop(pending);
-        write(&bytes);
-        #[cfg(test)]
-        {
-            if let Ok(mut pending) = queue.state.lock() {
-                pending.writing = false;
-            }
-            queue.ready.notify_all();
-        }
     }
 }

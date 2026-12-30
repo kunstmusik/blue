@@ -1,19 +1,17 @@
 //! App-owned layout preferences. The caller owns the versioned envelope and
 //! validates its meaning. Storage bounds the bytes and publishes whole files.
 use crate::{
-    atomic_file,
+    layout_storage::{self, MAX_FILE_BYTES, Writer},
     preference_warnings::{Preference, Reporter},
 };
 use gpui_kit::{App, Global};
 use std::{
-    fs::{self, File},
-    io::{self, Read, Write},
+    io,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, LockResult, Mutex, MutexGuard},
-    thread::{self, JoinHandle},
+    sync::Arc,
+    thread::JoinHandle,
 };
 
-const MAX_FILE_BYTES: usize = 256 * 1024;
 type Snapshots = [Option<Arc<[u8]>>; 3];
 
 #[derive(Clone, Copy)]
@@ -56,7 +54,7 @@ impl Profile {
 struct Preferences {
     layouts: Snapshots,
     revisions: [u64; 3],
-    writer: Option<Writer>,
+    writer: Option<Writer<3>>,
 }
 
 impl Global for Preferences {}
@@ -97,7 +95,7 @@ pub(in crate::workbench) fn install(cx: &mut App, directory: Option<PathBuf>) {
                 .ok()
                 .map(Arc::from)
         });
-        let writer = Writer::start(directory, Reporter::get(cx))
+        let writer = start_writer(directory, Reporter::get(cx))
             .inspect_err(|error| eprintln!("Cannot start workbench layout writer: {error}"))
             .ok();
         Preferences {
@@ -149,7 +147,7 @@ pub(in crate::workbench) fn save(cx: &mut App, profile: &str, data: Vec<u8>) {
     if preferences
         .writer
         .as_ref()
-        .is_none_or(|writer| !writer.queue.save(profile, data.clone()))
+        .is_none_or(|writer| !writer.save(profile as usize, data.clone()))
     {
         reporter.published(profile.preference(), false);
     }
@@ -163,43 +161,8 @@ pub(in crate::workbench) fn flush(cx: &App) {
         .try_global::<Preferences>()
         .and_then(|p| p.writer.as_ref())
     {
-        writer.queue.flush();
+        writer.flush();
     }
-}
-
-fn read(path: &Path) -> io::Result<Vec<u8>> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected a regular layout file",
-        ));
-    }
-    if metadata.len() > MAX_FILE_BYTES as u64 {
-        return Err(too_large());
-    }
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(MAX_FILE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_FILE_BYTES {
-        return Err(too_large());
-    }
-    Ok(bytes)
-}
-
-fn too_large() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        "workbench layout exceeds the byte limit",
-    )
-}
-
-fn replace(directory: &Path, profile: Profile, bytes: &[u8]) -> io::Result<()> {
-    fs::create_dir_all(directory)?;
-    let path = directory.join(profile.filename());
-    atomic_file::stage(&path, |file| file.write_all(bytes))?.persist(path)?;
-    Ok(())
 }
 
 fn stop(cx: &mut App) -> Option<JoinHandle<()>> {
@@ -212,139 +175,23 @@ fn join(worker: JoinHandle<()>) {
     }
 }
 
-#[derive(Default)]
-struct Queue {
-    state: Mutex<Pending>,
-    ready: Condvar,
+fn read(path: &Path) -> io::Result<Vec<u8>> {
+    layout_storage::read(path, "workbench layout exceeds the byte limit")
 }
 
-#[derive(Default)]
-struct Pending {
-    layouts: Snapshots,
-    closed: bool,
-    #[cfg(test)]
-    writing: bool,
+fn start_writer(directory: PathBuf, reporter: Reporter) -> io::Result<Writer<3>> {
+    Writer::start(
+        "workbench-layout",
+        directory,
+        reporter,
+        Profile::ALL.map(|p| (p.filename(), p.preference())),
+    )
 }
-
-impl Pending {
-    fn is_empty(&self) -> bool {
-        self.layouts.iter().all(Option::is_none)
-    }
-}
-
-impl Queue {
-    fn wait_while(
-        &self,
-        predicate: impl FnMut(&mut Pending) -> bool,
-    ) -> LockResult<MutexGuard<'_, Pending>> {
-        self.ready.wait_while(self.state.lock()?, predicate)
-    }
-
-    fn save(&self, profile: Profile, bytes: Arc<[u8]>) -> bool {
-        let accepted = if let Ok(mut pending) = self.state.lock()
-            && !pending.closed
-        {
-            pending.layouts[profile as usize] = Some(bytes);
-            true
-        } else {
-            false
-        };
-        self.ready.notify_all();
-        accepted
-    }
-
-    fn close(&self) {
-        if let Ok(mut pending) = self.state.lock() {
-            pending.closed = true;
-        }
-        // A worker asleep when the mutex was poisoned still needs to wake.
-        self.ready.notify_all();
-    }
-
-    #[cfg(test)]
-    fn flush(&self) {
-        drop(self.wait_while(|pending| pending.writing || !pending.is_empty()));
-    }
-}
-
-struct Writer {
-    queue: Arc<Queue>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Writer {
-    fn start(directory: PathBuf, reporter: Reporter) -> io::Result<Self> {
-        let queue = Arc::new(Queue::default());
-        let pending = queue.clone();
-        let thread = thread::Builder::new()
-            .name("workbench-layout".into())
-            .spawn(move || {
-                run(&pending, |profile, bytes| {
-                    reporter.published(
-                        profile.preference(),
-                        replace(&directory, profile, bytes).is_ok(),
-                    );
-                });
-            })?;
-        Ok(Self {
-            queue,
-            thread: Some(thread),
-        })
-    }
-
-    fn stop(&mut self) -> Option<JoinHandle<()>> {
-        let thread = self.thread.take()?;
-        self.queue.close();
-        Some(thread)
-    }
-}
-
-impl Drop for Writer {
-    fn drop(&mut self) {
-        // Normal application quit joins the worker. If the application is
-        // discarded without that hook, still wake the worker to drain and exit.
-        drop(self.stop());
-    }
-}
-
-fn run(queue: &Queue, mut write: impl FnMut(Profile, &[u8])) {
-    loop {
-        let Ok(mut pending) = queue.wait_while(|pending| !pending.closed && pending.is_empty())
-        else {
-            // Stop disk publication rather than trust partially updated layouts.
-            eprintln!("Workbench layout writer stopped: layout queue poisoned");
-            return;
-        };
-        if pending.is_empty() {
-            return;
-        }
-        // One writer per app publishes each batch before reading the next.
-        // New saves replace at most one pending snapshot per profile.
-        let layouts = std::mem::take(&mut pending.layouts);
-        #[cfg(test)]
-        {
-            pending.writing = true;
-        }
-        drop(pending);
-        for (profile, bytes) in Profile::ALL.into_iter().zip(layouts) {
-            if let Some(bytes) = bytes {
-                write(profile, &bytes);
-            }
-        }
-        #[cfg(test)]
-        {
-            if let Ok(mut pending) = queue.state.lock() {
-                pending.writing = false;
-            }
-            queue.ready.notify_all();
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui_kit::{self as gpui, TestAppContext};
+    use std::fs::{self, File};
 
     #[gpui::test]
     fn the_in_memory_store_is_optional_and_accepts_only_known_bounded_profiles(
@@ -387,101 +234,18 @@ mod tests {
     }
 
     #[test]
-    fn coalesces_each_profile_and_drains_every_pending_profile() {
-        let queue = Queue::default();
-        queue.save(Profile::Project, Arc::from(&b"old"[..]));
-        queue.save(Profile::Source, Arc::from(&b"source"[..]));
-        queue.save(Profile::Project, Arc::from(&b"new"[..]));
-        queue.close();
-
-        let mut writes = Vec::new();
-        run(&queue, |profile, bytes| {
-            writes.push((profile.filename(), bytes.to_vec()))
-        });
-        assert_eq!(
-            writes,
-            [
-                ("workbench-project.json", b"new".to_vec()),
-                ("workbench-source.json", b"source".to_vec()),
-            ]
-        );
-    }
-
-    fn poison(queue: &Queue) {
-        assert!(
-            std::panic::catch_unwind(|| {
-                let _pending = queue.state.lock().unwrap();
-                panic!("simulate a panic while holding the layout queue");
-            })
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn poisoned_queue_never_publishes_pending_layouts() {
-        let queue = Queue::default();
-        queue.save(Profile::Project, Arc::from(&b"pending"[..]));
-        poison(&queue);
-
-        queue.save(Profile::Project, Arc::from(&b"new"[..]));
-        queue.flush();
-        queue.close();
-        run(&queue, |_, _| {
-            panic!("published a layout from a poisoned queue")
-        });
-    }
-
-    #[test]
-    fn shutdown_wakes_a_waiter_whose_lock_became_poisoned() {
-        use std::{sync::mpsc, time::Duration};
-
-        let queue = Arc::new(Queue::default());
-        let (waiting, started) = mpsc::sync_channel(1);
-        let (finished, stopped) = mpsc::sync_channel(1);
-        let thread = thread::spawn({
-            let queue = queue.clone();
-            move || {
-                let mut waiting = Some(waiting);
-                let result = queue.wait_while(|pending| {
-                    if let Some(waiting) = waiting.take() {
-                        waiting.send(()).unwrap();
-                    }
-                    !pending.closed && pending.is_empty()
-                });
-                finished.send(result.is_err()).unwrap();
-            }
-        });
-
-        // The mutex cannot be poisoned by this thread until the waiter has
-        // released it inside the condition wait.
-        started.recv_timeout(Duration::from_secs(5)).unwrap();
-        poison(&queue);
-        let mut writer = Writer {
-            queue,
-            thread: Some(thread),
-        };
-        let worker = writer.stop().unwrap();
-        assert!(stopped.recv_timeout(Duration::from_secs(5)).unwrap());
-        worker.join().unwrap();
-    }
-
-    #[test]
     fn flush_waits_for_publication_and_shutdown_drains_after_a_failure() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(Profile::Preview.filename());
         fs::create_dir(&path).unwrap();
         let reporter = Reporter::default();
-        let mut writer = Writer::start(directory.path().to_owned(), reporter.clone()).unwrap();
-        writer
-            .queue
-            .save(Profile::Preview, Arc::from(&b"blocked"[..]));
-        writer.queue.flush();
+        let mut writer = start_writer(directory.path().to_owned(), reporter.clone()).unwrap();
+        writer.save(Profile::Preview as usize, Arc::from(&b"blocked"[..]));
+        writer.flush();
         assert!(path.is_dir());
         assert!(reporter.failed(Preference::Preview));
-        writer
-            .queue
-            .save(Profile::Project, Arc::from(&b"other"[..]));
-        writer.queue.flush();
+        writer.save(Profile::Project as usize, Arc::from(&b"other"[..]));
+        writer.flush();
         assert!(reporter.failed(Preference::Preview));
         assert!(!reporter.failed(Preference::Project));
         assert_eq!(
@@ -490,20 +254,42 @@ mod tests {
         );
 
         fs::remove_dir(&path).unwrap();
-        writer
-            .queue
-            .save(Profile::Preview, Arc::from(&b"first"[..]));
-        writer.queue.flush();
+        writer.save(Profile::Preview as usize, Arc::from(&b"first"[..]));
+        writer.flush();
         assert_eq!(read(&path).unwrap(), b"first");
         assert!(!reporter.failed(Preference::Preview));
 
-        writer
-            .queue
-            .save(Profile::Preview, Arc::from(&b"second"[..]));
-        writer
-            .queue
-            .save(Profile::Preview, Arc::from(&b"final"[..]));
+        writer.save(Profile::Preview as usize, Arc::from(&b"second"[..]));
+        writer.save(Profile::Preview as usize, Arc::from(&b"final"[..]));
         writer.stop().unwrap().join().unwrap();
         assert_eq!(read(&path).unwrap(), b"final");
+    }
+
+    #[gpui::test]
+    fn reinstall_drains_only_panels_then_quit_drains_both_layout_stores(cx: &mut TestAppContext) {
+        use crate::window_layout::{self, storage as windows};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        cx.update(|cx| {
+            install(cx, Some(path.to_owned()));
+            windows::install(cx, Some(path.to_owned()));
+            save(cx, "project", b"before".to_vec());
+            install(cx, Some(path.to_owned()));
+            assert_eq!(load(cx, "project").unwrap(), b"before");
+            windows::reset(cx);
+            save(cx, "project", b"after".to_vec());
+            save(cx, "source", b"source".to_vec());
+        });
+        cx.update(App::shutdown);
+        assert_eq!(
+            fs::read(path.join("workbench-project.json")).unwrap(),
+            b"after"
+        );
+        assert_eq!(
+            fs::read(path.join("workbench-source.json")).unwrap(),
+            b"source"
+        );
+        let bytes = fs::read(path.join(window_layout::FILENAME)).unwrap();
+        assert!(window_layout::parse_snapshot(&bytes).is_some());
     }
 }

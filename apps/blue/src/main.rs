@@ -10,6 +10,7 @@ mod file_dialog;
 mod fonts;
 mod history;
 mod launch;
+mod layout_storage;
 mod lifecycle;
 #[cfg(target_os = "macos")]
 mod macos;
