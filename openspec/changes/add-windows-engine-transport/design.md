@@ -1,6 +1,6 @@
 ## Context
 
-Electron's `packages/blue-app/src/main/engine-endpoints.ts` and `engine-session.ts` (`fff17d9bf`) allocate a loopback TCP port pair (`tcp://127.0.0.1:<controlPort>` and `tcp://127.0.0.1:<pubPort>`) on Windows and pass them via `--control-endpoint` and `--pub-endpoint` to `blue-engine`. `native/blue-engine` already supports TCP loopback endpoints and checks the launch name via `Request::LaunchName`. Rust currently gates `blue-host::engine::unix` and `zmq.rs` to macOS/Linux IPC sockets only.
+Electron's `packages/blue-app/src/main/engine-endpoints.ts` and `engine-session.ts` (`fff17d9bf`) allocate a loopback TCP port pair (`tcp://127.0.0.1:<controlPort>` and `tcp://127.0.0.1:<pubPort>`) on Windows and pass them via `--control-endpoint` and `--pub-endpoint` to `blue-engine`. `native/blue-engine` already supports TCP loopback endpoints and checks the launch name via `Request::LaunchName`. Before Windows support, the Rust engine worker and `zmq.rs` used macOS/Linux IPC sockets only. The shared [session worker](../../../rust/crates/blue-host/src/engine/session.rs) now uses private IPC by default on macOS and Linux and authenticated loopback TCP on Windows.
 
 ## Decisions
 

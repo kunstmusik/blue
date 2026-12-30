@@ -14,6 +14,14 @@ pub(super) use mixer::{
 };
 mod orchestra;
 mod parameters;
+#[cfg(unix)]
+mod posix;
+#[cfg(unix)]
+use posix::{OwnedChild, random_writer};
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::{OwnedChild, random_writer};
 mod scheduled;
 #[cfg(windows)]
 mod staged_file;
@@ -33,10 +41,10 @@ use std::{
     collections::HashSet,
     ffi::{CString, OsString},
     fs::{self, DirBuilder, File},
-    io::{self, Read},
+    io,
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::PathBuf,
-    process::{Child, Command as Process, Stdio},
+    process::{Command as Process, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -47,34 +55,17 @@ use std::{
 };
 #[cfg(unix)]
 use std::{
-    ffi::c_int,
     fs::Metadata,
     os::unix::{
         ffi::OsStrExt,
         fs::{DirBuilderExt, FileTypeExt, MetadataExt},
-        net::UnixStream,
     },
-};
-#[cfg(windows)]
-use std::{
-    os::windows::{io::AsRawHandle, process::CommandExt},
-    sync::Mutex,
-    thread::JoinHandle,
 };
 
 const TICK: Duration = Duration::from_millis(5);
 const POLL: Duration = Duration::from_millis(20);
 const CLEANUP: Duration = Duration::from_millis(500);
 const LOG_TAIL: usize = 8192;
-#[cfg(unix)]
-const SIGTERM: c_int = 15; // macOS and Linux signal.h
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-#[cfg(unix)]
-unsafe extern "C" {
-    fn kill(pid: c_int, signal: c_int) -> c_int;
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResolvedTransport {
@@ -121,49 +112,6 @@ fn allocate_tcp_pair() -> Result<(u16, u16), EngineError> {
         ));
     }
     Ok((control_port, pub_port))
-}
-
-#[cfg(unix)]
-fn random_writer() -> Result<[u8; 16], EngineError> {
-    let mut writer = [0_u8; 16];
-    File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut writer))
-        .map_err(|e| EngineError::Io("Read Blue Engine launch identity", e))?;
-    Ok(writer)
-}
-
-#[cfg(windows)]
-fn random_writer() -> Result<[u8; 16], EngineError> {
-    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
-    #[link(name = "bcrypt")]
-    unsafe extern "system" {
-        fn BCryptGenRandom(
-            algorithm: *mut std::ffi::c_void,
-            buffer: *mut u8,
-            count: u32,
-            flags: u32,
-        ) -> i32;
-    }
-    let mut writer = [0_u8; 16];
-    // SAFETY: writer is a valid writable 16-byte buffer; null algorithm with
-    // BCRYPT_USE_SYSTEM_PREFERRED_RNG selects the system CSPRNG.
-    let status = unsafe {
-        BCryptGenRandom(
-            std::ptr::null_mut(),
-            writer.as_mut_ptr(),
-            writer.len() as u32,
-            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-        )
-    };
-    if status != 0 {
-        return Err(EngineError::Io(
-            "Read Blue Engine launch identity",
-            io::Error::other(format!(
-                "BCryptGenRandom failed with NTSTATUS 0x{status:08x}"
-            )),
-        ));
-    }
-    Ok(writer)
 }
 
 fn endpoint_arg(endpoint: &CString) -> OsString {
@@ -550,312 +498,6 @@ fn configure_engine_command(config: &EngineConfig, private: &Private) -> Process
             .env("BLUE_SHARED_PLAYBACK_TEST_PROFILE", "1");
     }
     command
-}
-
-#[cfg(unix)]
-struct OwnedChild {
-    child: Child,
-    log: UnixStream,
-    output: LogTail,
-    reaped: bool,
-    hard_abort: bool,
-}
-
-#[cfg(unix)]
-impl OwnedChild {
-    fn spawn(config: &EngineConfig, private: &Private) -> Result<Self, EngineError> {
-        let (log, writer) =
-            UnixStream::pair().map_err(|e| EngineError::Io("Create engine diagnostic pipe", e))?;
-        log.set_nonblocking(true)
-            .map_err(|e| EngineError::Io("Set engine diagnostics nonblocking", e))?;
-        let stdout: std::os::fd::OwnedFd = writer
-            .try_clone()
-            .map_err(|e| EngineError::Io("Duplicate engine diagnostic pipe", e))?
-            .into();
-        let stderr: std::os::fd::OwnedFd = writer.into();
-        let mut command = configure_engine_command(config, private);
-        command.stdout(stdout).stderr(stderr);
-        let child = command
-            .spawn()
-            .map_err(|e| EngineError::Io("Launch Blue Engine executable", e))?;
-        Ok(Self {
-            child,
-            log,
-            output: LogTail::new(),
-            reaped: false,
-            hard_abort: false,
-        })
-    }
-
-    fn drain(&mut self) {
-        let mut buffer = [0_u8; 4096];
-        for _ in 0..8 {
-            match self.log.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(n) => self.output.push(&buffer[..n]),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
-            }
-        }
-    }
-
-    fn take_output(&mut self) -> Vec<u8> {
-        self.output.take_pending()
-    }
-
-    fn output_snapshot(&self) -> String {
-        self.output.snapshot()
-    }
-
-    fn check(&mut self) -> Result<(), EngineError> {
-        self.drain();
-        match self.child.try_wait() {
-            Ok(None) => Ok(()),
-            Ok(Some(status)) => {
-                self.reaped = true;
-                self.drain();
-                Err(EngineError::Exited {
-                    status,
-                    output: self.output.snapshot(),
-                })
-            }
-            Err(e) => Err(EngineError::Io("Observe owned Blue Engine child", e)),
-        }
-    }
-
-    fn reap(&mut self) -> Result<(), EngineError> {
-        self.drain();
-        if self.reaped {
-            return Ok(());
-        }
-        let status = self
-            .child
-            .try_wait()
-            .map_err(|e| EngineError::Io("Poll Blue Engine exit", e))?;
-        if status.is_none() && !self.hard_abort {
-            // The engine handles SIGTERM and closes its own ZeroMQ binders.
-            if let Ok(pid) = c_int::try_from(self.child.id()) {
-                // SAFETY: Only this worker waits on the child. While unreaped the
-                // PID cannot be reused even if the child exits before this call.
-                unsafe { kill(pid, SIGTERM) };
-            }
-            let deadline = Instant::now() + CLEANUP;
-            while Instant::now() < deadline {
-                self.drain();
-                if self
-                    .child
-                    .try_wait()
-                    .map_err(|e| EngineError::Io("Poll Blue Engine exit", e))?
-                    .is_some()
-                {
-                    self.reaped = true;
-                    return Ok(());
-                }
-                thread::sleep(TICK);
-            }
-        }
-        if status.is_none() {
-            let _ = self.child.kill();
-        }
-        self.child
-            .wait()
-            .map_err(|e| EngineError::Io("Reap Blue Engine child", e))?;
-        self.reaped = true;
-        Ok(())
-    }
-}
-
-#[cfg(windows)]
-fn peek_pipe_available(pipe: &impl AsRawHandle) -> io::Result<usize> {
-    use std::{ffi::c_void, ptr::null_mut};
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn PeekNamedPipe(
-            pipe: *mut c_void,
-            buffer: *mut c_void,
-            size: u32,
-            read: *mut u32,
-            available: *mut u32,
-            remaining: *mut u32,
-        ) -> i32;
-    }
-    let mut count = 0;
-    // SAFETY: The borrowed child pipe is live and count is a writable DWORD.
-    // Peek requests only the available byte count without copying data.
-    if unsafe {
-        PeekNamedPipe(
-            pipe.as_raw_handle(),
-            null_mut(),
-            0,
-            null_mut(),
-            &mut count,
-            null_mut(),
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(count as usize)
-}
-
-#[cfg(windows)]
-fn spawn_log_reader<R: Read + AsRawHandle + Send + 'static>(
-    mut reader: R,
-    output: Arc<Mutex<LogTail>>,
-    stop: Arc<AtomicBool>,
-) -> JoinHandle<()> {
-    thread::spawn(move || {
-        let mut buffer = [0_u8; 4096];
-        let mut post_stop_bytes: usize = 0;
-        loop {
-            let stopping = stop.load(Ordering::Acquire);
-            if stopping && post_stop_bytes >= LOG_TAIL {
-                break;
-            }
-            match peek_pipe_available(&reader) {
-                Ok(0) => {
-                    if stopping {
-                        break;
-                    }
-                    thread::sleep(TICK);
-                }
-                Ok(avail) => {
-                    let budget = if stopping {
-                        LOG_TAIL - post_stop_bytes
-                    } else {
-                        buffer.len()
-                    };
-                    let size = avail.min(buffer.len()).min(budget);
-                    match reader.read(&mut buffer[..size]) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            if let Ok(mut tail) = output.lock() {
-                                tail.push(&buffer[..n]);
-                            }
-                            if stopping {
-                                post_stop_bytes = post_stop_bytes.saturating_add(n);
-                            }
-                        }
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                        Err(_) => break,
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-    })
-}
-
-#[cfg(windows)]
-struct OwnedChild {
-    child: Child,
-    output: Arc<Mutex<LogTail>>,
-    stop_readers: Arc<AtomicBool>,
-    readers: Vec<JoinHandle<()>>,
-    reaped: bool,
-    // Set by shared peer checks on fatal errors; Windows always terminates
-    // directly after Peer::cleanup() has sent Stop/Destroy.
-    #[allow(dead_code)]
-    hard_abort: bool,
-}
-
-#[cfg(windows)]
-impl OwnedChild {
-    fn spawn(config: &EngineConfig, private: &Private) -> Result<Self, EngineError> {
-        let mut command = configure_engine_command(config, private);
-        command
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW);
-        let mut child = command
-            .spawn()
-            .map_err(|e| EngineError::Io("Launch Blue Engine executable", e))?;
-        let output = Arc::new(Mutex::new(LogTail::new()));
-        let stop_readers = Arc::new(AtomicBool::new(false));
-        let mut readers = Vec::with_capacity(2);
-        if let Some(stdout) = child.stdout.take() {
-            readers.push(spawn_log_reader(
-                stdout,
-                Arc::clone(&output),
-                Arc::clone(&stop_readers),
-            ));
-        }
-        if let Some(stderr) = child.stderr.take() {
-            readers.push(spawn_log_reader(
-                stderr,
-                Arc::clone(&output),
-                Arc::clone(&stop_readers),
-            ));
-        }
-        Ok(Self {
-            child,
-            output,
-            stop_readers,
-            readers,
-            reaped: false,
-            hard_abort: false,
-        })
-    }
-
-    fn drain(&mut self) {}
-
-    fn join_readers(&mut self) {
-        self.stop_readers.store(true, Ordering::Release);
-        for handle in self.readers.drain(..) {
-            let _ = handle.join();
-        }
-    }
-
-    fn take_output(&mut self) -> Vec<u8> {
-        self.output
-            .lock()
-            .map(|mut tail| tail.take_pending())
-            .unwrap_or_default()
-    }
-
-    fn output_snapshot(&self) -> String {
-        self.output
-            .lock()
-            .map(|tail| tail.snapshot())
-            .unwrap_or_default()
-    }
-
-    fn check(&mut self) -> Result<(), EngineError> {
-        match self.child.try_wait() {
-            Ok(None) => Ok(()),
-            Ok(Some(status)) => {
-                self.reaped = true;
-                self.join_readers();
-                Err(EngineError::Exited {
-                    status,
-                    output: self.output_snapshot(),
-                })
-            }
-            Err(e) => Err(EngineError::Io("Observe owned Blue Engine child", e)),
-        }
-    }
-
-    fn reap(&mut self) -> Result<(), EngineError> {
-        if self.reaped {
-            self.join_readers();
-            return Ok(());
-        }
-        let status = self
-            .child
-            .try_wait()
-            .map_err(|e| EngineError::Io("Poll Blue Engine exit", e))?;
-        // Peer::cleanup() has already sent LaunchName, Stop, and Destroy;
-        // blue-engine.exe stays in its IPC loop until terminated.
-        if status.is_none() {
-            let _ = self.child.kill();
-        }
-        self.child
-            .wait()
-            .map_err(|e| EngineError::Io("Reap Blue Engine child", e))?;
-        self.reaped = true;
-        self.join_readers();
-        Ok(())
-    }
 }
 
 impl Drop for OwnedChild {

@@ -1,6 +1,6 @@
 //! Script the host's revision exchange without admitting a new processor.
 use super::*;
-use crate::engine::unix::mixer::{FIXED, Request, RevisionRequests, routing::ROUTING};
+use crate::engine::session::mixer::{FIXED, Request, RevisionRequests, routing::ROUTING};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 const PAIR: [NumericWrite; 2] = [
@@ -26,12 +26,12 @@ fn numeric_aliases_keep_the_native_decimal_grammar_and_do_not_overlap() {
     ] {
         let name = numeric_port(slot, ordinal);
         assert_eq!(name, format!("gk_blueRustMixerGain_{suffix}"));
-        assert!(crate::engine::unix::mixer::reserved_control(&name));
+        assert!(crate::engine::session::mixer::reserved_control(&name));
     }
-    assert!(crate::engine::unix::mixer::reserved_control(
+    assert!(crate::engine::session::mixer::reserved_control(
         "blue_route_send_0_1"
     ));
-    assert!(!crate::engine::unix::mixer::reserved_control("gain"));
+    assert!(!crate::engine::session::mixer::reserved_control("gain"));
 }
 
 #[test]
@@ -345,10 +345,10 @@ fn routed_dispatch_stages_both_controls_before_one_publication() {
 
 #[test]
 fn selector_descriptor_and_staging_use_only_known_labels_on_an_active_logical_token() {
-    assert!(crate::engine::unix::mixer::reserved_control(
+    assert!(crate::engine::session::mixer::reserved_control(
         "gS_blueRustMixerGain_13"
     ));
-    assert!(crate::engine::unix::mixer::reserved_control(
+    assert!(crate::engine::session::mixer::reserved_control(
         "gS_BlueMixerRack0_0"
     ));
     for invalid in ["", "../old.wav", "new.wav\0", "NEW.WAV", "other.wav"] {

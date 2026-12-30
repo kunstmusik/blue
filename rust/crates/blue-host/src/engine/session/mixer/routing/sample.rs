@@ -2,11 +2,11 @@
 //! Only the private filename reaches the native string initializer.
 //! The authored reference never enters the reader body or the wire.
 use super::*;
-use crate::engine::unix::mixer::{ColdDefinition, Owner};
+use crate::engine::session::mixer::{ColdDefinition, Owner};
 
 const OPCODE: &str = "blueRustMixerSample";
 
-pub(in crate::engine::unix::mixer) fn port(slot: u16) -> String {
+pub(in crate::engine::session::mixer) fn port(slot: u16) -> String {
     format!("gS_{OPCODE}_{slot}")
 }
 

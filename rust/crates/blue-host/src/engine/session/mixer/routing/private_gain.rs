@@ -2,7 +2,7 @@
 //! Keep its token through edits so two processors never fade in series.
 use super::wire::{NumericWrite, Selector};
 use super::*;
-use crate::engine::unix::mixer::{ColdDefinition, Owner};
+use crate::engine::session::mixer::{ColdDefinition, Owner};
 use blue_data::project::{LiveMixerGain, LiveMixerInput, LiveMixerProcessor};
 
 const OPCODE: &str = "blueRustMixerGain";

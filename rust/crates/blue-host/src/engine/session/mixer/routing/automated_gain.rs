@@ -1,7 +1,7 @@
 //! A gain inserted with a curve uses two fresh logical
 //! channels. The physical rack can change hands without reusing either name.
 use super::*;
-use crate::engine::unix::mixer::Owner;
+use crate::engine::session::mixer::Owner;
 use crate::engine::{AutomationUpdate, Curve, CurveKind};
 use blue_data::project::{
     EngineCurve, LiveMixerGainAutomation, LiveMixerInput, LiveMixerProcessor,
@@ -9,10 +9,10 @@ use blue_data::project::{
 };
 
 // No caller outside the routing proposal may choose the two aliases.
-pub(in crate::engine::unix) struct GainPair([AutomationUpdate; 2]);
+pub(in crate::engine::session) struct GainPair([AutomationUpdate; 2]);
 
 impl GainPair {
-    pub(in crate::engine::unix) fn entries(&self) -> &[AutomationUpdate; 2] {
+    pub(in crate::engine::session) fn entries(&self) -> &[AutomationUpdate; 2] {
         &self.0
     }
 }
@@ -120,7 +120,7 @@ fn failed_restore(error: DeliveryError) -> DeliveryError {
 }
 
 impl Peer<'_> {
-    pub(in crate::engine::unix) fn preview_inserted_gain(
+    pub(in crate::engine::session) fn preview_inserted_gain(
         &mut self,
         current: InsertedGainControl,
         value: Option<f64>,
@@ -131,7 +131,7 @@ impl Peer<'_> {
         })
     }
 
-    pub(in crate::engine::unix) fn update_inserted_gain(
+    pub(in crate::engine::session) fn update_inserted_gain(
         &mut self,
         current: InsertedGainControl,
         candidate: LiveMixerRoutingCandidate,

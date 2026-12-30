@@ -200,9 +200,9 @@ test('Windows export and managed file checks require named passes', () => {
     [
       host,
       [
-        'engine::unix::tests::unchanged_staged_recording_is_cleaned_up',
-        'engine::unix::tests::replaced_staged_recording_survives_private_cleanup',
-        'engine::unix::tests::staged_recording_sharing_violation_preserves_file_until_reader_closes',
+        'engine::session::tests::unchanged_staged_recording_is_cleaned_up',
+        'engine::session::tests::replaced_staged_recording_survives_private_cleanup',
+        'engine::session::tests::staged_recording_sharing_violation_preserves_file_until_reader_closes',
       ],
     ],
     [

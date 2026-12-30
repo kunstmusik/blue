@@ -16,7 +16,10 @@ use crate::engine::{
 #[cfg(not(unix))]
 use crate::engine::{EngineSession, Pass};
 #[cfg(unix)]
-use std::{io::Write, os::unix::fs::PermissionsExt};
+use std::{
+    io::{Read, Write},
+    os::unix::{fs::PermissionsExt, net::UnixStream},
+};
 
 fn pass(id: u64) -> Pass {
     Pass {
@@ -510,7 +513,7 @@ fn scripted(private: &Private, mode: &str) -> (EngineConfig, PathBuf) {
         "export BLUE_ENGINE_SCRIPTED_PEER={mode} BLUE_ENGINE_SCRIPTED_ZMQ={} \
          BLUE_ENGINE_SCRIPTED_TRACE={} BLUE_ENGINE_SCRIPTED_CONTROL=\"$2\" \
          BLUE_ENGINE_SCRIPTED_PUB=\"$4\" BLUE_ENGINE_SCRIPTED_NAME=\"$6\"\n\
-         exec {} --exact engine::unix::tests::scripted_peer",
+         exec {} --exact engine::session::tests::scripted_peer",
         shell_arg(&zmq_library()),
         shell_arg(&trace),
         shell_arg(&bin)

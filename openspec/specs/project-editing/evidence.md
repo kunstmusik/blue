@@ -165,7 +165,7 @@ invalidation and player stop path as other project edits.
 
 [Native tests](../../../rust/crates/blue-data/tests/structure.rs) check exact
 keys through history, abandoned branches, clip order and safe nesting.
-[Session tests](../../../apps/blue/src/project/session.rs) verify that a
+[Session tests](../../../apps/blue/src/project/session/tests.rs) verify that a
 duplicate exceeding the node budget cannot overwrite the saved file.
 The same 90,000-processor case rejected WASM export until removal.
 The save guard checks XML syntax and reader limits. Semantic round trips are
@@ -725,7 +725,7 @@ At 09f23ca18 plus this change, a layer insertion can address either a group or a
 
 Independent review found a Track ordering bug when both a caller and the Track providing an opcode departed. The regression suite checks both orders, a surviving caller, an originally protected lane and restoration of links. A second review found that generated numeric Track IDs can also resolve mixer strips by name. Removal now refuses a changed fallback route on a surviving enabled voice, including across groups. This conservative check applies even to voices that might not use a matching route. The tests distinguish safe exact associations from newly acquired or lost fallbacks. Immediate item color changes store only differing slots and their prior colors. They exclude descendants and neighboring rows. Frozen and Instance items with unsupported color targets reject the entire edit. Frozen is more restrictive than Electron and is tracked for Phase 202. The live comparison now normalizes both the raw RGB layer and the opaque item before deciding whether a color changed.
 
-The [portable context tests](../../../rust/crates/blue-data/tests/score_layout/context.rs), [Track dependency tests](../../../rust/crates/blue-data/tests/instrument_channels.rs), [desktop conflict test](../../../apps/blue/src/project/session.rs) and public wire probes check rejection, replay, empty owners, exact keys, redo preservation, branch-after-undo and file conflict. The desktop test observes the stop callback on structural edits and replay. It protects an externally changed file and reopens a separately saved copy. This is lifecycle evidence, with no physical audio claim.
+The [portable context tests](../../../rust/crates/blue-data/tests/score_layout/context.rs), [Track dependency tests](../../../rust/crates/blue-data/tests/instrument_channels.rs), [desktop conflict test](../../../apps/blue/src/project/session/tests.rs) and public wire probes check rejection, replay, empty owners, exact keys, redo preservation, branch-after-undo and file conflict. The desktop test observes the stop callback on structural edits and replay. It protects an externally changed file and reopens a separately saved copy. This is lifecycle evidence, with no physical audio claim.
 
 `pnpm rust:verify` passed. Native, Node WASM and Chromium WASM each passed 743 project XML, 516 CSD and 270 resource comparisons plus 38 host CSD comparisons. Counts are suite totals. New cases in [structure20](../../../rust/parity/structure20.mjs) and [layers21](../../../rust/parity/layers21.mjs) exercise nested changes and immediate colors against TypeScript, including equal RGB with different stored alpha. No project XML schema, runtime service or dependency changes.
 

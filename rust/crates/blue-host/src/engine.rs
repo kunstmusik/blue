@@ -13,13 +13,13 @@ pub use managed_input::{
 mod observation;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
 mod protocol;
-mod shared;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-mod unix;
+mod session;
+mod shared;
 #[cfg(windows)]
-pub(crate) use unix::WindowsFileIdentity;
+pub(crate) use session::WindowsFileIdentity;
 #[cfg(windows)]
-pub use unix::{WindowsExportDirectory, WindowsPathIdentity};
+pub use session::{WindowsExportDirectory, WindowsPathIdentity};
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod zmq;
 use shared::clips::ClipAction;
@@ -586,13 +586,13 @@ enum Preparation {
     TrackMedia(Box<crate::PreparedTrackMedia>),
     Clips {
         score: Box<blue_data::project::PreparedClipScore>,
-        routing: Option<Box<unix::LiveRoutingPreparation>>,
+        routing: Option<Box<session::LiveRoutingPreparation>>,
         orchestra: Option<Box<blue_data::project::SharedOrchestraBank>>,
         media: Option<Box<crate::PreparedTrackMedia>>,
         loop_range: Option<(f64, f64)>,
     },
-    LiveMixer(unix::LiveMixerPreparation),
-    LiveRouting(unix::LiveRoutingPreparation),
+    LiveMixer(session::LiveMixerPreparation),
+    LiveRouting(session::LiveRoutingPreparation),
 }
 
 struct LauncherRouting<'a> {
@@ -1060,7 +1060,7 @@ impl EngineSession {
                 ));
             }
             program.orchestra = engine_orchestra(plan, orchestra);
-            let startup = unix::LiveMixerPreparation::new(
+            let startup = session::LiveMixerPreparation::new(
                 &plan.document,
                 plan.revision,
                 startup.site_count,
@@ -1135,7 +1135,7 @@ impl EngineSession {
             }
             program.orchestra = engine_orchestra(plan, orchestra);
             let preparation =
-                unix::LiveRoutingPreparation::new(&plan.document, plan.revision, startup)?;
+                session::LiveRoutingPreparation::new(&plan.document, plan.revision, startup)?;
             let controls = preparation.controls.clone();
             let mut session = Self::start_score_worker(
                 config,
@@ -1791,7 +1791,7 @@ impl EngineSession {
                     ));
                 }
                 orchestra = companion;
-                Some(Box::new(unix::LiveRoutingPreparation::new(
+                Some(Box::new(session::LiveRoutingPreparation::new(
                     &score.document,
                     score.revision,
                     startup,
@@ -1875,7 +1875,7 @@ impl EngineSession {
             .collect();
         let worker = std::thread::Builder::new()
             .name("blue-engine".into())
-            .spawn(move || unix::run(config, program, gates, preparation, input, report, stop))
+            .spawn(move || session::run(config, program, gates, preparation, input, report, stop))
             .map_err(|e| EngineError::Io("Start Blue Engine worker", e))?;
         let mut session = Self {
             pass,

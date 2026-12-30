@@ -5,7 +5,7 @@ use crate::engine::{
     DeliveryError, DynamicControls, DynamicMixerControl, EngineError, EngineState,
     InsertedGainControl, ManualGainControl, MixerApplied, MixerRouteControlKind, RouteControl,
     RoutedMixerEdit, RoutingReply,
-    unix::{Peer, Request, TICK},
+    session::{Peer, Request, TICK},
 };
 use blue_data::project::{
     DynamicMixerKind, LiveMixerCandidate, LiveMixerRouteSend, LiveMixerRouteStrip,
@@ -21,7 +21,7 @@ use std::{
 };
 
 mod automated_gain;
-pub(in crate::engine::unix) use automated_gain::GainPair;
+pub(in crate::engine::session) use automated_gain::GainPair;
 mod automation;
 mod cold;
 mod private_gain;
@@ -317,7 +317,7 @@ enum Refusal {
     Cold,
 }
 
-pub(in crate::engine::unix) struct Session {
+pub(in crate::engine::session) struct Session {
     startup: Startup,
     limits: Limits,
     generation: u64,
@@ -345,35 +345,35 @@ pub(in crate::engine::unix) struct Session {
 }
 
 impl Session {
-    pub(in crate::engine::unix) fn has_shared_gain(&self) -> bool {
+    pub(in crate::engine::session) fn has_shared_gain(&self) -> bool {
         self.inserted_gain
             .as_ref()
             .is_some_and(|handle| handle.lane().uses_project_beats())
     }
 
-    pub(in crate::engine::unix) fn document(&self) -> &str {
+    pub(in crate::engine::session) fn document(&self) -> &str {
         &self.startup.document
     }
 
     /// Admission checked this epoch against RouteStatus. Every later
     /// graph keeps the same compiled instrument connections.
-    pub(in crate::engine::unix) fn ingress_epoch(&self) -> u64 {
+    pub(in crate::engine::session) fn ingress_epoch(&self) -> u64 {
         self.startup.graph.ingress_epoch
     }
 
     /// Shared transactions check completedRevision() (appliedMixer),
     /// distinct from the Orchestra's stable compiled ingress epoch.
-    pub(in crate::engine::unix) fn applied_revision(&self) -> u64 {
+    pub(in crate::engine::session) fn applied_revision(&self) -> u64 {
         self.base
     }
 }
 
 impl Peer<'_> {
-    pub(in crate::engine::unix) fn admit_routing(
+    pub(in crate::engine::session) fn admit_routing(
         &mut self,
         startup: Startup,
         mut state: EngineState,
-        route_automation: crate::engine::unix::automation::RouteAutomation,
+        route_automation: crate::engine::session::automation::RouteAutomation,
         deadline: Instant,
     ) -> Result<EngineState, EngineError> {
         let mut effect = EffectChain::startup(&startup.initial);
@@ -436,7 +436,7 @@ impl Peer<'_> {
                     // A newly installed Subchannel can grow PUB before the
                     // topology receipt. Never truncate its first frame.
                     self.meter_buffer
-                        .resize(crate::engine::unix::meters::STEREO_BUFFER, 0);
+                        .resize(crate::engine::session::meters::STEREO_BUFFER, 0);
                     let returns = self.shared_returns.as_mut().unwrap_or(&mut self.meters);
                     returns.return_clock(rate, state.ksmps);
                     returns.compiled_returns(
@@ -450,7 +450,7 @@ impl Peer<'_> {
                     returns.bind_returns(owners.fresh_returns());
                 }
                 let route_automation = if startup.initial_site != startup.post_site {
-                    crate::engine::unix::automation::RouteAutomation::Unavailable
+                    crate::engine::session::automation::RouteAutomation::Unavailable
                 } else {
                     route_automation
                 };
@@ -490,7 +490,7 @@ impl Peer<'_> {
         }
     }
 
-    pub(in crate::engine::unix) fn publish_routing(
+    pub(in crate::engine::session) fn publish_routing(
         &mut self,
         revision: u32,
         edit: RoutedMixerEdit,
@@ -547,7 +547,7 @@ impl Peer<'_> {
         result
     }
 
-    pub(in crate::engine::unix) fn write_mixer_routing_control(
+    pub(in crate::engine::session) fn write_mixer_routing_control(
         &mut self,
         control: RouteControl,
         value: f64,

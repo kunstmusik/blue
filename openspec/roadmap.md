@@ -946,7 +946,7 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 ### Phase 368 — Give the engine session a cross-platform name
 
-Rename the shared blue-host engine/unix module to session. Keep OS-specific helpers at the leaves. Reconcile named Windows checks in [desktop checks](../.github/workflows/desktop-checks.yml) and [workflow validation](../scripts/validate-release-workflows.test.mjs) and update other active references. Preserve public contracts. Compare test discovery and distinguish local evidence from native Windows execution.
+[Renamed the shared engine worker](specs/rust-development/evidence.md#phase-368-crossplatform-engine-session) and isolated platform process helpers. Windows CI still requires the three staged-recording cleanup results.
 
 ### Phase 369 — Simplify Workbench ownership
 

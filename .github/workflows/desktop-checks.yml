@@ -123,9 +123,9 @@ jobs:
           grep -F "reads_signed_stereo_peaks_and_binds_the_selected_reference_to_its_grant ... ok" "$RUNNER_TEMP/engine-tests.log"
           grep -F "loopback_tcp_allocates_distinct_non_zero_ports_and_formats_endpoints ... ok" "$RUNNER_TEMP/engine-tests.log"
           grep -F "loopback_tcp_bound_probes_both_ports_before_reporting_ready ... ok" "$RUNNER_TEMP/engine-tests.log"
-          grep -F "test engine::unix::tests::unchanged_staged_recording_is_cleaned_up ... ok" "$RUNNER_TEMP/engine-tests.log" >> "$GITHUB_STEP_SUMMARY"
-          grep -F "test engine::unix::tests::replaced_staged_recording_survives_private_cleanup ... ok" "$RUNNER_TEMP/engine-tests.log" >> "$GITHUB_STEP_SUMMARY"
-          grep -F "test engine::unix::tests::staged_recording_sharing_violation_preserves_file_until_reader_closes ... ok" "$RUNNER_TEMP/engine-tests.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F "test engine::session::tests::unchanged_staged_recording_is_cleaned_up ... ok" "$RUNNER_TEMP/engine-tests.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F "test engine::session::tests::replaced_staged_recording_survives_private_cleanup ... ok" "$RUNNER_TEMP/engine-tests.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F "test engine::session::tests::staged_recording_sharing_violation_preserves_file_until_reader_closes ... ok" "$RUNNER_TEMP/engine-tests.log" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify Windows PowerShell descendant cleanup after shell exit
         if: runner.os == 'Windows'

@@ -1,7 +1,7 @@
 //! One worker owns both the route locks and the ordinary automation budget.
 //! Channel names stay private even after a successful install.
 use super::{DynamicMixerKind, Peer, Session};
-use crate::engine::unix::automation::{InstalledAutomations, RouteAutomation};
+use crate::engine::session::automation::{InstalledAutomations, RouteAutomation};
 use crate::engine::{
     AutomationUpdate, Curve, CurveKind, DeliveryError, DeliveryResult, DynamicMixerControl,
 };
@@ -140,7 +140,7 @@ impl Lanes {
 }
 
 impl Peer<'_> {
-    pub(in crate::engine::unix) fn automate_route(
+    pub(in crate::engine::session) fn automate_route(
         &mut self,
         control: DynamicMixerControl,
         curve: Option<Curve>,
