@@ -11,6 +11,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -190,15 +192,37 @@ def trial(launcher):
     Path("result.json").write_text(json.dumps(row))
 
 
-def run(launcher, fixture):
-    with tempfile.TemporaryDirectory(prefix="blue-workload-") as folder:
-        root = Path(folder).resolve()
+def mounted(root):
+    # Mountinfo escapes whitespace and backslashes with three octal digits.
+    prefix = os.fsencode(root)
+    for line in Path("/proc/self/mountinfo").read_bytes().splitlines():
+        point = re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), line.split()[4])
+        if point == prefix or point.startswith(prefix + b"/"):
+            return True
+    return False
+
+
+def remove_profile(root):
+    # Session services can outlive dbus-run-session. Never descend through
+    # their live mounts, even if the mount is unresponsive.
+    deadline = time.monotonic() + 10
+    while mounted(root):
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"private mount still active under {root}")
+        time.sleep(0.1)
+    shutil.rmtree(root)
+
+
+def run(launcher, fixture, *, script=Path(__file__).resolve()):
+    root = Path(tempfile.mkdtemp(prefix="blue-workload-")).resolve()
+    row = None
+    try:
         (root / "sine.blue").write_bytes(fixture)
         # No CLI switch bypasses the private X server or D-Bus session.
         command = ["xvfb-run", "-a", "-s", "-screen 0 1200x900x24 -nolisten tcp",
                    "dbus-run-session", "--", sys.executable, "-I", "-c",
                    'import runpy,sys; runpy.run_path(sys.argv[1])["trial"](sys.argv[2])',
-                   str(Path(__file__).resolve()), str(launcher)]
+                   str(script), str(launcher)]
         session = subprocess.Popen(command, cwd=root, env=environment(root),
                                    start_new_session=True, stdout=sys.stderr)
         success = False
@@ -228,6 +252,16 @@ def run(launcher, fixture):
                     time.sleep(3)
                     os.killpg(session.pid, signal.SIGKILL)
             session.wait(timeout=5)
+    finally:
+        try:
+            remove_profile(root)
+        except Exception as error:
+            detail = f"Could not remove {root}: {error}"
+            print(detail, file=sys.stderr)
+            if row is not None:
+                row["cleanup_error"] = detail
+                if row["status"] == "ok":
+                    row.update(status="failed", stage="cleanup")
 
 
 interrupted = None
