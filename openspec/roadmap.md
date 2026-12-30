@@ -927,6 +927,14 @@ Extend [Score note processor chains](specs/desktop-workbench/spec.md#requirement
 - Reduce the spacer height on both sides. Keep its dark background unchanged on hover and reveal only a centered **+**. Keep double-click to append one layer, the group context menu and blank canvas selection. Fill the band opposite the group heading with the normal Score canvas color.
 - Extend the [header](specs/desktop-workbench/spec.md#requirement-score-layer-headers) and [direct creation](specs/desktop-workbench/spec.md#requirement-direct-layer-creation-from-the-score) scenarios. Verify aligned rows, pointer targets and drag geometry at multiple zoom levels, empty and repeated names, scrolling, cancellation and history. Keep the rename, processor and add gestures separate.
 
+### Phase 362 — Independent resizing for minimized panel previews
+
+Reproduce with Mixer minimized and three other tabs open in the bottom dock. Open Mixer from its rail and drag the top edge up. The reported drag resized the underlying group and left it hidden on release. [Preview sizing](../apps/blue/src/workbench/presentation.rs) currently reads the dock's desired extent. Compare [Electron's dedicated slideout handle](../packages/blue-app/src/renderer/components/workbench/AuxiliarySlideout.tsx).
+
+Extend [temporary preview](specs/desktop-workbench/spec.md#requirement-temporary-preview-of-a-collapsed-auxiliary-tab) in OpenSpec. Give the [slideout](../apps/blue/src/workbench/rail.rs) its own resize handle, drag capture and remembered session size, separate from the open dock. Resize the preview live and keep it anchored above its rail. Preserve the underlying dock's bounds, visibility, selected tab, tab order and saved size throughout drag, release, dismissal and reopening. Verify the matching width behavior on both side rails.
+
+Test coincident splitters, movement outside the original bounds, cancellation, focus loss, zoom and constrained windows. Release capture on switch, pin, float, close or reset. Reject stale events. Keep existing draft guards and leave project history and dirty state unchanged.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.
