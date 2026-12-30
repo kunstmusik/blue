@@ -903,7 +903,7 @@ fn field_frame() -> Div {
         .h(unit(26.))
         .px(unit(8.))
         .border_1()
-        .border_color(rgb(palette::SURFACE_EDGE))
+        .border_color(rgb(palette::CONTROL_EDGE))
         .rounded(unit(4.))
         .bg(rgb(palette::BACKGROUND))
 }
@@ -920,8 +920,6 @@ fn action(id: impl Into<SharedString>, text: impl Into<SharedString>, disabled: 
         .blue_text(TextRole::Body)
         .text_color(rgb(palette::FOREGROUND))
         .bg(rgb(palette::SURFACE))
-        .border_1()
-        .border_color(rgb(palette::SURFACE_EDGE))
         .rounded(ButtonRounded::Small)
 }
 

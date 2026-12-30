@@ -542,3 +542,89 @@ fn zoom_short_transport_keeps_time_and_editor_visible(cx: &mut TestAppContext) {
         );
     }
 }
+
+#[gpui::test]
+fn score_and_live_controls_scale_in_their_panel(cx: &mut TestAppContext) {
+    use crate::test_support::{SINE, open_score};
+    let (_dir, owner, mut view) = open_score(cx, SINE, true);
+    view.simulate_resize(size(px(1800.), px(1200.)));
+    for (panel, id, height) in [
+        (super::PanelKey::Score, "timeline-automation-0-0", 16.),
+        (super::PanelKey::BlueLive, "blue-live-repeat", 24.),
+    ] {
+        view.update(|window, cx| {
+            owner.update(cx, |shell, cx| shell.activate_panel(panel, window, cx))
+        });
+        view.dispatch_action(ActualSize);
+        view.run_until_parked();
+        approx(view.debug_bounds(id).unwrap().size.height, px(height));
+        for _ in 0..5 {
+            view.dispatch_action(ZoomIn);
+        }
+        view.run_until_parked();
+        let bounds = view.debug_bounds(id).unwrap();
+        approx(bounds.size.height, px(height * 1.5));
+        view.update(|window, _| {
+            let scale = window.scale_factor();
+            let frame = bounds.scale(scale);
+            let radius = crate::style::unit(4.)
+                .to_pixels(window.rem_size())
+                .scale(scale);
+            let quads = window.painted_quads();
+            let corners = quads
+                .iter()
+                .filter(|q| {
+                    (q.bounds.left().0 - frame.left().0).abs() < 1.
+                        && (q.bounds.right().0 - frame.right().0).abs() < 1.
+                        && (q.bounds.top().0 - frame.top().0).abs() < 1.
+                        && (q.bounds.bottom().0 - frame.bottom().0).abs() < 1.
+                })
+                .map(|q| q.corner_radii.top_left)
+                .collect::<Vec<_>>();
+            assert!(
+                corners.contains(&radius),
+                "{id} at 150% expected {radius:?}, got {corners:?}"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn live_button_keeps_its_edge_when_hovered_and_pressed(cx: &mut TestAppContext) {
+    use crate::{
+        style::palette,
+        test_support::{SINE, open_score},
+    };
+    let (_dir, owner, mut view) = open_score(cx, SINE, true);
+    view.update(|window, cx| {
+        owner.update(cx, |shell, cx| {
+            shell.activate_panel(super::PanelKey::BlueLive, window, cx)
+        })
+    });
+    view.run_until_parked();
+    let bounds = view.debug_bounds("blue-live-repeat").unwrap();
+    let at = bounds.center();
+    let mods = Modifiers::default();
+    for state in ["idle", "hover", "pressed"] {
+        match state {
+            "hover" => view.simulate_mouse_move(at, None, mods),
+            "pressed" => view.simulate_mouse_down(at, MouseButton::Left, mods),
+            _ => {}
+        }
+        view.run_until_parked();
+        view.update(|window, _| {
+            let frame = bounds.scale(window.scale_factor());
+            assert!(
+                window.painted_quads().iter().any(|quad| {
+                    (quad.bounds.left().0 - frame.left().0).abs() < 1.
+                        && (quad.bounds.right().0 - frame.right().0).abs() < 1.
+                        && (quad.bounds.top().0 - frame.top().0).abs() < 1.
+                        && (quad.bounds.bottom().0 - frame.bottom().0).abs() < 1.
+                        && quad.border_color == gpui::rgb(palette::CONTROL_EDGE).into()
+                }),
+                "missing control edge at {state}"
+            );
+        });
+    }
+    view.simulate_mouse_up(at, MouseButton::Left, mods);
+}

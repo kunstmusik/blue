@@ -319,7 +319,7 @@ impl Render for Chooser {
                                     .with_size(Size::Small)
                                     .h_full()
                                     .bg(rgb(RAISED))
-                                    .border_color(rgb(palette::SURFACE_EDGE))
+                                    .border_color(rgb(palette::CONTROL_EDGE))
                                     .accessibility_label("Font family")
                                     .search_placeholder("Filter fonts…")
                                     .menu_max_h(unit(184.))
@@ -340,7 +340,7 @@ impl Render for Chooser {
                                     .with_size(Size::Small)
                                     .h_full()
                                     .bg(rgb(RAISED))
-                                    .border_color(rgb(palette::SURFACE_EDGE))
+                                    .border_color(rgb(palette::CONTROL_EDGE))
                                     .stepper(false)
                                     .accessibility_label("Font size"),
                             ),
@@ -354,7 +354,7 @@ impl Render for Chooser {
                                     .with_size(Size::Small)
                                     .h_full()
                                     .bg(rgb(RAISED))
-                                    .border_color(rgb(palette::SURFACE_EDGE))
+                                    .border_color(rgb(palette::CONTROL_EDGE))
                                     .accessibility_label("Font style"),
                             ),
                         ),
@@ -405,20 +405,13 @@ impl Render for Chooser {
                     .child(
                         footer_button("bsb-font-cancel", "Cancel")
                             .track_focus(&self.cancel_focus)
-                            .border_1()
-                            .border_color(rgb(palette::SURFACE_EDGE))
                             .on_click(
                                 cx.listener(|form, _, window, cx| form.finish(false, window, cx)),
                             ),
                     )
-                    .child(
-                        footer_button("bsb-font-ok", "OK")
-                            .bg(rgb(palette::PRIMARY))
-                            .text_color(rgb(palette::ON_PRIMARY))
-                            .on_click(
-                                cx.listener(|form, _, window, cx| form.finish(true, window, cx)),
-                            ),
-                    ),
+                    .child(footer_button("bsb-font-ok", "OK").primary().on_click(
+                        cx.listener(|form, _, window, cx| form.finish(true, window, cx)),
+                    )),
             )
     }
 }
@@ -438,7 +431,6 @@ fn control(id: &'static str) -> Stateful<Div> {
 fn footer_button(id: &'static str, text: &'static str) -> Button {
     Button::new(id)
         .debug_selector(move || id.into())
-        .ghost()
         .compact()
         .flex_none()
         .h(unit(26.))

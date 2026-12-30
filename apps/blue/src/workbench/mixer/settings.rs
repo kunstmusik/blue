@@ -55,7 +55,6 @@ impl MixerPanel {
                     .px_0()
                     .py_0()
                     .rounded(unit(6.).to_pixels(rem))
-                    .border_color(rgb(palette::BORDER))
                     .bg(rgb(palette::SURFACE_EDGE))
                     .text_color(rgb(palette::BRIGHT))
                     .accessibility_label(TITLE)

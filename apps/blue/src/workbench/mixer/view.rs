@@ -278,7 +278,7 @@ impl MixerPanel {
                 .px(unit(6.))
                 .rounded(unit(3.))
                 .border_1()
-                .border_color(rgb(palette::SURFACE_EDGE))
+                .border_color(rgb(palette::CONTROL_EDGE))
                 .bg(rgb(INPUT_FILL))
                 .text_color(rgb(palette::FOREGROUND))
                 .cursor_pointer()
@@ -790,14 +790,8 @@ impl MixerPanel {
                                         .h(unit(26.))
                                         .px(unit(12.))
                                         .blue_text(TextRole::Body)
-                                        .custom(
-                                            ButtonCustomVariant::new(cx)
-                                                .color(rgb(palette::SURFACE).into())
-                                                .foreground(rgb(palette::MUTED).into())
-                                                .hover(rgb(palette::BUTTON_HOVER).into()),
-                                        )
-                                        .border_1()
-                                        .border_color(rgb(palette::BORDER))
+                                        .bg(rgb(palette::SURFACE))
+                                        .text_color(rgb(palette::MUTED))
                                         .child("Cancel")
                                         .on_click(cx.listener(|panel, _, window, cx| {
                                             panel.cancel_draft(window, cx);

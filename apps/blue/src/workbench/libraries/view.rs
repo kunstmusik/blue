@@ -229,7 +229,6 @@ impl Libraries {
             )
             .child(
                 Button::new("library-type-filter")
-                    .ghost()
                     .accessibility_label("Library type")
                     .h(unit(26.))
                     .w(unit(92.))
@@ -238,8 +237,6 @@ impl Libraries {
                     .py_0()
                     .font_weight(FontWeight::NORMAL)
                     .rounded(window.rem_size() * 0.25)
-                    .border_1()
-                    .border_color(rgb(palette::SURFACE_EDGE))
                     .child(
                         div()
                             .flex()

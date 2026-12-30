@@ -366,8 +366,7 @@ impl Settings {
             .h(unit(30.))
             .px(unit(10.))
             .blue_text(TextRole::Body)
-            .bg(rgb(palette::CANVAS))
-            .border_color(rgb(palette::SURFACE_EDGE));
+            .bg(rgb(palette::CANVAS));
         let control: AnyElement = if is_enabled {
             button
                 .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, popup_window, _| {

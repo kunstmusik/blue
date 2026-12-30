@@ -210,6 +210,7 @@ pub(crate) mod palette {
     pub(crate) const BUTTON_ACTIVE: u32 = 0x233c60;
     // Kit derives its dark field fill from the edge. Keep placeholders readable on it.
     pub(crate) const CONTROL_MUTED: u32 = 0xb3bfd6;
+    pub(crate) const FILE_DROP_PREVIEW: u32 = 0x7373734d;
     pub(crate) const CONTROL_EDGE: u32 = 0x6498d4;
     // Kit paints the outer keyboard focus band at half opacity.
     pub(crate) const CONTROL_FOCUS: u32 = 0x99d5ff;

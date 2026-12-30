@@ -6,7 +6,7 @@ use crate::workbench::{PanelKey, Playback, file_drop::window_owner};
 use gpui_kit::{
     component::{
         Disableable, Icon, IconName, Sizable, Size as ControlSize,
-        button::{Button, ButtonRounded, ButtonVariants},
+        button::{Button, ButtonRounded},
         checkbox::Checkbox,
         input::{InputEvent, InputState, NumberInput},
         menu::DropdownMenu,
@@ -187,7 +187,7 @@ impl Keyboard {
                     .stepper(false)
                     .rounded(unit(4.))
                     .bg(rgb(palette::BACKGROUND))
-                    .border_color(rgb(palette::SURFACE_EDGE))
+                    .border_color(rgb(palette::CONTROL_EDGE))
                     .disabled(!enabled)
                     .accessibility_label(format!("MIDI {}", field.label())),
             )
@@ -264,8 +264,6 @@ impl Keyboard {
                     .h(unit(26.))
                     .px(unit(12.))
                     .rounded(unit(4.).to_pixels(window.rem_size()))
-                    .border_1()
-                    .border_color(rgb(palette::SURFACE_EDGE))
                     .bg(rgb(palette::SURFACE))
                     .blue_text(TextRole::Body)
                     .disabled(!enabled)
@@ -384,11 +382,8 @@ impl RoutingSelector {
         };
         Button::new(id)
             .debug_selector(move || id.into())
-            .ghost()
             .rounded(ButtonRounded::Small)
             .bg(rgb(palette::BACKGROUND))
-            .border_1()
-            .border_color(rgb(palette::SURFACE_EDGE))
             .text_color(rgb(palette::FOREGROUND))
             .px(unit(6.))
             .py_0()

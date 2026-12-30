@@ -619,7 +619,7 @@ fn field(label: &'static str, text: String) -> Div {
             .min_h(unit(25.))
             .rounded(unit(4.))
             .border_1()
-            .border_color(rgb(palette::SURFACE_EDGE))
+            .border_color(rgb(palette::CONTROL_EDGE))
             .px(unit(7.))
             .child(div().truncate().child(text)),
     )

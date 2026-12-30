@@ -351,7 +351,7 @@ impl PatternEditor {
             .flex_col()
             .rounded(unit(2.))
             .border_1()
-            .border_color(rgb(palette::SURFACE_EDGE))
+            .border_color(rgb(palette::CONTROL_EDGE))
             .bg(rgb(palette::SIDEBAR))
             .overflow_hidden()
             .when(!focused, |el| {

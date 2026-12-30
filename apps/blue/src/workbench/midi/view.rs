@@ -227,7 +227,6 @@ impl Midi {
                     .h(unit(26.))
                     .px(unit(6.))
                     .bg(rgb(palette::SURFACE))
-                    .border_color(rgb(palette::SURFACE_EDGE))
                     .blue_label("…")
                     .accessibility_label("Load Scala scale")
                     .disabled(!enabled || loading)
@@ -267,7 +266,7 @@ fn control() -> Div {
         .items_center()
         .rounded(unit(4.))
         .border_1()
-        .border_color(rgb(palette::SURFACE_EDGE))
+        .border_color(rgb(palette::CONTROL_EDGE))
 }
 
 fn row(label: &'static str, field: impl IntoElement) -> Div {

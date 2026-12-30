@@ -15,7 +15,7 @@ use crate::{
 use gpui_kit::{
     component::{
         Disableable, Size as InputSize, WindowExt,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
+        button::Button,
         dialog::{Dialog, DialogEntrance, DialogId},
         input::{Editor, EditorState, TabSize},
         scroll::ScrollableElement as _,
@@ -176,7 +176,7 @@ fn field(label: &str, editor: &Entity<EditorState>, readonly: bool) -> Div {
         .overflow_hidden()
         .rounded(unit(4.))
         .border_1()
-        .border_color(rgb(palette::SURFACE_EDGE).opacity(0.3))
+        .border_color(rgb(palette::CONTROL_EDGE))
         .bg(rgb(TOOL_FIELD))
         .p(unit(8.))
         .child(
@@ -191,7 +191,7 @@ fn field(label: &str, editor: &Entity<EditorState>, readonly: bool) -> Div {
         )
 }
 
-pub(super) fn button(id: &'static str, label: &'static str, accent: bool, cx: &App) -> Button {
+pub(super) fn button(id: &'static str, label: &'static str, accent: bool, _cx: &App) -> Button {
     let fill = if accent {
         rgb(palette::PRIMARY).opacity(0.20)
     } else {
@@ -199,16 +199,8 @@ pub(super) fn button(id: &'static str, label: &'static str, accent: bool, cx: &A
     };
     Button::new(id)
         .debug_selector(move || id.into())
-        .custom(
-            ButtonCustomVariant::new(cx)
-                .color(fill.into())
-                .foreground(rgb(palette::FOREGROUND).into())
-                .hover(rgb(palette::BUTTON_HOVER).into())
-                .active(rgb(palette::BUTTON_HOVER).into()),
-        )
+        .text_color(rgb(palette::FOREGROUND))
         .bg(fill)
-        .border_1()
-        .border_color(rgb(palette::SURFACE_EDGE).opacity(0.4))
         .rounded_md()
         .h(unit(28.))
         .px(unit(12.))

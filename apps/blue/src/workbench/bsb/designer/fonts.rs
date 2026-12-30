@@ -19,7 +19,7 @@ use form::{Chooser, WatchHost};
 use gpui_kit::{
     component::{
         WindowExt,
-        button::{Button, ButtonRounded, ButtonVariants},
+        button::{Button, ButtonRounded},
         dialog::DialogEntrance,
         dock::DockArea,
     },
@@ -116,7 +116,6 @@ pub(super) fn button(view: &BsbSurface, cx: &mut Context<BsbSurface>) -> AnyElem
         .debug_selector(|| "bsb-choose-font".into())
         .blue_label("…")
         .accessibility_label("Choose Font")
-        .ghost()
         .compact()
         .flex_none()
         .h(unit(26.))
@@ -124,8 +123,6 @@ pub(super) fn button(view: &BsbSurface, cx: &mut Context<BsbSurface>) -> AnyElem
         .px_0()
         .py_0()
         .rounded(ButtonRounded::Small)
-        .border_1()
-        .border_color(rgb(palette::SURFACE_EDGE))
         .bg(rgb(palette::SIDEBAR))
         .text_color(rgb(palette::FOREGROUND))
         .on_click(cx.listener(move |surface, _, window, cx| {

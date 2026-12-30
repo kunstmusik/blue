@@ -72,7 +72,7 @@ impl Item {
             .tab_index(0)
             .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
             .border_1()
-            .border_color(rgb(palette::SURFACE_EDGE))
+            .border_color(rgb(palette::CONTROL_EDGE))
             .max_h(relative(0.35))
             .min_h_0()
             .bg(rgb(INPUT_FILL))

@@ -7,7 +7,7 @@ use gpui_kit::{
     base::Disableable,
     component::{
         ActiveTheme, Icon, IconName,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
+        button::{Button, ButtonVariants},
         menu::DropdownMenu as _,
     },
     prelude::FluentBuilder,
@@ -108,14 +108,11 @@ impl MarkersPanel {
         let focus_view = view.clone();
         let focus_target = menu_target.clone();
         let trigger = Button::new(("marker-time-base", index))
-            .ghost()
             .compact()
             .w_full()
             .h(unit(26.))
             .px(unit(6.))
             .rounded_md()
-            .border_1()
-            .border_color(rgb(palette::SURFACE_EDGE).opacity(0.4))
             .bg(rgb(palette::SURFACE).opacity(0.8))
             .blue_text(TextRole::Body)
             .font_weight(FontWeight::NORMAL)
@@ -314,7 +311,7 @@ fn row_button(
     hint: &'static str,
     target: Option<&Target>,
     intent: fn(Target) -> Intent,
-    hover_color: u32,
+    ink: u32,
     index: usize,
     cx: &Context<MarkersPanel>,
 ) -> impl IntoElement {
@@ -323,18 +320,11 @@ fn row_button(
         .debug_selector(move || format!("markers-{label}-{index}"))
         .child(
             Button::new((label, index))
-                .custom(
-                    ButtonCustomVariant::new(cx)
-                        .foreground(rgb(palette::MUTED).into())
-                        .hover(rgb(palette::SURFACE).into())
-                        .hover_foreground(rgb(hover_color).into()),
-                )
+                .text_color(rgb(ink))
                 .compact()
                 .h(unit(21.))
                 .px(unit(6.))
                 .rounded_md()
-                .border_1()
-                .border_color(rgb(palette::SURFACE_EDGE).opacity(0.3))
                 .blue_text(TextRole::Callout)
                 .font_weight(FontWeight::NORMAL)
                 .disabled(target.is_none())

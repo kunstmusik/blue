@@ -994,7 +994,7 @@ Save and Apply use shared decision roles. Revert starts on Cancel. [Evidence](sp
 
 ### Phase 380 — Restore control contrast and zoom
 
-Reserve structural dividers for noninteractive surfaces and scale chrome.
+Themed controls retain their outlines during interaction. Score and Blue Live chrome scale with zoom. [Evidence](specs/desktop-workbench/evidence.md#phase-380-restore-control-contrast-and-zoom).
 
 ### Phase 381 — Keyboard access to colors and lines
 

@@ -11,7 +11,7 @@ use gpui_kit::{
     base::{Disableable, Tab, Tabs},
     component::{
         Icon, IconName,
-        button::{Button, ButtonVariants},
+        button::Button,
         checkbox::Checkbox,
         input::{self, Editor, GutterStyle},
         menu::{DropdownMenu, PopupMenuItem},
@@ -823,13 +823,10 @@ fn choice_button(id: &'static str, caption: impl Into<SharedString>, disabled: b
 fn field_button(id: &'static str, caption: SharedString, disabled: bool, role: TextRole) -> Button {
     Button::new(id)
         .debug_selector(move || id.into())
-        .ghost()
         .compact()
         .h(unit(26.))
         .px(unit(8.))
         .py_0()
-        .border_1()
-        .border_color(rgb(palette::SURFACE_EDGE))
         .blue_text(role)
         .font_weight(FontWeight::NORMAL)
         .blue_label_role(caption, role)

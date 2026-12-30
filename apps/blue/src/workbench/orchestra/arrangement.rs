@@ -323,7 +323,7 @@ fn cell() -> Div {
         .px(unit(4.))
         .rounded(unit(4.))
         .border_1()
-        .border_color(rgb(palette::SURFACE_EDGE))
+        .border_color(rgb(palette::CONTROL_EDGE))
         .bg(rgb(INPUT))
 }
 

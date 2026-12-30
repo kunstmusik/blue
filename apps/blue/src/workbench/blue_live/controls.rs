@@ -199,7 +199,7 @@ impl BlueLive {
                     .stepper(false)
                     .rounded(unit(3.))
                     .bg(rgb(palette::CANVAS))
-                    .border_color(rgb(palette::SURFACE_EDGE))
+                    .border_color(rgb(palette::CONTROL_EDGE))
                     .accessibility_label(number.label()),
             )
     }
@@ -341,9 +341,7 @@ pub(super) fn button(id: &'static str, title: impl Into<SharedString>) -> Button
         .flex_none()
         .h(unit(BUTTON_HEIGHT))
         .px(unit(10.))
-        .rounded(px(3.))
-        .border_1()
-        .border_color(rgb(palette::SURFACE_EDGE))
+        .rounded_sm()
         .bg(rgb(palette::SIDEBAR))
         .blue_text(TextRole::Body)
         .text_color(rgb(palette::MUTED))

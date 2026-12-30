@@ -380,7 +380,7 @@ fn control() -> Div {
         .items_center()
         .rounded(unit(4.))
         .border_1()
-        .border_color(rgb(palette::SURFACE_EDGE))
+        .border_color(rgb(palette::CONTROL_EDGE))
         .bg(rgb(palette::BACKGROUND))
         .text_color(rgb(palette::EMPHASIS))
 }

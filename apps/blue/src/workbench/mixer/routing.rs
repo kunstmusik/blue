@@ -77,7 +77,6 @@ impl MixerPanel {
                     .h(unit(25.))
                     .px(unit(10.))
                     .rounded(unit(8.).to_pixels(rem))
-                    .border_color(rgb(palette::BORDER))
                     .bg(rgb(palette::SURFACE_EDGE))
                     .text_color(rgb(palette::BRIGHT))
                     .accessibility_label(ADD)

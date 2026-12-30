@@ -311,7 +311,7 @@ fn text_field(
     }
     let empty = entry.value.is_empty();
     Button::new(SharedString::from(entry.id.clone()))
-        .ghost()
+        .when(!look.border, |button| button.ghost())
         .debug_selector(move || id.clone())
         .accessibility_label(label)
         .w_full()
@@ -320,9 +320,6 @@ fn text_field(
         .px(unit(look.padding))
         .py_0()
         .rounded(ButtonRounded::Small)
-        .when(look.border, |field| {
-            field.border_1().border_color(rgb(palette::SURFACE_EDGE))
-        })
         .bg(rgb(look.fill))
         .text_color(rgb(if empty { palette::MUTED } else { foreground }))
         .child(
@@ -375,7 +372,6 @@ fn dropdown(
         .find(|choice| choice.selected)
         .map_or("", |choice| choice.label);
     Button::new(SharedString::from(id.clone()))
-        .ghost()
         .debug_selector(move || id.clone())
         .accessibility_label(label)
         .w_full()
@@ -384,8 +380,6 @@ fn dropdown(
         .px(unit(8.))
         .py_0()
         .rounded(ButtonRounded::Small)
-        .border_1()
-        .border_color(rgb(palette::SURFACE_EDGE))
         .bg(rgb(fill))
         .text_color(rgb(palette::FOREGROUND))
         .child(

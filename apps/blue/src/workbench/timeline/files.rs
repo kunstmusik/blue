@@ -207,11 +207,11 @@ impl Timeline {
                     .bottom_0()
                     .left(rems(left))
                     .w(rems(width))
-                    .min_w(px(4.))
+                    .min_w(unit(4.))
                     .rounded(unit(2.))
                     .border_1()
-                    .border_color(rgba(0xffffff66))
-                    .bg(rgba(0x7373734d)),
+                    .border_color(rgb(palette::CONTROL_EDGE))
+                    .bg(rgba(palette::FILE_DROP_PREVIEW)),
             );
         }
         marks

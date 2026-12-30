@@ -243,3 +243,24 @@ fn custom_labels_selection_and_indicators() {
         }
     }
 }
+
+#[test]
+fn custom_control_boundaries_stay_distinct_from_dividers() {
+    let edge = rgb(p::CONTROL_EDGE);
+    for surface in [
+        p::CANVAS,
+        p::SURFACE,
+        p::SIDEBAR,
+        p::PANEL_HEADER,
+        p::BACKGROUND,
+        p::FIELD_BACKGROUND,
+        p::BUTTON,
+        p::BUTTON_ACTIVE,
+        p::BUTTON_HOVER,
+        p::HOVER,
+    ] {
+        check("custom boundary", edge, rgb(surface), INDICATOR);
+    }
+    let preview = rgb(p::CANVAS).blend(rgba(p::FILE_DROP_PREVIEW));
+    check("Score file preview", edge, preview, INDICATOR);
+}

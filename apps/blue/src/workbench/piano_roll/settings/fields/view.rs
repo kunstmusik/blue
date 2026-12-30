@@ -52,7 +52,6 @@ impl PianoRollEditor {
                         PianoFieldType::Discrete => "Discrete",
                     };
                     let trigger = Button::new(control_id(&type_id, generation))
-                        .ghost()
                         .compact()
                         .track_focus(type_focus)
                         .disabled(disabled)
@@ -61,8 +60,6 @@ impl PianoRollEditor {
                         .py_0()
                         .gap(unit(4.))
                         .rounded(unit(4.).to_pixels(window.rem_size()))
-                        .border_1()
-                        .border_color(rgb(palette::SURFACE_EDGE))
                         .text_color(rgb(palette::FOREGROUND))
                         .accessibility_label(format!("Field type for {}", definition.field_name))
                         .child(
@@ -291,7 +288,7 @@ impl PianoRollEditor {
             .items_center()
             .rounded(unit(4.))
             .when(!name, |el| {
-                el.border_1().border_color(rgb(palette::SURFACE_EDGE))
+                el.border_1().border_color(rgb(palette::CONTROL_EDGE))
             })
             .when(focus.is_focused(window), |el| {
                 el.border_color(rgb(palette::FOCUS))

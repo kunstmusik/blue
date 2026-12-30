@@ -57,7 +57,7 @@ impl Settings {
                 .rounded(unit(6.))
                 .bg(rgb(palette::CANVAS))
                 .border_1()
-                .border_color(rgb(palette::SURFACE_EDGE))
+                .border_color(rgb(palette::CONTROL_EDGE))
         };
         // Label, explanation, then the field with its button, as in Electron.
         panel
@@ -139,7 +139,7 @@ impl Settings {
                             .flex_none()
                             .rounded(unit(6.))
                             .border_1()
-                            .border_color(rgb(palette::SURFACE_EDGE))
+                            .border_color(rgb(palette::CONTROL_EDGE))
                             .px(unit(16.))
                             .py(unit(5.))
                             .hover(|style| style.border_color(rgb(palette::PRIMARY)))

@@ -19,7 +19,7 @@ use blue_data::project::{
 use blue_host::libraries::LibraryType;
 use gpui_kit::{
     component::{
-        button::{Button, ButtonRounded, ButtonVariants},
+        button::{Button, ButtonRounded},
         menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     },
     *,
@@ -164,14 +164,11 @@ impl Orchestra {
             .debug_selector(|| "orchestra-add".into())
             .child(
                 Button::new("orchestra-add")
-                    .ghost()
                     .compact()
                     .h(unit(26.))
                     .px(unit(10.))
                     .py_0()
                     .rounded(ButtonRounded::Small)
-                    .border_1()
-                    .border_color(rgb(palette::SURFACE_EDGE))
                     .bg(rgb(palette::SURFACE))
                     .blue_label("+ Add")
                     .text_color(rgb(palette::BRIGHT))

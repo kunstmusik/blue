@@ -102,7 +102,6 @@ impl Settings {
             .px(unit(10.))
             .blue_text(TextRole::Body)
             .bg(rgb(palette::CANVAS))
-            .border_color(rgb(palette::SURFACE_EDGE))
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, popup_window, _| {
                 let menu = crate::menus::bounded_popup(menu, popup_window);
                 choices.iter().fold(menu, |menu, &choice| {

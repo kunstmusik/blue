@@ -61,7 +61,7 @@ pub(in crate::workbench::timeline) fn header_action(
                 .hover(rgb(palette::HOVER).into())
                 .active(rgb(palette::BUTTON_ACTIVE).into()),
         )
-        .rounded(px(3.))
+        .rounded_sm()
         .border_1()
         .border_color(rgb(palette::BORDER).opacity(0.3))
         .child(
