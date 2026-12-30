@@ -52,6 +52,8 @@ Start with [composing from scratch](#cumulative-desktop-acceptance), [Window pan
 
 [Phase 404](specs/desktop-workbench/evidence.md#phase-404-permission-and-midi-import-comparisons) adds eight paired permission and MIDI comparisons and identifies the eight unpaired GPUI frames.
 
+[Phase 405](specs/desktop-workbench/evidence.md#phase-405-linux-decision-prompts-and-output) checks eight Linux X11 decisions and clipboard scenarios and fixes focus leaving Revert and project close.
+
 [Phase 396](specs/desktop-workbench/evidence.md#phase-396-control-boundaries) compares Score and Blue Live control outlines in the offscreen desktop and the isolated Chromium reference.
 
 [Phase 392](specs/rust-development/evidence.md#phase-392-installed-and-simulated-workload-results) separates installed Linux launches and saves from simulated editor actions and packaged-engine measurements.

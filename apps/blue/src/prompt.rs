@@ -75,7 +75,15 @@ pub(crate) fn confirm_revert(
     async move { matches!(reply.await, Ok(1)) }
 }
 
+const PROMPT_CONTEXT: &str = "BluePrompt";
+
 pub(crate) fn guard_keys(cx: &mut App) {
+    // Keep Kit's Root traversal from taking focus before our raw key
+    // handlers can reject repeated downs and honor a pending Escape.
+    cx.bind_keys([
+        KeyBinding::new("tab", NoAction {}, Some(PROMPT_CONTEXT)),
+        KeyBinding::new("shift-tab", NoAction {}, Some(PROMPT_CONTEXT)),
+    ]);
     // Bindings run before on_key_down. Only allow the prompt's own
     // navigation and activation keys through to normal dispatch.
     cx.intercept_keystrokes(|event, window, cx| {
@@ -234,7 +242,9 @@ impl PromptView {
             .is_some_and(|(pressed, _)| *pressed == key.key)
             && let Some((_, index)) = self.armed.take()
             && self.focus.is_focused(window)
-            && prompt_key(key)
+            // X11 reports current modifiers on release. Once unmodified
+            // Escape arms Cancel, pressing Shift must not drop that decision.
+            && (key.key == "escape" || prompt_key(key))
         {
             cx.emit(PromptResponse(index));
         }
@@ -319,6 +329,7 @@ impl Render for PromptView {
             .child(
                 div()
                     .id("blue-prompt")
+                    .key_context(PROMPT_CONTEXT)
                     .track_focus(&self.focus)
                     .role(accesskit::Role::Dialog)
                     .aria_label(self.message.clone())

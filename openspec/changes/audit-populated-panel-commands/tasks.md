@@ -18,6 +18,7 @@ Join packages/blue-app/src/shared/workbench-menu.ts to the GPUI workbench regist
 
 - [ ] 1.5 Check Score toolbar focus on a physical keyboard, activation, alignment and overflow at constrained zoom. Check native clipboard and pointer selection in Output.
 - [x] 1.5a Exercise [Output selection, Copy and rollover](../../specs/desktop-workbench/evidence.md#phase-344-output-during-playback) during sustained silent playback and with deterministic simulated input.
+- [x] 1.5b Check [pointer selection and Ctrl+C](../../specs/desktop-workbench/evidence.md#phase-405-linux-decision-prompts-and-output) on an Output project warning via private X11. Engine logs and other platforms remain open.
 
 ## Delivery
 

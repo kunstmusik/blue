@@ -10,6 +10,8 @@ On Windows the first native button is Cancel and Escape maps to its cancellation
 
 Project Revert uses Blue’s in-window prompt on every platform. Retain the warning and detail from Electron’s native confirmation. Electron defaults to Revert. Blue initially selects Cancel because placing Revert first risks an unintended default and placing it last can give it keyboard focus. Return and Space activate the selected button on release, Tab and Shift+Tab change selection and Escape cancels. Revert must remain an explicit choice. Other native questions keep their platform presentation.
 
+In Blue’s in-window prompts, Tab and Shift+Tab wrap inside the prompt. If you press Escape and then hold Shift, releasing Escape still cancels. Moving focus away or deactivating the window clears pending key presses. The [Linux decision probe](../scripts/performance/linux-packaged-input.py) checks these prompts with the full workbench behind them.
+
 ### Phase 379 native inspection
 
 A disposable GPUI window on macOS at 9e26a0e7e presented six real warning sheets using the pinned backend. The probe inspected only its own attached sheets and dismissed them programmatically with the Cancel tag. Each Cancel button had an unmodified Escape equivalent.

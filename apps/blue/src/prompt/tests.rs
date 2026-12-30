@@ -276,6 +276,22 @@ fn new_project_shortcut_is_blocked_only_during_prompt(cx: &mut TestAppContext) {
     assert_eq!(cx.read(|cx| cx.windows().len()), 2);
 }
 
+fn check_prompt_focus(view: &mut VisualTestContext, title: &str, label: &str) {
+    view.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let tree: serde_json::Value =
+            serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        // The dialog owns keyboard focus and reports the selected row to AccessKit.
+        let focused = &tree["nodes"][tree["gpui_focus"].as_str().unwrap()]["aria"];
+        assert_eq!(focused["role"], "Dialog");
+        assert_eq!(focused["label"], title);
+        let active = &tree["nodes"][tree["active_descendant_focus"].as_str().unwrap()]["aria"];
+        assert_eq!(active["role"], "Button");
+        assert_eq!(active["label"], label);
+    });
+}
+
 #[gpui::test]
 fn narrow_zoom_reveals_last_cancel_and_scrolls_detail(cx: &mut TestAppContext) {
     use crate::style::{TextRole, palette, probe::Probe};
@@ -307,19 +323,7 @@ fn narrow_zoom_reveals_last_cancel_and_scrolls_detail(cx: &mut TestAppContext) {
     probe.assert_label("prompt-title", TextRole::Title2, text);
     probe.assert_label("prompt-detail", TextRole::Body, text);
     let visible = |view: &mut VisualTestContext, selector, label: &str| {
-        view.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-            let tree: serde_json::Value =
-                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
-            // The dialog owns keyboard focus and reports the selected row to AccessKit.
-            let focused = &tree["nodes"][tree["gpui_focus"].as_str().unwrap()]["aria"];
-            assert_eq!(focused["role"], "Dialog");
-            assert_eq!(focused["label"], "Review files");
-            let active = &tree["nodes"][tree["active_descendant_focus"].as_str().unwrap()]["aria"];
-            assert_eq!(active["role"], "Button");
-            assert_eq!(active["label"], label);
-        });
+        check_prompt_focus(view, "Review files", label);
         let clip = view.debug_bounds("prompt-choices").unwrap();
         let row = view.debug_bounds(selector).unwrap();
         assert!(
@@ -517,4 +521,56 @@ fn escape_takes_priority_over_a_revert_click_in_either_press_order(cx: &mut Test
         view.run_until_parked();
         assert_eq!(answer.get(), Some(false));
     }
+}
+
+#[gpui::test]
+fn revert_keeps_tab_navigation_inside_the_workbench_prompt(cx: &mut TestAppContext) {
+    // The Kit Root behind a real project supplies focusable controls and
+    // production Tab traversal. An empty test window cannot catch an escape.
+    let (_dir, _shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    cx.update(super::install);
+    view.simulate_accessibility_activation();
+    let answer = Rc::new(Cell::new(None));
+    let result = answer.clone();
+    view.update(|window, cx| {
+        let reply = super::confirm_revert(window, cx);
+        cx.spawn(async move |_| result.set(Some(reply.await)))
+            .detach();
+    });
+    view.run_until_parked();
+    let title = "Are you sure you want to revert to the last saved version of this project?";
+    check_prompt_focus(&mut view, title, "Cancel");
+    view.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("tab").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    up(&mut view, "tab");
+    check_prompt_focus(&mut view, title, "Cancel");
+    for (key, label) in [
+        ("tab", "Revert"),
+        ("shift-tab", "Cancel"),
+        ("tab", "Revert"),
+    ] {
+        down(&mut view, key);
+        down(&mut view, key);
+        up(&mut view, key);
+        check_prompt_focus(&mut view, title, label);
+    }
+    for (key, release) in [("enter", "shift-enter"), ("space", "shift-space")] {
+        down(&mut view, key);
+        up(&mut view, release);
+        assert_eq!(answer.get(), None);
+    }
+    down(&mut view, "escape");
+    press(&mut view, "tab");
+    press(&mut view, "enter");
+    press(&mut view, "shift-tab");
+    check_prompt_focus(&mut view, title, "Revert");
+    assert_eq!(answer.get(), None);
+    // Release Escape before releasing Shift.
+    up(&mut view, "shift-escape");
+    view.run_until_parked();
+    assert_eq!(answer.get(), Some(false));
+    assert!(!view.update(|window, _| window.has_active_prompt()));
 }

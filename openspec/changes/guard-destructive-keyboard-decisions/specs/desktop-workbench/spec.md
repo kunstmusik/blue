@@ -15,3 +15,10 @@ The desktop SHALL keep destructive choices out of the initial keyboard action fo
 - **WHEN** the project owner presents Revert
 - **THEN** the in-window prompt selects Cancel for initial Return and Space and Escape always cancels
 - **AND** explicitly choosing Revert may reload only the same current project and draft
+
+#### Scenario: Navigate a decision over a populated workbench
+
+- **WHEN** Tab or Shift+Tab is pressed in an in-window decision
+- **THEN** selection wraps among its choices and focus stays in the dialog
+- **AND** an unmodified Escape pressed there cancels on release even if Shift was pressed in the meantime, provided the prompt retained focus
+- **AND** modified Return and Space releases cannot confirm an action

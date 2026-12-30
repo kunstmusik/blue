@@ -151,3 +151,7 @@ All three restored setup caches for vcpkg, pnpm and Maven. The packaging workflo
 On pushes to codex/rust-gpui in the canonical repository, the [desktop job](../../../.github/workflows/desktop-checks.yml) runs [the storage check](../../../scripts/test-windows-exfat.ps1) after the frozen launcher. The PowerShell script takes no arguments. It requires a disposable GitHub-hosted Windows runner with existing administrative rights. DiskPart receives one create command for a new 128 MiB VHDX in a private runner directory. Verify the file, attached device, blank virtual disk and associated partition before use. Verify the filesystem and unique label, require the named WAV test, check an empty test directory, detach the image and verify cleanup. Missing privileges or uncertain identity fail the check. Leave uncertain resources to VM disposal. Never run the script against existing volumes.
 
 The [workflow tests](../../../scripts/validate-release-workflows.test.mjs) check the job placement and guards. Keep an actual filesystem pass separate from those checks and from physical USB testing.
+
+## Linux decision prompts and Output
+
+[Phase 405](../desktop-workbench/evidence.md#phase-405-linux-decision-prompts-and-output) exercises in-window decisions and the X11 clipboard under Xvfb. Repeat on an unlocked Wayland desktop and with a physical keyboard. Include engine logs, Ctrl+C and selection with the pointer. Check active macOS sheets, Command+C and Windows native questions separately.

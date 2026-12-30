@@ -25,3 +25,11 @@ The macOS probe at this revision inspected six inactive GPUI sheets with synthet
 ## Constitution and license review
 
 Original desktop code under GPL-3.0-or-later reuses pinned GPUI and Blue controls. No new runtime, build or packaging dependencies, platform bindings, bundled material or model changes.
+
+## Phase 405 installed Linux input
+
+Use the existing private Xvfb harness and an installed Debian payload. Run simulated keyboard and pointer input through the active X11 app with a disposable Sine project, no devices and no host clipboard. Detect the two or three choice outlines and selected row before submitting a decision. Verify default Return, Space and Escape, explicit Revert, all three close choices by pointer, tabbed choices and unchanged or newly saved marker XML. In Output use a redundant historical PPQ to produce one deterministic warning. Read X11 CLIPBOARD from a second process after pointer selection and Select All. Keep physical input, Windows dialogs and active AppKit sheets separate.
+
+The opt-in probe uses existing host tools plus xclip for observation. It adds original GPL-3.0-or-later test code only and distributes no new binaries or fixtures.
+
+Kit binds traversal in its Root key context before our raw key handler. With a populated workbench behind the prompt, Tab can focus a control behind the overlay. Shadow both traversal bindings only in BluePrompt. The existing handler owns selection, repeat suppression and key release. Once Escape arms cancellation, keep that decision through a change of modifiers on release. Blur or deactivation still clears all held keys. Native sheets retain platform behavior.

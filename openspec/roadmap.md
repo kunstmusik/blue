@@ -1110,6 +1110,10 @@ Assess one recorded installed candidate across platforms. Reconcile the parity i
 
 [Permission and MIDI comparisons](specs/desktop-workbench/evidence.md#phase-404-permission-and-midi-import-comparisons) cover the two offscreen widths. Keep native prompts and platform input checks separate.
 
+### Phase 405 — Keep keyboard focus in decision prompts
+
+[Linux X11 checks](specs/desktop-workbench/evidence.md#phase-405-linux-decision-prompts-and-output) exposed a focus escape and verified the fix in a rebuilt executable. Keep signed or packaged binaries, physical input and native prompts distinct.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.
