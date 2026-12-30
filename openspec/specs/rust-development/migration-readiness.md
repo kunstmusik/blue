@@ -114,9 +114,11 @@ Apply the [decision gates](#phase-260c-decision-gates) again before changing tag
 
 **Later work.** Phases 388–394 through `aab85c2b6` were unpushed at assessment. [Paired forms](../desktop-workbench/evidence.md#phase-388-matched-desktop-forms) used offscreen and simulated views. [Modal fixes](../desktop-workbench/evidence.md#phase-389-accessible-modal-names-and-transient-checks) postdate the packages. [Four return edits](../csd-generation/evidence.md#phase-390-real-project-return-edits) matched both CSD profiles through generation. [Composition cancellation and retry](../desktop-workbench/evidence.md#phase-391-composition-after-cancellation) used simulated desktop input, substituted pickers and a real packaged engine with null output.
 
+**Hosted follow-up.** [Build 794ec0057](evidence.md#hosted-verification-of-794ec0057) includes the later work and passed the expanded Windows desktop and installed DLL tests. It also passed the local watcher recovery and package checks. This leaves the original promotion decision unchanged.
+
 ### Release blockers
 
-1. Repeat desktop, installer and audio checks on one final revision, including the added Windows DLL credential and key rotation check. Verify installed process teardown, physical audio and [MIDI loss and reconnect](platforms.md#physical-midi-input), removable storage, keyboard access, assistive technology and native graphics responsiveness.
+1. Repeat desktop, installer and audio checks on the final release revision. Verify installed process teardown, physical audio and [MIDI loss and reconnect](platforms.md#physical-midi-input), removable storage, keyboard access, assistive technology and native graphics responsiveness.
 2. Rehearse [installed migration and rollback](#evaluation-and-rollback) in isolated accounts, including Electron exchange, interrupted writes and native recovery prompts. Resolve the nested Piano Roll reference step and compare render progress. Stop on data loss, unintended execution, failed recovery or unexplained audio differences.
 
 **Secondary work.** Further visual alignment of usable forms and default-branch runner retry automation can proceed separately. Apply the [decision gates](#phase-260c-decision-gates) independently to release promotion, changing the tagged workflow and archiving Electron. This assessment authorizes none of them.

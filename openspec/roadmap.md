@@ -890,7 +890,7 @@ Continue this work alongside the numbered phases. Record results and outstanding
 
 ## Remaining automation
 
-After Phase 395, confirm the [expanded Windows checks](changes/add-windows-engine-transport/tasks.md) on the next push. Repeat the [matched visual comparisons](../apps/blue/audit/README.md) for remaining workflow states and add missing capture fixtures. After default-branch deployment, verify the [recovery listener](changes/reduce-macos-runner-contention/tasks.md) against an eligible run. Keep physical and installed checks in the [platform assessment](specs/rust-development/migration-readiness.md#phase-395-candidate-assessment).
+The [expanded Windows checks](specs/rust-development/evidence.md#hosted-verification-of-794ec0057) passed on `794ec0057`. Repeat the [matched visual comparisons](../apps/blue/audit/README.md) for remaining workflow states and add missing capture fixtures. After default-branch deployment, verify the [recovery listener](changes/reduce-macos-runner-contention/tasks.md) against an eligible run. Keep physical and installed checks in the [platform assessment](specs/rust-development/migration-readiness.md#phase-395-candidate-assessment).
 
 ### Phases 348–358 and remaining checks
 
@@ -1066,7 +1066,7 @@ Extend disposable Linux qualification across supported systems. Exercise setting
 
 Check the installed Windows launcher, engine transport and desktop client. Record audio, MIDI, storage, input and Apple silicon CI recovery results. Identify outstanding hardware, display, isolated account and default-branch requirements.
 
-[Verified candidate jobs](specs/rust-development/evidence.md#phase-394-candidate-platform-and-runner-checks) include Apple silicon watcher recovery and installed Windows host transport. Confirm the added Windows checks on the next push and the listener after default-branch deployment.
+[Verified candidate jobs](specs/rust-development/evidence.md#phase-394-candidate-platform-and-runner-checks) include Apple silicon watcher recovery and installed Windows host transport. The [installed Windows follow-up](specs/rust-development/evidence.md#hosted-verification-of-794ec0057) passed. Confirm the recovery listener after default-branch deployment.
 
 ### Phase 395 — Release-readiness reassessment
 

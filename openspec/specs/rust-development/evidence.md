@@ -1347,3 +1347,24 @@ The [assessment](migration-readiness.md#phase-395-candidate-assessment) is for [
 At the installed revision, 20 active changes had 39 unchecked tasks including 13 visual comparisons. The reconciled tree has 19 changes, 38 unchecked tasks and twelve visual comparisons. Count only top-level change directories and lines starting with `- [ ]` in their tasks.md, with `Visual —` for the visual subset. One existing change and five new changes qualified for archive. The completed Project Properties comparison covers its own fields. Project Defaults and MIDI Import are useful samples but leave the Score and Blue Live outlines and the 2× Sine ruler comparison open. Those two changes remain active. The count includes new checks for individual title glyphs and hosted Windows evidence.
 
 The [inventory](../../electron-parity.md) still has unresolved cells in 67 of 69 workflows and all 50 matrix rows. The five-step cumulative scenario remains partial. An unresolved row can describe an unobserved platform interaction even when the operation works in a simulated desktop. Resolve each named case on its own evidence.
+
+## Hosted verification of 794ec0057
+
+[Develop 52799706838](https://github.com/kunstmusik/blue/actions/runs/52799706838) tested `794ec0057f1c4c47f1ccf01a29624caec1be3438` and finished with 15 passes and one expected reference-workspace skip. The Apple silicon desktop passed on the first attempt. Both the installer and Stock Csound jobs waited 902 seconds without acquiring a runner. The local `node scripts/macos-runners.mjs --watch 52799706838` retried only those two jobs once. Both passed after queue times of 304 and 329 seconds respectively. Default-branch listener delivery remains untested.
+
+The [Windows desktop](https://github.com/kunstmusik/blue/actions/runs/52799706838/job/163433755078) passed all 14 named checks, including transport selection before endpoint discovery and DLL search order. The full desktop run passed 2,968 tests with 284 ignored. The offline launcher and file-backed virtual exFAT checks passed.
+
+The [Windows installer](https://github.com/kunstmusik/blue/actions/runs/52799706838/job/163433754821) installed the NSIS package. Its engine and DLL passed both Rust host loopback cases and process cleanup. The separate `loopback_tcp_requires_credentials_and_rotates_both_keys_per_launch` run passed one test with none ignored using the installed `0.1.0-794ec0057f1c\libzmq.dll`. The ordinary host suite skips that opt-in test. The downloaded archive passed integrity checks and contained x64 desktop, engine and library binaries.
+
+Verified each download against GitHub’s size and SHA-256.
+
+| Artifact                                   |          ID | SHA-256                                                            |
+| ------------------------------------------ | ----------: | ------------------------------------------------------------------ |
+| blue-macos-arm64-0.1.0-794ec0057f1c.dmg    | 18265312959 | `c324a66736da80979af60054ec4e8ef2e09808880e883953f7cc550e59fdd9e6` |
+| blue-linux-x64-0.1.0-794ec0057f1c.AppImage | 18262677608 | `a4c96db7fe775da170c85aaf8776b8680c25f63214b97b3d4e1a0d45cb437195` |
+| blue-windows-x64-0.1.0-794ec0057f1c.exe    | 18262388272 | `49a497321ec4e018d51c7c077a0fa4fc925d1e8c32fc872b6044e2ecd291d82c` |
+| blue-linux-x64-0.1.0-794ec0057f1c.deb      | 18262142600 | `fc7383c0b5f23776cdbc6780a6316ee5003976c578f4d53c00bf3284d7801e07` |
+
+The [Debian package and AppImage](https://github.com/kunstmusik/blue/actions/runs/52799706838/job/163433754190) had identical application trees after private installation and extraction. Debian, Fedora and Arch compatibility jobs passed. On blue-linux, the [rollback harness](../../../scripts/performance/linux-packaged-rollback.py) completed recovery from `794ec0057` to `ee570a411` with a disposable profile under Xvfb and software Vulkan. This exercised the Debian payload only.
+
+The [Mac image](https://github.com/kunstmusik/blue/actions/runs/52799706838/job/163456211580) passed image verification, and its arm64 app copy passed strict deep ad hoc signature verification. With the bundled engine and libzmq, four local desktop tests passed for Play, Stop, render cancellation, AIFF and WAV output, plus two host loopback tests. These used test clients and null output. Each of the three hosted Stock Csound jobs also passed four historical client ownership tests and both Rust loopback cases. Notarization, physical audio, MIDI, removable media and interactive driver teardown remain unverified.
