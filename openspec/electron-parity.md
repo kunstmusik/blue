@@ -76,6 +76,8 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Populated dialogs](specs/desktop-workbench/evidence.md#phase-374-populated-dialogs) have simulated bounds and accessible name checks for audio repair and ruler settings.
 
+[Sustained workloads](specs/rust-development/evidence.md#phase-376-sustained-desktop-workloads) track repeated edits separately from paced null playback and late render cancellation.
+
 [First edit latency](specs/rust-development/evidence.md#phase-372-first-edit-latency) reproduced on the Linux software renderer. Timing remains diagnostic.
 
 [Linux project exchange](specs/desktop-workbench/evidence.md#phase-356-linux-project-exchange) verified two bundled examples after a Master edit and compared separate native and Node exchange renders with TypeScript.

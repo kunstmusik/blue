@@ -978,7 +978,7 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 ### Phase 376 — Sustained workloads
 
-Measure repeated editing, playback lifecycle and retained memory. Keep timings opt-in and distinguish sampled memory from a leak diagnosis.
+[Repeated desktop playback, cancellation and disk renders](specs/rust-development/evidence.md#phase-376-sustained-desktop-workloads) passed. Measure retained process memory over three installed Linux sessions with 20 edit cycles each.
 
 ### Platform checks
 

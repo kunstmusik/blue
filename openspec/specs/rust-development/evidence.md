@@ -1181,11 +1181,27 @@ The [opt-in workload](../../../scripts/performance/linux-packaged-workload.py) p
 
 On the Ubuntu x86-64 host, used two published blue-test packages. The table gives the GitHub Actions artifact ID and SHA-256 of the unpacked Debian package.
 
-| Revision | Artifact | Debian SHA-256 |
-| --- | --- | --- |
+| Revision     | Artifact    | Debian SHA-256                                                     |
+| ------------ | ----------- | ------------------------------------------------------------------ |
 | 12a64f8a7b78 | 18202239685 | `0e88c2d9768ec248aa60e34414291b6f45a6a9d5324f8b79aaede800f88da6a6` |
 | 1a0534d9c660 | 18211540031 | `f475102143a0075c968b51605ceb6d868777c0267eeae823379c3cf328c4db6c` |
 
 Checked the trusted package control contents before installation. Installed previous → current → previous using dpkg with `--root` in one disposable user directory and an independent package database. Used `--force-not-root --force-depends` because the private database had no system packages. No administrator installation or dependency resolution claim. At each step dpkg-query returned the expected version and a recursive diff of opt/blue-test against the matching separate installation was empty. Both executables resolved their shared libraries on the host.
 
 [Rollback verification](../../../scripts/performance/linux-packaged-rollback.py) accepts those installed binaries and extracted AppRun launchers. Its migration check observes the live database and lease after the startup coordinator closes. Two deterministic tests cover delayed completion, missing payload and duplicate imports. The separate live Electron and Rust SQLite comparison and disposable profile rollback passed on macOS. Keep desktop picker, administrator installation and native recovery on other platforms separate.
+
+## Phase 376 Sustained desktop workloads
+
+Ran the [Phase 354 desktop protocol](#phase-354-desktop-render-and-startup) on Apple silicon with a temporary home, empty CSOUNDRC, private profile, Csound and the local release engine. All three opt-in cases passed. Each series retained three warmup pairs and 20 measured pairs. The test executable recorded 97,763,328 bytes maximum resident set size with macOS time -l. This is a high-water observation and does not measure the live child total or a leak.
+
+[Startup](phase376-startup.csv) and [Stop](phase376-ok.csv) share command timestamps. All 46 paced null recordings crossed the threshold at frame 12,033. Median and nearest-rank p95 in milliseconds follow.
+
+| Operation                         | Play median | Play p95 | Replay median | Replay p95 |
+| --------------------------------- | ----------: | -------: | ------------: | ---------: |
+| Preparation indicator clears      |       15.96 |    21.23 |         15.16 |      17.03 |
+| First observed progress           |      178.47 |   200.11 |        169.42 |     196.93 |
+| Stop to available generation lock |      118.74 |   141.76 |        120.33 |     140.84 |
+
+[Late cancellation](phase376-disk.csv) to cleanup took 26.57 ms median and 41.16 ms p95. Each retry rendered 192,064 frames. Median throughput was 27.88 audio seconds per elapsed second. The test separately checked project state, worker cleanup and PCM. This does not measure physical latency or cancellation at a fixed early percentage.
+
+The [installed Linux driver](../../../scripts/performance/linux-packaged-sustained.py) adds 20 edit cycles across 39 saves per fresh process, checking the same canonical Score and initial phrase timing throughout. The supervisor checks the reserved process group after wrapper exit. All 25 deterministic driver tests passed including shifted timing, altered last save and a surviving helper. Host timings are opt-in.

@@ -14,6 +14,8 @@ See the [measurement protocol and current results](../../specs/rust-development/
 
 - [x] 1.4 Repeat the [paced null trial on Linux](../../specs/rust-development/evidence.md#phase-354-linux-stop-and-replay) with the packaged engine and preserve the raw samples.
 
+- [x] 1.5 Repeat the [sustained paced and offline trials](../../specs/rust-development/evidence.md#phase-376-sustained-desktop-workloads) with all playback and cancellation observations and process high-water memory.
+
 ## Delivery
 
 - [x] 2.1 Checks — Run `pnpm rust:ui:verify`, `pnpm spec:check` and `git diff --check`. Separate simulated, runtime and physical results on macOS, Linux and Windows. Keep unavailable checks open with a next step in platforms.md.

@@ -24,6 +24,8 @@ See the [measurement protocol and current results](../../specs/rust-development/
 - [ ] 1.10 Exercise immediate Undo and immediate Save with fresh Blue profiles and isolated pairs of cold and reused Mesa caches. Verify executable and save checks, private framebuffer and CPU sampling, failure retention and cache cleanup. Retain the uninstrumented workload and rollback supervisor.
 - [ ] 1.11 Repeat with native graphics and attribute any remaining queue delay before changing product behavior.
 
+- [ ] 1.12 Run the [sustained packaged Linux workload](../../../scripts/performance/linux-packaged-sustained.py) for three fresh sessions. Check 20 edit cycles and 39 saved XML states per session, retain failures and compare sampled opening, peak and post-close RSS. Verify simulation with `python3 -B -m unittest scripts/performance/test_linux_packaged_sustained.py`.
+
 ## Delivery
 
 - [x] 2.1 Checks — Run `node scripts/check-electron-parity.mjs`, `pnpm spec:check` and `git diff --check`. Separate simulated, runtime and physical results on macOS, Linux and Windows. Keep unavailable checks open with a next step in platforms.md.

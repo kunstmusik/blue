@@ -144,7 +144,7 @@ def observe(pid, elapsed):
     return [start, elapsed(), main, total, crc, flags]
 
 
-def measure(app, origin, row, binary, after_marker="undo", probe=False):
+def measure(app, origin, row, binary, after_marker="undo", probe=False, *, edit_sequence=None):
     samples = row["rss"] = []
     events = row["events_us"] = {}
 
@@ -206,12 +206,15 @@ def measure(app, origin, row, binary, after_marker="undo", probe=False):
         raise RuntimeError("AppRun did not exec the expected Blue binary")
     sample("open")
     xdotool("windowfocus", "--sync", window)
-    step("marker", "ctrl+m", dirty)
-    if after_marker == "undo":
-        step("undo", "ctrl+z", clean)
-        step("redo", "ctrl+shift+z", dirty)
-    step("save", "ctrl+s", clean)
-    verify_save(ET.parse("sine.blue").getroot())
+    if edit_sequence is not None:
+        edit_sequence(step, clean, dirty)
+    else:
+        step("marker", "ctrl+m", dirty)
+        if after_marker == "undo":
+            step("undo", "ctrl+z", clean)
+            step("redo", "ctrl+shift+z", dirty)
+        step("save", "ctrl+s", clean)
+        verify_save(ET.parse("sine.blue").getroot())
     window = step("close", "ctrl+shift+w", "Blue")
     row["stage"] = "retained"
     while elapsed() - events["close"] < 5_000_000:
@@ -231,7 +234,7 @@ def measure(app, origin, row, binary, after_marker="undo", probe=False):
     row["stage"] = "complete"
 
 
-def trial(launcher, after_marker="undo"):
+def trial(launcher, after_marker="undo", *, edit_sequence=None):
     row = {"stage": "launch", "status": "failed"}
     try:
         origin = time.monotonic_ns()
@@ -239,7 +242,7 @@ def trial(launcher, after_marker="undo"):
                                stdout=sys.stderr, stdin=subprocess.DEVNULL)
         try:
             measure(app, origin, row, executable(Path(launcher)), after_marker,
-                    probe="MESA_SHADER_CACHE_DIR" in os.environ)
+                    probe="MESA_SHADER_CACHE_DIR" in os.environ, edit_sequence=edit_sequence)
             row["status"] = "ok"
         finally:
             if app.poll() is None:
@@ -275,9 +278,36 @@ def remove_profile(root):
     shutil.rmtree(root)
 
 
+def live_group_members(group):
+    members = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdecimal():
+            continue
+        pid = int(entry.name)
+        try:
+            if os.getpgid(pid) != group:
+                continue
+            # Recheck the group after opening stat in case a helper exited
+            # and another process acquired its PID. Zombies cannot use files.
+            fields = (entry / "stat").read_bytes().rsplit(b")", 1)[1].split()
+            if int(fields[2]) == group and fields[0] not in (b"Z", b"X"):
+                members.append(pid)
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return members
+
+
+def wait_for_group(group):
+    deadline = time.monotonic() + 3
+    while (members := live_group_members(group)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return members
+
+
 def run(launcher, fixture, *, script=Path(__file__).resolve(), cache=None, after_marker="undo"):
     root = Path(tempfile.mkdtemp(prefix="blue-workload-")).resolve()
     row = None
+    safe_to_remove = True
     try:
         (root / "sine.blue").write_bytes(fixture)
         # No CLI switch bypasses the private X server or D-Bus session.
@@ -294,7 +324,7 @@ def run(launcher, fixture, *, script=Path(__file__).resolve(), cache=None, after
             command.append(after_marker)
         session = subprocess.Popen(command, cwd=root, env=env,
                                    start_new_session=True, stdout=sys.stderr)
-        success = False
+        safe_to_remove = False
         try:
             # Keep the leader unreaped until the last possible group signal.
             # Even if xvfb-run exits early, Linux cannot reuse this group ID.
@@ -310,19 +340,31 @@ def run(launcher, fixture, *, script=Path(__file__).resolve(), cache=None, after
             if exit_info.si_code != os.CLD_EXITED or exit_info.si_status:
                 raise RuntimeError(f"private session exited abnormally: {exit_info}")
             row = json.loads((root / "result.json").read_text())
-            success = row["status"] == "ok"
+            if row["status"] == "ok":
+                members = wait_for_group(session.pid)
+                if members:
+                    row.update(status="failed", stage="cleanup",
+                               error=f"live private group members after grace: {members}")
+                else:
+                    safe_to_remove = True
             return row
         finally:
-            if not success:
-                # Let Xvfb release its socket and lock before forcing any
-                # remaining helpers out of our private process group.
-                with suppress(ProcessLookupError):
-                    os.killpg(session.pid, signal.SIGTERM)
-                    time.sleep(3)
-                    os.killpg(session.pid, signal.SIGKILL)
-            session.wait(timeout=5)
+            try:
+                if not safe_to_remove:
+                    # Keep the group ID reserved while helpers retire. Let
+                    # Xvfb release its lock before escalating to SIGKILL.
+                    for sig in (signal.SIGTERM, signal.SIGKILL):
+                        with suppress(ProcessLookupError):
+                            os.killpg(session.pid, sig)
+                        if not wait_for_group(session.pid):
+                            safe_to_remove = True
+                            break
+            finally:
+                session.wait(timeout=5)
     finally:
         try:
+            if not safe_to_remove:
+                raise RuntimeError("private process group retirement was not confirmed")
             remove_profile(root)
         except Exception as error:
             detail = f"Could not remove {root}: {error}"
