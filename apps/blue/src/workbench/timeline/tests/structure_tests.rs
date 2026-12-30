@@ -1045,7 +1045,12 @@ fn audio_file_chooser_replaces_name_and_path_then_post_code_has_its_own_history_
     test_support::init(cx);
     let (shell, mut view) = test_support::open(
         cx,
-        Input::from(ProjectEditor::with_runtime(path, true, None, Some(root))),
+        Input::from(ProjectEditor::with_runtime(
+            path,
+            true,
+            None,
+            Some(root.clone()),
+        )),
     );
     view.simulate_resize(size(px(1300.), px(920.)));
     view.run_until_parked();
@@ -1057,6 +1062,23 @@ fn audio_file_chooser_replaces_name_and_path_then_post_code_has_its_own_history_
     });
     insert(&mut view, "down enter down down down down down enter");
     let created = cx.read(|cx| selected_content(&project, cx));
+    // A new grant for exactly the same folder still retires the parked
+    // picker and any worker holding the previous import permission.
+    let pending = cx.read(|cx| {
+        crate::workbench::timeline::audio::import::ImportGrant::capture(project.read(cx)).unwrap()
+    });
+    click(&mut view, "sound-object-audio-browse");
+    assert!(cx.did_prompt_for_paths());
+    view.update(|_, cx| {
+        project.update(cx, |editor, cx| editor.grant_audio_folder(root.clone(), cx));
+    });
+    assert!(!cx.read(|cx| pending.current(project.read(cx))));
+    assert!(pending.load(&recording, Default::default()).is_err());
+    cx.simulate_path_prompt_response(|_| Some(vec![recording.clone()]));
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), created);
+    assert!(cx.read(|cx| shell.read(cx).audio_lookups.browse.active().is_none()));
+
     click(&mut view, "sound-object-audio-browse");
     assert!(cx.did_prompt_for_paths());
     view.update(|window, cx| shell.update(cx, |shell, cx| shell.show_output(window, cx)));

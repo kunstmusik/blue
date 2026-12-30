@@ -264,7 +264,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.cancel_missing_audio_discovery();
+        self.audio_lookups.discovery.cancel();
         let Some((scope, paths)) = self.missing_audio_scope(window, cx) else {
             return;
         };
@@ -275,7 +275,7 @@ impl Workbench {
             return;
         }
         let token = scope.audio.cancelled.clone();
-        self.missing_audio_discovery = Some(token.clone());
+        self.audio_lookups.discovery.start(&token);
         let options = scope.options();
         let scan = cx
             .background_executor()
@@ -288,14 +288,10 @@ impl Workbench {
                 };
                 let still_current = scope.current(window, cx);
                 owner.update(cx, |shell, cx| {
-                    if shell
-                        .missing_audio_discovery
-                        .as_ref()
-                        .is_some_and(|current| Arc::ptr_eq(current, &token))
+                    if !shell.audio_lookups.discovery.finish(&token)
+                        || !still_current
+                        || !shell.audio_scan_ready(window, cx)
                     {
-                        shell.missing_audio_discovery = None;
-                    }
-                    if !still_current || !shell.audio_scan_ready(window, cx) {
                         return;
                     }
                     match result {

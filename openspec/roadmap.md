@@ -950,7 +950,7 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 ### Phase 369 — Simplify Workbench ownership
 
-Group related asynchronous operations by lifetime. Start with cancellation and cleanup. Preserve frame, project and revision guards, permission revocation, focus, close, replacement and quit. Test competing operations and stale completions. Keep unrelated tasks separate.
+[Grouped audio lookup cancellation](specs/rust-development/evidence.md#phase-369-workbench-audio-lookup-ownership) and preserved the original project grant through reference selection and copy staging. Late replies cannot retire a replacement.
 
 ### Phase 370 — Disposable GPUI-free crate experiment
 

@@ -1,3 +1,4 @@
+mod audio_lookups;
 mod clipboard;
 mod clips;
 mod dock_commands;
@@ -281,6 +282,8 @@ enum EditOwner<'a> {
 const UNSHARED: &str = "Project Audio was turned off because this Score cannot share it.";
 
 pub struct Workbench {
+    // Drop outstanding lookups before releasing their UI and project owners.
+    audio_lookups: audio_lookups::AudioLookups,
     retired: bool,
     main_window: AnyWindowHandle,
     media_tools: Option<media_tools::MediaTools>,
@@ -316,10 +319,8 @@ pub struct Workbench {
     revocations: [u32; 4],
     output: PanelId,
     pub(crate) picking: bool,
-    audio_browse: Option<Arc<std::sync::atomic::AtomicBool>>,
     playhead_modes: [transport::Readout; 2],
     audio_open_pending: bool,
-    missing_audio_discovery: Option<Arc<std::sync::atomic::AtomicBool>>,
     offline: Option<Arc<offline::Job>>,
     active_inspection: Option<(Arc<std::sync::atomic::AtomicBool>, [bool; 4])>,
     audio_recovered: Option<(u64, Task<()>)>,
@@ -327,15 +328,6 @@ pub struct Workbench {
     tool_notice: Option<&'static str>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
-}
-
-impl Drop for Workbench {
-    fn drop(&mut self) {
-        if let Some(token) = self.audio_browse.take() {
-            token.store(true, std::sync::atomic::Ordering::Release);
-        }
-        self.cancel_missing_audio_discovery();
-    }
 }
 
 impl Workbench {
@@ -946,10 +938,9 @@ impl Workbench {
             revocations: [0; 4],
             output,
             picking: false,
-            audio_browse: None,
+            audio_lookups: Default::default(),
             playhead_modes: Default::default(),
             audio_open_pending: true,
-            missing_audio_discovery: None,
             offline: None,
             active_inspection: None,
             audio_recovered: None,
@@ -1004,10 +995,7 @@ impl Workbench {
         self.cancel_pending_score_test();
         self.cancel_script_prompt(cx);
         self.cancel_offline();
-        self.cancel_missing_audio_discovery();
-        if let Some(token) = self.audio_browse.take() {
-            token.store(true, std::sync::atomic::Ordering::Release);
-        }
+        self.audio_lookups.cancel_all();
         self.cancel_media_observation(cx);
         if let Some(orchestra) = &self.orchestra {
             orchestra.update(cx, |view, cx| view.python_test_host_changed(None, cx));
@@ -1018,12 +1006,6 @@ impl Workbench {
         self.effects.reset(cx);
         self.track_editors.reset(cx);
         self.reset_frames(cx);
-    }
-
-    fn cancel_missing_audio_discovery(&mut self) {
-        if let Some(token) = self.missing_audio_discovery.take() {
-            token.store(true, std::sync::atomic::Ordering::Release);
-        }
     }
 
     fn reset_console(&self, panel: PanelKey, window: &mut Window, cx: &mut Context<Self>) {

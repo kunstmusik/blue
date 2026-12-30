@@ -19,6 +19,7 @@ use tempfile::NamedTempFile;
 mod tests;
 
 pub(in crate::workbench) struct PreparedCopy {
+    audio_revoked: Arc<AtomicBool>,
     filename: String,
     staged: NamedTempFile,
     stage_version: StageVersion,
@@ -32,6 +33,7 @@ pub(in crate::workbench) struct PreparedCopy {
 #[derive(Clone)]
 pub(in crate::workbench) struct ImportGrant {
     root: PathBuf,
+    audio_revoked: Arc<AtomicBool>,
     project_file: Option<PathBuf>,
     copy_folder: Option<String>,
     /// The last question before a picker opened. A later one retires it.
@@ -43,6 +45,7 @@ impl ImportGrant {
         let project_file = project.path().map(PathBuf::from);
         Some(Self {
             root: project.track_audio_root()?.to_path_buf(),
+            audio_revoked: project.audio_grant()?.clone(),
             copy_folder: project
                 .project_properties()
                 .filter(|props| project_file.is_some() && props.copy_to_media)
@@ -53,7 +56,11 @@ impl ImportGrant {
     }
 
     pub(in crate::workbench) fn current(&self, project: &ProjectEditor) -> bool {
-        project.track_audio_root() == Some(self.root.as_path())
+        !self.audio_revoked.load(Ordering::Acquire)
+            && project
+                .audio_grant()
+                .is_some_and(|grant| Arc::ptr_eq(grant, &self.audio_revoked))
+            && project.track_audio_root() == Some(self.root.as_path())
             && project.path() == self.project_file.as_deref()
     }
 
@@ -65,6 +72,7 @@ impl ImportGrant {
     ) -> Result<SelectedMedia, String> {
         let options = Options {
             audio_root: Some(self.root.clone()),
+            audio_revoked: self.audio_revoked.clone(),
             cancelled: token,
             ..Default::default()
         };
@@ -243,8 +251,20 @@ fn media_folders() -> MutexGuard<'static, ()> {
     folders.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn cancelled(token: &AtomicBool) -> io::Result<()> {
-    if token.load(Ordering::Acquire) {
+fn check_grant(revoked: &AtomicBool) -> io::Result<()> {
+    if revoked.load(Ordering::Acquire) {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Audio folder access has been withdrawn.",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn check_import(options: &Options) -> io::Result<()> {
+    check_grant(&options.audio_revoked)?;
+    if options.cancelled.load(Ordering::Acquire) {
         Err(io::Error::new(
             io::ErrorKind::Interrupted,
             "Import cancelled.",
@@ -265,15 +285,15 @@ impl MediaDirectory {
     fn new(
         project_file: &Path,
         folder: &str,
-        root: Option<&Path>,
-        token: &AtomicBool,
+        options: &Options,
         create_file: impl FnOnce(&Path) -> io::Result<NamedTempFile>,
     ) -> io::Result<(Self, NamedTempFile)> {
+        check_import(options)?;
         let project = project_file
             .parent()
             .ok_or_else(outside_grant)?
             .canonicalize()?;
-        if root != Some(project.as_path()) {
+        if options.audio_root.as_deref() != Some(project.as_path()) {
             return Err(outside_grant());
         }
         let folder = Path::new(if folder.trim().is_empty() {
@@ -294,7 +314,7 @@ impl MediaDirectory {
         let mut ancestor = requested.as_path();
         let mut missing = Vec::new();
         let mut path = loop {
-            cancelled(token)?;
+            check_import(options)?;
             match ancestor.symlink_metadata() {
                 Ok(_) => {
                     let canonical = ancestor.canonicalize()?;
@@ -317,7 +337,7 @@ impl MediaDirectory {
             }
         };
         for name in missing.into_iter().rev() {
-            cancelled(token)?;
+            check_import(options)?;
             if path.canonicalize()? != path {
                 return Err(outside_grant());
             }
@@ -331,6 +351,7 @@ impl MediaDirectory {
                 return Err(outside_grant());
             }
         }
+        check_import(options)?;
         let identity = Handle::from_path(&path)?;
         // Keep cleanup in `created`, declared before the guard, until after
         // unlocking. Even unwinding during staging must release the lock
@@ -343,6 +364,7 @@ impl MediaDirectory {
         };
         let staged = directory
             .verify()
+            .and_then(|()| check_import(options))
             .and_then(|()| create_file(&directory.path));
         drop(folders);
         directory.created = created;
@@ -382,8 +404,7 @@ impl PreparedCopy {
         folder: &str,
         options: &Options,
     ) -> io::Result<Self> {
-        let token = &options.cancelled;
-        cancelled(token)?;
+        check_import(options)?;
         let filename = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -406,25 +427,21 @@ impl PreparedCopy {
         }
         let source_options = Options {
             audio_root: source_path.parent().map(Path::to_path_buf),
-            cancelled: token.clone(),
+            cancelled: options.cancelled.clone(),
             ..Default::default()
         };
         let source = FileVersion::new(File::open(&source_path)?)?;
         select_track_audio(&source_path, None, &source_options)?;
         let mut source_file = source.identity.as_file();
         let len = source.metadata.len();
-        let (directory, temporary) = MediaDirectory::new(
-            project_file,
-            folder,
-            options.audio_root.as_deref(),
-            token,
-            |path| NamedTempFile::new_in(path),
-        )?;
+        let (directory, temporary) = MediaDirectory::new(project_file, folder, options, |path| {
+            NamedTempFile::new_in(path)
+        })?;
         let target = directory.path.join(&filename);
         let (mut staged, stage_version) = StageVersion::prepare(temporary, |output, _| {
             let mut buffer = vec![0; 64 * 1024];
             loop {
-                cancelled(token)?;
+                check_import(options)?;
                 let read = source_file.read(&mut buffer)?;
                 if read == 0 {
                     return Ok(());
@@ -437,12 +454,15 @@ impl PreparedCopy {
                 "The recording changed while copying. Import it again.",
             ));
         }
+        check_import(options)?;
         directory.verify()?;
         let media = select_track_audio(staged.path(), Some(project_file), options)?;
+        check_import(options)?;
         let existing = match target.symlink_metadata() {
             Ok(entry) if entry.is_file() && entry.len() == len => {
+                check_import(options)?;
                 let file = FileVersion::new(File::open(&target)?)?;
-                let same = identical(staged.as_file_mut(), file.identity.as_file(), len, token)?;
+                let same = identical(staged.as_file_mut(), file.identity.as_file(), len, options)?;
                 if same && !file.unchanged(&target) {
                     return Err(io::Error::other(
                         "The existing media file changed. Import it again.",
@@ -459,7 +479,7 @@ impl PreparedCopy {
             None => {
                 let mut start = None;
                 for index in 0..1000 {
-                    cancelled(token)?;
+                    check_import(options)?;
                     let candidate = directory.path.join(collision_name(&filename, index));
                     if !occupied(&candidate)? {
                         start = Some(index);
@@ -469,9 +489,10 @@ impl PreparedCopy {
                 Destination::Vacant(start.ok_or_else(|| names_exhausted(&filename))?)
             }
         };
-        cancelled(token)?;
+        check_import(options)?;
         stage_version.verify()?;
         Ok(Self {
+            audio_revoked: options.audio_revoked.clone(),
             directory,
             filename,
             staged,
@@ -485,7 +506,9 @@ impl PreparedCopy {
         self,
         commit: impl FnOnce(TrackAudioFile, &str) -> bool,
     ) -> io::Result<()> {
+        check_grant(&self.audio_revoked)?;
         let Self {
+            audio_revoked: _,
             mut directory,
             filename,
             mut staged,
@@ -589,13 +612,13 @@ fn identical(
     staged: &mut File,
     mut existing: &File,
     mut remaining: u64,
-    token: &AtomicBool,
+    options: &Options,
 ) -> io::Result<bool> {
     staged.rewind()?;
     let mut left = vec![0; 64 * 1024];
     let mut right = vec![0; left.len()];
     while remaining > 0 {
-        cancelled(token)?;
+        check_import(options)?;
         let length = remaining.min(left.len() as u64) as usize;
         staged.read_exact(&mut left[..length])?;
         existing.read_exact(&mut right[..length])?;

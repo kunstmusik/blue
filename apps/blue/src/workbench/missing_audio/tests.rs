@@ -325,7 +325,7 @@ fn missing_audio_auto_discovery_cancels_on_revision_change_close_or_active_dialo
     let token = view.update(|window, cx| {
         shell.update(cx, |shell, cx| {
             shell.discover_missing_audio(None, window, cx);
-            shell.missing_audio_discovery.clone().unwrap()
+            shell.audio_lookups.discovery.active().unwrap().clone()
         })
     });
     view.update(|window, _| window.remove_window());
@@ -347,9 +347,9 @@ fn missing_audio_auto_discovery_cancels_on_revision_change_close_or_active_dialo
     assert!(view.debug_bounds("missing-audio-assets").is_some());
     view.update(|window, cx| {
         shell.update(cx, |shell, cx| {
-            assert!(shell.missing_audio_discovery.is_none());
+            assert!(shell.audio_lookups.discovery.active().is_none());
             shell.discover_missing_audio(None, window, cx);
-            assert!(shell.missing_audio_discovery.is_none());
+            assert!(shell.audio_lookups.discovery.active().is_none());
         });
     });
 
@@ -358,9 +358,9 @@ fn missing_audio_auto_discovery_cancels_on_revision_change_close_or_active_dialo
     let token = view.update(|window, cx| {
         shell.update(cx, |shell, cx| {
             shell.discover_missing_audio(None, window, cx);
-            let token = shell.missing_audio_discovery.clone().unwrap();
+            let token = shell.audio_lookups.discovery.active().unwrap().clone();
             shell.show_missing_audio(window, cx);
-            assert!(shell.missing_audio_discovery.is_some());
+            assert!(shell.audio_lookups.discovery.active().is_some());
             token
         })
     });
@@ -636,7 +636,7 @@ fn manual_scan_yields_to_project_prompts_and_close(cx: &mut TestAppContext) {
         let snapshot = editor.update(cx, |editor, cx| editor.begin_prompt(cx).unwrap());
         shell.update(cx, |shell, cx| {
             shell.show_missing_audio(window, cx);
-            assert!(shell.missing_audio_discovery.is_none());
+            assert!(shell.audio_lookups.discovery.active().is_none());
         });
         editor.update(cx, |editor, cx| assert!(editor.finish_prompt(snapshot, cx)));
         shell.update(cx, |shell, cx| shell.show_missing_audio(window, cx));
@@ -648,7 +648,7 @@ fn manual_scan_yields_to_project_prompts_and_close(cx: &mut TestAppContext) {
     view.update(|window, cx| {
         shell.update(cx, |shell, cx| {
             shell.show_missing_audio(window, cx);
-            assert!(shell.missing_audio_discovery.is_some());
+            assert!(shell.audio_lookups.discovery.active().is_some());
             assert!(shell.should_close(window, cx));
         });
         window.remove_window();

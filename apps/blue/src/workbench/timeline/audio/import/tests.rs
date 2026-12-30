@@ -46,6 +46,26 @@ impl Fixture {
 }
 
 #[test]
+fn audio_file_revocation_blocks_staging_and_discards_an_unadopted_copy() {
+    let f = Fixture::new();
+    let copy = f.stage("media").unwrap();
+    f.options.audio_revoked.store(true, Ordering::Release);
+    assert_eq!(
+        copy.adopt(|_, _| panic!("adopted after revocation"))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert!(!f.media().exists());
+    assert_eq!(
+        f.stage("media").err().unwrap().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert!(!f.media().exists());
+    assert!(f.source.is_file());
+}
+
+#[test]
 fn cancellation_during_staging_preserves_replacements_and_cleans_partial_copies() {
     let dir = tempfile::tempdir().unwrap();
     for replace in [false, true] {
@@ -398,8 +418,10 @@ fn interrupted_media_folder_staging_rechecks_the_destination_and_retries() {
             let _ = MediaDirectory::new(
                 project,
                 "scratch/nested",
-                project.parent(),
-                &AtomicBool::new(false),
+                &Options {
+                    audio_root: project.parent().map(Path::to_owned),
+                    ..Default::default()
+                },
                 |folder| {
                     assert!(folder.is_dir());
                     fs::rename(&target, &earlier)?;

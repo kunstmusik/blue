@@ -20,6 +20,7 @@ use std::{
 struct Browse {
     scope: Scope,
     audio_root: PathBuf,
+    audio_revoked: Arc<AtomicBool>,
     project_file: Option<PathBuf>,
     copy_folder: Option<String>,
     token: Arc<AtomicBool>,
@@ -430,7 +431,11 @@ impl Workbench {
             return;
         };
         let project = project.read(cx);
-        let Some(audio_root) = project.track_audio_root().map(PathBuf::from) else {
+        let Some((audio_root, audio_revoked)) = project
+            .track_audio_root()
+            .map(PathBuf::from)
+            .zip(project.audio_grant().cloned())
+        else {
             view.update(cx, |view, cx| view.report(
                 "Open the project with access to its audio folder before choosing a sound file.".into(), cx
             ));
@@ -449,14 +454,12 @@ impl Workbench {
         {
             return;
         }
-        if let Some(previous) = self.audio_browse.take() {
-            previous.store(true, Ordering::Release);
-        }
         let token = Arc::new(AtomicBool::new(false));
-        self.audio_browse = Some(token.clone());
+        self.audio_lookups.browse.start(&token);
         let capture = Browse {
             scope: updated,
             audio_root,
+            audio_revoked,
             project_file,
             copy_folder,
             token: token.clone(),
@@ -498,21 +501,15 @@ impl Workbench {
                     })
             });
             if !matches!(current, Ok(true)) {
-                token.store(true, Ordering::Release);
                 let _ = shell.update(cx, |shell, _| {
-                    if shell
-                        .audio_browse
-                        .as_ref()
-                        .is_some_and(|active| Arc::ptr_eq(active, &token))
-                    {
-                        shell.audio_browse = None;
-                    }
+                    shell.audio_lookups.browse.abandon(&token);
                 });
                 return;
             }
             let result = match choice {
                 Ok(Some(paths)) if paths.len() == 1 => {
                     let root = capture.audio_root.clone();
+                    let audio_revoked = capture.audio_revoked.clone();
                     let project = capture.project_file.clone();
                     let copy_folder = capture.copy_folder.clone();
                     let cancelled = token.clone();
@@ -521,6 +518,7 @@ impl Workbench {
                             let path = &paths[0];
                             let options = blue_host::Options {
                                 audio_root: Some(root),
+                                audio_revoked,
                                 cancelled,
                                 ..Default::default()
                             };
@@ -548,25 +546,27 @@ impl Workbench {
                 }
                 Ok(_) => {
                     let _ = shell.update(cx, |shell, _| {
-                        if shell
-                            .audio_browse
-                            .as_ref()
-                            .is_some_and(|active| Arc::ptr_eq(active, &token))
-                        {
-                            shell.audio_browse = None;
-                        }
+                        shell.audio_lookups.browse.finish(&token);
                     });
                     return;
                 }
                 Err(error) => Err(error.to_string()),
             };
-            let _ = host.update(cx, |_, window, cx| {
-                if let Some(view) = view.upgrade() {
-                    let _ = shell.update(cx, |shell, cx| {
+            let delivered = host.update(cx, |_, window, cx| {
+                let Some(view) = view.upgrade() else {
+                    return false;
+                };
+                shell
+                    .update(cx, |shell, cx| {
                         shell.finish_audio_browse(&view, capture, result, window, cx);
-                    });
-                }
+                    })
+                    .is_ok()
             });
+            if !matches!(delivered, Ok(true)) {
+                let _ = shell.update(cx, |shell, _| {
+                    shell.audio_lookups.browse.abandon(&token);
+                });
+            }
         })
         .detach();
     }
@@ -602,6 +602,10 @@ impl Workbench {
             .map(|p| p.media_folder);
         !self.picking
             && !capture.token.load(Ordering::Acquire)
+            && !capture.audio_revoked.load(Ordering::Acquire)
+            && project
+                .audio_grant()
+                .is_some_and(|grant| Arc::ptr_eq(grant, &capture.audio_revoked))
             && self.sound_object_is_current(view, &capture.scope, window, cx)
             && project.track_audio_root() == Some(capture.audio_root.as_path())
             && project.path() == capture.project_file.as_deref()
@@ -619,22 +623,11 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         if !self.browse_current(view, &capture, window, cx) {
-            capture.token.store(true, Ordering::Release);
-            if self
-                .audio_browse
-                .as_ref()
-                .is_some_and(|active| Arc::ptr_eq(active, &capture.token))
-            {
-                self.audio_browse = None;
-            }
+            self.audio_lookups.browse.abandon(&capture.token);
             return;
         }
-        if self
-            .audio_browse
-            .as_ref()
-            .is_some_and(|active| Arc::ptr_eq(active, &capture.token))
-        {
-            self.audio_browse = None;
+        if !self.audio_lookups.browse.finish(&capture.token) {
+            return;
         }
         match result {
             Ok(SelectedAudio::Reference(media, name)) => {
