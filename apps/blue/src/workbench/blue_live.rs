@@ -850,6 +850,8 @@ impl Render for BlueLive {
         };
         div()
             .id("blue-live")
+            .role(Role::Group)
+            .aria_label("Blue Live")
             .size_full()
             .min_h_0()
             .min_w_0()

@@ -46,6 +46,8 @@ Start with [composing from scratch](#cumulative-desktop-acceptance), [Window pan
 
 [Phase 401](specs/rust-development/evidence.md#phase-401-installed-profile-downgrade-and-restore) checks installed Mac migration, downgrade with a committed WAL and independent backup restore. Windows execution remains open.
 
+[Phase 402](specs/desktop-workbench/evidence.md#phase-402-populated-panel-focus-and-history) covers all 52 simulated Tab destinations across populated Window commands and follows a Scratch Pad edit through Undo and Redo.
+
 [Phase 396](specs/desktop-workbench/evidence.md#phase-396-control-boundaries) compares Score and Blue Live control outlines in the offscreen desktop and the isolated Chromium reference.
 
 [Phase 392](specs/rust-development/evidence.md#phase-392-installed-and-simulated-workload-results) separates installed Linux launches and saves from simulated editor actions and packaged-engine measurements.

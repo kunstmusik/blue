@@ -1098,6 +1098,10 @@ Assess one recorded installed candidate across platforms. Reconcile the parity i
 
 [Four Apple silicon launches](specs/rust-development/evidence.md#phase-401-installed-profile-downgrade-and-restore) passed migration, journal recovery and rollback. Run the same probe with two installed Windows payloads in a disposable graphical session.
 
+### Phase 402 — Populated panel focus and history
+
+[Populated Window checks](specs/desktop-workbench/evidence.md#phase-402-populated-panel-focus-and-history) exposed and fixed missing named focus destinations in Clips and Blue Live. Keep native traversal and screen-reader checks open.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.

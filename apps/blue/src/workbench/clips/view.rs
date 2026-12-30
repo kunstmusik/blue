@@ -1149,6 +1149,7 @@ impl Render for Clips {
         let root = div()
             .id("clips-panel")
             .debug_selector(|| "clips-panel".into())
+            .role(Role::Group)
             .aria_label("Clips")
             .size_full()
             .min_h_0()

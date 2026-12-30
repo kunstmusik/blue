@@ -4427,3 +4427,7 @@ On blue-linux the [restart probe](../../../scripts/performance/linux-packaged-zo
 The [raw samples](phase399-zoom.jsonl) cover five Xvfb sessions with Mesa software Vulkan, Python 3.12.3 and simulated shortcuts. In each session one seed created and saved a marker in a disposable Sine copy. Twenty restarts then cycled through 110%, 120%, 130% and actual size. All 25 restores per level matched the pre-quit marker area at 55, 66, 77 and 44 gold pixels respectively. The saved project remained byte-identical.
 
 The first of two matching framebuffer samples after each shortcut had median 112.095 ms, nearest-rank p95 122.219 ms and maximum 135.410 ms. From restart the same observation took 235.187, 311.746 and 336.713 ms respectively. These measurements include polling and, for activation, input injection. [Physical input, first paint and multi-window presentation](../../changes/add-app-zoom/tasks.md) remain open.
+
+## Phase 402 Populated panel focus and history
+
+The [populated traversal report](visual-audit.md#phase-402-populated-traversal-and-history) records two missing accessible focus destinations in the first run. The Clips and Blue Live focus owners now expose named groups. All 52 simulated traversal steps across the 26 Window commands matched their expected role and name. The study also checks seven displayed values, tab overflow in both directions and a Scratch Pad edit through Undo and Redo. All 65 focused tests passed on Apple silicon. Physical input, native accessibility bridges and speech remain separate.

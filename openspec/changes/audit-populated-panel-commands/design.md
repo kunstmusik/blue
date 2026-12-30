@@ -33,3 +33,9 @@ Use the real GPUI Window menu model and a disposable two-phrase project per grou
 ## Phase 350 populated navigation
 
 Exercise the constrained Exchange study setup through GPUI's rendered dispatch tree. Start both with focus in the Global Orchestra field and with the Score surface focused. Check each actual shortcut where available, and otherwise dispatch the corresponding menu action. Verify focused owner, tab identity and traversal without assuming that a code editor's Tab performs focus navigation. Use only synthetic contents and current simulated availability. Retain the earlier Electron audit as the reference. No UI or permission change.
+
+## Phase 402 rendered traversal
+
+Phase 397 already establishes the originating handle and dispatched action. A pane-relative check can still pass when focus lands on a different button in that pane. Resolve GPUI's focused node from each freshly drawn simulated AccessKit frame and compare its own role and name after Tab and the following Shift-Tab. Check the keyboard handle independently. The first probe found no corresponding accessibility node for the Clips and Blue Live panel roots. Give the existing focus owners named Group roles. Preserve tab order, key handlers and layout. Keep the direct field values separate from accessible names. A label alone cannot distinguish a populated editor from an empty one.
+
+Use the Phase 350 study and constrained viewport. Exercise both editor and inspector strip overflow and the earlier Electron Edit Scratch Pad case. Check actual history clicks, the reopened text and which actions the buttons expose. GPUI's tree dump reports supported actions and omits the native disabled flag. Check unloaded preview controls without opening a file. The accessibility metadata is the only production change. No new dependencies, fixtures or licensing obligations.

@@ -187,6 +187,20 @@ fn check(cx: &mut TestAppContext, group: &'static str) {
             if key == PanelKey::Markers { 2 } else { 1 },
             "{key:?}: {label}"
         );
+        match key {
+            PanelKey::Tables => assert_eq!(nodes[0]["value"], "f 1 0 1024 10 1"),
+            PanelKey::GlobalOrchestra => assert_eq!(nodes[0]["value"], "giLevel init 0.25"),
+            PanelKey::GlobalScore => assert_eq!(nodes[0]["value"], "f 0 5"),
+            PanelKey::ProjectProperties => assert_eq!(nodes[0]["value"], "Exchange study"),
+            PanelKey::ScratchPad => assert_eq!(nodes[0]["value"], "Pulse\nPhrase"),
+            PanelKey::Properties => assert_eq!(nodes[0]["value"], "4"),
+            PanelKey::Mixer => assert_eq!(nodes[0]["value"], "0.00 dB"),
+            PanelKey::AudioPlayer => {
+                assert_click(&mut view, "Enable Loop", false);
+                assert_click(&mut view, "Open", true);
+            }
+            _ => {}
+        }
         if key == PanelKey::UndoHistory {
             cx.read(|cx| {
                 assert_eq!(
@@ -195,12 +209,7 @@ fn check(cx: &mut TestAppContext, group: &'static str) {
                 )
             });
             for name in ["Undo", "Redo", "Stop playback", "All Notes Off", "Play"] {
-                let buttons = named_nodes(&mut view, Role::Button, name);
-                assert_eq!(buttons.len(), 1);
-                let clickable = buttons[0]["on_action"]
-                    .as_array()
-                    .is_some_and(|actions| actions.iter().any(|a| a == "Click"));
-                assert_eq!(clickable, name == "Play", "{name}: {:?}", buttons[0]);
+                assert_click(&mut view, name, name == "Play");
             }
         }
         let focus = view.update(|window, cx| window.focused(cx).unwrap());
@@ -208,6 +217,7 @@ fn check(cx: &mut TestAppContext, group: &'static str) {
             let before = view.update(|window, cx| window.focused(cx).unwrap());
             view.simulate_keystrokes(binding);
             view.run_until_parked();
+            check_focused_node(&mut view, key, binding);
             view.update(|window, cx| {
                 assert!(
                     window.focused(cx).is_some(),
@@ -236,24 +246,95 @@ fn check(cx: &mut TestAppContext, group: &'static str) {
         view.update(|window, cx| window.dispatch_action(key.action(), cx));
         assert_revealed(&shell, &pane, key, &mut view);
     }
-    if group == "Editors" {
-        check_overflow(&mut view);
+    match group {
+        "Editors" => check_overflow(
+            &mut view,
+            PanelKey::Score,
+            "blue-tab-Score",
+            "blue-tab-Clips",
+        ),
+        "Properties" => {
+            check_overflow(
+                &mut view,
+                PanelKey::Properties,
+                "blue-tab-Score Object Properties",
+                "blue-tab-Project SoundObjects",
+            );
+            check_scratch_history(&mut view);
+        }
+        _ => {}
     }
 }
 
-fn check_overflow(view: &mut VisualTestContext) {
-    // Clips was appended last. Selecting the first tab must bring it back
-    // past the leading chevron, leaving the opposite edge scrollable.
-    let first = "blue-tab-Score";
-    let last = "blue-tab-Clips";
+fn assert_click(view: &mut VisualTestContext, label: &str, enabled: bool) {
+    let buttons = named_nodes(view, Role::Button, label);
+    assert_eq!(buttons.len(), 1, "{label}");
+    let clickable = buttons[0]["on_action"]
+        .as_array()
+        .is_some_and(|actions| actions.iter().any(|a| a == "Click"));
+    assert_eq!(clickable, enabled, "{label}: {:?}", buttons[0]);
+}
+
+// The earlier traversal checks leave Scratch Pad unchanged. Use its actual
+// Tab destination to edit, then exercise history through the visible buttons.
+fn check_scratch_history(view: &mut VisualTestContext) {
+    view.dispatch_action(crate::ShowScratchPad);
+    view.run_until_parked();
+    view.simulate_keystrokes("tab");
+    view.run_until_parked();
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    view.simulate_input("Revised phrase");
+    view.run_until_parked();
+    view.dispatch_action(crate::ApplyProject);
+    view.run_until_parked();
+    for (undo, text) in [(true, "Pulse\nPhrase"), (false, "Revised phrase")] {
+        view.dispatch_action(crate::ShowUndoHistory);
+        view.run_until_parked();
+        assert_click(
+            view,
+            if undo {
+                "Undo Edit Scratch Pad"
+            } else {
+                "Redo Edit Scratch Pad"
+            },
+            true,
+        );
+        assert_click(view, if undo { "Redo" } else { "Undo" }, false);
+        let button = if undo {
+            "undo-history-undo"
+        } else {
+            "undo-history-redo"
+        };
+        let at = view.debug_bounds(button).unwrap().center();
+        view.simulate_click(at, Modifiers::default());
+        view.run_until_parked();
+        assert_eq!(view.debug_bounds("undo-history-current").is_some(), undo);
+        view.dispatch_action(crate::ShowScratchPad);
+        view.run_until_parked();
+        let pad = named_nodes(view, Role::MultilineTextInput, "Scratch Pad");
+        assert_eq!(pad[0]["value"], text);
+    }
+}
+
+fn check_overflow(
+    view: &mut VisualTestContext,
+    key: PanelKey,
+    first: &'static str,
+    last: &'static str,
+) {
+    // Selecting the first tab brings it back past the leading chevron.
     let left = view.debug_bounds("dock-tabs-left").unwrap();
     assert!(view.debug_bounds(first).unwrap().right() < left.left());
     assert!(view.debug_bounds(last).unwrap().left() > left.right());
-    view.simulate_keystrokes(PanelKey::Score.shortcut().unwrap());
+    view.simulate_keystrokes(key.shortcut().unwrap());
     view.run_until_parked();
     // The strip adjusts its offset in prepaint and exposes the
     // newly visible tabs and chevrons on the following frame.
-    let tabs = named_nodes(view, Role::Tab, "Score");
+    let tabs = named_nodes(view, Role::Tab, key.title());
     assert_eq!(tabs[0]["selected"], true);
     let right = view.debug_bounds("dock-tabs-right").unwrap();
     assert!(view.debug_bounds(last).unwrap().left() > right.right());
@@ -348,4 +429,53 @@ fn output(cx: &mut TestAppContext) {
 #[gpui::test]
 fn repl(cx: &mut TestAppContext) {
     check(cx, "REPL");
+}
+
+// Check the focused node itself. Merely finding these names anywhere in the
+// current window would also match unfocused controls and background docks.
+fn check_focused_node(view: &mut VisualTestContext, key: PanelKey, binding: &str) {
+    use PanelKey::*;
+    use Role::{Button, Tab, TextInput};
+    let (role, label) = match (key, binding) {
+        (Tables | GlobalOrchestra | GlobalScore | ScratchPad, _)
+        | (JavaScriptConsole | PythonConsole | ClojureConsole | VirtualKeyboard, "shift-tab") => {
+            let (role, label, ..) = expected(key);
+            (role, label)
+        }
+        (Score, "tab") => (Button, "Score"),
+        (Orchestra, "tab") => (Button, "Add an instrument"),
+        (Opcodes, "tab") => (Role::Splitter, "Resize UDO list and definition"),
+        (ProjectProperties, "tab") => (Button, "Project Information"),
+        (BlueLive, "tab") => (Button, "Live Space"),
+        (Properties, "tab") => (TextInput, "Name"),
+        (Libraries, "tab") => (Button, "Retry"),
+        (AudioPlayer | ProjectSounds | UndoHistory, "tab") => (Button, "Previous marker"),
+        (SoundFontViewer, "tab") => (Button, "Choose SoundFont file"),
+        (Markers, "tab") => (Button, "Marker time base"),
+        (MidiInput, "tab") => (Button, "Key Mapping"),
+        (ScoreEditor, "tab") => (TextInput, "Beats"),
+        (Mixer, "tab") => (Role::CheckBox, "Enabled"),
+        (FileManager, "tab") => (Button, "Refresh roots"),
+        (Output | VirtualKeyboard | JavaScriptConsole | PythonConsole | ClojureConsole, "tab") => {
+            (Tab, "Score Object Properties")
+        }
+        (Opcodes, "shift-tab") => (Role::Table, "Project UDOs"),
+        (AudioPlayer, "shift-tab") => (Button, "Open"),
+        (ProjectSounds, "shift-tab") => (Role::Tree, "Project SoundObjects"),
+        (Clips, "tab") => (Role::Group, "Clips"),
+        (BlueLive, "shift-tab") => (Role::Group, "Blue Live"),
+        (_, "shift-tab") => (Tab, key.title()),
+        _ => unreachable!(),
+    };
+    let tree: serde_json::Value = view.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap()
+    });
+    let id = tree["gpui_focus"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no focused node for {key:?} after {binding}"));
+    let aria = &tree["nodes"][id]["aria"];
+    assert_eq!(aria["role"], format!("{role:?}"), "{key:?} after {binding}");
+    assert_eq!(aria["label"], label, "{key:?} after {binding}");
 }
