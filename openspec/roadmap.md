@@ -942,7 +942,7 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 ### Phase 367 — Organize substantial test suites
 
-Compare discovered and ignored test IDs before and after extracting cohesive suites from project/session.rs, workbench/files/examples.rs, engine/server.rs, file_dialog.rs and host engine/unix/{mixer/routing,clips}.rs. Preserve fixture paths, CI filters and the file dialog source guard. Keep small focused tests inline where clearer. Production macOS still uses rfd.
+[Extracted six suites](specs/rust-development/evidence.md#phase-367-desktop-and-host-test-suites) with unchanged test identities, ignored cases, fixtures and file dialog coverage.
 
 ### Phase 368 — Give the engine session a cross-platform name
 
