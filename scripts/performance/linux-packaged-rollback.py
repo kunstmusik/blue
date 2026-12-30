@@ -202,10 +202,15 @@ def library(old, current, row):
         zoom(app, config, 110)
     # Replace the revealed Project SoundObjects tab with Libraries. Its
     # visibility is checked independently by observing Blue's SQLite handle.
-    text = layout.read_text()
-    user, sounds = "LibrariesTopComponent", "SoundObjectLibraryTopComponent"
-    require(user in text and sounds in text, "missing library tabs")
-    layout.write_text(text.replace(user, "@swap@").replace(sounds, user).replace("@swap@", sounds))
+    saved = json.loads(layout.read_text())
+    require(saved["version"] == 1, "unknown layout version")
+    regions = saved["layout"]["regions"]
+    right = [region for region in regions if region["edge"] == "right"]
+    require(len(right) == 1 and right[0]["open"] is True and right[0]["tree"] == {
+        "kind": "tabs", "panels": ["SoundObjectLibraryTopComponent"], "active": 0,
+    }, "expected only Project SoundObjects in the open right dock")
+    right[0]["tree"]["panels"][0] = "LibrariesTopComponent"
+    layout.write_text(json.dumps(saved))
     with opened(old, env, project) as app:
         database_open(app, config)
     db = config / DB

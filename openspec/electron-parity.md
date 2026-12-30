@@ -78,6 +78,8 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 The [Linux package observations](specs/rust-development/evidence.md#phase-355-fresh-packaged-linux-sessions) cover launch, edit, save and memory after Close Project. Compare native presentation separately.
 
+The [packaged Linux rollback check](specs/desktop-workbench/evidence.md#phase-352-automated-package-rollback) covers two Rust builds, including retained media and library journals. Electron profile migration remains separate.
+
 ## Window panels
 
 [Constrained dialogs](specs/desktop-workbench/evidence.md#phase-351-constrained-dialogs) have simulated control and focus checks. [Completion and managed hints](specs/desktop-workbench/evidence.md#phase-351-managed-overlays) have simulated popup checks. Full label fit and screen reader output remain open.
