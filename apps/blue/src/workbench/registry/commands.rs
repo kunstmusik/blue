@@ -54,7 +54,44 @@ fn assert_revealed(
     });
 }
 
-fn check_group(cx: &mut TestAppContext, group: &str, expected: usize, shortcuts: usize) {
+fn window_commands<'a>(
+    menus: &'a [gpui::Menu],
+    group: &'static str,
+) -> impl Iterator<Item = (PanelKey, &'a dyn gpui::Action)> {
+    let menu = menus.iter().find(|menu| menu.name == "Window").unwrap();
+    let items = menu
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MenuItem::Submenu(sub) if sub.name == group => Some(&sub.items),
+            _ => None,
+        })
+        .unwrap();
+    items.iter().filter_map(move |item| {
+        let MenuItem::Action {
+            action,
+            name,
+            checked: false,
+            disabled: false,
+            os_action: None,
+        } = item
+        else {
+            panic!("expected enabled, unchecked Window command in {group}");
+        };
+        let key = PanelKey::ALL
+            .into_iter()
+            .find(|key| action.partial_eq(&*key.action()))
+            .unwrap();
+        if matches!(key, PanelKey::Generated | PanelKey::Source) {
+            return None;
+        }
+        assert_eq!(name, key.title());
+        assert_eq!(group, key.menu_group());
+        Some((key, &**action))
+    })
+}
+
+fn check_group(cx: &mut TestAppContext, group: &'static str, expected: usize, shortcuts: usize) {
     let (dir, shell, mut view) = test_support::open_score(cx, test_support::TARGETS, true);
     view.simulate_accessibility_activation();
     let area = view.update(|_, cx| {
@@ -65,37 +102,9 @@ fn check_group(cx: &mut TestAppContext, group: &str, expected: usize, shortcuts:
         area
     });
     let menus = crate::menus::application();
-    let menu = menus.iter().find(|menu| menu.name == "Window").unwrap();
-    let items = menu
-        .items
-        .iter()
-        .find_map(|item| match item {
-            MenuItem::Submenu(sub) if sub.name == group => Some(&sub.items),
-            _ => None,
-        })
-        .unwrap();
     let mut checked = 0;
     let mut bound = 0;
-    for item in items {
-        let MenuItem::Action {
-            action,
-            name,
-            checked: false,
-            disabled: false,
-            ..
-        } = item
-        else {
-            panic!("expected enabled, unchecked Window command in {group}");
-        };
-        let key = PanelKey::ALL
-            .into_iter()
-            .find(|key| action.partial_eq(&*key.action()))
-            .unwrap();
-        if matches!(key, PanelKey::Generated | PanelKey::Source) {
-            continue;
-        }
-        assert_eq!(name, key.title());
-        assert_eq!(group, key.menu_group());
+    for (key, action) in window_commands(&menus, group) {
         let pane = view.update(|_, cx| shell.read(cx).pane_for(key, cx).unwrap());
         let id = PanelId::from(pane.entity_id());
         // Reveal first, including Mixer and Output which start on the rail.
@@ -124,10 +133,7 @@ fn check_group(cx: &mut TestAppContext, group: &str, expected: usize, shortcuts:
         view.update(|window, cx| {
             assert!(area.read(cx).panel(id).is_some(), "missing {key:?}");
             assert!(!shell.read(cx).active_panel(id, cx), "still active {key:?}");
-            assert!(
-                window.is_action_available(&**action, cx),
-                "disabled {key:?}"
-            );
+            assert!(window.is_action_available(action, cx), "disabled {key:?}");
         });
         if let Some(binding) = key.shortcut() {
             bound += 1;
@@ -147,10 +153,7 @@ fn check_group(cx: &mut TestAppContext, group: &str, expected: usize, shortcuts:
         view.run_until_parked();
         view.update(|window, cx| {
             assert!(area.read(cx).panel(id).is_none(), "not closed {key:?}");
-            assert!(
-                window.is_action_available(&**action, cx),
-                "disabled {key:?}"
-            );
+            assert!(window.is_action_available(action, cx), "disabled {key:?}");
             window.dispatch_action(action.boxed_clone(), cx);
         });
         assert_revealed(&shell, &pane, key, &mut view);

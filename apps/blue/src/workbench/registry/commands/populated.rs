@@ -3,7 +3,8 @@ use super::{PanelKey, assert_revealed};
 use crate::{style::probe::named_nodes, test_support, workbench::Playback, zoom};
 use blue_data::project::ProjectCodeField;
 use gpui_kit::{
-    self as gpui, Focusable, Modifiers, Role, TestAppContext, VisualTestContext, px, size,
+    self as gpui, Focusable, Keystroke, Modifiers, Role, TestAppContext, VisualTestContext, px,
+    size,
 };
 
 fn study() -> String {
@@ -33,7 +34,49 @@ Phrase</scratchText><isWordWrapEnabled>true</isWordWrapEnabled></scratchPadData>
     </blueData>"#))
 }
 
-fn check(cx: &mut TestAppContext, group: &str) {
+// Historical component IDs in GPUI Window order. Keep the expected bindings
+// independent of PanelKey::shortcut(), which also installs the app keymap.
+fn commands(group: &str) -> &'static [(&'static str, Option<&'static str>)] {
+    match group {
+        "Editors" => &[
+            ("ScoreTopComponent", Some("cmd-1")),
+            ("OrchestraTopComponent", Some("cmd-2")),
+            ("UserDefinedOpcodeTopComponent", Some("cmd-3")),
+            ("TablesTopComponent", Some("cmd-4")),
+            ("GlobalOrchestraTopComponent", Some("cmd-5")),
+            ("GlobalScoreTopComponent", Some("cmd-6")),
+            ("ProjectPropertiesTopComponent", Some("cmd-7")),
+            ("BlueLiveTopComponent", Some("cmd-8")),
+            ("ClipsTopComponent", None),
+        ],
+        "Properties" => &[
+            ("ScratchPadTopComponent", Some("f5")),
+            ("SoundObjectPropertiesTopComponent", Some("f3")),
+            ("LibrariesTopComponent", None),
+            ("AudioFilePlayerTopComponent", Some("f6")),
+            ("SoundFontViewerTopComponent", None),
+            ("MarkersTopComponent", Some("shift-f4")),
+            ("UndoHistoryTopComponent", None),
+            ("MidiInputPanelTopComponent", None),
+            ("SoundObjectLibraryTopComponent", Some("f4")),
+        ],
+        "Output" => &[
+            ("ScoreObjectEditorTopComponent", Some("cmd-shift-e")),
+            ("OutputTopComponent", Some("cmd-shift-o")),
+            ("MixerTopComponent", Some("shift-f5")),
+            ("VirtualKeyboardTopComponent", None),
+            ("BlueFileManagerTopComponent", None),
+        ],
+        "REPL" => &[
+            ("JavaScriptConsoleTopComponent", None),
+            ("JythonConsoleTopComponent", None),
+            ("ClojureConsoleTopComponent", None),
+        ],
+        _ => unreachable!(),
+    }
+}
+
+fn check(cx: &mut TestAppContext, group: &'static str) {
     let (dir, shell, mut view) = test_support::open_score(cx, &study(), true);
     let project = view.update(|_, cx| {
         let owner = shell.read(cx);
@@ -54,12 +97,20 @@ fn check(cx: &mut TestAppContext, group: &str) {
     view.dispatch_action(zoom::ZoomIn);
     view.run_until_parked();
     assert_eq!(cx.read(zoom::percent), 120);
-    for key in PanelKey::ALL.into_iter().filter(|k| {
-        !matches!(
-            k,
-            PanelKey::Generated | PanelKey::Source | PanelKey::LibraryItem
-        ) && k.menu_group() == group
-    }) {
+    let menus = crate::menus::application();
+    let items = super::window_commands(&menus, group).collect::<Vec<_>>();
+    let shared = commands(group);
+    assert_eq!(items.len(), shared.len());
+    for ((key, action), &(id, shortcut)) in items.into_iter().zip(shared) {
+        assert_eq!(key.name(), id);
+        let shortcut = shortcut.map(|binding| {
+            if cfg!(target_os = "macos") {
+                binding.to_owned()
+            } else {
+                binding.replace("cmd-", "ctrl-")
+            }
+        });
+        assert_eq!(key.shortcut(), shortcut.as_deref(), "{id}");
         let pane = cx.read(|cx| shell.read(cx).pane_for(key, cx).unwrap());
         for text in [true, false] {
             if text {
@@ -85,13 +136,48 @@ fn check(cx: &mut TestAppContext, group: &str) {
                         .surface_focus()
                 };
                 assert!(source.is_focused(window), "source {text} for {key:?}");
+                assert!(
+                    window.is_action_available(action, cx),
+                    "disabled {id} from text={text}"
+                );
+                let bindings = window.bindings_for_action_in(action, &source);
+                assert_eq!(
+                    bindings.len(),
+                    usize::from(shortcut.is_some()),
+                    "{id} from text={text}"
+                );
+                if let Some(binding) = key.shortcut() {
+                    let expected = Keystroke::parse(binding).unwrap();
+                    let keys = bindings[0].keystrokes();
+                    assert_eq!(keys.len(), 1, "{id}");
+                    assert_eq!(keys[0].key(), expected.key, "{id}");
+                    assert_eq!(keys[0].modifiers(), &expected.modifiers, "{id}");
+                }
             });
-            if let Some(key) = key.shortcut() {
-                view.simulate_keystrokes(key);
+            if let Some(binding) = key.shortcut() {
+                // Focus alone cannot tell if a repeat request was swallowed.
+                let resolved = std::rc::Rc::new(std::cell::Cell::new(false));
+                let observed = resolved.clone();
+                let expected = action.boxed_clone();
+                let _subscription = cx.update(|cx| {
+                    cx.observe_keystrokes(move |event, _, _| {
+                        observed.set(
+                            event
+                                .action
+                                .as_deref()
+                                .is_some_and(|a| a.partial_eq(&*expected)),
+                        );
+                    })
+                });
+                view.simulate_keystrokes(binding);
+                assert!(resolved.get(), "unresolved {id} from text={text}");
             } else {
-                view.update(|window, cx| window.dispatch_action(key.action(), cx));
+                view.update(|window, cx| window.dispatch_action(action.boxed_clone(), cx));
             }
             assert_revealed(&shell, &pane, key, &mut view);
+            let tabs = named_nodes(&mut view, Role::Tab, key.title());
+            assert_eq!(tabs.len(), 1, "{id} from text={text}");
+            assert_eq!(tabs[0]["selected"], true, "{id} from text={text}");
         }
 
         let (role, label, forward, reverse) = expected(key);

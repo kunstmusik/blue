@@ -1078,6 +1078,10 @@ Assess one recorded installed candidate across platforms. Reconcile the parity i
 
 [Four matched comparisons](specs/desktop-workbench/evidence.md#phase-396-control-boundaries) verified the Score and Blue Live outlines at 100% and 120% zoom. Native 2× inspection remains separate.
 
+### Phase 397 — Populated Window command routing
+
+[All 26 shared panels](specs/desktop-workbench/visual-audit.md#phase-397-window-command-routing) passed simulated routing from text and Score on Apple silicon. Check the Control bindings on Windows and Linux. Extend the [panel audit](changes/audit-populated-panel-commands/tasks.md) to remaining populated layouts, native focus and assistive technology.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.

@@ -4407,3 +4407,9 @@ The [recovery test](../../../apps/blue/src/workbench/offline/tests/authoring/con
 The [reproducible comparison](../../../apps/blue/audit/control-boundaries.md) pairs the Sine Score and idle Blue Live controls at 1200 × 768 and 900 × 650, at 100% and 120% zoom respectively. The Mac offscreen and historical Chromium renders used 1×. The measured GPUI Tempo edge reaches 5.29:1 against its neighbor at both sizes. The reference measures 1.27:1. The stronger edge follows the [control contrast rule](../../../docs/color-accessibility.md). The controls and wrapped status fit at both sizes. Chromium alone exercised the extra physical row from rounded CSS pixels at simulated 2×.
 
 All 16 audit tests passed. Independent review rechecked the eight images, pixel samples and report regeneration. This completes the [requested comparison](../../changes/archive/2026-12-30-restore-desktop-control-boundaries/tasks.md). Native 2×, physical input, playback and populated Live cells remain separate checks.
+
+## Phase 397 Populated Window commands
+
+The [command matrix](visual-audit.md#phase-397-window-command-routing) exercises 26 panels from populated text and Score focus in the constrained workbench. It checks the resolved action for the 16 shortcuts and the absence of bindings for the other ten commands. All 52 paths selected the named tab and focused its pane or a descendant. This extends the existing tests of hidden and closed panes.
+
+On Apple silicon the nine registry cases and the Window menu order case passed. The integrated `pnpm rust:ui:verify` passed 3,029 tests with 291 ignored, both Clippy configurations and the ordinary desktop build. The debug linker warned about compact unwind size. Independent review checked action identities, modifiers and prior traversal coverage. The [active audit](../../changes/audit-populated-panel-commands/tasks.md) retains native input, other platforms and the remaining per-panel comparisons.

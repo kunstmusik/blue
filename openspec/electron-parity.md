@@ -36,6 +36,8 @@ Start with [composing from scratch](#cumulative-desktop-acceptance), [Window pan
 
 [Phase 390](specs/csd-generation/evidence.md#phase-390-real-project-return-edits) extends the four reviewed exchanges. The additional edit is checked through generation. The five desktop audio cases use the packaged Mac engine.
 
+[Phase 397](specs/desktop-workbench/visual-audit.md#phase-397-window-command-routing) checks 52 simulated Window command routes on macOS. Native keyboard and accessibility verification remain open.
+
 [Phase 396](specs/desktop-workbench/evidence.md#phase-396-control-boundaries) compares Score and Blue Live control outlines in the offscreen desktop and the isolated Chromium reference.
 
 [Phase 392](specs/rust-development/evidence.md#phase-392-installed-and-simulated-workload-results) separates installed Linux launches and saves from simulated editor actions and packaged-engine measurements.
