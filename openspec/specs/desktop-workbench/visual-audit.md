@@ -102,3 +102,18 @@ All five focused tests passed on macOS arm64. The headless fixture opens [Two ph
 Libraries reproduced the missing recovery focus target from Phase 212a. The recovery group now has the name “Libraries need recovery” and tracks the panel's keyboard focus. A separate disposable SQLite profile supplies an Instruments folder named Studies. Home, Right and Down select that child. Switching to Scratch Pad and back checks the selected TreeItem and tree focus. The general test uses unavailable storage and never requests repair.
 
 Use the [dock strip tests](../../../apps/blue/src/workbench/dock_strip/tests.rs) for simulated overflow, and [floating window tests](../../../apps/blue/src/workbench/floating_test.rs) for specific detached owners and modal guards. No new paired captures or native OS menu, screen reader, physical keyboard, device, clipboard or pointer results are implied. Repeat the per-panel comparisons above with matched populated fixtures, especially the recovery focus border, overflow and reverse traversal at constrained zoom. The Electron close/reopen comparison still covers only Orchestra.
+
+## Phase 350 populated navigation
+
+At `12cf0a63d`, compared the executable [Electron registry](../../../packages/blue-app/src/shared/workbench-menu.ts) with [PanelKey](../../../apps/blue/src/workbench/registry.rs) and the [GPUI menu order check](../../../apps/blue/src/menus/tests.rs). All 26 shared component IDs matched. Each side filters the registry by group. Rust labels MIDI Input as MIDI Mapping and adds Generated CSD and Source. Keep the current menu order. The following differences affect navigation by position.
+
+- Editors places UDOs and Tables before Global Orchestra and Global Score in Rust, and after them in reverse order in Electron.
+- Properties places Project SoundObjects last in Rust and immediately after Libraries in Electron.
+- Output places Output second and File Manager last in Rust. Electron places Mixer second, File Manager third and Output last.
+- The three REPL entries have the same order.
+
+These are registry and dispatch checks. The earlier Electron capture remains the native reference.
+
+The [constrained navigation tests](../../../apps/blue/src/workbench/registry/commands/populated.rs) use the Exchange study with a selected Pulse, opcode, Clips, Blue Live, marker and library data. At 900 × 650 and 120% zoom, each command starts once from Global Orchestra text and once from the Score surface. Use the 16 bindings and ten dispatched actions in each pass. The two same-destination requests exercise repeat invocation. Verify the owner, selected tab, a named accessibility node and its role. Check unavailable Undo, Redo, Stop and All Notes Off against Play. Check that selecting Score brings the first tab back after Clips.
+
+Tab stays at the original focus for three code fields, moves within the pane for 15 panels and leaves eight. Shift-Tab immediately afterwards returns to the original focus for ten, a target inside for two and outside for 14. Check the handle before every key. Scratch Pad keeps the same child on Shift-Tab, which Kit binds to outdent. The three code fields retain focus throughout. These classifications document observed routing. A focus move outside a pane needs native inspection before judging whether it is useful. The simulated Libraries recovery state, inactive consoles, empty Undo history and unloaded media tools are distinct from live services or populated user stores. No external media, scripts, MIDI or audio devices were used.

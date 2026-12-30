@@ -241,3 +241,5 @@ fn populated_library_returns_to_the_selected_tree_row(cx: &mut TestAppContext) {
     view.update(|window, cx| area.update(cx, |area, cx| area.remove_panel(pane, window, cx)));
     view.run_until_parked();
 }
+
+mod populated;

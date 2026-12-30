@@ -7,6 +7,7 @@ Join packages/blue-app/src/shared/workbench-menu.ts to the GPUI workbench regist
 - [x] 1.2a Exercise all 26 GPUI Window commands from hidden and closed states with simulated menu actions and the 16 available shortcuts. Verify window ownership, stable identity and a single docked copy in the [command regression](../../specs/desktop-workbench/visual-audit.md#phase-350-window-commands).
 - [ ] 1.3 Exercise shortcut routing from text and canvas, Tab traversal, accessible name, role, focus and disabled state. Separate native menu, accessibility inspection and keyboard evidence from simulated actions. Record per-panel follow-ups.
 - [x] 1.3a Check selected tab names and roles in simulated AccessKit, focus after repeat invocation following Tab, and Libraries recovery and populated tree focus with disposable storage.
+- [x] 1.3b Exercise [populated navigation](../../specs/desktop-workbench/visual-audit.md#phase-350-populated-navigation) at constrained zoom from text and Score, including forward and reverse traversal and the overflowing editor strip.
 - [x] 1.4 Set BLUE_VERIFY_USER_DATA_PATH and BLUE_LIBRARY_LEGACY to separate fresh temporary directories. Use synthetic accounts and no production services.
 
 - [ ] 1.5 Check Score toolbar focus on a physical keyboard, activation, alignment and overflow at constrained zoom. Check native clipboard and pointer selection in Output.
