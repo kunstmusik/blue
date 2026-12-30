@@ -908,6 +908,14 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 - **357. Release readiness.** [Continue tester builds](specs/rust-development/migration-readiness.md#phase-357-candidate-assessment). Reassess promotion after the remaining checks pass on a single candidate.
 - **358. Automated follow-ups.** [Constrained prompts](specs/desktop-workbench/evidence.md#phase-358a-discard-and-fallback-prompt-checks) and [dense Score controls](specs/desktop-workbench/evidence.md#phase-358b-dense-score-controls) passed simulated checks. The [optimized Linux and Windows comparisons](specs/rust-development/evidence.md#phase-358e-optimized-score-comparison) improved dense range editing and history in both run orders. The [Windows panel order study](specs/rust-development/evidence.md#phase-358g-windows-generated-csd-isolation) did not reproduce the Generated CSD slowdown. Check scroll and menu behavior on physical displays.
 
+### Phase 359 — JavaScript and Python syntax highlighting
+
+Plan a desktop-workbench OpenSpec change for source editors that know the script language. Start with [Score scripts](../apps/blue/src/workbench/sound_object_editor/scripts.rs), [library drafts](../apps/blue/src/workbench/library_item/draft.rs) and [Python note processors](../apps/blue/src/workbench/timeline/note_processors/code.rs), which already check the language registry. Cover Orchestra and Track instruments, Blue Live cells, Machine Script mode and explicitly tagged External source, including shared and detached editors. Compare against Electron. Evaluate highlighting the editable [console input](../apps/blue/src/workbench/console/view.rs) separately, preserving history and multiline submission. Leave external command lines, transcripts, comment fields and unknown languages plain. Preserve Csound highlighting, completion and snippet routing.
+
+Evaluate the pinned Kit's JavaScript and Python grammar features and review grammar and query licenses, desktop inventory and packaged notices. Test actual token colors, incomplete and Unicode input, incremental edits and language switches. Preserve text, selection, focus, drafts, undo and dirty state. Highlighting must never run code, ask for execution permission or change project XML.
+
+### Platform checks
+
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.
 
 ### Verification notes
