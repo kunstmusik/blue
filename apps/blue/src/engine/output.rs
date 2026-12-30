@@ -249,6 +249,10 @@ impl PublishedLog {
 #[derive(Default)]
 pub(crate) struct LogTail {
     #[cfg(test)]
+    pub(super) session_admitted: Option<std::time::Instant>,
+    #[cfg(test)]
+    pub(crate) progress_reports: Option<std::sync::mpsc::Sender<(std::time::Instant, u64)>>,
+    #[cfg(test)]
     mixer_adoptions: Option<std::sync::mpsc::Sender<(u32, u64, u64)>>,
     position: LogPosition,
     bytes: VecDeque<u8>,

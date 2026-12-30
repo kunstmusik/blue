@@ -210,6 +210,8 @@ pub(super) struct Job {
     before_wave_publication: std::sync::Mutex<Option<BeforeWavePublication>>,
     #[cfg(test)]
     pub(super) cancel_after_first_stage: AtomicBool,
+    #[cfg(test)]
+    cancel_requested: std::sync::OnceLock<std::time::Instant>,
     freeze: std::sync::Mutex<Option<freeze_progress::Progress>>,
     cancel: Cancellation,
     skip_followup: AtomicBool,
@@ -251,6 +253,8 @@ impl Job {
         // reveal is still pending on the app thread.
         self.skip_followup.store(true, Ordering::Release);
         self.cancel.request();
+        #[cfg(test)]
+        self.cancel_requested.get_or_init(std::time::Instant::now);
     }
 
     pub(super) fn stage(

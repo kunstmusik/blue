@@ -42,6 +42,8 @@ Start with [composing from scratch](#cumulative-desktop-acceptance), [Window pan
 
 [Phase 399](specs/desktop-workbench/evidence.md#phase-399-installed-linux-zoom-persistence) verifies four zoom levels over 100 Linux package restarts under Xvfb.
 
+[Phase 400](specs/rust-development/evidence.md#phase-400-desktop-playback-and-render-cancellation) measures paced null onset and progress-triggered cancellation with verified retries. The original 64-frame pilot missed its window.
+
 [Phase 396](specs/desktop-workbench/evidence.md#phase-396-control-boundaries) compares Score and Blue Live control outlines in the offscreen desktop and the isolated Chromium reference.
 
 [Phase 392](specs/rust-development/evidence.md#phase-392-installed-and-simulated-workload-results) separates installed Linux launches and saves from simulated editor actions and packaged-engine measurements.

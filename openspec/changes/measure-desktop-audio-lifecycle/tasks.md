@@ -4,8 +4,10 @@ Use the controlled 211b composition and a larger deterministic variant under the
 
 - [ ] 1.1 Separate command to compilation, first verified non-silent sample, Stop to retirement and replay onset. Compare repeated runs and retained processes against 214b. Verify physical output only with authorized hardware.
 - [x] 1.1a Measure [Stop to observed availability and replay onset](../../specs/rust-development/evidence.md#phase-345-stop-and-replay-diagnostics) on the edited composition with paced null output.
+- [x] 1.1b Measure [session admission and first live buffered signal](../../specs/rust-development/phase400-audio.md#play-and-replay) through the GPUI client on Apple silicon. Keep exact compilation acknowledgement, process exit and hardware timing open.
 - [ ] 1.2 Measure rendered audio seconds per elapsed second and cancel to cleanup at matched progress. Verify PCM and recovery independently. Publish raw samples, missing stages and errors alongside successful distributions. No timing gates in ordinary CI.
 - [x] 1.2a Collect [simulated desktop startup, late cancellation and retry](../../specs/rust-development/evidence.md#phase-354-desktop-render-and-startup) with worker and PCM checks. Keep the 5% and installed boundaries separate.
+- [x] 1.2b Trigger [desktop Cancel on the first 5% report](../../specs/rust-development/phase400-audio.md#render-and-retry). Preserve the missed 64-frame pilot and report the one-frame control variant, dispatch progress, cleanup and verified retries separately.
 - [x] 1.3 Predeclare the onset detector and clock. Use a known non-silent first frame or account for authored silence independently. Keep the exact exchanged composition and separately hashed constant-tempo control distinct. Report paced realtime, accelerated null and offline runs separately.
 
 The [Phase 337 diagnostics](../../specs/rust-development/evidence.md#phase-337-workload-and-audio-diagnostics) cover headless frames and engine-only staging. Keep full app measurements open.

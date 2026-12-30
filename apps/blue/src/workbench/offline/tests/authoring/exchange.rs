@@ -377,6 +377,7 @@ fn verify_audio(wave: &[u8]) -> usize {
 }
 
 fn saved_study(
+    study: &str,
     cx: &mut TestAppContext,
     root: &Path,
 ) -> (
@@ -389,7 +390,7 @@ fn saved_study(
     cx.update(|cx| crate::recents::install_at(root.join("recent.json"), cx));
     recording(&root.join("source.wav"));
     let path = root.join("study.blue");
-    fs::write(&path, STUDY).unwrap();
+    fs::write(&path, study).unwrap();
     let (mut view, shell, project) = open(cx, &path);
     receiver_edits(&mut view, &shell);
     view.dispatch_action(crate::SaveProject);
@@ -407,7 +408,7 @@ fn saved_study(
 fn exchanged_study_stop_replay_cancel_and_retry(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("study.blue");
-    let (mut view, shell, project, saved) = saved_study(cx, temp.path());
+    let (mut view, shell, project, saved) = saved_study(STUDY, cx, temp.path());
     let stopped = temp.path().join("first.pcm");
     let player = capture(&shell, &mut view, &stopped);
     click(&mut view, "blue-play");

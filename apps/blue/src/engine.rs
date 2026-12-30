@@ -83,7 +83,10 @@ fn bundled_executable() -> io::Result<PathBuf> {
 // Zero means no clock yet. One is the first report at audio time zero.
 // Limit both the retained data and line size, even for unrelated Csound stdout.
 #[derive(Clone, Default)]
-struct Progress(Arc<AtomicU64>);
+struct Progress(
+    Arc<AtomicU64>,
+    #[cfg(test)] Option<std::sync::mpsc::Sender<(Instant, u64)>>,
+);
 
 impl Progress {
     fn read(&self, mut pipe: impl Read) {
@@ -103,6 +106,10 @@ impl Progress {
                         && let Some(value) = micros.checked_add(1)
                     {
                         self.0.fetch_max(value, Ordering::Relaxed);
+                        #[cfg(test)]
+                        if let Some(observer) = &self.1 {
+                            let _ = observer.send((Instant::now(), micros));
+                        }
                     }
                     len = 0;
                 } else if len < line.len() {
@@ -217,6 +224,10 @@ impl Process {
             meter_reader: None,
             exited: None,
         };
+        #[cfg(test)]
+        {
+            run.progress.1 = log.lock().unwrap().progress_reports.take();
+        }
         let pipe = output::Output::new(stderr, &run.cancel);
         run.readers.push(
             thread::Builder::new()
@@ -536,6 +547,11 @@ impl Player {
     pub(crate) fn test_log(&mut self) -> SharedString {
         self.refresh_messages();
         self.messages()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_admitted(&self) -> Option<Instant> {
+        self.log.lock().unwrap().session_admitted
     }
 
     pub(crate) fn failure(&self) -> Option<&str> {

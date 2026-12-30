@@ -677,6 +677,10 @@ impl Request {
                 };
                 match admission {
                     Ok(session) => {
+                        #[cfg(test)]
+                        if null_capture {
+                            self.log.lock().unwrap().session_admitted = Some(Instant::now());
+                        }
                         // Test the admitted writer, not just the requested profile.
                         #[cfg(test)]
                         if writer.is_some() && matches!(&shared, SharedRequest::TrackMedia(_)) {
@@ -866,6 +870,10 @@ impl Request {
                     ));
                 }
             };
+            #[cfg(test)]
+            if null_capture {
+                self.log.lock().unwrap().session_admitted = Some(Instant::now());
+            }
             #[cfg(test)]
             if null_capture && self.plan.ordinary_pan_channels().next().is_some() {
                 capture(

@@ -1090,6 +1090,10 @@ Assess one recorded installed candidate across platforms. Reconcile the parity i
 
 [All 100 restarts](specs/desktop-workbench/evidence.md#phase-399-installed-linux-zoom-persistence) restored the expected zoom and marker geometry. Measure physical and multi-window presentation separately.
 
+### Phase 400 — Desktop playback and render cancellation
+
+[Measured Play, replay and cancellation](specs/rust-development/evidence.md#phase-400-desktop-playback-and-render-cancellation) with a packaged engine. Keep the 64-frame timing gap and physical output open.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.
