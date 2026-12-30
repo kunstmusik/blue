@@ -9,4 +9,4 @@
 - [x] 2.2 Licensing — Check unchanged dependencies and notices against the design.
 - [x] 2.3 Review — Independently review integrated changes, resolve findings and rerun checks.
 - [x] 2.4 Evidence — Update `openspec/specs/desktop-workbench/evidence.md` and parity inventory.
-- [ ] 2.5 Visual — Compare matched desktop screenshots including constrained dialogs.
+- [x] 2.5 Visual — Compare matched desktop screenshots including constrained dialogs.

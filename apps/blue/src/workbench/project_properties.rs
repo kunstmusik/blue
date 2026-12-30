@@ -189,6 +189,22 @@ pub(super) struct ProjectProperties {
 impl EventEmitter<Event> for ProjectProperties {}
 
 impl ProjectProperties {
+    #[cfg(all(feature = "visual-audit", target_os = "macos"))]
+    pub(super) fn audit_fields(&mut self, realtime: bool, viewport: Size<Pixels>) {
+        let values = self.values.as_ref().expect("loaded properties fixture");
+        assert!(!values.title.is_empty() && !values.author.is_empty());
+        assert!(values.notes.lines().count() > 1 && values.advanced.lines().count() > 1);
+        // Keep the random scratch directory out of the displayed file name.
+        self.information.file = "properties-audit.blue".into();
+        if realtime {
+            self.section = Section::Realtime;
+            // At 100% zoom only the stacked layout needs scrolling to show Advanced Settings.
+            if viewport.width < px(768.) {
+                self.scroll.scroll_to_bottom();
+            }
+        }
+    }
+
     /// Display-only comparison. The underlying project receives no grants.
     #[cfg(all(feature = "visual-audit", target_os = "macos"))]
     pub(super) fn audit_permission_rows(&mut self) {

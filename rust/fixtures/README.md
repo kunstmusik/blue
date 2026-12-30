@@ -1,5 +1,9 @@
 # Rust project fixtures
 
+[properties-audit.blue](properties-audit.blue) adapts the Blue GPL-3.0-or-later
+[Sine example](sine.blue) identified below. It adds original project notes and
+multiline settings for the GPUI and Electron renderer captures. No playback is needed.
+
 [clips-repeat-audit.blue](clips-repeat-audit.blue) is an original Blue
 GPL-3.0-or-later visual fixture based on Blue’s own GenericScore loop tests.
 The GPUI and historical Electron panels share one Track and one repeating

@@ -100,23 +100,10 @@ impl Case {
         });
         if matches!(self, Self::Properties) {
             // Give the Information page the entire viewport to show all rows.
-            let handle = app
-                .open_offscreen_window(viewport, |window, cx| {
-                    let view = cx.new(|cx| {
-                        let mut page = super::super::project_properties::ProjectProperties::new(
-                            project,
-                            shell.downgrade(),
-                            cx,
-                        );
-                        page.audit_permission_rows();
-                        page
-                    });
-                    let content = document_content(view, cx);
-                    cx.new(|cx| gpui::component::Root::new(content, window, cx))
-                })
-                .map_err(io::Error::other)?;
-            app.run_until_parked();
-            return Ok((handle.into(), Some(main)));
+            let handle = mount_properties(app, viewport, project, &shell, |page| {
+                page.audit_permission_rows();
+            })?;
+            return Ok((handle, Some(main)));
         }
 
         app.update_window(main, |_, window, cx| {

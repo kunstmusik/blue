@@ -41,3 +41,38 @@ For each 1200 × 768 and 900 × 650 viewport repeat 50%, 100%, 200% and 300%. Ca
 - Compare each capture with Electron in the same state. Check clipping, weight, fallback, foreground contrast, long labels and underline alignment. Where a platform owns the menu or prompt, examine the native surface separately.
 - Manually verify popup placement and submenus, hover and keyboard focus, shortcuts, tooltip and drag previews, completion details, input alignment, populated library items, permission prompts, recovery decisions, generated loading and failure states and detached native frame controls. Record the result per interaction. A capture alone cannot establish these.
 - Check Linux in-window menus and missing-font fallback, Windows native rendering and macOS native menus and density separately. Mark unavailable hardware and platforms with the next check. Keep these results distinct from headless regression tests and the static source audit.
+
+## Compare populated desktop views
+
+Run from the repository root on macOS with a graphical session, the desktop toolchain and the existing [renderer test dependencies](../../../rust/README.md) including Playwright Chromium. Start with a clean revision containing both implementations. The reference uses the retained Electron components in this checkout. Use the revision that supplied each build if capturing them separately. Keep any local changes with the evidence.
+
+```sh
+node rust/toolchain.mjs gpui build --locked --features visual-audit --bin Blue
+study=$(mktemp -d /private/tmp/blue-paired.XXXXXXXX)
+mkdir "$study/gpui" "$study/electron" "$study/home"
+revision=$(git rev-parse HEAD)
+HOME="$study/home" apps/blue/target/debug/Blue --properties-audit "$study/gpui"
+scale=$(awk -F '\t' 'NR == 2 {print $7}' "$study/gpui/capture.tsv")
+node rust/parity/desktop-audit/properties.mjs "$study/electron" "$scale"
+python3 -B apps/blue/audit/compare.py "$study/gpui" "$study/electron" "$study/review.html" \
+  --case properties --platform macOS --gpui-revision "$revision" --electron-revision "$revision"
+python3 -B -m unittest discover -s apps/blue/audit
+node rust/toolchain.mjs gpui build --locked --bin Blue
+```
+
+Use a new study directory for every run. Only compare successful captures. Both manifests, case names, routes, logical viewport, zoom, density and actual PNG sizes must agree with the selected study. Every PNG must match the `sha256` in its own `capture.tsv` row. For Properties, both harnesses record the digest of the shared project bytes in `fixture_sha256`. These digests must match the project in the checkout running the comparison. Other cases use `-` in that column. Regenerate captures made before these columns were available. The report rejects swapped, corrupt, low-detail and repeated image files. The fixture checks in the two renderers establish the populated state. PNG detail alone cannot identify a panel. Keep the generated report and original captures outside the repository.
+
+Open `review.html` locally. The self-contained report includes the original images and their SHA-256 digests. Check the normal and constrained pairs side by side. Use **Full image size** for edge detail and **Difference overlay** to locate changes. Verify actual text, line breaks, focus, clipping, borders, icons and control state. Record the revisions, host, paths or hashes, observations, intended differences with reasons, and outstanding checks in the capability evidence. A completed report still needs inspection.
+
+All studies use dark appearance, 100% app zoom and 1200 × 900 for the normal viewport. Properties uses 690 × 780 to cross the responsive breakpoint. The others use 900 × 768. To repeat another study, replace the GPUI flag, renderer filename and `--case` together.
+
+| Case             | GPUI flag                  | Renderer under `rust/parity/desktop-audit/` | Selected views                                                                                                            |
+| ---------------- | -------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| properties       | `--properties-audit`       | `properties.mjs`                            | [Night Signals](../../../rust/fixtures/properties-audit.blue) title, author, wrapped Notes and Realtime Advanced Settings |
+| project-defaults | `--project-defaults-audit` | `project-defaults.mjs`                      | Secondary ruler and snap disabled then enabled                                                                            |
+| midi             | `--midi-import-audit`      | `midi.mjs`                                  | MIDI settings and Duet import with Track grouping                                                                         |
+| scripts          | `--script-audit`           | `scripts.mjs`                               | Populated JavaScript and Python editors                                                                                   |
+| csound           | `--completion-audit`       | `csound.mjs`                                | Completion for osc and help for oscili                                                                                    |
+| clips            | `--clips-repeat-audit`     | `clips.mjs`                                 | Simulated playing and edited loop at half progress                                                                        |
+
+GPUI renders native offscreen windows. Chromium renders the historical Electron components in isolation with a simulated display scale matching GPUI’s measured 1× or 2×. Revisions are supplied by the operator. No physical input, native Electron shell, audio device, other platform or unselected state is verified. Retain the separate [zoom and interaction checklist](#route-and-comparison-checklist).

@@ -30,6 +30,8 @@ Start with [composing from scratch](#cumulative-desktop-acceptance), [Window pan
 
 [Layout recovery diagnostics](specs/desktop-workbench/evidence.md#phase-386-layout-recovery-diagnostics) Blue reports layout recovery and protects unreadable preferences until an explicit Reset Windows.
 
+[Phase 388](specs/desktop-workbench/evidence.md#phase-388-matched-desktop-forms) pairs Project Properties, Project Defaults and MIDI Import at two sizes. These comparisons cover the offscreen Mac and isolated historical renderer.
+
 [Legacy Audio Layers](specs/project-xml/evidence.md#phase-209d-legacy-audio-layers) migrate to Tracks. [Issue 770](specs/project-xml/evidence.md#phase-209e-java-envelope-order) reopens in Rust with a Java envelope warning. The [maintained Electron reader](specs/project-xml/evidence.md#phase-221-bsb-exchange) also retains it. Earlier builds can still refuse the segment. [Pattern layers, panning and full scale](specs/project-xml/evidence.md#phase-210c-project-upgrades) are covered by the [project loading audit](specs/project-xml/migration-audit.md). The [loader inventory](specs/project-xml/loader-inventory.md) distinguishes source coverage from the [executed comparisons](specs/project-xml/evidence.md#phase-219d-migration-audit). [Release limits](specs/project-xml/migration-audit.md#audit-disposition) remain for affected files.
 
 [Resource aliases](specs/project-xml/evidence.md#phase-210d-resource-aliases) cover historical processor, PolyObject and direct time-unit forms.

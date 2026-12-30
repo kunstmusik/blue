@@ -50,6 +50,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
     let midi = command == Some("--midi-import-audit");
     let scripts = command == Some("--script-audit");
     let completion = command == Some("--completion-audit");
+    let properties = command == Some("--properties-audit");
     let defaults = command == Some("--project-defaults-audit");
     let permissions = command == Some("--permissions-audit");
     let orchestra = command == Some("--orchestra-apply-audit");
@@ -57,6 +58,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
     let (extended, moves) = match command {
         Some(
             "--permissions-audit"
+            | "--properties-audit"
             | "--project-defaults-audit"
             | "--clips-repeat-audit"
             | "--script-audit"
@@ -79,7 +81,12 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         return Err(io::Error::other("visual audit requires an empty directory"));
     }
     let scratch = tempfile::tempdir()?;
-    let (name, source) = if clips {
+    let (name, source) = if properties {
+        (
+            "properties-audit.blue",
+            include_str!("../../../../rust/fixtures/properties-audit.blue"),
+        )
+    } else if clips {
         (
             "clips-repeat-audit.blue",
             include_str!("../../../../rust/fixtures/clips-repeat-audit.blue"),
@@ -92,18 +99,28 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
     } else {
         ("sine.blue", if moves { mixer_moves::STUDY } else { SINE })
     };
+    let fixture_sha256 = if properties {
+        blue_host::sha256_hex(source.as_bytes())
+    } else {
+        "-".to_owned()
+    };
     let fixture = scratch.path().join(name);
     fs::write(&fixture, source)?;
     let mut manifest = tempfile::NamedTempFile::new_in(&output)?;
     writeln!(
         manifest,
-        "scenario\tpanel\troute\twidth\theight\tzoom_percent\tscale\tpng_width\tpng_height"
+        "scenario\tpanel\troute\twidth\theight\tzoom_percent\tscale\tpng_width\tpng_height\tsha256\tfixture_sha256"
     )?;
     let mut scenarios = vec![
         ("wide".to_owned(), 1200, 768, 100),
         ("small".to_owned(), 900, 650, 120),
     ];
-    if permissions || defaults || completion || scripts || clips || midi {
+    if properties {
+        scenarios = vec![
+            ("wide".into(), 1200, 900, 100),
+            ("small".into(), 690, 780, 100),
+        ];
+    } else if permissions || defaults || completion || scripts || clips || midi {
         scenarios = vec![
             ("wide".into(), 1200, 900, 100),
             ("small".into(), 900, 768, 100),
@@ -128,6 +145,13 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
     for (scenario, width, height, percent) in scenarios {
         let folder = output.join(format!("gpui-{scenario}"));
         fs::create_dir(&folder)?;
+        let mut record = |name: &str, route: &str, scale: f32, w: u32, h: u32| {
+            let sha256 = blue_host::sha256_file_hex(&folder.join(format!("{name}.png")))?;
+            writeln!(
+                manifest,
+                "{scenario}\t{name}\t{route}\t{width}\t{height}\t{percent}\t{scale}\t{w}\t{h}\t{sha256}\t{fixture_sha256}"
+            )
+        };
         let profile = scratch.path().join(&scenario);
         fs::write(&profile, format!("{percent}\n"))?;
         let saved = zoom::preferences::Preferences::at(profile);
@@ -194,12 +218,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                 &shell,
                 &folder,
                 study,
-                |name, scale, w, h| {
-                    writeln!(
-                        manifest,
-                        "{scenario}\t{name}\tmixer-move\t{width}\t{height}\t{percent}\t{scale}\t{w}\t{h}"
-                    )
-                },
+                |name, scale, w, h| record(name, "mixer-move", scale, w, h),
             )?;
             app.update_window(window, |_, window, _| window.remove_window())
                 .map_err(io::Error::other)?;
@@ -209,7 +228,9 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         }
         let mut baseline_pixels = None;
         let mut visits = std::collections::BTreeSet::new();
-        let captures = if clips {
+        let captures = if properties {
+            [false, true].map(samples::Sample::Properties).to_vec()
+        } else if clips {
             [false, true].map(samples::Sample::Clips).to_vec()
         } else if midi {
             midi::Case::ALL.map(samples::Sample::Midi).to_vec()
@@ -276,6 +297,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                 "{scenario}/{name} blank"
             );
             if extended
+                || properties
                 || assignment
                 || orchestra
                 || permissions
@@ -294,6 +316,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                     | samples::Sample::Clips(false)
                     | samples::Sample::Script(false)
                     | samples::Sample::Completion(false)
+                    | samples::Sample::Properties(false)
                     | samples::Sample::ProjectDefaults(false)
                     | samples::Sample::OrchestraBody(false)
                     | samples::Sample::Assignment(false) => {
@@ -308,6 +331,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                     | samples::Sample::Clips(true)
                     | samples::Sample::Script(true)
                     | samples::Sample::Completion(true)
+                    | samples::Sample::Properties(true)
                     | samples::Sample::ProjectDefaults(true)
                     | samples::Sample::OrchestraBody(true)
                     | samples::Sample::Assignment(true) => {
@@ -334,10 +358,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                 .tempfile_in(&folder)?;
             image.save(png.path()).map_err(io::Error::other)?;
             png.persist_noclobber(folder.join(format!("{name}.png")))?;
-            writeln!(
-                manifest,
-                "{scenario}\t{name}\t{route}\t{width}\t{height}\t{percent}\t{scale}\t{w}\t{h}"
-            )?;
+            record(name, route, scale, w, h)?;
             for handle in std::iter::once(window).chain(owner) {
                 app.update_window(handle, |_, window, _| window.remove_window())
                     .map_err(io::Error::other)?;
@@ -363,14 +384,21 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
         } else if permissions {
             assert_eq!(visits.len(), permissions::Case::ALL.len());
             app.read(|cx| assert!(crate::script_permission::store::entries(cx).is_empty()));
-        } else if assignment || orchestra || defaults || completion || scripts || clips {
+        } else if properties
+            || assignment
+            || orchestra
+            || defaults
+            || completion
+            || scripts
+            || clips
+        {
             assert_eq!(visits.len(), 2, "{scenario} paired comparison");
         } else {
             assert_eq!(visits.len(), 27, "{scenario} route count");
         }
         app.update(zoom::finish_writes);
     }
-    if orchestra || clips {
+    if properties || orchestra || clips {
         assert_eq!(fs::read_to_string(&fixture)?, source);
     }
     manifest.persist_noclobber(output.join("capture.tsv"))?;
@@ -395,6 +423,32 @@ fn mount(
     let shell = shell.expect("mounted workbench");
     app.run_until_parked();
     Ok((window, shell))
+}
+
+fn mount_properties(
+    app: &mut VisualTestAppContext,
+    viewport: Size<Pixels>,
+    project: Entity<ProjectEditor>,
+    shell: &Entity<Workbench>,
+    prepare: impl FnOnce(&mut super::project_properties::ProjectProperties),
+) -> io::Result<AnyWindowHandle> {
+    let handle = app
+        .open_offscreen_window(viewport, |window, cx| {
+            let view = cx.new(|cx| {
+                let mut page = super::project_properties::ProjectProperties::new(
+                    project,
+                    shell.downgrade(),
+                    cx,
+                );
+                prepare(&mut page);
+                page
+            });
+            let content = document_content(view, cx);
+            cx.new(|cx| gpui::component::Root::new(content, window, cx))
+        })
+        .map_err(io::Error::other)?;
+    app.run_until_parked();
+    Ok(handle.into())
 }
 
 fn activate(

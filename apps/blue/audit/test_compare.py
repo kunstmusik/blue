@@ -1,0 +1,113 @@
+"""Synthetic pixels exercise validation only. No GUI, Cargo or Playwright required."""
+import hashlib
+from pathlib import Path
+import struct
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+import zlib
+
+from compare import PROPERTIES, main, report
+
+
+def image(width, height, shade):
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data)))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    line = b"\0" + bytes([shade]) * 30 + bytes((width - 10) * 3)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(line * height, 1)) + chunk(b"IEND", b""))
+
+
+class ComparisonTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.gpui, self.electron = root / "native", root / "reference"
+        self.output = root / "review.html"
+        self.fixture = hashlib.sha256(PROPERTIES.read_bytes()).hexdigest()
+        shade = 1
+        for directory, app in [(self.gpui, "gpui"), (self.electron, "electron")]:
+            lines = ["scenario\tpanel\troute\twidth\theight\tzoom_percent\tscale\tpng_width\tpng_height"
+                     "\tsha256\tfixture_sha256"]
+            for size, w, h in [("wide", 1200, 900), ("small", 690, 780)]:
+                folder = directory / f"{app}-{size}"
+                folder.mkdir(parents=True)
+                for name, route in [("Properties", "project-information"), ("Realtime", "realtime-render")]:
+                    if app == "electron":
+                        route = "renderer"
+                    data = image(w, h, shade)
+                    digest = hashlib.sha256(data).hexdigest()
+                    lines.append(f"{size}\t{name}\t{route}\t{w}\t{h}\t100\t1\t{w}\t{h}"
+                                 f"\t{digest}\t{self.fixture}")
+                    (folder / f"{name}.png").write_bytes(data)
+                    shade += 1
+            (directory / "capture.tsv").write_text("\n".join(lines) + "\n")
+
+    def review(self):
+        return report(self.gpui, self.electron, "properties", "fe12a33", "ab34567", "macOS")
+
+    def test_names_revisions_conditions_and_limits(self):
+        html = self.review()
+        self.assertEqual(html.count("data:image/png;base64,"), 8)
+        self.assertIn(self.fixture, html)
+        for expected in ("1200 × 900", "690 × 780", "100%", "1×", "fe12a33", "ab34567",
+                         "Night Signals", "Realtime", "native offscreen", "simulated display"):
+            self.assertIn(expected, html)
+
+    def test_duplicate_missing_mismatched_rows(self):
+        path = self.electron / "capture.tsv"
+        text = path.read_text()
+        for broken in [text + text.splitlines()[-1], "\n".join(text.splitlines()[:-1]),
+                       text.replace("\t100\t", "\t120\t"), text.replace("\t1\t", "\t2\t"),
+                       text.replace("\t690\t", "\t900\t"), text.replace("renderer", "wrong-route")]:
+            path.write_text(broken)
+            with self.assertRaises(ValueError):
+                self.review()
+
+    def test_swapped_same_size_images(self):
+        folder = self.electron / "electron-wide"
+        first, second = folder / "Properties.png", folder / "Realtime.png"
+        a, b = first.read_bytes(), second.read_bytes()
+        first.write_bytes(b)
+        second.write_bytes(a)
+        with self.assertRaisesRegex(ValueError, "Screenshot SHA-256 mismatch"):
+            self.review()
+
+    def test_changed_or_missing_fixture_digest(self):
+        path = self.electron / "capture.tsv"
+        text = path.read_text()
+        for replacement in ("f" * 64, "-", ""):
+            path.write_text(text.replace(self.fixture, replacement, 1))
+            with self.assertRaisesRegex(ValueError, "Fixture SHA-256 mismatch"):
+                self.review()
+
+    def test_blank_wrong_size_and_corrupt_images(self):
+        path = self.gpui / "gpui-wide/Properties.png"
+        manifest = self.gpui / "capture.tsv"
+        text = manifest.read_text()
+        original = hashlib.sha256(path.read_bytes()).hexdigest()
+        for bad in (image(1200, 900, 0), image(900, 900, 1), b"placeholder",
+                    path.read_bytes().replace(b"IDAT", b"xDAT"),
+                    (self.electron / "electron-wide/Properties.png").read_bytes()):
+            # A correctly hashed file must still pass all pixel and duplicate checks.
+            manifest.write_text(text.replace(original, hashlib.sha256(bad).hexdigest()))
+            path.write_bytes(bad)
+            with self.assertRaises(ValueError):
+                self.review()
+
+    def test_missing_final_image_leaves_no_report(self):
+        (self.electron / "electron-small/Realtime.png").unlink()
+        args = ["compare.py", str(self.gpui), str(self.electron), str(self.output),
+                "--gpui-revision", "fe12a33", "--electron-revision", "ab34567", "--platform", "macOS"]
+        with patch.object(sys, "argv", args), patch.object(sys, "stderr"), self.assertRaises(SystemExit):
+            main()
+        self.assertFalse(self.output.exists())
+
+    def test_arbitrary_revision_text_cannot_be_embedded(self):
+        with self.assertRaisesRegex(ValueError, "revision"):
+            report(self.gpui, self.electron, "properties", "<script>", "ab34567", "macOS")

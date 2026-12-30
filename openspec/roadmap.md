@@ -1024,6 +1024,40 @@ Blue reports layout recovery and protects unreadable preferences until an explic
 
 Share the GPUI runner with host MIDI checks, retry only confirmed runner acquisition failures and compare queue time with runner consumption. Preserve every covered installer build. Keep all Mac coverage on Apple silicon. [Baseline and rollout](specs/rust-development/evidence.md#phase-387-apple-silicon-ci-reliability).
 
+### Phase 388 — Reproducible visual acceptance
+
+Pair populated GPUI and historical Electron fixtures for the recent desktop corrections at normal and constrained sizes. Record revision, zoom, scale, content and deliberate differences. Separate simulated layout results from native screenshots.
+
+[Results](specs/rust-development/evidence.md#phase-388-matched-visual-acceptance) include six reproducible studies and three inspected form comparisons.
+
+### Phase 389 — Dialog typography and accessibility
+
+Finish the [dialog and transient checks](changes/unify-dialog-and-transient-typography/tasks.md) across forms, prompts, tooltips, notifications and completion lists. Verify accessible Kit titles, clipping, focus and safe keyboard choices against the 26-panel audit and Phases 377–386. Track physical input and screen readers separately.
+
+### Phase 390 — Real project exchange and audio
+
+Extend the [bundled inventory](specs/project-xml/evidence.md#bundled-project-inventory) on disposable copies. Exercise bidirectional edits, saves, reopening, nested references, media, generation and measured audio. Retain per-project grants and separate external execution, unrun cases, rejections and failures.
+
+### Phase 391 — End-to-end composition
+
+Extend [cumulative desktop acceptance](electron-parity.md#cumulative-desktop-acceptance) from Welcome and New Project through instruments, Score, nested objects, timing edits, history, clean-state restoration, save, reopen, playback, replay, rendering and safe cancellation. Identify typed setup and substituted pickers at each boundary.
+
+### Phase 392 — Installed performance and memory
+
+Keep timing opt-in and retain raw samples. Measure cold and warm startup, open and save, dense Score, Piano Roll, nested BSB edits, retained history, close and shutdown. Track compile, first verified audio, Stop, replay, render throughput and cancellation cleanup. Separate native presentation, null audio and hardware.
+
+### Phase 393 — Upgrade, recovery and rollback
+
+Extend disposable Linux qualification across supported systems. Exercise settings, library journals, legacy migration, referenced media, interrupted saves and renders, downgrade and reopen. Protect existing installations and profiles.
+
+### Phase 394 — Platform and engine qualification
+
+Check the installed Windows launcher, engine transport and desktop client. Record audio, MIDI, storage, input and Apple silicon CI recovery results. Identify outstanding hardware, display, isolated account and default-branch requirements.
+
+### Phase 395 — Release-readiness reassessment
+
+Assess one recorded installed candidate across platforms. Reconcile the parity inventory, capability evidence, migration-readiness report and active changes. Archive only verified work and separate release blockers from enhancements. Preserve independent decisions on release promotion, tagged workflows and Electron archival.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.

@@ -13,6 +13,7 @@ pub(super) enum Sample {
     Clips(bool),
     Completion(bool),
     Script(bool),
+    Properties(bool),
     ProjectDefaults(bool),
     Permissions(permissions::Case),
     Welcome,
@@ -68,6 +69,8 @@ impl Sample {
             Self::Script(true) => ("Python", "source"),
             Self::Completion(false) => ("Completion", "osc"),
             Self::Completion(true) => ("Help", "oscili"),
+            Self::Properties(false) => ("Properties", "project-information"),
+            Self::Properties(true) => ("Realtime", "realtime-render"),
             Self::ProjectDefaults(false) => ("Defaults", "project-defaults"),
             Self::ProjectDefaults(true) => ("Enabled", "project-defaults"),
             Self::Permissions(case) => case.label(),
@@ -147,6 +150,21 @@ impl Sample {
             activate(app, main, &shell, key)?;
         }
         match self {
+            Self::Properties(realtime) => {
+                // Use the entire viewport for the real panel, matching the isolated
+                // Electron renderer. Keep the owning project alive in the main window.
+                let project = app.read(|cx| {
+                    let super::super::Playback::Project(project) = &shell.read(cx).playback else {
+                        panic!("expected audit project")
+                    };
+                    assert!(project.read(cx).draft.is_some());
+                    project.clone()
+                });
+                let handle = mount_properties(app, viewport, project, &shell, |page| {
+                    page.audit_fields(realtime, viewport)
+                })?;
+                return Ok((handle, Some(main)));
+            }
             Self::Clips(edited) => {
                 activate(app, main, &shell, PanelKey::Clips)?;
                 let panel = app.read(|cx| {

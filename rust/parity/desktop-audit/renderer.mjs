@@ -1,7 +1,8 @@
 // Render an isolated component without Electron main, preload or a user profile.
 // Run from the repo root with an empty absolute capture directory and optional scale (1 or 2).
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { extname, isAbsolute, join, resolve } from 'node:path';
@@ -16,7 +17,11 @@ const { build } = await import(require.resolve('vite'));
 const { default: tailwind } = await import(require.resolve('@tailwindcss/vite'));
 const { default: react } = await import(require.resolve('@vitejs/plugin-react'));
 const root = join(app, 'src/renderer');
-export async function captureRenderer(entry, inspect, { minify = true } = {}) {
+export async function captureRenderer(
+  entry,
+  inspect,
+  { minify = true, small = [900, 768], fixture } = {},
+) {
   const { output } = await build({
     root,
     configFile: false,
@@ -46,12 +51,15 @@ export async function captureRenderer(entry, inspect, { minify = true } = {}) {
     '.woff': 'font/woff',
   };
   const home = await mkdtemp(join(tmpdir(), 'blue-renderer-'));
+  const manifest = [
+    'scenario\tpanel\troute\twidth\theight\tzoom_percent\tscale\tpng_width\tpng_height\tsha256\tfixture_sha256',
+  ];
   let browser;
   try {
     browser = await chromium.launch({ env: { ...process.env, HOME: home } });
     for (const [size, width, height] of [
       ['wide', 1200, 900],
-      ['small', 900, 768],
+      ['small', ...small],
     ]) {
       const dir = join(out, 'electron-' + size);
       await mkdir(dir);
@@ -82,8 +90,32 @@ export async function captureRenderer(entry, inspect, { minify = true } = {}) {
       assert.deepEqual(errors, []);
       await inspect(page, dir);
       assert.deepEqual(errors, []);
+      const density = await page.evaluate(() => devicePixelRatio);
+      assert.equal(density, Number(scale));
+      assert.deepEqual(page.viewportSize(), { width, height });
+      for (const file of (await readdir(dir)).sort()) {
+        assert.match(file, /^[A-Za-z0-9_-]+\.png$/);
+        manifest.push(
+          [
+            size,
+            file.slice(0, -4),
+            'renderer',
+            width,
+            height,
+            100,
+            density,
+            width * density,
+            height * density,
+            createHash('sha256')
+              .update(await readFile(join(dir, file)))
+              .digest('hex'),
+            fixture === undefined ? '-' : createHash('sha256').update(fixture).digest('hex'),
+          ].join('\t'),
+        );
+      }
       await page.close();
     }
+    await writeFile(join(out, 'capture.tsv'), manifest.join('\n') + '\n', { flag: 'wx' });
   } finally {
     await browser?.close();
     await rm(home, { recursive: true, force: true });
