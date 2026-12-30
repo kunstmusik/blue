@@ -6,7 +6,8 @@ use crate::engine::Log;
 use blue_data::project::{
     CompileError, EngineLiveState, LiveControlError, LiveEdit, LiveMixerCandidate,
     LiveMixerPrivateGainOwner, LiveMixerRoutingCandidate, LiveMixerRoutingGraph,
-    LiveMixerRoutingStartup, LiveMixerStartup, MixerChannelKind, MixerEntryKind, MixerSnapshot,
+    LiveMixerRoutingOwners, LiveMixerRoutingStartup, LiveMixerStartup, MixerChannelKind,
+    MixerEntryKind, MixerSnapshot,
 };
 use blue_host::engine::{EngineError, MixerApplied};
 use std::sync::{
@@ -133,6 +134,34 @@ pub(super) fn rack(queue: &Queue, doc: &ProjectDocument) -> Rack {
         .collect();
         (error.to_string(), switches)
     })
+}
+
+/// A prediction at the model address ceilings. The host still resolves the
+/// original against the actual receipt and negotiated session capacities.
+struct RoutePreview {
+    candidate: LiveMixerRoutingCandidate,
+    owners: LiveMixerRoutingOwners,
+}
+
+fn preview_route(
+    mut candidate: LiveMixerRoutingCandidate,
+    previous: &LiveMixerRoutingOwners,
+) -> Result<RoutePreview, CompileError> {
+    let owners = candidate.resolve_dynamic(
+        previous,
+        LiveMixerRoutingCandidate::MAX_STRIPS,
+        LiveMixerRoutingCandidate::MAX_SENDS,
+    )?;
+    Ok(RoutePreview { candidate, owners })
+}
+
+// Both admission and delivery require these controls in addition to a
+// matching graph before a restricted route can be restored.
+fn same_manual_controls(old: &LiveMixerRoutingOwners, next: &LiveMixerRoutingOwners) -> bool {
+    old.controls() == next.controls()
+        && old.cold_manual_gains() == next.cold_manual_gains()
+        && old.cold_selectors() == next.cold_selectors()
+        && old.same_switches(next)
 }
 
 /// Resolved dynamic slots below the startup count retain independent
@@ -555,7 +584,7 @@ impl SharedRouteFeedback {
 pub(super) struct ParallelOrigin {
     compiled: usize,
     pending_gate: Option<Box<LiveMixerRoutingCandidate>>,
-    owners: Arc<blue_data::project::LiveMixerRoutingOwners>,
+    owners: Arc<LiveMixerRoutingOwners>,
     graph: LiveMixerRoutingGraph,
     rack: Option<LiveMixerCandidate>,
 }
@@ -564,7 +593,7 @@ impl ParallelOrigin {
     fn matches(
         &self,
         candidate: &LiveMixerRoutingCandidate,
-        resolved: &blue_data::project::LiveMixerRoutingOwners,
+        resolved: &LiveMixerRoutingOwners,
     ) -> bool {
         if self.owners.controls() != resolved.controls() {
             return false;
@@ -583,13 +612,11 @@ impl ParallelOrigin {
         // A queued gate may change the switches but cannot grant a path.
         // Only an exact restoration can wait behind it. Delivery rechecks
         // the actual gate receipt, including a refused or stale switch.
-        if let Some(mut gate) = self.pending_gate.clone() {
-            return gate
-                .resolve_dynamic(&self.owners, 256, 1024)
-                .is_ok_and(|owners| {
-                    same_graph(gate.graph(), candidate.graph(), self.compiled)
-                        && owners.same_switches(resolved)
-                });
+        if let Some(gate) = self.pending_gate.as_deref() {
+            return preview_route(gate.clone(), &self.owners).is_ok_and(|preview| {
+                same_graph(preview.candidate.graph(), candidate.graph(), self.compiled)
+                    && preview.owners.same_switches(resolved)
+            });
         }
         same_graph(&self.graph, candidate.graph(), self.compiled)
             && self.owners.same_switches(resolved)
@@ -726,10 +753,8 @@ impl super::Desired {
         self.gate_owners.as_ref().is_some_and(|owners| {
             proof.proves_inserted_gain_gate()
                 && owners.matches_cold_inserts(proof)
-                && proof
-                    .clone()
-                    .resolve_dynamic(owners, 256, 1024)
-                    .is_ok_and(|next| owners.same_switches(&next))
+                && preview_route(proof.clone(), owners)
+                    .is_ok_and(|next| owners.same_switches(&next.owners))
         })
     }
 
@@ -819,10 +844,9 @@ impl super::Desired {
             .as_ref()
             .or(self.audible_graph.as_ref())
             .ok_or("Missing shared Mixer graph.")?;
-        let mut resolved = candidate.clone();
-        resolved
-            .resolve_dynamic(owners, 256, 1024)
-            .map_err(|e| e.to_string())?;
+        let resolved = preview_route(candidate.clone(), owners)
+            .map_err(|e| e.to_string())?
+            .candidate;
         let opening = opens_gate(old, resolved.graph())
             || resolved.graph().sends.iter().any(|send| {
                 old.sends
@@ -1175,9 +1199,8 @@ impl Live {
             }
         };
         if let Some(old) = origin {
-            let mut copy = candidate.clone();
-            let next = copy.resolve_dynamic(&old.owners, 256, 1024).ok()?;
-            if !old.matches(&copy, &next) {
+            let preview = preview_route(candidate.clone(), &old.owners).ok()?;
+            if !old.matches(&preview.candidate, &preview.owners) {
                 return None;
             }
         }
@@ -1224,8 +1247,10 @@ impl Live {
                 doc.live_mixer_routing_with_automation(layout, &self.plan)
             })
             .ok()?;
-        let mut copy = candidate.clone();
-        let resolved = copy.resolve_dynamic(&previous, 256, 1024).ok()?;
+        let RoutePreview {
+            candidate: copy,
+            owners: resolved,
+        } = preview_route(candidate.clone(), &previous).ok()?;
         if let Some(old) = origin {
             // The worker resolves the original candidate again against the
             // actual outcome, including rejection of the preceding barrier.
@@ -1241,10 +1266,7 @@ impl Live {
                     .audible_graph
                     .as_ref()
                     .is_some_and(|old| same_graph(old, copy.graph(), layout.graph.strips.len()))
-                    || previous.controls() != resolved.controls()
-                    || previous.cold_manual_gains() != resolved.cold_manual_gains()
-                    || previous.cold_selectors() != resolved.cold_selectors()
-                    || !previous.same_switches(&resolved))
+                    || !same_manual_controls(&previous, &resolved))
             {
                 return None;
             }
@@ -2268,18 +2290,16 @@ impl Queue {
                     if next.gates_only() {
                         return false;
                     }
-                    next.clone()
-                        .resolve_dynamic(old, 256, 1024)
-                        .is_ok_and(|proposed| {
-                            old.controls().iter().any(|before| {
-                                layout.owns_send(&before.owner)
-                                    && proposed.controls().iter().any(|after| {
-                                        before.owner == after.owner
-                                            && before.parameter_id == after.parameter_id
-                                            && before.amount != after.amount
-                                    })
-                            })
+                    preview_route(next.clone(), old).is_ok_and(|proposed| {
+                        old.controls().iter().any(|before| {
+                            layout.owns_send(&before.owner)
+                                && proposed.owners.controls().iter().any(|after| {
+                                    before.owner == after.owner
+                                        && before.parameter_id == after.parameter_id
+                                        && before.amount != after.amount
+                                })
                         })
+                    })
                 });
         // The original request may contain a bypass even when only the
         // safety mute will be sent. Record the attempted switch before
@@ -2376,27 +2396,26 @@ impl Queue {
         let mut ordered_publication = false;
         if layout.is_dynamic()
             && let (Some(owners), Ok(proposal)) = (owners, &candidate)
+            && let Ok(RoutePreview {
+                candidate: copy,
+                owners: next,
+            }) = preview_route(proposal.clone(), &owners)
         {
-            let mut copy = proposal.clone();
-            // Model address bounds, independent of native admission limits.
-            if let Ok(next) = copy.resolve_dynamic(&owners, 256, 1024) {
-                ordered_publication =
-                    owners.retired_ordered_strip() != next.retired_ordered_strip();
-                if cold_change && !deferred_inserts && !gates_only {
-                    let state = self.desired().map_err(delivery_failure)?;
-                    if let (Some(graph), Some(rack)) = (&state.audible_graph, &state.audible_rack) {
-                        ordered_publication |= graph.sends != copy.graph().sends
-                            || graph.chains != copy.graph().chains
-                            || ordered_rows_changed(
-                                rack,
-                                copy.effect(),
-                                owners.cold_placements(),
-                                next.cold_placements(),
-                            );
-                    }
+            ordered_publication = owners.retired_ordered_strip() != next.retired_ordered_strip();
+            if cold_change && !deferred_inserts && !gates_only {
+                let state = self.desired().map_err(delivery_failure)?;
+                if let (Some(graph), Some(rack)) = (&state.audible_graph, &state.audible_rack) {
+                    ordered_publication |= graph.sends != copy.graph().sends
+                        || graph.chains != copy.graph().chains
+                        || ordered_rows_changed(
+                            rack,
+                            copy.effect(),
+                            owners.cold_placements(),
+                            next.cold_placements(),
+                        );
                 }
-                resolved = Some((Arc::new(next), copy.graph().clone()));
             }
+            resolved = Some((Arc::new(next), copy.graph().clone()));
         }
         if gate {
             let mut state = self.desired().map_err(delivery_failure)?;
@@ -2481,12 +2500,10 @@ impl Queue {
                     if (levels || topology)
                         && !resolved.as_ref().is_some_and(|(next, graph)| {
                             same_graph(graph, &confirmed_graph, layout.graph.strips.len())
-                                && state.gate_owners.as_ref().is_some_and(|old| {
-                                    old.controls() == next.controls()
-                                        && old.cold_manual_gains() == next.cold_manual_gains()
-                                        && old.cold_selectors() == next.cold_selectors()
-                                        && old.same_switches(next)
-                                })
+                                && state
+                                    .gate_owners
+                                    .as_ref()
+                                    .is_some_and(|old| same_manual_controls(old, next))
                         })
                     {
                         let detail = if levels {

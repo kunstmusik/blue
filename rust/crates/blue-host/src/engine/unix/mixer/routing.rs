@@ -1884,7 +1884,11 @@ fn status(bytes: &[u8]) -> Result<Status<'_>, EngineError> {
     let mixer_len = reader.u32()? as usize;
     let mixer = wire::status(reader.take(mixer_len)?)?;
     let count = reader.u16()?;
-    if epoch == 0 || capacity > 256 || send_capacity > 1024 || !(2..=capacity).contains(&count) {
+    if epoch == 0
+        || capacity > wire::MAX_STRIPS
+        || send_capacity > wire::MAX_SENDS
+        || !(2..=capacity).contains(&count)
+    {
         return Err(malformed());
     }
     let mut strips = Vec::with_capacity(usize::from(count));
@@ -2940,6 +2944,12 @@ mod tests {
             &[0, 4, 3, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0],
         );
         assert!(status(&reply[..reply.len() - 1]).is_err());
+        // A small valid graph cannot authorize an oversized session.
+        for (offset, capacity) in [(9, 257_u16), (11, 1025_u16)] {
+            let mut oversized = reply.clone();
+            oversized[offset..offset + 2].copy_from_slice(&capacity.to_le_bytes());
+            assert!(status(&oversized).is_err());
+        }
         // A sparse graph can fit by count but address an unavailable
         // physical slot or token. Check both boundaries including offsets.
         let mut sparse = reply.clone();

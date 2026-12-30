@@ -102,6 +102,46 @@ fn ordinary_panned_tracks_keep_dry_routing_and_fixed_fallback_without_assuming_m
 }
 
 #[test]
+fn a_preview_leaves_the_candidate_pending_and_cannot_grant_session_capacity() {
+    let (mut doc, _, startup) = start();
+    let MixerStartup::Routing(layout, ..) = startup else {
+        unreachable!()
+    };
+    let owners = layout.dynamic_owners().unwrap();
+    let source = doc.mixer_snapshot().channels[0].id.clone();
+    edit(&mut doc, MixerEdit::AddSubchannel {});
+    let room = doc.mixer_snapshot().channels[1].id.clone();
+    edit(
+        &mut doc,
+        MixerEdit::AddSend {
+            channel: source,
+            tap: MixerTap::Pre,
+            destination: room,
+        },
+    );
+    let mut candidate = doc.live_mixer_routing_update(&layout).unwrap();
+    let preview = preview_route(candidate.clone(), &owners).unwrap();
+    assert!(preview.candidate.dynamic_routes_resolved());
+    assert!(!candidate.dynamic_routes_resolved());
+    let graph = preview.candidate.graph();
+    assert_eq!(
+        graph
+            .strips
+            .iter()
+            .map(|strip| strip.role)
+            .collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    assert_eq!(graph.sends[0].destination, graph.strips[1].slot);
+    assert!(candidate.resolve_dynamic(&owners, 2, 1).is_err());
+    assert!(candidate.resolve_dynamic(&owners, 3, 0).is_err());
+    assert!(!candidate.dynamic_routes_resolved());
+    let delivered = candidate.resolve_dynamic(&owners, 3, 1).unwrap();
+    assert_eq!(candidate.graph(), graph);
+    assert!(same_manual_controls(&delivered, &preview.owners));
+}
+
+#[test]
 fn fresh_levels_share_the_topology_while_compiled_levels_remain_barriers() {
     let (mut doc, mut live, startup) = start();
     let queue = live.queue();

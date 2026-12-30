@@ -1411,6 +1411,11 @@ impl LiveMixerRoutingCandidate {
             .is_some_and(|projection| projection.resolved)
     }
 
+    /// Address ceiling for Pre/Post site pairs, including Master.
+    pub const MAX_STRIPS: usize = MAX_SITES / 2;
+    /// Address ceiling for Send tokens. A session may grant fewer of either.
+    pub const MAX_SENDS: usize = SEND_OFFSET as usize;
+
     /// Resolve exactly once, on a delivery copy. Keep both the candidate and
     /// its predecessor intact on failure. Refusal discards the returned value.
     pub fn resolve_dynamic(
@@ -1430,8 +1435,8 @@ impl LiveMixerRoutingCandidate {
                 .is_some_and(|base| Some(base) != owners.confirmed.cold.as_ref())
             || !self.matches_binding(&owners.binding)
             || self.revision < owners.revision
-            || max_strips > MAX_SITES / 2
-            || max_sends > usize::from(SEND_OFFSET)
+            || max_strips > Self::MAX_STRIPS
+            || max_sends > Self::MAX_SENDS
         {
             return Err(error("Stale Mixer routing candidate or invalid capacity."));
         }

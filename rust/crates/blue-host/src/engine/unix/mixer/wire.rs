@@ -1,13 +1,17 @@
 //! Stable little-endian live-mixer-v2 wire format. See the MIT native
 //! MixerRevisionProtocol contract and the Electron codec for interoperability.
 use crate::engine::{EngineError, MixerRouteControlKind};
+use blue_data::project::LiveMixerRoutingCandidate;
 
 pub(super) const MAX_SITES: usize = 512;
 pub(super) const MAX_SLOTS: u16 = SEND_OFFSET;
 pub(super) const MAX_COLD_STAGES: u8 = 16;
 const _: () = assert!(MAX_SLOTS as usize == blue_data::project::MAX_LIVE_MIXER_PROCESSORS);
 pub(super) const SEND_OFFSET: u16 = 1024;
-pub(super) const MAX_STRIPS: u16 = 256;
+pub(super) const MAX_STRIPS: u16 = (MAX_SITES / 2) as u16;
+pub(super) const MAX_SENDS: u16 = 1024;
+const _: () = assert!(MAX_STRIPS as usize == LiveMixerRoutingCandidate::MAX_STRIPS);
+const _: () = assert!(MAX_SENDS as usize == LiveMixerRoutingCandidate::MAX_SENDS);
 pub(super) const BYPASS: u16 = 0x8000;
 
 const MAX_ENTRIES: usize = 2048;
@@ -390,7 +394,7 @@ pub(super) fn control_write(write: &ControlWrite<'_>) -> Result<Vec<u8>, EngineE
         MixerRouteControlKind::Send | MixerRouteControlKind::SendGate
     );
     let valid_token = if is_send {
-        (SEND_OFFSET..MAX_ENTRIES as u16).contains(&write.token)
+        (SEND_OFFSET..SEND_OFFSET + MAX_SENDS).contains(&write.token)
     } else {
         write.token < MAX_STRIPS
     };

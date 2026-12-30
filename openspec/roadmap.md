@@ -934,7 +934,7 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 ### Phase 365 — Consolidate dynamic Mixer contracts
 
-Audit the seven [desktop resolution sites](../apps/blue/src/engine/live/mixer.rs) and share strip and Send limits. Distinguish protocol ceilings from session capacities. Share typed transition decisions where they agree, retaining validation at trust boundaries. Keep authored graphs and candidates in blue-data, physical slots, engine I/O and confirmed receipts in blue-host, and pending intent and recovery in the desktop. Verify Master last, Subchannel routing, stale replies, capacity, Undo/Redo and measured audio. Retain the linked edit protections from Phase 295.
+[Consolidated all eight desktop predictions](specs/rust-development/evidence.md#phase-365-dynamic-mixer-contracts) and checked routing limits at the model and host boundary. The host continues to enforce negotiated capacity and own confirmed receipts.
 
 ### Phase 366 — Separate launcher responsibilities
 

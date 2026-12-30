@@ -2,8 +2,7 @@
 //! publish a snapshot. Keep only the consecutive gestures we can prove.
 use super::*;
 use blue_data::project::{
-    EnginePlan, HistoryState, LiveMixerRoutingOwners, PendingMixerDependency, Publication,
-    SupersededMixerRelease,
+    EnginePlan, HistoryState, PendingMixerDependency, Publication, SupersededMixerRelease,
 };
 
 pub(in crate::engine::live) struct Dependencies {
@@ -239,14 +238,17 @@ impl Live {
         let mut owners = base.clone();
         // Resolve on the preceding physical image, including any independent receipt.
         for doc in images {
-            let Ok(mut candidate) = self.queue.compiled(doc.live_mixer_routing_update(layout))
-            else {
+            let Ok(candidate) = self.queue.compiled(doc.live_mixer_routing_update(layout)) else {
                 return false;
             };
             if candidate.retain_effect() || layout.installed_controls(&self.plan, doc).is_err() {
                 return false;
             }
-            let Ok(next) = candidate.resolve_dynamic(&owners, 256, 1024) else {
+            let Ok(RoutePreview {
+                candidate,
+                owners: next,
+            }) = preview_route(candidate, &owners)
+            else {
                 return false;
             };
             if preserve_controls
