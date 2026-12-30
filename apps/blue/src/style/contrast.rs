@@ -264,3 +264,25 @@ fn custom_control_boundaries_stay_distinct_from_dividers() {
     let preview = rgb(p::CANVAS).blend(rgba(p::FILE_DROP_PREVIEW));
     check("Score file preview", edge, preview, INDICATOR);
 }
+
+#[test]
+fn preset_focus_ring_is_separated_from_every_idle_and_hovered_swatch() {
+    use crate::color_picker::{PRESETS, preset_focus};
+    for rem in [8., 16., 48.] {
+        let shadows = preset_focus(gpui::px(rem));
+        let [ring, separator] = shadows.as_slice() else {
+            panic!("missing focus layers")
+        };
+        assert!(
+            ring.spread_radius > separator.spread_radius && separator.spread_radius > gpui::px(0.)
+        );
+        let ring = ring.color.to_rgb();
+        check("preset outer focus", ring, rgb(p::POPOVER), INDICATOR);
+        for fill in PRESETS {
+            for edge in [p::SURFACE_EDGE, p::PRIMARY] {
+                let surface = rgb(fill).blend(rgb(edge)).blend(separator.color.to_rgb());
+                check("preset inner focus", ring, surface, INDICATOR);
+            }
+        }
+    }
+}

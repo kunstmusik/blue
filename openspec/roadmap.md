@@ -998,7 +998,7 @@ Themed controls retain their outlines during interaction. Score and Blue Live ch
 
 ### Phase 381 — Keyboard access to colors and lines
 
-Expose swatches and line selection to keyboard users.
+Keyboard users can choose named color presets and navigate line rows without losing the active input. [Evidence](specs/desktop-workbench/evidence.md#phase-381-keyboard-access-to-colors-and-lines).
 
 ### Phase 382 — Shared dialog presentation
 

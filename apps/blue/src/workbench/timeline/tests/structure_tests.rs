@@ -2215,3 +2215,59 @@ fn tracker_freeze_menu_and_history_restore_the_grid_editor(cx: &mut TestAppConte
         assert!(project.read(cx).inspected_sound_object().is_none());
     });
 }
+
+#[gpui::test]
+fn keyboard_line_traversal_and_activation_preserve_the_project(cx: &mut TestAppContext) {
+    let (_dir, _, project, mut view) = setup(cx, EMPTY);
+    view.update(|window, _| window.activate_window());
+    insert(
+        &mut view,
+        "down enter down down down down down down down down enter",
+    );
+    click(&mut view, "score-line-add");
+    click(&mut view, "score-line-add");
+    let before = cx.read(|cx| selected_content(&project, cx));
+    tab_to_button(&mut view, "Select line 1 zak1");
+    let selected = |view: &mut VisualTestContext, label| {
+        assert_eq!(
+            crate::style::probe::named_nodes(view, gpui::Role::Group, label).len(),
+            1,
+            "{label}"
+        );
+    };
+    selected(&mut view, "Selected line 2 zak2");
+    crate::test_support::press_key(&mut view, "enter");
+    selected(&mut view, "Selected line 1 zak1");
+    let after = cx.read(|cx| selected_content(&project, cx));
+    assert_eq!(after.content, before.content);
+}
+
+#[gpui::test]
+fn keyboard_line_traversal_reveals_offscreen_choices(cx: &mut TestAppContext) {
+    let (_dir, _, _, mut view) = setup(cx, EMPTY);
+    view.update(|window, _| window.activate_window());
+    insert(
+        &mut view,
+        "down enter down down down down down down down enter",
+    );
+    for _ in 0..12 {
+        click(&mut view, "score-line-add");
+    }
+    view.simulate_resize(gpui::size(px(920.), px(640.)));
+    view.run_until_parked();
+    let table = view.debug_bounds("score-line-table").unwrap();
+    assert!(table.size.height < px(12. * 27.));
+    assert!(view.debug_bounds("score-line-row-0").unwrap().top() < table.top());
+    for (label, selector) in [
+        ("Select line 1 line0", "score-line-row-0"),
+        ("Select line 11 line10", "score-line-row-10"),
+    ] {
+        tab_to_button(&mut view, label);
+        let table = view.debug_bounds("score-line-table").unwrap();
+        let row = view.debug_bounds(selector).unwrap();
+        assert!(
+            row.top() >= table.top() && row.bottom() <= table.bottom(),
+            "{label}: {row:?} outside {table:?}"
+        );
+    }
+}

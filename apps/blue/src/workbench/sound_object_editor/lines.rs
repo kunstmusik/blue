@@ -15,6 +15,9 @@ pub(super) struct LineState {
     fields: Vec<FieldInput>,
     drag: Option<graph::Drag>,
     graph_focus: FocusHandle,
+    table_scroll: ScrollHandle,
+    row_focus: Vec<FocusHandle>,
+    revealed: std::cell::Cell<Option<usize>>,
 }
 
 fn is_curve(content: &SoundObjectContent) -> bool {
@@ -139,8 +142,19 @@ impl SoundObjectEditor {
             .map_or(0, |view| {
                 view.active.min(length(&binding.content).saturating_sub(1))
             });
+        let fields = LineState::make_fields(&binding, active, window, cx);
+        let table_scroll = ScrollHandle::new();
+        let row_focus: Vec<_> = (0..length(&binding.content))
+            .map(|_| cx.focus_handle().tab_index(0).tab_stop(true))
+            .collect();
+        if !row_focus.is_empty() {
+            table_scroll.scroll_to_item(active + 1);
+        }
         self.lines = Some(LineState {
-            fields: LineState::make_fields(&binding, active, window, cx),
+            fields,
+            table_scroll,
+            row_focus,
+            revealed: Default::default(),
             binding,
             active,
             drag: None,

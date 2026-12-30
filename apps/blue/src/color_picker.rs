@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 // ColorPicker.tsx presents these authored RGB choices in two rows.
-const PRESETS: [u32; 12] = [
+pub(crate) const PRESETS: [u32; 12] = [
     0xef4444, 0xf97316, 0xeab308, 0x22c55e, 0x06b6d4, 0x3b82f6, 0x8b5cf6, 0xec4899, 0xffffff,
     0x94a3b8, 0x475569, 0x111827,
 ];
@@ -114,8 +114,19 @@ impl ColorPicker {
     }
 }
 
+// GPUI paints shadows in order. A dark separator isolates the keyboard
+// ring from both the authored fill and the pointer hover border.
+pub(crate) fn preset_focus(rem: Pixels) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow::new(px(0.), px(0.), rgb(palette::FOCUS).into())
+            .spread_radius(unit(3.).to_pixels(rem)),
+        BoxShadow::new(px(0.), px(0.), rgb(palette::CANVAS).into())
+            .spread_radius(unit(1.).to_pixels(rem)),
+    ]
+}
+
 impl Render for ColorPicker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let border = rgb(palette::SURFACE_EDGE);
         let frame = || div().border_1().rounded(unit(4.)).border_color(border);
         let presets = PRESETS.chunks(6).enumerate().map(|(row, colors)| {
@@ -126,6 +137,10 @@ impl Render for ColorPicker {
                     let index = row * 6 + col;
                     frame()
                         .id(("color-preset", index))
+                        .role(Role::Button)
+                        .aria_label(format!("Set color #{color:06x}"))
+                        .tab_index(0)
+                        .focus_visible(|s| s.shadow(preset_focus(window.rem_size())))
                         .debug_selector(move || format!("color-picker-preset-{index}"))
                         .flex_1()
                         .h(unit(20.))

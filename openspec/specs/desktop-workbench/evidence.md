@@ -4343,3 +4343,7 @@ At 9e26a0e7e a real inactive macOS GPUI sheet assigned Discard as initial respon
 ## Phase 380 Restore control contrast and zoom
 
 Compared against Blue’s contrast guide and the supplied desktop audit of the 9e26a0e7e UI. Default Kit buttons use the theme input edge. Ghost and custom variants could replace a locally forced border on hover. Their outlined actions now use the default variant, including the font chooser’s Cancel. Custom fields use CONTROL_EDGE, and dividers and non-latching M/S/N/A remain quiet. Score drop previews use palette colors and scaled minimum width. Score header actions and Blue Live buttons use a four-unit corner radius in place of three fixed pixels. Headless tests check the 3:1 contrast floor, actual Blue Live idle, hovered and pressed outlines, and the painted Score and Live radii at 150%. All passed. Physical display comparison remains open.
+
+## Phase 381 Keyboard access to colors and lines
+
+Each inactive line exposes a named action, while selected fields keep their own semantics. Focus transitions reveal offscreen entries without repeatedly undoing manual scrolling. Review caught the initial low-contrast ring against some fills and offscreen focus in longer tables. The corrected indicator uses a dark separator. Tests cover 12 swatches at 50%, 100% and 300%, actual Tab traversal, and selection across a constrained 12-row list. The integrated desktop run passed 3,025 tests with 288 opt-in cases skipped. Native screen reader checks and matched captures remain open.

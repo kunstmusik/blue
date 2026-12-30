@@ -679,3 +679,22 @@ fn canceled_layer_resize_discards_partial_ctrl_zoom(cx: &mut TestAppContext) {
     assert_eq!(cx.read(|cx| timeline.read(cx).zoom), 1);
     assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
 }
+
+#[gpui::test]
+fn keyboard_preset_traversal_keeps_color_until_activation(cx: &mut TestAppContext) {
+    let (_dir, _, project, mut view) = setup(cx, TARGETS);
+    let original = cx.read(|cx| row(&project, cx));
+    click(&mut view, COLOR);
+    tab_to_button(&mut view, "Set color #f97316");
+    assert_eq!(cx.read(|cx| row(&project, cx)), original);
+    crate::test_support::press_key(&mut view, "shift-tab");
+    crate::test_support::press_key(&mut view, "space");
+    assert_eq!(
+        cx.read(|cx| row(&project, cx)).background_color as u32,
+        0xffef4444
+    );
+    assert!(view.debug_bounds("color-picker-preset-0").is_none());
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| row(&project, cx)), original);
+}

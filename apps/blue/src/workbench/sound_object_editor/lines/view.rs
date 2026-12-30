@@ -4,6 +4,7 @@ use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use fields::Field;
 use gpui_kit::{
+    base::A11yDisabledExt as _,
     component::{
         Disableable, Sizable, Size as ControlSize, button::Button, checkbox::Checkbox, input::Input,
     },
@@ -27,6 +28,27 @@ impl SoundObjectEditor {
             SoundObjectContent::ZakLineObject { .. }
         );
         let active = line(&state.binding.content, state.active);
+        // Check focus in the actual host, which can change after detaching.
+        // Reveal only on a focus transition so wheel scrolling remains possible.
+        let focused = state
+            .row_focus
+            .iter()
+            .position(|handle| handle.is_focused(window))
+            .or_else(|| {
+                [Field::Name, Field::Min, Field::Max]
+                    .iter()
+                    .any(|kind| {
+                        state
+                            .field(*kind)
+                            .is_some_and(|field| field.input.focus_handle(cx).is_focused(window))
+                    })
+                    .then_some(state.active)
+            });
+        if state.revealed.replace(focused) != focused
+            && let Some(index) = focused
+        {
+            state.table_scroll.scroll_to_item(index + 1); // Account for the header.
+        }
         let add_scope = scope.clone();
         let remove_scope = scope.clone();
         let sidebar = div()
@@ -66,6 +88,8 @@ impl SoundObjectEditor {
             .child(
                 div()
                     .id("score-line-table")
+                    .debug_selector(|| "score-line-table".into())
+                    .track_scroll(&state.table_scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_scroll()
@@ -83,18 +107,33 @@ impl SoundObjectEditor {
                         let (curve, label) = line(&state.binding.content, index)?;
                         let selected = index == state.active;
                         let scope = scope.clone();
+                        let row = definition_row()
+                            .min_w(unit(220.))
+                            .id(("score-line-row", index))
+                            .debug_selector(move || format!("score-line-row-{index}"));
+                        // Preserve the active row's editable children in the accessibility tree.
+                        let row = if selected {
+                            row.bg(rgb(palette::SELECTED_TAB))
+                                .role(Role::Group)
+                                .aria_label(format!("Selected line {} {label}", index + 1))
+                        } else {
+                            row.role(Role::Button)
+                                .aria_label(format!("Select line {} {label}", index + 1))
+                                .when(editable && !dirty, |row| {
+                                    row.track_focus(&state.row_focus[index])
+                                        .cursor_pointer()
+                                        .focus_visible(|s| {
+                                            s.border(unit(2.)).border_color(rgb(palette::FOCUS))
+                                        })
+                                        .on_click(cx.listener(move |editor, _, window, cx| {
+                                            if let Some(scope) = &scope {
+                                                editor.select_line(scope, index, window, cx);
+                                            }
+                                        }))
+                                })
+                        };
                         Some(
-                            definition_row()
-                                .min_w(unit(220.))
-                                .id(("score-line-row", index))
-                                .debug_selector(move || format!("score-line-row-{index}"))
-                                .when(selected, |row| row.bg(rgb(palette::SELECTED_TAB)))
-                                .on_click(cx.listener(move |editor, _, window, cx| {
-                                    if let Some(scope) = &scope {
-                                        editor.select_line(scope, index, window, cx);
-                                    }
-                                }))
-                                .child(swatch_cell().child(swatch(curve.color)))
+                            row.child(swatch_cell().child(swatch(curve.color)))
                                 .child(name_cell().child(if selected && !zak {
                                     field(state, Field::Name, editable)
                                 } else {
@@ -109,7 +148,8 @@ impl SoundObjectEditor {
                                     field(state, Field::Max, editable)
                                 } else {
                                     div().child(curve.max.to_string())
-                                })),
+                                }))
+                                .a11y_disabled(!selected && (!editable || dirty)),
                         )
                     })),
             )
@@ -371,6 +411,7 @@ fn field(state: &LineState, kind: Field, editable: bool) -> Div {
         .min_w_0()
         .children(state.field(kind).map(|field| {
             Input::new(&field.input)
+                .aria_label(kind.label())
                 .with_size(ControlSize::Small)
                 .disabled(!editable)
                 .blue_text(TextRole::Body)

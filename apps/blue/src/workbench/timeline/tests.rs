@@ -1551,3 +1551,25 @@ fn ruler_commits_pending_text_and_preserves_saved_title_on_undo(cx: &mut TestApp
     view.run_until_parked();
     check_title(&mut view, false);
 }
+
+/// Traverse the actual tab order and require focus on the named action.
+fn tab_to_button(view: &mut VisualTestContext, label: &str) {
+    view.simulate_accessibility_activation();
+    assert_eq!(
+        crate::style::probe::named_nodes(view, gpui::Role::Button, label).len(),
+        1,
+        "{label}"
+    );
+    for _ in 0..128 {
+        crate::test_support::press_key(view, "tab");
+        let tree: serde_json::Value = view.update(|window, _| {
+            serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap()
+        });
+        if let Some(id) = tree["gpui_focus"].as_str()
+            && tree["nodes"][id]["aria"]["label"] == label
+        {
+            return;
+        }
+    }
+    panic!("Tab never focused {label}");
+}
