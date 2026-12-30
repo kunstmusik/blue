@@ -400,6 +400,111 @@ fn authored_tempo_is_relative_and_conflicting_or_unqualified_score_clocks_fail()
 }
 
 #[test]
+fn compact_tempo_drives_the_excerpt_clock_without_changing_project_time_or_text() {
+    let xml = global(&range(GAIN, RANGE), "t0 132");
+    let doc = load(&xml);
+    let saved = doc.project().unwrap().save_xml();
+    assert!(saved.contains("<globalSco>t0 132</globalSco>"));
+    for doc in [doc, load(&saved)] {
+        let transport = doc.transport().unwrap();
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        assert_eq!(transport.project_seconds_at(1.), 1.);
+        assert!((plan.playhead(0.125) - 3.275).abs() < 1e-12);
+        assert_eq!(plan.playhead(0.125), transport.playhead(0.125));
+        for csd in [
+            doc.to_csd().unwrap(),
+            doc.to_disk_csd().unwrap(),
+            plan.playback.csd_text,
+        ] {
+            assert_eq!(csd.lines().filter(|line| *line == "t0 132").count(), 1);
+        }
+        assert_eq!(doc.project().unwrap().save_xml(), saved);
+    }
+}
+
+#[test]
+fn compact_tempo_ramp_integrates_beat_duration_from_the_excerpt_start() {
+    let doc = load(&global(&range(GAIN, RANGE), "t0 60 0.5 120"));
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let transport = doc.transport().unwrap();
+    // Seconds per beat decrease linearly from 1 to 0.5 over half a beat.
+    for (elapsed, beat) in [(0.21875, 3.25), (0.375, 3.5)] {
+        assert!((plan.playhead(elapsed) - beat).abs() < 1e-12);
+        assert_eq!(plan.playhead(elapsed), transport.playhead(elapsed));
+    }
+}
+
+#[test]
+fn compact_tempo_steps_split_automation_and_ramps_reject_changing_linear_segments() {
+    let xml = range(&curve_xml("-1"), RANGE);
+    let doc = load(&global(&xml, "t0 60 0.25 60 0.25 120"));
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    assert_eq!(
+        gain(&plan.controls).automation.as_ref().unwrap().points,
+        [(0., -12.), (0.25, -13.5), (0.625, -18.)]
+    );
+    assert_eq!(plan.playhead(0.375), 3.5);
+    assert_eq!(
+        plan.playhead(0.375),
+        doc.transport().unwrap().playhead(0.375)
+    );
+    let ramp = load(&global(&xml, "t0 60 1 120"));
+    assert!(
+        ramp.to_realtime_engine_plan()
+            .unwrap_err()
+            .message
+            .contains("tempo ramp")
+    );
+}
+
+#[test]
+fn compact_tempo_cannot_mask_bad_fields_or_a_competing_map() {
+    let conflict = map(
+        &global(GAIN, "t0 132"),
+        r#"<tempoPoint beat="0" tempo="60"/>"#,
+    );
+    let doc = load(&conflict);
+    assert!(
+        doc.to_realtime_playback_csd()
+            .unwrap()
+            .csd_text
+            .contains("t0 132\nt 0 60.0")
+    );
+    assert!(
+        doc.to_realtime_engine_plan()
+            .unwrap_err()
+            .message
+            .contains("competes")
+    );
+
+    for score in [
+        "tempo 132",
+        "t0 60 .5 120",
+        "t0 60 0.5 +120",
+        "t0 +132",
+        "t+0 132",
+        "t.0 132",
+        "t-0 132",
+        "t1 132",
+        "t0",
+        "t0 120 1",
+        "t0 0",
+        "t0 -120",
+        "t0 NaN",
+        "t0 1e999",
+        "t0 1e-310",
+        "t0 60 3 120 2 90",
+        "t0 60\nt0 120",
+        "t0 60\ni1 0 1",
+    ] {
+        let doc = load(&global(GAIN, score));
+        let saved = doc.project().unwrap().save_xml();
+        assert!(doc.to_realtime_engine_plan().is_err(), "{score}");
+        assert_eq!(doc.project().unwrap().save_xml(), saved);
+    }
+}
+
+#[test]
 fn duplicate_authored_id_and_bad_reload_cannot_publish_a_plan() {
     let instrument = r#"<instrumentAssignment arrangementId="2">
         <instrument type="blue.orchestra.BlueSynthBuilder">

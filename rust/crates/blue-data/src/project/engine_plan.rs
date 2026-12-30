@@ -1073,12 +1073,9 @@ impl PassClock {
         let map = authored_tempo(tempo).ok_or_else(|| {
             clock_error("Compiled score tempo is not a standalone numeric table.")
         })?;
-        let fields = tempo.split_ascii_whitespace().skip(1).collect::<Vec<_>>();
-        let points = fields
-            .chunks_exact(2)
-            .map(|p| Some((p[0].parse::<f64>().ok()?, p[1].parse::<f64>().ok()?)))
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| clock_error("Invalid compiled tempo point."))?;
+        // The validated map keeps coincident points in authored order.
+        // Splitting on whitespace would lose the first beat of a compact t0.
+        let points = map.points().map(|p| (p.beat, p.bpm)).collect::<Vec<_>>();
         if points.iter().any(|&(beat, bpm)| {
             let rate = 60.0 / bpm;
             !rate.is_finite() || rate <= 0.0 || !map.beats_to_seconds(beat).is_finite()

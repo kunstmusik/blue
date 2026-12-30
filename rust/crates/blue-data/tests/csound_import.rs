@@ -188,6 +188,18 @@ i1 0 1 ; </CsScore>
 }
 
 #[test]
+fn compact_tempo_import_preserves_steps_and_rejects_incomplete_tables() {
+    let import = |score| import_orc_sco(ORC, score, "Tempo import", CsoundScoreImport::Global);
+    let compact = import("t0 160 4 160 4 120\ni1 0 5 220").unwrap();
+    let spaced = import("t 0 160 4 160 4 120\ni1 0 5 220").unwrap();
+    assert_eq!(
+        loaded(&compact).to_csd().unwrap(),
+        loaded(&spaced).to_csd().unwrap()
+    );
+    assert!(import("t0 160 4").is_err());
+}
+
+#[test]
 fn generated_blue_csd_with_tempo_reopens_and_builds_an_engine_plan_in_each_mode() {
     let source = import_orc_sco(
         ORC,

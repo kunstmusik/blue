@@ -90,6 +90,21 @@ fn reviewed_line_object_two(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test]
+#[ignore = "requires full checkout, BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; Score only, paced null and temporary WAV only"]
+fn reviewed_tracker(cx: &mut TestAppContext) {
+    exercise(
+        cx,
+        Case {
+            edit: Edit::MasterGain,
+            source: "packages/blue-app/assets/examples/soundObjects/tracker.blue",
+            digest: "1f6c91599eeca633260e0af84f9da3bdf18077e0e7712b7a97be26a5cb34f1fa",
+            realtime_rate: 48_000,
+            configured_output: None,
+        },
+    );
+}
+
 impl Case {
     fn reviewed_bytes(&self) -> Vec<u8> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

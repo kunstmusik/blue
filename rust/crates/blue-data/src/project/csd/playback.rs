@@ -479,9 +479,14 @@ impl BlueData {
     }
 }
 
-// Only an isolated numeric tempo table can override a project tempo map.
+// Electron's project-map override and scheduled startup policies require
+// a separate opcode token, even though ordinary score clocks accept t0.
 pub(super) fn standalone_tempo(score: &str) -> bool {
-    parse_tempo(score, |_, _| {}).is_some()
+    score
+        .trim_start()
+        .strip_prefix('t')
+        .is_some_and(|rest| rest.starts_with([' ', '\t']))
+        && parse_tempo(score, |_, _| {}).is_some()
 }
 
 // Only a single, fully numeric Csound tempo statement is unambiguous here.
@@ -500,14 +505,24 @@ pub(in crate::project) fn authored_tempo(score: &str) -> Option<crate::time::Tem
 
 fn parse_tempo(score: &str, mut emit: impl FnMut(f64, f64)) -> Option<()> {
     let table = score.trim().strip_prefix('t')?;
-    if !table.starts_with([' ', '\t']) || table.contains(['\r', '\n']) {
+    if table.contains(['\r', '\n']) {
         return None;
     }
+    // Csound 7 getpfld(type=1) can flush the rest of a t statement
+    // when a literal starts with a sign or decimal point. Qualify each
+    // new compact field without changing legacy separated-table policy.
+    let compact = !table.starts_with([' ', '\t']);
+    let number = |field: &str| {
+        if compact && !field.as_bytes().first()?.is_ascii_digit() {
+            return None;
+        }
+        field.parse::<f64>().ok()
+    };
     let mut fields = table.split([' ', '\t']).filter(|s| !s.is_empty());
     let mut previous = None;
     while let Some(field) = fields.next() {
-        let beat = field.parse::<f64>().ok()?;
-        let bpm = fields.next()?.parse::<f64>().ok()?;
+        let beat = number(field)?;
+        let bpm = number(fields.next()?)?;
         if !beat.is_finite()
             || previous.map_or(beat != 0., |p| beat < p)
             || !bpm.is_finite()

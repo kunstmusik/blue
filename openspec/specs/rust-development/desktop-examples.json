@@ -68,10 +68,17 @@
     {
       "path": "packages/blue-app/assets/examples/soundObjects/tracker.blue",
       "sha256": "1f6c91599eeca633260e0af84f9da3bdf18077e0e7712b7a97be26a5cb34f1fa",
+      "compile": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-371-tracker-playback"
+      },
       "playback": {
-        "status": "failed",
-        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-356-score-examples",
-        "diagnostic": "/blueData/score: Compiled score clock disagrees with the project playhead."
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-371-tracker-playback"
+      },
+      "offlineAudio": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-371-tracker-playback"
       }
     }
   ]

@@ -1110,3 +1110,9 @@ The ordinary desktop suite passed 2,920 tests with 280 opt-in cases skipped befo
 On Apple silicon with Csound 7.1, the two opt-in `mixed_saved_sends_preserve_` desktop tests passed serially on paced null output at 48 kHz and 64 frames per block. With the assigned curve settled, the manual Pre edit took effect at frame 172032 and Undo at 192000. The manual Post pairs were 171264 and 192000, then 173056 and 193408 on replay. These are observations for one run. The check uses each run's confirmed frame, document revision and order.
 
 Both captured channels must follow the held oscillators and independently calculated levels within 0.0001 on both sides of each change, including the Subchannel and Master contributions. Extra attacks, an incorrect revision or a dirty document after Undo fail the test. This extends [the reopened pair](#phase-334-reopen-a-mixed-send-pair) on a settled curve. Mid-ramp changes, device latency and other platforms remain outside this run.
+
+## Phase 371 Compact Score tempo
+
+[Playback](../../../rust/crates/blue-data/src/project/csd/playback.rs) and the [engine plan](../../../rust/crates/blue-data/src/project/engine_plan.rs) now share the ordinary numeric clock for `t0 132`. Five focused tests cover import, excerpt timing, automation, steps, ramps, invalid fields, competing clocks and retained spelling. Compact fields must start with a digit because Csound can drop the remainder of a tempo statement on a leading sign or decimal point. The earlier separated-field policy is unchanged. A compact table does not broaden admission for scheduled playback or project map override.
+
+[Reference comparisons](../../../rust/parity/playback4.mjs) passed on native Rust, Node WASM and Chromium WASM, including 23 playback and Blue Live pairs in the focused suite. Engine timing is checked natively. Full portable verification and [Tracker playback](../desktop-workbench/evidence.md#phase-371-tracker-playback) passed.

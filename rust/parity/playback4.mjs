@@ -236,6 +236,14 @@ export function playbackCases({ add, canonical, sparse, replace, rejectSubset })
     { scheduledScoreMoves: [11] },
   );
   add(
+    'scheduled score defers compact tempo to ordinary playback',
+    scheduled.replace(
+      '<arrangement>',
+      '<globalOrcSco><globalSco>t0 132</globalSco></globalOrcSco><arrangement>',
+    ),
+    { scheduledScoreFallback: true },
+  );
+  add(
     'qualified scheduled piano roll fractional duration',
     scheduled.replace('<duration>0.5</duration>', '<duration>0.3333333333333333</duration>'),
     { scheduledScoreMoves: [11] },
@@ -284,6 +292,11 @@ export function playbackCases({ add, canonical, sparse, replace, rejectSubset })
   );
   const globalScore = (s) => replace(tempo, /(<globalOrcSco>[\s\S]*?<globalSco>)/, '$1' + s);
   add('playback authored tempo precedence', globalScore('t 0 92 4 123 4 100'));
+  add('playback compact tempo retains competing map', globalScore('t0 132'));
+  add(
+    'playback compact authored tempo',
+    replace(canonical, /(<globalOrcSco>[\s\S]*?<globalSco>)/, '$1t0 132'),
+  );
   add('playback invalid tempo retains map', globalScore('t 0 92 4 -1'));
   add('playback combined score retains map', globalScore('t 0 120&#10;f 1 0 16 10 1'));
   add('live named target', sparse.replace('arrangementId="1"', 'arrangementId="Bell"'));

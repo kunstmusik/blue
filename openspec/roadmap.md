@@ -956,6 +956,30 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 [Measured a GPUI-free history and meter library](specs/rust-development/evidence.md#phase-370-disposable-desktop-session-crate-trial) in a disposable export. Keep the desktop package intact. The isolated tests ran faster, but the app still needed to relink and the combined test binaries grew.
 
+### Phase 371 — Compact Csound tempo statements
+
+[Tracker playback and disk audio](specs/desktop-workbench/evidence.md#phase-371-tracker-playback) passed after aligning ordinary [compact Score tempo](specs/csd-generation/evidence.md#phase-371-compact-score-tempo) with engine automation and transport.
+
+### Phase 372 — First edit latency
+
+Separate Undo and Save after the first edit and compare cold and warm launches using isolated Linux profiles. Check visible progress as well as command completion.
+
+### Phase 373 — Real project exchange
+
+Extend bidirectional edit and reopen checks and compare measured offline audio for more bundled projects with the historical reference.
+
+### Phase 374 — Rendered desktop checks
+
+Extend automated coverage of populated dialogs, typography, accessible controls and constrained layouts. Keep physical display checks separate.
+
+### Phase 375 — Installed recovery and rollback
+
+Exercise installed upgrades and downgrades, crash recovery and migration with disposable profiles and previously published packages.
+
+### Phase 376 — Sustained workloads
+
+Measure repeated editing, playback lifecycle and retained memory. Keep timings opt-in and distinguish sampled memory from a leak diagnosis.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.
