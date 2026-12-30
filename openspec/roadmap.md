@@ -954,7 +954,7 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 ### Phase 370 — Disposable GPUI-free crate experiment
 
-Revisit [Phase 330](specs/rust-development/evidence.md#phase-330-desktop-library-boundaries) in a disposable checkout. Trial a coherent subset of engine state machines and history or session logic. Account for Player, playback snapshots, meters and UI dependencies. Use the same toolchain for baseline and trial. Measure clean and warm builds, focused tests, engine and unrelated UI edits, downstream relinking, linked test size, full verification and test discovery including ignored cases. Compare API complexity and record the recommendation. Keep the blue-gpui package identity. Only evidence and the recommendation belong on the branch. Do not land a production crate split or lib.rs conversion.
+[Measured a GPUI-free history and meter library](specs/rust-development/evidence.md#phase-370-disposable-desktop-session-crate-trial) in a disposable export. Keep the desktop package intact. The isolated tests ran faster, but the app still needed to relink and the combined test binaries grew.
 
 ### Platform checks
 
