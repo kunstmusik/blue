@@ -1086,6 +1086,10 @@ Assess one recorded installed candidate across platforms. Reconcile the parity i
 
 [Compared 31 pairs](specs/desktop-workbench/evidence.md#phase-398-matched-desktop-controls) at normal and constrained sizes. Repeat with native 2× hardware, system prompts and assistive technology.
 
+### Phase 399 — Installed Linux zoom persistence
+
+[All 100 restarts](specs/desktop-workbench/evidence.md#phase-399-installed-linux-zoom-persistence) restored the expected zoom and marker geometry. Measure physical and multi-window presentation separately.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.
