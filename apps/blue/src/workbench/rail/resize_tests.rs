@@ -275,9 +275,12 @@ fn zoom_and_window_changes_cancel_drag_without_overwriting_the_unclipped_extent(
     let (_dir, shell, mut view) = open_score(cx, SINE, true);
     view.simulate_accessibility_activation();
     click(&mut view, MIXER);
-    let end = drag(&mut view, 0., -100.);
+    // Leave room for zoom below the 80% cap, including with the in-window menu.
+    let initial = preview(&mut view);
+    let end = drag(&mut view, 0., 80.);
     release(&mut view, end);
     let original = preview(&mut view);
+    assert_eq!(original.size.height, initial.size.height - px(80.));
     let end = drag(&mut view, 0., -50.);
     view.dispatch_action(zoom::ZoomIn);
     view.run_until_parked();
@@ -291,6 +294,7 @@ fn zoom_and_window_changes_cancel_drag_without_overwriting_the_unclipped_extent(
     assert!(cx.read(|cx| shell.read(cx).preview_focus.resize.is_none()));
     release(&mut view, end);
     let small = preview(&mut view);
+    assert!(small.size.height < scaled.size.height);
     let area = cx.read(|cx| shell.read(cx).area.read(cx).bounds());
     assert!(small.size.height <= area.size.height * 0.8 + px(1.));
     assert_eq!(small.bottom(), area.bottom());

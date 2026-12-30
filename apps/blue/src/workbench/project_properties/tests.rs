@@ -536,9 +536,13 @@ fn title_and_author_share_a_frame_and_first_line_in_both_layouts(cx: &mut TestAp
                 .prepaint_caret_geometry()
                 .unwrap()
                 .cursor_bounds();
-            assert_eq!(
-                active.origin - author_box.origin,
-                caret.origin - title_box.origin
+            // Subtracting different window coordinates can round the same inset differently.
+            let author_inset = active.origin - author_box.origin;
+            let title_inset = caret.origin - title_box.origin;
+            let delta = author_inset - title_inset;
+            assert!(
+                delta.x.abs() < px(0.001) && delta.y.abs() < px(0.001),
+                "width {width}: Author {author_inset:?}, Title {title_inset:?}"
             );
         });
         window.simulate_keystrokes("escape");

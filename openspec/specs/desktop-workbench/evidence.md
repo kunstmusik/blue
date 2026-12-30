@@ -4336,6 +4336,8 @@ At 9e26a0e7e the Kit backdrop default could drop unsaved content. The shared mod
 
 Compared with the Electron information form and Phase 91 observations. Kit’s centered button content prevented wrapping. The read-only preview now contains wrapped lines, with the full value retained for editing. The Title editor accounts for the internal six-pixel gutter even without line numbers. Ten Project Properties tests passed including narrow and wide layout, caret and draft transitions. Independent review found no blocker. Integrated headless verification passed 3,008 with 288 ignored. Fresh matched screenshots remain open.
 
+[Linux and Windows CI](https://github.com/kunstmusik/blue/actions/runs/52703503898) reported relative caret insets of 6.200012 and 6.199997 pixels after subtraction at different window positions. Both axes now allow less than 0.001 pixels of rounding error. The field height and frame checks remain exact.
+
 ## Phase 379 Safe confirmation choices
 
 At 9e26a0e7e a real inactive macOS GPUI sheet assigned Discard as initial responder for Settings and project switching. [Native observations](../../../docs/confirmation-dialogs.md#phase-379-native-inspection) distinguish assignments from key events. A shared choice order keeps discard away from that slot. Blue’s Revert prompt uses explicit selection and starts on Cancel on all desktops. Review identified a stranded project reservation on detached frame loss and overlapping Escape and confirmation input. The project releases its reservation before window lookup and Escape stays armed across overlapping keyboard and pointer gestures. The focused suite passed 140 with five engine cases skipped and the final 13 prompt tests passed including both pointer press orders. Active macOS, Linux and Windows keyboard checks and matched captures remain open.
@@ -4361,6 +4363,8 @@ Replaced visual character stand-ins for menus, disclosure, movement, add, remove
 The console uses Kit’s zero vertical inset and compensates for its fixed inner horizontal padding. Tests compare the live caret with echoed commands in Python, Clojure and JavaScript. The new dropdown wrappers stretch to their field edges. Disabled Repeat Point retains its units and height. The SoundFont hint wraps at 280 units and history buttons use the shared theme. The initial bottom Mixer preview is 480 logical units instead of 245. A real rendered strip fits in the standard fixture. Two popup tests explicitly select a short saved preview to keep exercising out-of-panel clicks. The resize, independent height, pin, reset, zoom and menu ownership checks passed.
 
 Keep the 80% viewport cap, scrolling for tall strips, saved user sizes and the shared dock height. The emergency action remains available in detached keyboards. The transport also clears Blue Live state. Keep the dedicated list surface shared by list panels and the hierarchy of dock versus inner tabs described in DESIGN.md. Matched visual comparison remains open.
+
+The same [CI run](https://github.com/kunstmusik/blue/actions/runs/52703503898) exposed a fixture that grew the taller preview into the 80% cap before measuring zoom on desktops with an in-window menu. The test now shrinks the initial preview by 80 pixels and checks the change, growth on zoom, clipping after window resize and restoration of the unclipped height. The macOS suite passed all 3,026 ordinary tests after both fixture corrections.
 
 ## Phase 385 Desktop wording
 
