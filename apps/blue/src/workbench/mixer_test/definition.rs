@@ -20,23 +20,19 @@ fn open_definition(view: &mut VisualTestContext, selector: &'static str) {
 }
 
 fn check_short_dialog(view: &mut VisualTestContext, title: &str) {
-    use crate::style::{TextRole, palette, probe};
+    use crate::style::{palette, probe::Probe};
 
     let initial = view.update(|window, _| window.viewport_size());
     let short = gpui::size(px(900.), px(420.));
-    let metrics = probe::Probe::start();
-    view.simulate_accessibility_activation();
+    let metrics = Probe::start();
     view.simulate_resize(short);
     view.run_until_parked();
-    probe::assert_heading(view, title);
-    metrics.assert_weight(
-        "dialog-heading",
-        TextRole::Title2,
-        gpui::FontWeight::BOLD,
-        gpui::rgb(palette::BRIGHT).into(),
-    );
+    Probe::assert_named_dialog(view, title);
+    metrics.assert_dialog_button(view, CANCEL, "Cancel", palette::BRIGHT);
+    metrics.assert_dialog_button(view, OK, "OK", palette::ON_PRIMARY);
     let dialog = view.debug_bounds("dialog-0").unwrap();
     let fields = view.debug_bounds(FIELDS).unwrap();
+    assert!((fields.top() - dialog.top() - px(12. + 20. + 8.)).abs() <= px(2.));
     for control in [CANCEL, OK] {
         let button = view.debug_bounds(control).unwrap();
         assert!(!button.is_empty());

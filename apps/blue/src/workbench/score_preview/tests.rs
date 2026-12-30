@@ -106,7 +106,7 @@ fn testing_pending_generic_score_leaves_history_and_player_alone(cx: &mut TestAp
     view.run_until_parked();
     view.simulate_accessibility_activation();
     click(&mut view, "generic-score-test");
-    crate::style::probe::assert_heading(&mut view, "Generated Score");
+    crate::style::probe::Probe::assert_named_dialog(&mut view, "Generated Score");
     view.update(|window, cx| {
         assert!(window.has_active_dialog(cx));
         let state = &shell.read(cx).score_panel().unwrap().score_test;
@@ -921,4 +921,20 @@ fn machine_javascript_test_observes_opt_in_and_previews_a_detached_draft(cx: &mu
             assert!(owner.sound_object_draft(cx));
         });
     }
+}
+
+#[gpui::test]
+fn narrow_failed_preview_keeps_a_visible_close(cx: &mut TestAppContext) {
+    let (_dir, _shell, mut view) = open_score(cx, TARGETS, true);
+    view.simulate_resize(size(px(210.), px(640.)));
+    let state = super::State::default();
+    view.update(|window, cx| super::show(Err("failure".into()), &state, window, cx));
+    view.run_until_parked();
+    crate::style::probe::Probe::assert_named_dialog(&mut view, "Score generation failed");
+    let frame = view.debug_bounds("dialog-0").unwrap();
+    let close = view.debug_bounds("score-preview-close").unwrap();
+    let body = view.debug_bounds("generated-score-preview").unwrap();
+    assert!(frame.contains(&close.center()) && close.top() >= body.bottom());
+    click(&mut view, "score-preview-close");
+    assert!(!view.update(|window, cx| window.has_active_dialog(cx)));
 }

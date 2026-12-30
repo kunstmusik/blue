@@ -89,6 +89,7 @@ fn cancelling_an_export_review_leaves_existing_destination_bytes(cx: &mut TestAp
         });
     });
     view.run_until_parked();
+    crate::style::probe::Probe::assert_named_dialog(&mut view, "Review Library Export");
     click(&mut view, "library-exchange-cancel");
     view.update(|_, cx| assert!(!panel.read(cx).exchange_pending()));
     assert!(view.debug_bounds("library-exchange-dialog").is_none());
@@ -116,6 +117,7 @@ fn confirming_recovery_retires_review_and_reports_worker_failure(cx: &mut TestAp
             });
         });
         view.run_until_parked();
+        crate::style::probe::Probe::assert_named_dialog(&mut view, "Create a Fresh Library?");
         click(&mut view, button);
         view.update(|_, cx| {
             let this = panel.read(cx);

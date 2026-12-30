@@ -25,26 +25,6 @@ impl Render for Editor {
             return self.capture_view(capture, cx).into_any_element();
         }
         let choosing = self.insertion.is_some();
-        let title_text = if choosing {
-            "Insert Code Repository Snippet"
-        } else {
-            "Code Repository Editor"
-        };
-        let title = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(unit(8.))
-            .flex_none()
-            .child(crate::style::dialog_heading(title_text))
-            .child(
-                Button::new("code-repository-close")
-                    .ghost()
-                    .icon(Icon::new(IconName::X).size(unit(16.)))
-                    .accessibility_label("Close Code Repository")
-                    .disabled(self.publication_pending())
-                    .on_click(cx.listener(|editor, _, window, cx| editor.dismiss(window, cx))),
-            );
         let content = self.root.as_ref().map_or_else(
             || {
                 let message = self
@@ -212,7 +192,7 @@ impl Render for Editor {
             .p(unit(16.))
             .blue_text(TextRole::Body)
             .text_color(rgb(palette::EMPHASIS))
-            .child(title)
+            .pt_0()
             .when_some(self.recovery.as_ref(), |view, recovery| {
                 view.child(self.recovery_banner(recovery, cx))
             })

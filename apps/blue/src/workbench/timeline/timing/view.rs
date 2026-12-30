@@ -30,12 +30,6 @@ impl Render for MapEditor {
             .blue_text(TextRole::Body)
             .text_color(rgb(palette::FOREGROUND))
             .child(
-                crate::style::dialog_heading(self.map.title())
-                    .px(unit(16.))
-                    .pt(unit(12.))
-                    .pb(unit(8.)),
-            )
-            .child(
                 div()
                     .id("timing-map-rows")
                     .max_h(crate::window_frame::dialog_height(

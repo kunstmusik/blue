@@ -322,7 +322,9 @@ impl Timeline {
                     px(0.),
                     window,
                 ))
-                .p_0()
+                .title("Score Manager")
+                .pt(unit(12.))
+                .pb_0()
                 .close_button(false)
                 .on_ok(move |_, w, cx| {
                     let _ = ok.update(cx, |s, cx| {
@@ -358,7 +360,10 @@ impl Timeline {
                         s.clear_name();
                     });
                 })
-                .child(view.clone())
+                .content({
+                    let view = view.clone();
+                    move |content, _, _| content.min_h_0().p_0().child(view.clone())
+                })
         });
         manager.update(cx, |s, cx| {
             s.dialog = Some(id);

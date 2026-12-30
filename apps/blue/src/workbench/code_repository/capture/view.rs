@@ -3,11 +3,8 @@ use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use crate::workbench::csound_tools::button;
 use gpui_kit::{
-    assets::IconName,
     base::Disableable,
     component::{
-        Icon,
-        button::{Button, ButtonVariants},
         input::{Editor as CodeInput, Input},
         select::Select,
     },
@@ -23,22 +20,6 @@ impl Editor {
     ) -> Div {
         let ready = self.baseline.is_some();
         let publishing = self.publication_pending();
-        let title = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .flex_none()
-            .gap(unit(8.))
-            .child(crate::style::dialog_heading("Add to Code Repository"))
-            .child(
-                Button::new("code-repository-capture-close")
-                    .ghost()
-                    .icon(Icon::new(IconName::X).size(unit(16.)))
-                    .accessibility_label("Close Add to Code Repository")
-                    .disabled(publishing)
-                    .on_click(cx.listener(|editor, _, window, cx| editor.dismiss(window, cx))),
-            );
-
         let fields = div()
             .flex()
             .flex_col()
@@ -173,7 +154,7 @@ impl Editor {
             .p(unit(16.))
             .blue_text(TextRole::Body)
             .text_color(rgb(palette::EMPHASIS))
-            .child(title)
+            .pt_0()
             .child(fields)
             .when(
                 ready

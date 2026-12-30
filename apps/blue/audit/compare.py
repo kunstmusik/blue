@@ -12,6 +12,12 @@ PROPERTIES = Path(__file__).resolve().parents[3] / "rust/fixtures/properties-aud
 
 # GPUI panel and route, reference panel, fixture and review focus.
 CASES = {
+    "converter": [
+        ("Dialog", "converter", "Dialog",
+         "Empty FTable Converter. Check title, placeholder code, Convert and Close. "
+         "GPUI scrolls at high zoom. Chromium models zoom through viewport and raster density. "
+         "The 650-unit reference at 300% rounds up to 217 CSS pixels (651 units)."),
+    ],
     "properties": [
         ("Properties", "project-information", "Properties",
          "Night Signals by Blue Studio, with two paragraphs of Notes. Check wrapping and field insets. "
@@ -124,7 +130,12 @@ def report(gpui, electron, case, gpui_revision, electron_revision, platform):
     seen = set()
     scale = None
     small = (690, 780) if case == "properties" else (900, 768)
-    for size, (width, height) in [("wide", (1200, 900)), ("small", small)]:
+    scenarios = [("wide", 1200, 900, 100), ("small", *small, 100)]
+    if case == "converter":
+        scenarios = [(f"{size}-{zoom}", width, height, zoom)
+                     for size, width, height in (("wide", 1200, 768), ("small", 900, 650))
+                     for zoom in (50, 100, 200, 300)]
+    for size, width, height, zoom in scenarios:
         for panel, route, reference, focus in CASES[case]:
             images = []
             for (app, directory, rows), name in zip(sources, (panel, reference)):
@@ -138,12 +149,13 @@ def report(gpui, electron, case, gpui_revision, electron_revision, platform):
                 if density not in (1, 2) or (scale is not None and scale != density):
                     raise ValueError(f"Display scale mismatch {path}")
                 scale = int(density)
+                raster_height = 651 if app == "electron" and height == 650 and zoom == 300 else height
                 dimensions = ("width", "height", "zoom_percent", "png_width", "png_height")
                 if tuple(float(row[key]) for key in dimensions) != (
-                    width, height, 100, width * scale, height * scale
+                    width, height, zoom, width * scale, raster_height * scale
                 ):
                     raise ValueError(f"Viewport, zoom or pixel size mismatch {path}")
-                data = inspect_png(path, width * scale, height * scale)
+                data = inspect_png(path, width * scale, raster_height * scale)
                 digest = hashlib.sha256(data).hexdigest()
                 if row.get("sha256") != digest:
                     raise ValueError(f"Screenshot SHA-256 mismatch {path}")
@@ -153,7 +165,7 @@ def report(gpui, electron, case, gpui_revision, electron_revision, platform):
                 encoded = base64.b64encode(data).decode("ascii")
                 images.append(f'<figure><figcaption>{app}/{name} · SHA-256 {digest}</figcaption>'
                               f'<img alt="{app} {name}" src="data:image/png;base64,{encoded}"></figure>')
-            sections.append(f'<section><h2>{panel} · {size} · {width} × {height} · {scale}×</h2>'
+            sections.append(f'<section><h2>{panel} · {size} · {width} × {height} · {zoom}% · {scale}×</h2>'
                             f'<p>{focus}</p><div>{"".join(images)}</div></section>')
     return f"""<!doctype html><meta charset="utf-8"><title>Blue visual review · {case}</title>
 <style>
@@ -169,7 +181,7 @@ img {{ display:block; width:100% }}
 #diff:checked ~ section figcaption {{ display:none }}
 </style>
 <h1>Blue visual review · {case}</h1>
-<p>{platform} · Dark · 100% zoom. Left GPUI {gpui_revision}, native offscreen rendering.
+<p>{platform} · Dark · zoom per pair. Left GPUI {gpui_revision}, native offscreen rendering.
 Right historical Electron {electron_revision}, isolated Chromium renderer with simulated display scale.</p>
 <p>Shared fixture SHA-256 {fixture}</p>
 <p>Inspect each state, clipping, contrast, typography and controls. Differences below guide review.

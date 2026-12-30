@@ -39,14 +39,16 @@ impl Draft {
         let child = input.clone();
         let owner = cx.weak_entity();
         let id = input.entity_id();
-        let dialog = window.open_dialog(cx, move |dialog, window, _| {
+        let dialog = window.open_dialog(cx, move |dialog, window, cx| {
             let cancel = owner.clone();
             let closed = owner.clone();
             let rem = window.rem_size();
             let viewport = window.viewport_size();
+            let width = unit(760.).to_pixels(rem).min(viewport.width * 0.94);
+            let title = "PythonProcessor - Edit Code";
             crate::style::dialog(dialog)
                 .centered()
-                .w(unit(760.).to_pixels(rem).min(viewport.width * 0.94))
+                .w(width)
                 .h(crate::window_frame::dialog_height(
                     (viewport.height * 0.75)
                         .max(unit(420.).to_pixels(rem))
@@ -54,8 +56,10 @@ impl Draft {
                     px(0.),
                     window,
                 ))
-                .p_0()
-                .close_button(false)
+                .pt(unit(12.))
+                .pb_0()
+                .title(title)
+                .close_button(crate::style::dialog_close_fits(title, width, window, cx))
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, window, cx| {
                     _ = cancel.update(cx, |draft, cx| draft.finish_code(id, false, window, cx));
@@ -64,7 +68,16 @@ impl Draft {
                 .on_close(move |_, _, cx| {
                     _ = closed.update(cx, |draft, cx| draft.forget_code(id, cx));
                 })
-                .child(code_view(child.clone(), owner.clone()))
+                .content({
+                    let child = child.clone();
+                    let owner = owner.clone();
+                    move |content, _, _| {
+                        content
+                            .min_h_0()
+                            .p_0()
+                            .child(code_view(child.clone(), owner.clone()))
+                    }
+                })
         });
         self.code_dialog = Some(CodeDialog {
             dialog,
@@ -164,14 +177,7 @@ fn code_view(input: Entity<EditorState>, owner: WeakEntity<Draft>) -> Div {
     let actions = owner.clone();
     let action = move |element: &'static str, label: &'static str, accept| {
         let owner = actions.clone();
-        let button = if element == "processor-code-close" {
-            crate::style::compact_action(element)
-                .child(crate::style::action_icon(gpui_kit::assets::IconName::X))
-                .accessibility_label(label)
-        } else {
-            view::dialog_button(element, label)
-        };
-        button
+        view::dialog_button(element, label)
             .debug_selector(move || element.into())
             .when(accept, |button| button.primary())
             .on_click(move |_, window, cx| {
@@ -197,19 +203,6 @@ fn code_view(input: Entity<EditorState>, owner: WeakEntity<Draft>) -> Div {
                 window.prevent_default();
             }
         })
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_between()
-                .px(unit(16.))
-                .py(unit(12.))
-                .border_b_1()
-                .border_color(rgb(palette::BORDER))
-                .child(crate::style::dialog_heading("PythonProcessor - Edit Code"))
-                .child(action("processor-code-close", "Close", false).ghost()),
-        )
         .child(
             div()
                 .flex_1()

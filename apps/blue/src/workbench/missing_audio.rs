@@ -16,6 +16,7 @@ use gpui_kit::{
         Sizable, Size, WindowExt,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         dialog::DialogId,
+        scroll::ScrollableElement as _,
     },
     prelude::FluentBuilder,
     *,
@@ -199,7 +200,9 @@ impl Workbench {
             crate::style::dialog(dialog)
                 .centered()
                 .w(window.viewport_size().width * 0.80)
-                .p_0()
+                .title("Locate Missing Audio Files")
+                .pt(unit(12.))
+                .pb_0()
                 .gap_0()
                 .close_button(false)
                 .on_ok(move |_, window, cx| {
@@ -211,7 +214,17 @@ impl Workbench {
                     false
                 })
                 .on_close(move |_, _, _| token.store(true, Ordering::Release))
-                .child(content.clone())
+                .content({
+                    let repair = content.clone();
+                    move |body, _, _| {
+                        body.min_h_0().p_0().child(
+                            div()
+                                .size_full()
+                                .child(repair.clone())
+                                .overflow_y_scrollbar(),
+                        )
+                    }
+                })
         });
         dialog.update(cx, |repair, _| repair.dialog = Some(id));
     }
@@ -651,13 +664,9 @@ impl Render for Repair {
             .flex()
             .flex_col()
             .text_color(rgb(palette::EMPHASIS))
-            .child(
-                crate::style::dialog_heading("Locate Missing Audio Files")
-                    .px(unit(16.))
-                    .py(unit(12.))
-                    .border_b_1()
-                    .border_color(rgb(palette::DIALOG_DIVIDER)),
-            )
+            .mt(unit(4.))
+            .border_t_1()
+            .border_color(rgb(palette::DIALOG_DIVIDER))
             .when_some(status.map(str::to_owned), |column, status| {
                 column.child(
                     div()

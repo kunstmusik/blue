@@ -183,7 +183,6 @@ fn open_draft(
             draft.downgrade(),
             surface.clone(),
             opcodes.clone(),
-            title,
             window,
             cx,
         )
@@ -204,10 +203,12 @@ fn open_draft(
         let pad = gpui_kit::component::window_paddings(window);
         let top = (viewport.height - pad.top - pad.bottom - height) * 0.5;
         crate::style::dialog(dialog)
+            .title(title)
             .margin_top(top)
             .w((viewport.width * 0.88).min(window.rem_size() * 80.))
             .h(height)
-            .p_0()
+            .pt(crate::style::unit(12.))
+            .pb_0()
             .gap_0()
             .close_button(false)
             // Let buttons, code editors and BSB controls handle Enter first.
@@ -223,7 +224,7 @@ fn open_draft(
             // Keep the footer inside the dialog when the design canvas is tall.
             .content({
                 let fields = fields.clone();
-                move |content, _, _| content.min_h_0().child(fields.clone())
+                move |content, _, _| content.min_h_0().p_0().child(fields.clone())
             })
     });
     draft.update(cx, |this, _| this.dialog = Some(id));

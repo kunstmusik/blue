@@ -437,6 +437,11 @@ fn show(
     let Some(owner) = origin.owner.upgrade() else {
         return;
     };
+    let title = if fields.source.clip_id.is_some() {
+        "Place Clip in Score"
+    } else {
+        "Place Scene in Score"
+    };
     let modal = owner.read(cx).clips_modal.clone();
     let restore = window.focused(cx);
     let Some(form) = modal.open(&owner, window, cx, |lease, cx: &mut Context<Form>| {
@@ -464,6 +469,7 @@ fn show(
         let closing = child.clone();
         let child = child.clone();
         crate::style::dialog(dialog)
+            .title(title)
             .centered()
             .w(unit(448.)
                 .to_pixels(window.rem_size())
@@ -646,7 +652,7 @@ impl Render for Form {
                 window,
             ))
             .overflow_y_scroll()
-            .p(unit(16.))
+            .py(unit(16.))
             .flex()
             .flex_col()
             .gap(unit(10.))
@@ -749,26 +755,11 @@ impl Render for Form {
                         })),
                 );
         }
-        let title = if fields.source.clip_id.is_some() {
-            "Place Clip in Score"
-        } else {
-            "Place Scene in Score"
-        };
         let name = fields.source.name.clone();
         div()
             .flex()
             .flex_col()
-            .child(
-                crate::style::dialog_heading(title)
-                    .px(unit(16.))
-                    .pt(unit(16.)),
-            )
-            .child(
-                div()
-                    .px(unit(16.))
-                    .text_color(rgb(palette::MUTED))
-                    .child(name),
-            )
+            .child(div().text_color(rgb(palette::MUTED)).child(name))
             .child(root.children(self.message.as_ref().map(|message| {
                 div()
                     .text_color(rgb(palette::DANGER))
@@ -779,8 +770,6 @@ impl Render for Form {
                     .flex()
                     .justify_end()
                     .gap(unit(6.))
-                    .px(unit(16.))
-                    .pb(unit(12.))
                     .child(
                         Button::new("clips-transfer-cancel")
                             .debug_selector(|| "clips-transfer-cancel".into())

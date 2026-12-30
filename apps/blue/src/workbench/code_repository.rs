@@ -105,6 +105,14 @@ fn open_with(
         return None;
     }
     let frame = crate::window_content_id(window, cx)?;
+    let capturing = new_snippet.is_some();
+    let title = if capturing {
+        "Add to Code Repository"
+    } else if insertion.is_some() {
+        "Insert Code Repository Snippet"
+    } else {
+        "Code Repository Editor"
+    };
     let editor = cx.new(|cx| Editor {
         insertion,
         capture: None,
@@ -129,18 +137,22 @@ fn open_with(
         discard_prompt: None,
         focus: cx.focus_handle(),
     });
-    let capturing = new_snippet.is_some();
     let body = editor.clone();
-    let id = window.open_dialog(cx, move |dialog, window, _| {
+    let id = window.open_dialog(cx, move |dialog, window, cx| {
         let accept = body.downgrade();
         let cancel = body.downgrade();
         let closed = body.downgrade();
         let viewport = window.viewport_size();
+        let rem = window.rem_size();
+        let width = unit(if capturing { 760. } else { 900. })
+            .to_pixels(rem)
+            .min(viewport.width * 0.94);
+        let show_close = !body.read(cx).publication_pending()
+            && crate::style::dialog_close_fits(title, width, window, cx);
         crate::style::dialog(dialog)
+            .title(title)
             .centered()
-            .w(unit(if capturing { 760. } else { 900. })
-                .to_pixels(window.rem_size())
-                .min(viewport.width * 0.94))
+            .w(width)
             .h(crate::window_frame::dialog_height(
                 if capturing {
                     (viewport.height * 0.72)
@@ -155,9 +167,11 @@ fn open_with(
                 window,
             ))
             .min_h_0()
-            .p_0()
+            .pb_0()
             .gap_0()
-            .close_button(false)
+            // Kit routes its title-bar Close through the guarded Cancel callback.
+            // During publication only the disabled footer Cancel remains.
+            .close_button(show_close)
             .on_ok(move |_, window, cx| {
                 let _ = accept.update(cx, |editor, cx| editor.insert_snippet(window, cx));
                 false

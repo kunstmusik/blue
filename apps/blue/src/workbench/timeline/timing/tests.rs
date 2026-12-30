@@ -41,6 +41,24 @@ fn click(view: &mut VisualTestContext, selector: &'static str) {
     view.run_until_parked();
 }
 
+fn assert_named_form(view: &mut VisualTestContext, name: &str, form: &'static str, inset: f32) {
+    crate::style::probe::Probe::assert_named_dialog(view, name);
+    let frame = view.debug_bounds("dialog-0").unwrap();
+    let body = view.debug_bounds(form).unwrap();
+    let rem = view.update(|window, _| window.rem_size());
+    // The title occupies one Kit line between the top inset and body gap.
+    let top = if inset == 0. { 12. } else { 16. };
+    let title_band = crate::style::unit(top + 20. + 8.).to_pixels(rem);
+    let side = crate::style::unit(inset).to_pixels(rem);
+    let tolerance = gpui::px(2.);
+    assert!(
+        (body.top() - frame.top() - title_band).abs() <= tolerance,
+        "{name}: {body:?} in {frame:?}"
+    );
+    assert!((body.left() - frame.left() - side).abs() <= tolerance);
+    assert!((frame.right() - body.right() - side).abs() <= tolerance);
+}
+
 fn replace(view: &mut VisualTestContext, selector: &'static str, text: &str) {
     click(view, selector);
     view.simulate_keystrokes(if cfg!(target_os = "macos") {
@@ -69,7 +87,7 @@ fn tempo_map_validates_then_publishes_one_reversible_edit(cx: &mut TestAppContex
     });
     view.dispatch_action(crate::EditTempoMap);
     view.run_until_parked();
-    assert!(view.debug_bounds("tempo-map-editor").is_some());
+    assert_named_form(&mut view, "Edit Tempo Map", "tempo-map-editor", 0.);
     replace(&mut view, "timing-value-0", "0");
     click(&mut view, "timing-map-ok");
     assert!(view.debug_bounds("timing-map-error").is_some());
@@ -121,7 +139,7 @@ fn meter_map_cancel_retains_redo_and_initial_measure(cx: &mut TestAppContext) {
     let project = cx.read(|cx| project(&shell, cx));
     view.dispatch_action(crate::EditMeterMap);
     view.run_until_parked();
-    assert!(view.debug_bounds("meter-map-editor").is_some());
+    assert_named_form(&mut view, "Edit Time Signature Map", "meter-map-editor", 0.);
     click(&mut view, "timing-delete-0");
     assert!(view.debug_bounds("timing-value-1").is_some());
     replace(&mut view, "timing-value-1", "7/3");
@@ -238,7 +256,7 @@ fn populated_ruler_settings_distinguish_equal_formats_and_keep_the_draft_local(
     cx: &mut TestAppContext,
 ) {
     use crate::style::{TextRole, palette, probe};
-    use gpui::{FontWeight, Role, base::test_support::find, px, rgb, size};
+    use gpui::{Role, base::test_support::find, px, rgb, size};
     let (_dir, shell, mut view) = open_score(cx, SINE, true);
     let project = cx.read(|cx| project(&shell, cx));
     view.simulate_accessibility_activation();
@@ -270,13 +288,7 @@ fn populated_ruler_settings_distinguish_equal_formats_and_keep_the_draft_local(
     view.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Modifiers::default());
     view.run_until_parked();
     let metrics = probe::Probe::start();
-    probe::assert_heading(&mut view, "Ruler Configuration");
-    metrics.assert_weight(
-        "dialog-heading",
-        TextRole::Title2,
-        FontWeight::BOLD,
-        rgb(palette::FOREGROUND).into(),
-    );
+    assert_named_form(&mut view, "Ruler Configuration", "score-ruler-editor", 16.);
     assert_eq!(toggle(&mut view).label(), Some("Secondary ruler enabled"));
     for (id, label) in [
         ("score-ruler-primary", "Primary ruler format, Time"),

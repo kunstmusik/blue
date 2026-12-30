@@ -48,12 +48,7 @@ impl Render for ShareDialog {
 
         div()
             .debug_selector(|| "blue-share-dialog".into())
-            .h(crate::window_frame::dialog_height(
-                viewport.height * 0.85,
-                px(2.),
-                window,
-            ))
-            .w_full()
+            .size_full()
             .flex()
             .flex_col()
             .blue_text(TextRole::Body)
@@ -89,7 +84,7 @@ impl ShareDialog {
             ]
             .into_iter()
             .map(|(id, label, group)| {
-                segment(id, label, self.kind == group)
+                segment(id, label, self.kind == group, constrained)
                     .disabled(disabled)
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.select_kind(group, window, cx)),
@@ -104,30 +99,29 @@ impl ShareDialog {
             ]
             .into_iter()
             .map(|(id, label, tab)| {
-                segment(id, label, self.tab == tab)
+                segment(id, label, self.tab == tab, constrained)
                     .disabled(disabled)
                     .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
             }),
         );
         div()
             .flex()
+            .flex_none()
             .items_center()
-            .justify_between()
             .gap(unit(6.))
             .px(unit(16.))
-            .py(unit(12.))
+            .pb(unit(12.))
             .border_b_1()
             .border_color(rgb(palette::SURFACE_EDGE))
             .child(
+                // Reserve Close before wrapping the two groups or their buttons.
                 div()
                     .flex()
+                    .flex_1()
+                    .min_w_0()
                     .flex_wrap()
                     .items_center()
                     .gap(unit(if constrained { 8. } else { 24. }))
-                    .child(
-                        crate::style::dialog_heading("Blue Share")
-                            .text_color(rgb(palette::EMPHASIS)),
-                    )
                     .child(groups)
                     .child(tabs),
             )
@@ -928,6 +922,7 @@ impl ShareDialog {
             let cancel = weak.clone();
             let publish = weak.clone();
             crate::style::dialog(dialog)
+                .title(title)
                 .centered()
                 .w(unit(440.).to_pixels(window.rem_size()))
                 .close_button(false)
@@ -942,9 +937,6 @@ impl ShareDialog {
                         .flex()
                         .flex_col()
                         .gap(unit(12.))
-                        .child(
-                            crate::style::dialog_heading(title).text_color(rgb(palette::EMPHASIS)),
-                        )
                         .child(description.clone())
                         .when_some(public_description.clone(), |body, description| {
                             body.child(caption("PUBLIC DESCRIPTION")).child(
@@ -1078,6 +1070,9 @@ fn section_bar(label: impl Into<SharedString>) -> Div {
 fn segmented() -> Div {
     div()
         .flex()
+        .flex_wrap()
+        .min_w_0()
+        .max_w_full()
         .items_center()
         .p(unit(2.))
         .rounded(unit(6.))
@@ -1086,11 +1081,12 @@ fn segmented() -> Div {
         .bg(rgb(palette::CANVAS))
 }
 
-fn segment(id: &'static str, label: &'static str, selected: bool) -> Button {
+fn segment(id: &'static str, label: &'static str, selected: bool, constrained: bool) -> Button {
     Button::new(id)
         .ghost()
         .with_size(Size::Small)
-        .px(unit(12.))
+        .flex_none()
+        .px(unit(if constrained { 6. } else { 12. }))
         .h(unit(24.))
         .blue_text(TextRole::Body)
         .when(selected, |button| button.bg(rgb(palette::SELECTED_TAB)))

@@ -86,7 +86,7 @@ impl StepLength {
                 .w(unit(332.)
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.92))
-                .p_0()
+                .title("Set Step Length")
                 .close_button(false)
                 .on_ok(move |_, w, cx| {
                     let _ = ok.update(cx, |s, cx| {
@@ -174,9 +174,7 @@ impl Render for StepLength {
             .flex()
             .flex_col()
             .gap(unit(12.))
-            .p(unit(16.))
             .blue_text(TextRole::Body)
-            .child(crate::style::dialog_heading("Set Step Length"))
             .child(
                 div()
                     .flex()

@@ -76,3 +76,17 @@ All studies use dark appearance, 100% app zoom and 1200 × 900 for the normal vi
 | clips            | `--clips-repeat-audit`     | `clips.mjs`                                 | Simulated playing and edited loop at half progress                                                                        |
 
 GPUI renders native offscreen windows. Chromium renders the historical Electron components in isolation with a simulated display scale matching GPUI’s measured 1× or 2×. Revisions are supplied by the operator. No physical input, native Electron shell, audio device, other platform or unselected state is verified. Retain the separate [zoom and interaction checklist](#route-and-comparison-checklist).
+
+### FTable Converter zoom comparison
+
+Use the same empty directories, revision variables and audit build as the matched studies. Run the full typography matrix in place of the Properties capture.
+
+```sh
+HOME="$study/home" apps/blue/target/debug/Blue --typography-audit "$study/gpui"
+scale=$(awk -F '\t' 'NR == 2 {print $7}' "$study/gpui/capture.tsv")
+node rust/parity/desktop-audit/converter.mjs "$study/electron" "$scale"
+python3 -B apps/blue/audit/compare.py "$study/gpui" "$study/electron" "$study/review.html" \
+  --case converter --platform macOS --gpui-revision "$revision" --electron-revision "$revision"
+```
+
+The converter comparison selects eight empty FTable dialogs with placeholder code from the 296 GPUI frames. It checks both widths at 50%, 100%, 200% and 300%. Chromium simulates Electron zoom by adjusting the CSS viewport and raster density together. At 300%, 650 divided by three requires rounding the CSS height up to 217. Only this reference image has an extra logical unit. Inspect the initial state for clipping, then use the desktop converter test for scrolling and action reachability.

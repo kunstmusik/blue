@@ -16,6 +16,14 @@ fn click(view: &mut VisualTestContext, id: &'static str) {
     view.run_until_parked();
 }
 
+fn assert_edit_form(view: &mut VisualTestContext, name: &str) {
+    crate::style::probe::Probe::assert_named_dialog(view, name);
+    let body = view.debug_bounds("clips-edit-dialog").unwrap();
+    let frame = view.debug_bounds("dialog-0").unwrap();
+    assert!((body.top() - frame.top() - gpui::px(44.)).abs() <= gpui::px(2.));
+    assert!((body.left() - frame.left() - gpui::px(16.)).abs() <= gpui::px(2.));
+}
+
 fn right_click(view: &mut VisualTestContext, id: &'static str) {
     let at = view
         .debug_bounds(id)
@@ -108,7 +116,7 @@ fn clips_grid_authors_stops_and_score_text_through_history(cx: &mut TestAppConte
     click(&mut view, "clips-slot-1-0");
     view.simulate_keystrokes("enter");
     view.run_until_parked();
-    assert!(view.debug_bounds("clips-edit-dialog").is_some());
+    assert_edit_form(&mut view, "Edit Clip Score");
     let original = cx.read(|cx| {
         project
             .read(cx)
@@ -176,7 +184,7 @@ fn clips_color_only_edit_preserves_legacy_whitespace_and_blocks_close_while_open
     click(&mut view, "clips-scene-body-0");
     view.simulate_keystrokes("enter");
     view.run_until_parked();
-    assert!(view.debug_bounds("clips-edit-dialog").is_some());
+    assert_edit_form(&mut view, "Edit Scene");
     view.update(|window, cx| {
         shell.update(cx, |shell, cx| {
             assert!(!shell.should_close(window, cx));
@@ -267,7 +275,11 @@ fn clips_transfer_pastes_library_places_at_typed_beat_and_replays(cx: &mut TestA
     view.simulate_keystrokes("escape");
     click(&mut view, "clips-scene-actions-0");
     click(&mut view, "clips-menu-Place in Score…");
-    assert!(view.debug_bounds("clips-transfer-dialog").is_some());
+    crate::style::probe::Probe::assert_named_dialog(&mut view, "Place Scene in Score");
+    let form = view.debug_bounds("clips-transfer-dialog").unwrap();
+    let frame = view.debug_bounds("dialog-0").unwrap();
+    assert!(form.top() > frame.top() + gpui::px(44.));
+    assert!((form.left() - frame.left() - gpui::px(16.)).abs() <= gpui::px(2.));
     view.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-a"
     } else {

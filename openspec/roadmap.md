@@ -1034,6 +1034,8 @@ Pair populated GPUI and historical Electron fixtures for the recent desktop corr
 
 Finish the [dialog and transient checks](changes/unify-dialog-and-transient-typography/tasks.md) across forms, prompts, tooltips, notifications and completion lists. Verify accessible Kit titles, clipping, focus and safe keyboard choices against the 26-panel audit and Phases 377–386. Track physical input and screen readers separately.
 
+[Automated results](specs/desktop-workbench/evidence.md#phase-389-accessible-modal-names-and-transient-checks) cover named dialogs and transient controls. Keep native checks and unavailable text-run measurements open.
+
 ### Phase 390 — Real project exchange and audio
 
 Extend the [bundled inventory](specs/project-xml/evidence.md#bundled-project-inventory) on disposable copies. Exercise bidirectional edits, saves, reopening, nested references, media, generation and measured audio. Retain per-project grants and separate external execution, unrun cases, rejections and failures.

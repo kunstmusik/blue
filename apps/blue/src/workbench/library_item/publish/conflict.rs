@@ -127,6 +127,7 @@ impl Item {
             let cancel = cancel.clone();
             let reload = reload.clone();
             crate::style::dialog(dialog)
+                .title("Library item changed")
                 .centered()
                 .w(unit(448.)
                     .to_pixels(window.rem_size())
@@ -148,9 +149,6 @@ impl Item {
                         .flex_col()
                         .gap(unit(12.))
                         .blue_text(TextRole::Body)
-                        .child(
-                            crate::style::dialog_heading("Library item changed"),
-                        )
                         .child(
                             div()
                                 .text_color(rgb(palette::MUTED))

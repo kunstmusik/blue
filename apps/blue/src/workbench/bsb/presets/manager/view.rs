@@ -1,4 +1,4 @@
-use super::{Binding, Clipboard, Command, Manager, Prompt, TITLE, tree};
+use super::{Binding, Clipboard, Command, Manager, Prompt, tree};
 use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
@@ -24,7 +24,6 @@ impl Render for Manager {
         div()
             .debug_selector(|| "bsb-presets-manager".into())
             .id("bsb-presets-manager")
-            .aria_label(TITLE)
             .flex()
             .flex_col()
             .size_full()
@@ -95,24 +94,16 @@ impl Manager {
             .flex_none()
             .gap(unit(8.))
             .px(unit(16.))
-            .py(unit(12.))
+            .pb(unit(8.))
             .border_b_1()
             .border_color(rgba(palette::DIVIDER))
             .child(
                 div()
                     .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(unit(4.))
+                    .blue_text(TextRole::Callout)
+                    .text_color(rgb(palette::MUTED))
                     .child(
-                        crate::style::dialog_heading(TITLE)
-                            .text_color(rgb(palette::EMPHASIS)),
-                    )
-                    .child(
-                        div()
-                            .blue_text(TextRole::Callout)
-                            .text_color(rgb(palette::MUTED))
-                            .child("Drag presets or folders to reorder them or move them into another folder."),
+                        "Drag presets or folders to reorder them or move them into another folder.",
                     ),
             )
             .child(

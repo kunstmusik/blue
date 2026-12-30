@@ -202,10 +202,16 @@ impl Libraries {
             serial,
             _updates: cx.observe(&navigator, |_, _, cx| cx.notify()),
         });
+        // Authored names can be long. Keep them in the scrolling body.
+        let title = match kind {
+            Kind::Create => "Create Folder",
+            Kind::Delete(_) => "Delete from Library?",
+        };
         let dialog = window.open_dialog(cx, move |dialog, window, _| {
             let cancel = owner.clone();
             let closed = owner.clone();
             crate::style::dialog(dialog)
+                .title(title)
                 .centered()
                 .w(unit(416.)
                     .to_pixels(window.rem_size())
@@ -344,8 +350,8 @@ impl Libraries {
             return div();
         };
         let waiting = self.organization.pending.is_some();
-        let (title, description, confirm_title) = match &prompt.kind {
-            Kind::Create => ("Create Folder".to_owned(), None, "Create"),
+        let (description, confirm_title) = match &prompt.kind {
+            Kind::Create => (None, "Create"),
             Kind::Delete(ids) => {
                 let count = ids.len();
                 let affected = if count == 1 {
@@ -354,8 +360,10 @@ impl Libraries {
                     format!("{count} library nodes")
                 };
                 (
-                    format!("Delete “{}”?", prompt.target.node.display_name),
-                    Some(format!("This removes {affected} and cannot be undone.")),
+                    Some(format!(
+                        "Delete “{}”? This removes {affected} and cannot be undone.",
+                        prompt.target.node.display_name
+                    )),
                     "Delete",
                 )
             }
@@ -372,9 +380,15 @@ impl Libraries {
             .flex_col()
             .gap(unit(12.))
             .blue_text(TextRole::Body)
-            .child(crate::style::dialog_heading(title))
             .when_some(description, |body, text| {
-                body.child(div().text_color(rgb(palette::MUTED)).child(text))
+                body.child(
+                    div()
+                        .id("library-delete-description")
+                        .role(Role::Label)
+                        .aria_label(text.clone())
+                        .text_color(rgb(palette::MUTED))
+                        .child(text),
+                )
             })
             .when_some(label, |body, field| {
                 body.child(

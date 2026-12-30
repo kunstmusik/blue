@@ -95,8 +95,23 @@ fn cancelling_remove_review_preserves_selection_and_waits_for_same_kind_reconcil
         Root::new(body, window, cx)
     });
     let mut view = VisualTestContext::from_window(window.into(), cx);
+    let dialog = view.update(|window, cx| mount(None, None, window, cx));
+    view.run_until_parked();
+    crate::style::probe::Probe::assert_named_dialog(&mut view, "Blue Share");
+    let frame = view.debug_bounds("dialog-0").unwrap();
+    let body = view.debug_bounds("blue-share-dialog").unwrap();
+    assert!((body.top() - frame.top() - px(40.)).abs() <= px(2.));
+    assert!(body.left() >= frame.left() && body.right() <= frame.right());
+    let close = |view: &mut VisualTestContext| {
+        view.update(|window, _| {
+            gpui::base::test_support::find(window, &[], &"share-close".into()).unwrap()
+        })
+    };
+    let button = close(&mut view);
+    assert_eq!(button.label(), Some("Close Blue Share"));
+    assert!(button.visible() && body.contains(&button.bounds().bottom_right()));
+    assert_ne!(button.disabled(), Some(true));
     view.update(|window, cx| {
-        let dialog = mount(None, None, window, cx);
         dialog.update(cx, |this, cx| {
             let item = resource(18);
             let key = item.key();
@@ -123,13 +138,29 @@ fn cancelling_remove_review_preserves_selection_and_waits_for_same_kind_reconcil
             assert!(
                 matches!(this.review, Some(Review::Remove { key: target, .. }) if key == target)
             );
+        });
+    });
+    view.run_until_parked();
+    crate::style::probe::Probe::assert_named_dialog(&mut view, "Remove Submission");
+    let review = view.debug_bounds("share-confirmation").unwrap();
+    let frame = view.debug_bounds("dialog-1").unwrap();
+    assert!(review.top() >= frame.top() + px(44.));
+    view.update(|window, cx| {
+        dialog.update(cx, |this, cx| {
             this.dismiss(window, cx);
             assert!(this.review.is_none());
             assert!(this.id.is_some());
-            assert_eq!(this.owned, Some(key));
+            assert_eq!(this.owned, Some(resource(18).key()));
             assert!(this.write.is_none());
+            this.write = Some(super::Write::Remove);
+            cx.notify();
         });
     });
+    view.run_until_parked();
+    assert_eq!(close(&mut view).disabled(), Some(true));
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    crate::style::probe::Probe::assert_named_dialog(&mut view, "Blue Share");
 }
 
 #[gpui::test]
@@ -576,4 +607,56 @@ fn without_desktop_frames_the_dialog_stays_below_the_title_bar(cx: &mut TestAppC
     });
     view.run_until_parked();
     crate::window_frame::tests::assert_dialog_stays_below_the_bar(&mut view);
+}
+
+#[gpui::test]
+fn share_segments_at_maximum_zoom_stay_clear_of_close(cx: &mut TestAppContext) {
+    use gpui::base::test_support::find;
+    let (_dir, _, mut view) = crate::test_support::open_score(cx, crate::test_support::SINE, true);
+    view.simulate_resize(size(px(900.), px(650.)));
+    for _ in 0..20 {
+        view.dispatch_action(crate::zoom::ZoomIn);
+    }
+    view.run_until_parked();
+    assert_eq!(view.read(crate::zoom::percent), 300);
+    view.update(|window, cx| {
+        mount(None, None, window, cx).update(cx, |this, cx| {
+            this.ready = true;
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    crate::style::probe::Probe::assert_named_dialog(&mut view, "Blue Share");
+    let frame = view.debug_bounds("dialog-0").unwrap();
+    let close = view.update(|window, _| {
+        let controls = [
+            "share-close",
+            "share-instruments",
+            "share-effects",
+            "share-sounds",
+            "share-import",
+            "share-export",
+            "share-manage",
+        ]
+        .map(|id| find(window, &[], &id.into()).expect(id));
+        let bounds = controls.each_ref().map(|control| control.bounds());
+        for (index, control) in controls.iter().enumerate() {
+            let b = bounds[index];
+            assert!(
+                control.visible()
+                    && !b.is_empty()
+                    && frame.contains(&b.origin)
+                    && frame.contains(&b.bottom_right()),
+                "{index}: {bounds:?} in {frame:?}"
+            );
+            assert!(
+                bounds[..index].iter().all(|other| !b.intersects(other)),
+                "{index}: overlapping controls {bounds:?}"
+            );
+        }
+        bounds[0].center()
+    });
+    view.simulate_click(close, gpui::Modifiers::default());
+    view.run_until_parked();
+    assert!(view.debug_bounds("blue-share-dialog").is_none());
 }

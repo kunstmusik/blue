@@ -74,9 +74,68 @@ fn click(view: &mut VisualTestContext, id: &'static str) {
     view.run_until_parked();
 }
 
+fn repository_close(view: &mut VisualTestContext) -> Vec<gpui::Point<gpui::Pixels>> {
+    let dialog = view.debug_bounds("dialog-0").unwrap();
+    view.update(|window, _| {
+        gpui::base::test_support::snapshots(window)
+            .into_iter()
+            .filter(|node| node.role() == Some(gpui::Role::Button) && node.label() == Some("Close"))
+            .map(|node| node.bounds().center())
+            .filter(|at| {
+                dialog.contains(at) && at.x > dialog.center().x && at.y < dialog.center().y
+            })
+            .collect::<Vec<_>>()
+    })
+}
+
+#[gpui::test]
+fn publication_prevents_close_and_cancel_until_the_worker_finishes(cx: &mut TestAppContext) {
+    use super::Work;
+    use gpui::base::test_support::find;
+
+    let (dir, _, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let profile = Profile::at(dir.path(), &dir.path().join("codeRepository.xml")).unwrap();
+    let saved = stored_snippet(&profile);
+    let editor = view.update(|window, cx| open(Some(profile.clone()), window, cx).unwrap());
+    view.run_until_parked();
+    click(&mut view, "code-repository-row-frequency");
+    let code = view.read(|cx| editor.read(cx).code.clone().unwrap());
+    view.update(|window, cx| code.update(cx, |code, cx| code.set_value("unsaved", window, cx)));
+    view.run_until_parked();
+    assert_eq!(repository_close(&mut view).len(), 1);
+    for work in [Work::Save, Work::Import] {
+        let ticket = view.update(|window, cx| {
+            editor.update(cx, |editor, cx| editor.begin(work, window, cx).unwrap())
+        });
+        view.run_until_parked();
+        assert!(repository_close(&mut view).is_empty());
+        view.update(|window, _| {
+            let cancel = find(window, &[], &"code-repository-cancel".into()).unwrap();
+            assert!(cancel.visible());
+            assert_eq!(cancel.disabled(), Some(true));
+        });
+        test_support::press_key(&mut view, "escape");
+        view.run_until_parked();
+        view.update(|window, cx| {
+            assert!(window.has_active_dialog(cx));
+            editor.update(cx, |editor, cx| {
+                assert!(editor.owns_ticket(&ticket));
+                assert!(editor.discard_prompt.is_none());
+                assert_eq!(editor.code.as_ref(), Some(&code));
+                assert_eq!(code.read(cx).value().as_ref(), "unsaved");
+                editor.clear_job();
+                cx.notify();
+            });
+        });
+        view.run_until_parked();
+        assert_eq!(repository_close(&mut view).len(), 1);
+    }
+    assert_eq!(profile.load().unwrap(), saved);
+}
+
 #[gpui::test]
 fn dismissal_confirms_pending_buffers_and_keeps_edits_until_discarded(cx: &mut TestAppContext) {
-    use crate::style::{TextRole, palette, probe::Probe};
+    use crate::style::{palette, probe::Probe};
     let probe = Probe::start();
     let (project, _, mut view) = test_support::open_score(cx, test_support::SINE, true);
     view.simulate_accessibility_activation();
@@ -92,7 +151,7 @@ fn dismissal_confirms_pending_buffers_and_keeps_edits_until_discarded(cx: &mut T
 
     let editor = view.update(|window, cx| open(Some(profile.clone()), window, cx).unwrap());
     view.run_until_parked();
-    crate::style::probe::assert_heading(&mut view, "Code Repository Editor");
+    Probe::assert_named_dialog(&mut view, "Code Repository Editor");
     view.update(|window, cx| {
         editor.update(cx, |editor, cx| {
             editor.action("snippet", Action::Rename, window, cx);
@@ -113,17 +172,16 @@ fn dismissal_confirms_pending_buffers_and_keeps_edits_until_discarded(cx: &mut T
             });
             assert!(!editor.dirty);
             assert!(editor.changed(cx));
-            editor.dismiss(window, cx);
-            assert!(editor.discard_prompt.is_some());
         });
     });
     view.run_until_parked();
-    probe.assert_weight(
-        "dialog-heading",
-        TextRole::Title2,
-        gpui::FontWeight::BOLD,
-        gpui::rgb(palette::EMPHASIS).into(),
-    );
+    // Use the real top-right Close, including its Cancel dispatch. A dirty
+    // editor must still ask before abandoning either draft.
+    let close = repository_close(&mut view);
+    assert_eq!(close.len(), 1);
+    view.simulate_click(close[0], Modifiers::default());
+    view.run_until_parked();
+    assert!(view.read(|cx| editor.read(cx).discard_prompt.is_some()));
     view.update(|window, _| {
         probe.assert_dialog(
             window,
@@ -273,6 +331,7 @@ fn selected_orchestra_text_opens_add_dialog_with_exact_slice(cx: &mut TestAppCon
     });
     view.run_until_parked();
     assert_eq!(profile.load().unwrap(), before);
+    crate::style::probe::Probe::assert_named_dialog(&mut view, "Add to Code Repository");
     assert!(view.debug_bounds("code-repository-capture").is_some());
     assert!(view.debug_bounds("code-repository-editor").is_none());
     click(&mut view, "code-repository-capture-add");
@@ -344,6 +403,33 @@ fn repository_snippet_inserts_exact_text_as_one_editor_undo(cx: &mut TestAppCont
     let committed_revision = view.update(|_, cx| revision(cx));
     let original = view.update(|_, cx| input.read(cx).value().to_string());
     invoke_picker(&mut view, &input, &profile);
+    let title = "Insert Code Repository Snippet";
+    crate::style::probe::Probe::assert_named_dialog(&mut view, title);
+    let dialog = view.debug_bounds("dialog-0").unwrap();
+    let body = view.debug_bounds("code-repository-editor").unwrap();
+    let (rem, width, initial) = view.update(|window, cx| {
+        (
+            window.rem_size(),
+            crate::style::dialog_title_width(title, window, cx),
+            window.viewport_size(),
+        )
+    });
+    let close = repository_close(&mut view);
+    assert_eq!(close.len(), 1);
+    let unit = |n| crate::style::unit(n).to_pixels(rem);
+    assert!((body.top() - dialog.top() - unit(16. + 20. + 8.)).abs() <= gpui::px(2.));
+    assert!(dialog.left() + unit(16.) + width <= close[0].x - unit(12.));
+    view.simulate_resize(gpui::size(gpui::px(250.), gpui::px(620.)));
+    view.run_until_parked();
+    assert!(repository_close(&mut view).is_empty());
+    crate::style::probe::Probe::assert_named_dialog(&mut view, title);
+    view.update(|window, _| {
+        let cancel =
+            gpui::base::test_support::find(window, &[], &"code-repository-cancel".into()).unwrap();
+        assert!(cancel.visible());
+        assert_ne!(cancel.disabled(), Some(true));
+    });
+    view.simulate_resize(initial);
     assert_eq!(&original[8..10], "p4");
     view.run_until_parked();
     click(&mut view, "code-repository-row-frequency");
@@ -535,6 +621,21 @@ fn without_desktop_frames_the_dialog_stays_below_the_title_bar(cx: &mut TestAppC
     view.update(|window, cx| open(Some(profile), window, cx).unwrap());
     view.run_until_parked();
     crate::window_frame::tests::assert_dialog_stays_below_the_bar(&mut view);
+
+    // Fit in the requested 94%, but not after Kit's margins and client frame.
+    let needed = view.update(|window, cx| {
+        crate::style::dialog_title_width("Code Repository Editor", window, cx)
+            + crate::style::unit(64.).to_pixels(window.rem_size())
+    });
+    let width = (needed + gpui::px(2.)) / 0.94;
+    view.simulate_resize(gpui::size(width, gpui::px(640.)));
+    view.run_until_parked();
+    let frame = view.debug_bounds("dialog-0").unwrap();
+    assert!(
+        width * 0.94 > needed && frame.size.width < needed,
+        "{frame:?} vs {needed:?}"
+    );
+    assert!(repository_close(&mut view).is_empty());
 }
 
 /// Choose a Blue menu row, as the native menu does with its action.

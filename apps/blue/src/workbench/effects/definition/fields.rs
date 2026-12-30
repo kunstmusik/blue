@@ -43,7 +43,6 @@ pub(super) enum Action {
 
 pub(super) struct Fields {
     tab: Tab,
-    title: &'static str,
     surface: Entity<BsbSurface>,
     name: Entity<TextareaState>,
     inputs: Entity<TextareaState>,
@@ -73,7 +72,6 @@ impl Fields {
         draft: WeakEntity<Draft>,
         surface: Entity<BsbSurface>,
         opcodes: Entity<OpcodePanel>,
-        title: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -202,7 +200,6 @@ impl Fields {
             ],
             initial_modern: initial.modern,
             tab: Tab::Interface,
-            title,
             surface,
             name,
             inputs,
@@ -664,15 +661,6 @@ impl Render for Fields {
             .bg(rgb(INPUT_FILL))
             .text_color(rgb(palette::BRIGHT))
             .blue_text(TextRole::Body)
-            .child(
-                crate::style::dialog_heading(self.title)
-                    .flex_none()
-                    .px(unit(16.))
-                    .py(unit(12.))
-                    .border_b_1()
-                    .border_color(rgb(palette::SURFACE_EDGE))
-                    .bg(rgb(palette::SIDEBAR)),
-            )
             .child(self.header(window, cx))
             .child(self.tabs(cx))
             .child(self.body(cx))

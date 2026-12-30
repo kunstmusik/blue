@@ -82,6 +82,10 @@ fn review_cancel_choose_and_reject_superseded_reply(cx: &mut TestAppContext) {
         })
     };
     let before = voice(cx);
+    click(&mut view, "blue-x7-diagram");
+    crate::style::probe::Probe::assert_named_dialog(&mut view, "Select Algorithm (1–32)");
+    click(&mut view, "blue-x7-close-algorithms");
+    assert_eq!(voice(cx), before);
     let path = dir.path().join("test.syx");
     let choose = |bank: bool, view: &mut VisualTestContext, cx: &mut TestAppContext| {
         fs::write(&path, dump(bank)).unwrap();
@@ -92,9 +96,11 @@ fn review_cancel_choose_and_reject_superseded_reply(cx: &mut TestAppContext) {
         cx.read(|cx| assert!(!project.read(cx).prompt_active()));
     };
     choose(false, &mut view, cx);
+    crate::style::probe::Probe::assert_named_dialog(&mut view, "Import Single DX7 Voice");
     click(&mut view, "cancel-sysex");
     assert_eq!(voice(cx), before);
     choose(true, &mut view, cx);
+    crate::style::probe::Probe::assert_named_dialog(&mut view, "Select Voice from 32-Voice Bank");
     view.simulate_keystrokes("end");
     view.run_until_parked();
     let last = view.debug_bounds("sysex-slot-31").unwrap();
@@ -131,7 +137,13 @@ fn review_cancel_choose_and_reject_superseded_reply(cx: &mut TestAppContext) {
         ..Default::default()
     });
     view.run_until_parked();
-    assert!(view.debug_bounds("sysex-slot-31").unwrap().top() > list.bottom());
+    let last = view.debug_bounds("sysex-slot-31").unwrap();
+    assert!(
+        last.top() > list.bottom(),
+        "after manual scroll {last:?} in {list:?}, dialog {:?}, cancel {:?}",
+        view.debug_bounds("dialog-0"),
+        view.debug_bounds("cancel-sysex")
+    );
     view.simulate_keystrokes("end");
     assert_last_visible(&mut view);
     crate::test_support::press_key(&mut view, "enter");
@@ -169,4 +181,27 @@ fn review_cancel_choose_and_reject_superseded_reply(cx: &mut TestAppContext) {
     view.dispatch_action(crate::RedoProject);
     view.run_until_parked();
     assert_ne!(voice(cx), before);
+
+    let current = voice(cx);
+    choose(true, &mut view, cx);
+    view.simulate_resize(gpui::size(gpui::px(900.), gpui::px(650.)));
+    for _ in 0..20 {
+        view.dispatch_action(crate::zoom::ZoomIn);
+        view.run_until_parked();
+    }
+    assert_eq!(cx.read(crate::zoom::percent), 300);
+    view.simulate_keystrokes("end");
+    assert_last_visible(&mut view);
+    let last = view.debug_bounds("sysex-slot-31").unwrap();
+    let cancel = view.debug_bounds("cancel-sysex").unwrap();
+    let dialog = view.debug_bounds("dialog-0").unwrap();
+    assert!(
+        last.top() >= dialog.top()
+            && last.bottom() <= cancel.top()
+            && cancel.bottom() <= dialog.bottom().min(gpui::px(650.)),
+        "{last:?} {cancel:?} {dialog:?}"
+    );
+    click(&mut view, "cancel-sysex");
+    assert!(view.debug_bounds("sysex-list").is_none());
+    assert_eq!(voice(cx), current);
 }

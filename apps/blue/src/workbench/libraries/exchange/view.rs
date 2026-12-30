@@ -61,9 +61,17 @@ impl Libraries {
             serial,
             _updates: cx.observe(&navigator, |_, _, cx| cx.notify()),
         });
+        let title = match &review {
+            Review::Import { .. } => "Review Library Import",
+            Review::Export(_) => "Review Library Export",
+            Review::Recover(Recovery::Fresh) => "Create a Fresh Library?",
+            Review::Recover(Recovery::Restore(_)) => "Restore Library Backup?",
+            Review::Recover(Recovery::Retry) => return,
+        };
         let id = window.open_dialog(cx, move |dialog, window, _| {
             let closed = owner.clone();
             crate::style::dialog(dialog)
+                .title(title)
                 .centered()
                 .w(unit(416.)
                     .to_pixels(window.rem_size())
@@ -157,9 +165,8 @@ impl Libraries {
         let Stage::Reviewing(dialog) = &operation.stage else {
             return div();
         };
-        let (title, label, content, destructive) = match &dialog.review {
+        let (label, content, destructive) = match &dialog.review {
             Review::Import { preview, choices } => (
-                "Review Library Import",
                 "Import",
                 div()
                     .flex()
@@ -176,7 +183,6 @@ impl Libraries {
             Review::Export(preview) => {
                 let overwrites = preview.outputs.iter().any(|output| output.overwrites_existing);
                 (
-                    "Review Library Export",
                     if overwrites { "Overwrite" } else { "Export" },
                     div()
                         .flex()
@@ -206,18 +212,12 @@ impl Libraries {
                 )
             }
             Review::Recover(action) => {
-                let (title, text) = match action {
-                    Recovery::Fresh => (
-                        "Create a Fresh Library?",
-                        "Blue will preserve the failed database and start with an empty library.".into(),
-                    ),
-                    Recovery::Restore(path) => (
-                        "Restore Library Backup?",
-                        format!("Blue will verify “{}” and preserve the failed database before restoring it.", path.display()),
-                    ),
+                let text = match action {
+                    Recovery::Fresh => "Blue will preserve the failed database and start with an empty library.".into(),
+                    Recovery::Restore(path) => format!("Blue will verify “{}” and preserve the failed database before restoring it.", path.display()),
                     Recovery::Retry => return div(),
                 };
-                (title, "Replace Library", div().child(text), true)
+                ("Replace Library", div().child(text), true)
             }
         };
         let cancel = owner.clone();
@@ -228,7 +228,6 @@ impl Libraries {
             .flex_col()
             .gap(unit(12.))
             .blue_text(TextRole::Body)
-            .child(crate::style::dialog_heading(title))
             .child(
                 div()
                     .id("library-exchange-review")

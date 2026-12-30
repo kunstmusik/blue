@@ -252,7 +252,7 @@ impl View<'_, '_> {
                     .min_h_0()
                     .close_button(false)
                     .on_ok(|_, _, _| false)
-                    .child(crate::style::dialog_heading("Select Algorithm (1–32)"))
+                    .title("Select Algorithm (1–32)")
                     .child(
                         div()
                             .id("dx7-algorithm-grid")

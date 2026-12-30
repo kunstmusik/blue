@@ -2,12 +2,17 @@
 
 ### Requirement: Dialog and transient text hierarchy
 
-Application dialogs SHALL render ordinary content at Body 13/16 and major titles at Title 2 17/22 Regular or Bold. Only Headline SHALL require Bold. Transient surfaces SHALL resolve the role for their content independently of the launcher.
+Application dialogs SHALL render ordinary content at Body 13/16 and major titles at Title 2 17/22 Regular or Bold. When Kit requires a plain title to name the modal, the built-in title metrics MAY apply to that single slot. Only Headline SHALL require Bold. Transient surfaces SHALL resolve the role for their content independently of the launcher.
 
 #### Scenario: Open a permission or confirmation dialog
 
 - **WHEN** a long message wraps in a constrained window
 - **THEN** the dialog keeps its accessible name, title, complete message and reachable actions, and Escape retains the established cancel behavior
+
+#### Scenario: Retain an accessible modal name
+
+- **WHEN** a form uses Kit's plain title for accessibility
+- **THEN** the outer dialog has that name and the form displays the title once without duplicating a content heading
 
 #### Scenario: Change temporary content
 

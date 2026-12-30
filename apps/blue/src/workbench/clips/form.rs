@@ -127,12 +127,14 @@ impl Clips {
         }) else {
             return;
         };
+        let title = form.read(cx).title();
         let child = form.clone();
         let id = window.open_dialog(cx, move |dialog, window, _| {
             let restore = restore.clone();
             let cancel = child.clone();
             let closed = child.clone();
             crate::style::dialog(dialog)
+                .title(title)
                 .centered()
                 .w(unit(if wide { 650. } else { 410. })
                     .to_pixels(window.rem_size())
@@ -277,7 +279,6 @@ impl Form {
 
 impl Render for Form {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = self.title();
         let control = |label, input: &Entity<InputState>| {
             div().flex().flex_col().gap(unit(4.)).child(label).child(
                 Input::new(input)
@@ -289,12 +290,10 @@ impl Render for Form {
         div()
             .id("clips-edit-dialog")
             .debug_selector(|| "clips-edit-dialog".into())
-            .aria_label(title)
             .flex()
             .flex_col()
             .gap(unit(14.))
             .text_color(rgb(palette::FOREGROUND))
-            .child(crate::style::dialog_heading(title))
             .map(|form| match &self.fields {
                 Fields::Metadata { name, color, .. } => form
                     .child(

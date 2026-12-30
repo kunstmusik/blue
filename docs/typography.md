@@ -64,6 +64,12 @@ and Callout 12/15 Regular for a shortcut. A ruler label can use Subheadline
 control or graphic, document the surface and reason and verify centering,
 ascenders, descenders and focus at supported zoom levels. Keep the role size.
 
+Use Title 2 for application-owned major headings. For Kit 1.2 modal titles
+that supply the accessibility name, pass the plain text once. That built-in
+slot sets 16/20 Semibold at actual size. A custom element clears the name,
+and a second heading repeats it. Keep this exception local to that slot and
+recheck it when Kit permits styling the title independently of the name.
+
 ### Companion Line-Height Variables
 
 Every role provides a matching line-height custom property:

@@ -688,8 +688,16 @@ mod tests {
             assert!(!area.has_dock(DockPlacement::Bottom));
         });
 
+        let probe = crate::style::probe::Probe::start();
         let bottom = begin_drag(&mut view, "blue-dock-drop-Bottom");
+        probe.assert_label(
+            "drag-preview",
+            crate::style::TextRole::Body,
+            gpui::rgb(crate::style::palette::EMPHASIS).into(),
+        );
+        drop(probe);
         view.simulate_keystrokes("escape");
+        view.update(|_, cx| assert!(!cx.has_active_drag()));
         view.simulate_mouse_up(bottom, MouseButton::Left, Modifiers::default());
         view.run_until_parked();
         view.update(|_, cx| {

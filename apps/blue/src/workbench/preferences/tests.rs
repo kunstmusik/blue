@@ -1534,6 +1534,20 @@ pub(in crate::workbench) fn assert_warning_at_max_zoom(
         .advance_clock(std::time::Duration::from_secs(1));
     view.run_until_parked();
     assert_eq!(view.read(crate::zoom::percent), 300);
+    let probe = crate::style::probe::Probe::start();
+    view.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    probe.assert_label(
+        match selector {
+            "layout-restore-warning" => "Use Window → Reset Windows.",
+            "frame-restore-warning" => "Right-click a tab and choose Float.",
+            _ => panic!("unknown warning {selector}"),
+        },
+        crate::style::TextRole::Body,
+        gpui::rgb(crate::style::palette::FOREGROUND).into(),
+    );
     let bounds = view.debug_bounds(selector).unwrap();
     let instruction = view.debug_bounds("restore-instruction").unwrap();
     assert!(

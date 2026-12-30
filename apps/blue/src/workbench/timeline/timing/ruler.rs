@@ -111,7 +111,7 @@ impl Timeline {
                 .w(unit(448.)
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.94))
-                .p_0()
+                .title("Ruler Configuration")
                 .close_button(false)
                 .on_ok(move |_, window, cx| {
                     let _ = key.update(cx, |form, cx| {
@@ -283,16 +283,12 @@ impl Render for Ruler {
             .debug_selector(|| "score-ruler-editor".into())
             .flex()
             .flex_col()
-            .p(unit(16.))
+            .border_t_1()
+            .border_color(rgba(palette::DIVIDER))
+            .pt(unit(12.))
             .gap(unit(12.))
             .blue_text(TextRole::Body)
             .text_color(rgb(palette::FOREGROUND))
-            .child(
-                crate::style::dialog_heading("Ruler Configuration")
-                    .pb(unit(8.))
-                    .border_b_1()
-                    .border_color(rgba(palette::DIVIDER)),
-            )
             .child(
                 div()
                     .id("score-ruler-fields")

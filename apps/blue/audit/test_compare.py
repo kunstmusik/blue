@@ -59,6 +59,30 @@ class ComparisonTests(unittest.TestCase):
                          "Night Signals", "Realtime", "native offscreen", "simulated display"):
             self.assertIn(expected, html)
 
+    def test_converter_zoom_and_rounding(self):
+        for directory, app in [(self.gpui, "gpui"), (self.electron, "electron")]:
+            path = directory / "capture.tsv"
+            rows = [path.read_text().splitlines()[0]]
+            for size, w, h in [("wide", 1200, 768), ("small", 900, 650)]:
+                for zoom in (50, 100, 200, 300):
+                    scenario = f"{size}-{zoom}"
+                    folder = directory / f"{app}-{scenario}"
+                    folder.mkdir()
+                    actual = 651 if (app, size, zoom) == ("electron", "small", 300) else h
+                    data = image(w, actual, len(rows) + (10 if app == "electron" else 0))
+                    (folder / "Dialog.png").write_bytes(data)
+                    route = "converter" if app == "gpui" else "renderer"
+                    rows.append("\t".join(map(str, [scenario, "Dialog", route, w, h, zoom, 1,
+                                                     w, actual, hashlib.sha256(data).hexdigest(), "-"])))
+            path.write_text("\n".join(rows) + "\n")
+
+        def compare():
+            return report(self.gpui, self.electron, "converter", "fe12a33", "ab34567", "macOS")
+        self.assertEqual(compare().count("data:image/png;base64,"), 16)
+        path.write_text(path.read_text().replace("\t300\t1", "\t200\t1"))
+        with self.assertRaisesRegex(ValueError, "zoom"):
+            compare()
+
     def test_duplicate_missing_mismatched_rows(self):
         path = self.electron / "capture.tsv"
         text = path.read_text()

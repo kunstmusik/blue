@@ -8,7 +8,9 @@ mod contrast;
 #[cfg(test)]
 pub(crate) mod probe;
 mod transient;
-pub(crate) use transient::{dialog, dialog_heading, drag_root, hint};
+#[cfg(test)]
+pub(crate) use transient::dialog_title_width;
+pub(crate) use transient::{dialog, dialog_close_fits, dialog_heading, drag_root, hint};
 mod typography;
 #[cfg(test)]
 mod typography_audit;

@@ -90,7 +90,9 @@ pub(super) fn open(surface: &mut BsbSurface, window: &mut Window, cx: &mut Conte
             .centered()
             .w(unit(672.).to_pixels(rem))
             .h(height)
-            .p_0()
+            .title(TITLE)
+            .pt(unit(12.))
+            .pb_0()
             .close_button(false)
             .on_ok(move |_, window, cx| {
                 let _ = accept.update(cx, |manager, cx| manager.accept_key(window, cx));
@@ -113,7 +115,10 @@ pub(super) fn open(surface: &mut BsbSurface, window: &mut Window, cx: &mut Conte
                     manager.stop_drag(window, cx);
                 });
             })
-            .child(dialog_view.clone())
+            .content({
+                let view = dialog_view.clone();
+                move |content, _, _| content.min_h_0().p_0().child(view.clone())
+            })
     });
     manager.update(cx, |manager, cx| {
         manager.dialog = Some(id);

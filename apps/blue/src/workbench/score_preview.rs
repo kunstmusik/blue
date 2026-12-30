@@ -662,33 +662,29 @@ pub(super) fn show(
     state.editor.replace(Some(editor.downgrade()));
     let marker = Rc::new(());
     *state.modal.borrow_mut() = Rc::downgrade(&marker);
-    window.open_dialog(cx, move |dialog, window, _| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let marker = marker.clone();
         let editor = editor.clone();
         let viewport = window.viewport_size();
         let width = unit(760.).to_pixels(window.rem_size());
         let height = unit(if success { 400. } else { 240. }).to_pixels(window.rem_size());
         let margin = unit(32.).to_pixels(window.rem_size());
-        crate::style::dialog(dialog)
+        let width = width.min(viewport.width - margin);
+        let show_close = crate::style::dialog_close_fits(title, width, window, cx);
+        let dialog = crate::style::dialog(dialog)
             .centered()
-            .w(width.min(viewport.width - margin))
+            .w(width)
             .h(crate::window_frame::dialog_height(
                 height.min(viewport.height - margin),
                 px(0.),
                 window,
             ))
             .min_h_0()
-            .p_0()
+            .pt(unit(12.))
+            .pb_0()
             .gap_0()
-            .title(
-                crate::style::dialog_heading(title)
-                    .w_full()
-                    .px(unit(16.))
-                    .py(unit(12.))
-                    .border_b_1()
-                    .border_color(rgb(palette::BORDER))
-                    .text_color(rgb(palette::EMPHASIS)),
-            )
+            .title(title)
+            .close_button(show_close)
             .on_ok(|_, _, _| false)
             .content(move |content, _, _| {
                 // Keep the marker for focus events delivered while this
@@ -711,7 +707,17 @@ pub(super) fn show(
                                 .bg(rgb(palette::CANVAS)),
                         ),
                 )
-            })
+            });
+        if show_close {
+            dialog
+        } else {
+            dialog.pb(unit(8.)).footer(
+                Button::new("score-preview-close")
+                    .debug_selector(|| "score-preview-close".into())
+                    .blue_label("Close")
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+            )
+        }
     });
 }
 

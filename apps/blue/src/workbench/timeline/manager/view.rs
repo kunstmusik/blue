@@ -35,7 +35,6 @@ impl Render for Manager {
         div()
             .id("score-manager")
             .debug_selector(|| "score-manager".into())
-            .aria_label("Score Manager")
             .track_focus(&self.focus)
             .relative()
             .flex()
@@ -46,34 +45,6 @@ impl Render for Manager {
             .rounded(unit(8.))
             .blue_text(TextRole::Body)
             .text_color(rgb(palette::FOREGROUND))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .flex_none()
-                    .h(unit(48.))
-                    .px(unit(16.))
-                    .border_b_1()
-                    .border_color(rgba(palette::DIVIDER))
-                    .child(crate::style::dialog_heading("Score Manager"))
-                    .child(
-                        Button::new("score-manager-close")
-                            .debug_selector(|| "score-manager-close".into())
-                            .ghost()
-                            .compact()
-                            .size(unit(24.))
-                            .p_0()
-                            .accessibility_label("Close Score Manager")
-                            .disabled(self.confirmation.is_some())
-                            .child(Icon::new(IconName::Close).size(unit(16.)))
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                if s.commit_name(w, cx) {
-                                    s.close(w, cx);
-                                }
-                            })),
-                    ),
-            )
             .child(
                 div()
                     .flex()
@@ -338,6 +309,9 @@ impl Manager {
             })
         });
         controls()
+            .h_auto()
+            .min_h(unit(32.))
+            .flex_wrap()
             .child(self.control(
                 "score-manager-layer-up",
                 "Push Layer Up",
@@ -366,6 +340,23 @@ impl Manager {
                 remove,
                 cx,
             ))
+            .child(div().flex_1())
+            .child(
+                Button::new("score-manager-close")
+                    .debug_selector(|| "score-manager-close".into())
+                    .ghost()
+                    .compact()
+                    .size(unit(24.))
+                    .p_0()
+                    .accessibility_label("Close Score Manager")
+                    .disabled(self.confirmation.is_some())
+                    .child(Icon::new(IconName::Close).size(unit(16.)))
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        if s.commit_name(w, cx) {
+                            s.close(w, cx);
+                        }
+                    })),
+            )
     }
 
     fn control(

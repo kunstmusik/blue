@@ -286,11 +286,16 @@ impl Render for Draft {
                     .items_center()
                     .justify_between()
                     .px(unit(16.))
-                    .py(unit(12.))
+                    .pb(unit(8.))
                     .border_b_1()
                     .border_color(rgb(palette::BORDER))
                     .child(
-                        crate::style::dialog_heading(self.title.clone())
+                        div()
+                            .id("processor-target")
+                            .role(Role::Label)
+                            .aria_label(self.title.clone())
+                            .min_w_0()
+                            .child(self.title.clone())
                             .flex_1()
                             .truncate(),
                     )

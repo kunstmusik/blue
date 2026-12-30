@@ -17,7 +17,7 @@ use blue_data::{
     time::{Curve, MeterChange, TempoPoint},
 };
 use gpui_kit::{
-    component::{WindowExt, dialog::DialogId, input::InputState},
+    component::{WindowExt, dialog::DialogId, input::InputState, scroll::ScrollableElement as _},
     *,
 };
 
@@ -171,7 +171,9 @@ impl Timeline {
                 .w(unit(width)
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.94))
-                .p_0()
+                .title(map.title())
+                .pt(unit(12.))
+                .pb_0()
                 .close_button(false)
                 .on_ok(move |_, window, cx| {
                     let _ = accept.update(cx, |form, cx| form.confirm_key(window, cx));
@@ -184,7 +186,14 @@ impl Timeline {
                 .on_close(move |_, _, cx| {
                     let _ = closed.update(cx, |form, _| form.dialog = None);
                 })
-                .child(view.clone())
+                .content({
+                    let view = view.clone();
+                    move |body, _, _| {
+                        body.min_h_0()
+                            .p_0()
+                            .child(div().size_full().child(view.clone()).overflow_y_scrollbar())
+                    }
+                })
         });
         form.update(cx, |form, cx| {
             form.dialog = Some(id);

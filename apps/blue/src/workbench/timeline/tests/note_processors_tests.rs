@@ -29,6 +29,11 @@ fn zoomed_processor_menu_reveals_the_last_family_before_enter(cx: &mut TestAppCo
     use gpui_kit::{component::Theme, px, size};
     let (_dir, _, project, mut view) = setup(cx, TARGETS);
     open_root(&mut view);
+    crate::style::probe::Probe::assert_named_dialog(&mut view, "Note Processors");
+    assert_eq!(
+        crate::style::probe::named_nodes(&mut view, gpui::Role::Label, "Root Score").len(),
+        1
+    );
     view.update(|window, cx| {
         Theme::global_mut(cx).font_size = px(32.);
         window.refresh();
@@ -380,7 +385,19 @@ fn processor_python_code_saves_to_the_chain_only_after_both_dialogs_accept(
     click(&mut view, "processor-edit-code");
     assert!(view.debug_bounds("processor-code-dialog").is_some());
     paste(&mut view, "processor-code-editor", "# cancelled draft");
-    click(&mut view, "processor-code-close");
+    crate::style::probe::Probe::assert_named_dialog(&mut view, "PythonProcessor - Edit Code");
+    let frame = view.debug_bounds("dialog-1").unwrap();
+    let body = view.debug_bounds("processor-code-dialog").unwrap();
+    let close = view.update(|window, _| {
+        gpui::base::test_support::snapshots(window)
+            .into_iter()
+            .filter(|node| node.role() == Some(gpui::Role::Button) && node.label() == Some("Close"))
+            .map(|node| node.bounds().center())
+            .find(|at| frame.contains(at) && at.y < body.top())
+            .expect("Close in editor title bar")
+    });
+    view.simulate_click(close, Default::default());
+    view.run_until_parked();
     click(&mut view, "draft-keep-editing");
     assert!(view.debug_bounds("processor-code-dialog").is_some());
     click(&mut view, "processor-code-cancel");

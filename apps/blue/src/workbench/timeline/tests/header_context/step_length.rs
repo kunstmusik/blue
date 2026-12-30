@@ -23,6 +23,7 @@ fn project_xml() -> String {
 fn open(view: &mut VisualTestContext, spacer: &'static str, expected: &str) {
     menu(view, spacer);
     click(view, COMMAND);
+    crate::style::probe::Probe::assert_named_dialog(view, "Set Step Length");
     assert!(view.debug_bounds(FIELD).is_some());
     view.update(|window, cx| {
         let focused = window.focused_input(cx).unwrap();

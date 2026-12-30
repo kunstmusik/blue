@@ -367,30 +367,34 @@ impl Review {
                     self.bank(names, focus.clone(), &source, window),
                 ),
             };
+            // Reserve the Kit title band, instructions, actions and dialog
+            // margins so the bank owns scrolling even in shorter windows.
+            let chrome = unit(184.);
             let max_height = crate::window_frame::dialog_height(
                 unit(384.).to_pixels(window.rem_size()).min(
-                    (window.viewport_size().height - unit(164.).to_pixels(window.rem_size()))
+                    (window.viewport_size().height - chrome.to_pixels(window.rem_size()))
                         .max(px(52.)),
                 ),
-                unit(164.),
+                chrome,
                 window,
             );
-            let header = div()
-                .pr(unit(24.))
-                .child(crate::style::dialog_heading(title));
-            let header = if matches!(self.preview, BlueX7SysexPreview::Bank { .. }) {
-                header.child(
-                    div()
-                        .text_color(rgb(palette::MUTED))
-                        .font_weight(FontWeight::NORMAL)
-                        .blue_text(TextRole::Subheadline)
-                        .child(
-                            "Choose one voice to replace the current voice and Csound post code.",
-                        ),
-                )
+            let bank = matches!(self.preview, BlueX7SysexPreview::Bank { .. });
+            let max_height = if bank {
+                // A single row needs its Body line, both insets and both borders.
+                let row = unit(TextRole::Body.line_height() + 2. * 10.)
+                    .to_pixels(window.rem_size())
+                    + px(2.);
+                max_height.max(row)
             } else {
-                header
+                max_height
             };
+            let header = bank.then(|| {
+                div()
+                    .text_color(rgb(palette::MUTED))
+                    .font_weight(FontWeight::NORMAL)
+                    .blue_text(TextRole::Subheadline)
+                    .child("Choose one voice to replace the current voice and Csound post code.")
+            });
             let list = content
                 .id("sysex-list")
                 .debug_selector(|| "sysex-list".into())
@@ -402,14 +406,17 @@ impl Review {
                 .flex_col()
                 .gap(unit(14.))
                 .blue_text(TextRole::Body)
-                .child(header)
+                .children(header)
                 .child(list)
                 .child(actions);
+            let width = unit(width)
+                .to_pixels(window.rem_size())
+                .min(window.viewport_size().width * 0.92);
             crate::style::dialog(dialog)
                 .centered()
-                .w(unit(width)
-                    .to_pixels(window.rem_size())
-                    .min(window.viewport_size().width * 0.92))
+                .w(width)
+                .title(title)
+                .close_button(crate::style::dialog_close_fits(title, width, window, cx))
                 .on_ok(|_, _, _| false)
                 .on_close(move |_, _, _| close.done.set(true))
                 .child(body)

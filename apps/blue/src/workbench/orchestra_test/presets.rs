@@ -252,6 +252,7 @@ fn manager_renames_the_confirmed_nested_preset_and_preserves_its_id(cx: &mut Tes
     let before = cx.read(|cx| interface(project.read(cx)));
     preset_menu(&mut view, "bsb-preset-manage");
     assert!(view.debug_bounds("bsb-presets-manager").is_some());
+    crate::style::probe::Probe::assert_named_dialog(&mut view, "Presets Manager");
 
     click(&mut view, "bsb-preset-row-0-1");
     view.simulate_keystrokes("f2");

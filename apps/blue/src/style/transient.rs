@@ -1,14 +1,14 @@
 //! Overlays mount beside the document, outside its Body text root.
 use super::{BlueTypography, TextRole};
 use gpui_kit::{
-    Div, FontWeight, InteractiveElement, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement, Styled,
+    App, Div, FontWeight, InteractiveElement, ParentElement, Pixels, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window,
     component::{
         dialog::{Dialog, DialogEntrance},
         text::Text,
         tooltip::Tooltip,
     },
-    div,
+    div, font, px,
 };
 
 /// GPUI lays the drag view out separately from the document and its theme.
@@ -23,7 +23,9 @@ pub(crate) fn drag_root(cx: &gpui_kit::App) -> gpui_kit::Div {
 }
 
 // Kit derives the dialog's accessible name from its final plain title.
-// Preserve that title even though Kit currently fixes its heading metrics.
+// Use .title(plain_text) once for named dialogs. Kit 1.2 fixes its title to
+// 16/20 Semibold and does not expose a separate name for a styled Title 2.
+// Adding a content heading too would repeat the same title on screen.
 pub(crate) fn dialog(dialog: Dialog) -> Dialog {
     dialog
         .overlay_closable(false)
@@ -35,6 +37,39 @@ pub(crate) fn dialog(dialog: Dialog) -> Dialog {
         .text_color(gpui_kit::rgb(super::palette::FOREGROUND))
         .blue_text(TextRole::Body)
         .font_weight(FontWeight::NORMAL)
+}
+
+// Kit 1.2 positions Close absolutely without reserving room in its plain
+// title. Measure the same one-rem Semibold face before offering the shortcut.
+pub(crate) fn dialog_title_width(title: &'static str, window: &Window, cx: &App) -> Pixels {
+    use gpui_kit::component::ActiveTheme;
+    let mut run = window.text_style().to_run(title.len());
+    run.font = font(cx.theme().font_family.clone());
+    run.font.weight = FontWeight::SEMIBOLD;
+    window
+        .text_system()
+        .layout_line(title, window.rem_size(), &[run], None)
+        .width
+}
+
+pub(crate) fn dialog_close_fits(
+    title: &'static str,
+    requested: Pixels,
+    window: &Window,
+    cx: &App,
+) -> bool {
+    use gpui_kit::component::{ActiveTheme, window_paddings};
+    let rem = window.rem_size();
+    let padding = window_paddings(window);
+    // Kit centers the surface inside the client decorations and theme margins.
+    let available = window.viewport_size().width
+        - padding.left
+        - padding.right
+        - cx.theme().spacing_tokens().lg * 2.;
+    // Title inset, minimum gap, small icon button and end inset.
+    let reserve =
+        super::unit(16. + 8. + 24.).to_pixels(rem) + super::unit(16.).to_pixels(rem).max(px(8.));
+    dialog_title_width(title, window, cx) + reserve <= requested.min(available)
 }
 
 /// For forms with a custom heading in their content. This exposes the visible
@@ -62,6 +97,21 @@ pub(crate) fn hint(text: impl Into<Text>) -> Tooltip {
 
 #[cfg(test)]
 impl super::probe::Probe {
+    /// Kit's plain title names the modal itself. Do not also paint a second
+    /// Blue heading in the content to compensate for the toolkit title style.
+    pub(crate) fn assert_named_dialog(view: &mut gpui_kit::VisualTestContext, title: &str) {
+        use super::probe::named_nodes;
+        use gpui_kit::Role;
+        view.simulate_accessibility_activation();
+        assert_eq!(named_nodes(view, Role::Dialog, title).len(), 1, "{title}");
+        // GPUI draws the plain SharedString directly, outside Kit's texts()
+        // recorder. Form tests check the title band via the rendered body.
+        assert!(
+            named_nodes(view, Role::Heading, title).is_empty(),
+            "{title}"
+        );
+    }
+
     /// Check the actual Kit control and its innermost label. The modal may
     /// scroll, so presence in the accessibility tree alone is insufficient.
     pub(crate) fn assert_dialog_button(

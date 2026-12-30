@@ -94,7 +94,17 @@ fn add_dialog_saves_one_named_snippet_in_the_nested_group(cx: &mut TestAppContex
         capture.name.clone()
     });
     let probe = crate::style::probe::Probe::start();
+    let trigger = view.read(|cx| {
+        editor
+            .read(cx)
+            .capture
+            .as_ref()
+            .unwrap()
+            .groups
+            .focus_handle(cx)
+    });
     click(&mut view, "code-repository-capture-group");
+    view.update(|window, _| assert!(!trigger.is_focused(window)));
     probe.assert_label(
         "\u{00a0}\u{00a0}Effects",
         crate::style::TextRole::Body,
@@ -103,7 +113,12 @@ fn add_dialog_saves_one_named_snippet_in_the_nested_group(cx: &mut TestAppContex
     drop(probe);
     view.simulate_keystrokes("escape");
     view.run_until_parked();
-    assert!(view.update(|window, cx| window.has_active_dialog(cx)));
+    view.update(|window, cx| {
+        assert!(window.has_active_dialog(cx));
+        assert!(trigger.is_focused(window));
+        let capture = editor.read(cx).capture.as_ref().unwrap();
+        assert_eq!(capture.destination(cx).as_deref(), Some(ROOT_ID));
+    });
     choose(&editor, "linen", &mut view);
     assert!(view.update(|_, cx| {
         editor

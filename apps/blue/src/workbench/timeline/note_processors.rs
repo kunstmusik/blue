@@ -70,7 +70,7 @@ impl Timeline {
         document.note_processor_count(&target).ok()?;
         Some(Scope {
             target,
-            title: format!("{title} - Note Processors"),
+            title: title.to_owned(),
             document: transport.patch.document.clone(),
             revision: transport.patch.revision,
             path: self.path.clone(),
@@ -507,7 +507,9 @@ impl Timeline {
                 .w(unit(420.)
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.94))
-                .p_0()
+                .title("Note Processors")
+                .pt(unit(12.))
+                .pb_0()
                 .close_button(false)
                 .on_ok(move |_, window, cx| {
                     _ = accept.update(cx, |form, cx| {
@@ -537,7 +539,10 @@ impl Timeline {
                 .on_close(move |_, _, cx| {
                     _ = closed.update(cx, |form, _| form.dialog = None);
                 })
-                .child(content.clone())
+                .content({
+                    let view = content.clone();
+                    move |content, _, _| content.min_h_0().p_0().child(view.clone())
+                })
         });
         form.update(cx, |form, _| form.dialog = Some(dialog));
         cx.notify();

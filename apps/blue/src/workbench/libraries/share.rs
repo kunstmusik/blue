@@ -88,8 +88,15 @@ fn mount(
         let width = (window.viewport_size().width * 0.9).min(unit(1152.).to_pixels(rem));
         crate::style::dialog(dialog)
             .centered()
+            .title("Blue Share")
             .w(width)
-            .p_0()
+            .h(crate::window_frame::dialog_height(
+                window.viewport_size().height * 0.85,
+                px(2.),
+                window,
+            ))
+            .pt(unit(12.))
+            .pb_0()
             .overflow_hidden()
             .close_button(false)
             .on_ok(|_, _, _| false)
@@ -97,7 +104,10 @@ fn mount(
                 _ = cancel.update(cx, |body, cx| body.dismiss(window, cx));
                 false
             })
-            .child(body.clone())
+            .content({
+                let body = body.clone();
+                move |content, _, _| content.min_h_0().p_0().child(body.clone())
+            })
     });
     dialog.update(cx, |body, _| body.id = Some(id));
     dialog

@@ -248,8 +248,10 @@ fn library_conflict_cancel_failed_reload_and_stale_callback_preserve_the_draft(
         })
     });
     view.run_until_parked();
-    assert!(view.debug_bounds("library-item-conflict-dialog").is_some());
-
+    crate::style::probe::Probe::assert_named_dialog(&mut view, "Library item changed");
+    let body = view.debug_bounds("library-item-conflict-dialog").unwrap();
+    let frame = view.debug_bounds("dialog-0").unwrap();
+    assert!(body.top() >= frame.top() + gpui::px(44.));
     click(&mut view, "library-item-conflict-cancel");
     cx.read(|cx| {
         assert!(item.read(cx).has_library_conflict());

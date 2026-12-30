@@ -20,7 +20,7 @@ const root = join(app, 'src/renderer');
 export async function captureRenderer(
   entry,
   inspect,
-  { minify = true, small = [900, 768], fixture } = {},
+  { minify = true, small = [900, 768], fixture, typography = false } = {},
 ) {
   const { output } = await build({
     root,
@@ -57,15 +57,26 @@ export async function captureRenderer(
   let browser;
   try {
     browser = await chromium.launch({ env: { ...process.env, HOME: home } });
-    for (const [size, width, height] of [
-      ['wide', 1200, 900],
-      ['small', ...small],
-    ]) {
+    const scenarios = typography
+      ? [
+          ['wide', 1200, 768],
+          ['small', 900, 650],
+        ].flatMap(([size, width, height]) =>
+          [50, 100, 200, 300].map((zoom) => [size + '-' + zoom, width, height, zoom]),
+        )
+      : [
+          ['wide', 1200, 900, 100],
+          ['small', ...small, 100],
+        ];
+    for (const [size, width, height, zoom] of scenarios) {
+      // Model webContents zoom with a smaller CSS viewport and corresponding raster density.
+      const factor = zoom / 100;
+      const viewport = { width: Math.ceil(width / factor), height: Math.ceil(height / factor) };
       const dir = join(out, 'electron-' + size);
       await mkdir(dir);
       const page = await browser.newPage({
-        viewport: { width, height },
-        deviceScaleFactor: Number(scale),
+        viewport,
+        deviceScaleFactor: Number(scale) * factor,
         colorScheme: 'dark',
         offline: true,
         serviceWorkers: 'block',
@@ -91,8 +102,8 @@ export async function captureRenderer(
       await inspect(page, dir);
       assert.deepEqual(errors, []);
       const density = await page.evaluate(() => devicePixelRatio);
-      assert.equal(density, Number(scale));
-      assert.deepEqual(page.viewportSize(), { width, height });
+      assert.equal(density, Number(scale) * factor);
+      assert.deepEqual(page.viewportSize(), viewport);
       for (const file of (await readdir(dir)).sort()) {
         assert.match(file, /^[A-Za-z0-9_-]+\.png$/);
         manifest.push(
@@ -102,10 +113,10 @@ export async function captureRenderer(
             'renderer',
             width,
             height,
-            100,
-            density,
-            width * density,
-            height * density,
+            zoom,
+            Number(scale),
+            viewport.width * density,
+            viewport.height * density,
             createHash('sha256')
               .update(await readFile(join(dir, file)))
               .digest('hex'),

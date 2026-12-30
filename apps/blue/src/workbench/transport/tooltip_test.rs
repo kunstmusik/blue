@@ -84,6 +84,14 @@ fn transient_overlay_managed_hint_fits_near_the_right_edge(cx: &mut TestAppConte
     assert_tooltip(view, false);
     view.simulate_mouse_move(at, None, Modifiers::default());
     assert_tooltip(view, true);
+    // A press dismisses the hint until the pointer leaves and enters again.
+    view.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::default());
+    assert_tooltip(view, false);
+    view.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::default());
+    assert_tooltip(view, false);
+    view.simulate_mouse_move(point(px(10.), px(155.)), None, Modifiers::default());
+    view.simulate_mouse_move(at, None, Modifiers::default());
+    assert_tooltip(view, true);
     view.simulate_mouse_move(point(px(10.), px(155.)), None, Modifiers::default());
     assert_tooltip(view, false);
 }

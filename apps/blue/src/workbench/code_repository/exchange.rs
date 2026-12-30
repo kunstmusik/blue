@@ -45,12 +45,8 @@ pub(super) fn with_job<T>(
     cx.update(|window, cx| {
         owner
             .update(cx, |editor, cx| {
-                if editor.dialog == Some(ticket.dialog)
+                if editor.owns_ticket(ticket)
                     && crate::window_content_id(window, cx) == Some(editor.frame)
-                    && editor
-                        .job
-                        .as_ref()
-                        .is_some_and(|job| Arc::ptr_eq(&job.ticket.token, &ticket.token))
                 {
                     Some(apply(editor, window, cx))
                 } else {
@@ -65,6 +61,14 @@ pub(super) fn with_job<T>(
 }
 
 impl Editor {
+    pub(super) fn owns_ticket(&self, ticket: &Ticket) -> bool {
+        self.dialog == Some(ticket.dialog)
+            && self
+                .job
+                .as_ref()
+                .is_some_and(|job| Arc::ptr_eq(&job.ticket.token, &ticket.token))
+    }
+
     pub(super) fn begin(
         &mut self,
         work: Work,

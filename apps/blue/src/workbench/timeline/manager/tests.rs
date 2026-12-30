@@ -75,7 +75,7 @@ fn manager_edits_keyed_layers_and_cancels_removal(cx: &mut TestAppContext) {
     assert_eq!(removal.len(), 1);
     assert_eq!(removal[0]["description"], "Delete 1 layer?");
     crate::style::probe::assert_heading(&mut view, "Remove Layers");
-    crate::style::probe::assert_heading(&mut view, "Score Manager");
+    crate::style::probe::Probe::assert_named_dialog(&mut view, "Score Manager");
     click(&mut view, "score-manager-removal-cancel");
     assert!(alerts(&mut view).is_empty());
     assert_eq!(groups(&mut view), current);

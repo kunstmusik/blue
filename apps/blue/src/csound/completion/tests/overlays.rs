@@ -127,13 +127,18 @@ fn transient_overlay_constrained_completions_keep_the_selected_name_help_and_edi
         assert_eq!(named_nodes(&mut view, Role::MenuItem, name).len(), 1);
         view.update(|window, _| {
             let viewport = Bounds::new(Default::default(), window.viewport_size());
-            assert_painted(window, "completion-menu", name, viewport);
+            let docs = Bounds::from_corners(
+                gpui::point(viewport.left(), menu.bottom()),
+                viewport.bottom_right(),
+            );
+            assert_painted(window, "completion-menu", name, docs);
             let row = snapshots(window)
                 .into_iter()
                 .find(|node| node.role() == Some(Role::MenuItem) && node.label() == Some(name))
                 .unwrap();
             assert!(row.visible() && row.selected() == Some(true));
             let bounds = row.bounds();
+            assert_painted(window, "completion-menu", "Basic Oscillators", bounds);
             assert!(
                 bounds.left() >= menu.left()
                     && bounds.right() <= menu.right()

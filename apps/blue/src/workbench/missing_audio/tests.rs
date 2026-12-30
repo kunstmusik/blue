@@ -70,7 +70,7 @@ fn populated_audio_repair_distinguishes_row_actions_and_cancels_staged_files(
     cx: &mut TestAppContext,
 ) {
     use crate::style::{TextRole, palette, probe};
-    use gpui::{FontWeight, Role, px, rgb, size};
+    use gpui::{Role, px, rgb, size};
 
     let (dir, _, editor, mut view) = setup(cx);
     let replacement = dir.path().join("found.wav");
@@ -92,13 +92,7 @@ fn populated_audio_repair_distinguishes_row_actions_and_cancels_staged_files(
         view.run_until_parked();
         assert_eq!(view.read(crate::zoom::percent), zoom);
         let metrics = probe::Probe::start();
-        probe::assert_heading(&mut view, "Locate Missing Audio Files");
-        metrics.assert_weight(
-            "dialog-heading",
-            TextRole::Title2,
-            FontWeight::BOLD,
-            rgb(palette::EMPHASIS).into(),
-        );
+        probe::Probe::assert_named_dialog(&mut view, "Locate Missing Audio Files");
         for heading in ["Original File", "New File"] {
             metrics.assert_label(heading, TextRole::Headline, rgb(palette::MUTED).into());
         }
@@ -106,6 +100,17 @@ fn populated_audio_repair_distinguishes_row_actions_and_cancels_staged_files(
             metrics.assert_label(column, TextRole::Body, rgb(palette::FOREGROUND).into());
         }
         let list = view.debug_bounds("missing-audio-scroll").unwrap();
+        let frame = view.debug_bounds("dialog-0").unwrap();
+        // 12-unit top and bottom insets around the single Kit title line.
+        let title_band =
+            view.update(|window, _| crate::style::unit(44.).to_pixels(window.rem_size()));
+        let body = view.debug_bounds("missing-audio-assets").unwrap();
+        assert!(
+            (body.top() - frame.top() - title_band).abs() <= px(2.),
+            "{body:?} in {frame:?}"
+        );
+        assert!((list.left() - frame.left()).abs() <= px(2.));
+        assert!((list.right() - frame.right()).abs() <= px(2.));
         for (id, caption, name) in [
             (
                 ("missing-audio-browse", 0usize),

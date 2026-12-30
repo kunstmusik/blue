@@ -529,6 +529,7 @@ fn folder_create_rejects_invalid_names_and_cancel_sends_no_write(cx: &mut TestAp
     use super::organization::Mutation;
     let (_, mut view, requests) = organization_fixture(cx);
     context_organization(&mut view, "library-row-root", "library-create-folder");
+    crate::style::probe::Probe::assert_named_dialog(&mut view, "Create Folder");
     view.simulate_input("A/B");
     click_organization(&mut view, "library-organization-apply");
     assert!(view.debug_bounds("library-organization-error").is_some());
@@ -576,6 +577,16 @@ fn folder_delete_writes_only_the_confirmed_descendant_set(cx: &mut TestAppContex
             });
         });
         view.run_until_parked();
+        crate::style::probe::Probe::assert_named_dialog(&mut view, "Delete from Library?");
+        assert_eq!(
+            crate::style::probe::named_nodes(
+                &mut view,
+                gpui::Role::Label,
+                "Delete “Studies”? This removes 2 library nodes and cannot be undone.",
+            )
+            .len(),
+            1,
+        );
         click_organization(&mut view, button);
         if button == "library-organization-cancel" {
             assert_eq!(requests.borrow().len(), 1);
