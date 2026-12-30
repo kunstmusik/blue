@@ -5524,7 +5524,7 @@ Blue SHALL let users activate each displayed in-window prompt choice independent
 
 ### Requirement: Temporary preview of a collapsed auxiliary tab
 
-The workbench SHALL preview only the activated tab of a collapsed left, bottom or right dock over the existing workspace. Tab activation alone SHALL leave the group collapsed. Explicit Window commands, panel shortcuts, programmatic reveals and group zoom SHALL retain their established behavior. The preview SHALL dismiss on departure from its focus scope, subject to draft validation.
+The workbench SHALL preview only the activated tab of a collapsed left, bottom or right dock over the existing workspace. Tab activation alone SHALL leave the group collapsed. Explicit Window commands, panel shortcuts, programmatic reveals and group zoom SHALL retain their established behavior. The preview SHALL dismiss on departure from its focus scope, subject to draft validation. The preview SHALL resize independently and remember its size per panel and edge.
 
 #### Scenario: Select a collapsed tab
 
@@ -5579,6 +5579,24 @@ The workbench SHALL preview only the activated tab of a collapsed left, bottom o
 - **THEN** reveal its owning panel through the existing registry, without creating a duplicate
 - **AND** Shift+Escape on a focused preview pins it before applying group zoom
 - **AND** an explicit restore selects the visible preview in its group, or the original active tab if the preview has already been dismissed
+
+#### Scenario: Resize over a populated dock
+
+- **WHEN** a composer drags the inner edge of a minimized preview, even where it coincides with the splitter of an open dock
+- **THEN** the preview alone changes size live, stays anchored to its rail and tracks movement beyond its original bounds
+- **AND** the underlying dock retains its bounds, visibility, active tab, order and saved size through release, dismissal and reopening
+
+#### Scenario: Remember sizes independently
+
+- **WHEN** a composer resizes Mixer and Output to different heights, pins both, resizes the bottom dock and minimizes them again
+- **THEN** each uses the common group size while docked and recovers its own preview height when reopened
+- **AND** the workbench remembers separate left and right widths for each panel across layout saves and restarts, clamps to available space and accepts old layouts without preview sizes
+
+#### Scenario: Interrupt a resize
+
+- **WHEN** Escape, focus loss, a geometry or zoom change, preview switch, pin, float, close or layout reset interrupts a drag
+- **THEN** the workbench releases capture and discards the transient size, and a stale release cannot modify the current layout
+- **AND** resizing preserves draft validation, project history and dirty state
 
 ### Requirement: Resolved desktop text and workspace labels
 

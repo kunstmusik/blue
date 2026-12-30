@@ -1,5 +1,5 @@
 //! Render the workbench's minimized tabs and its current slideout.
-use super::{Pane, Workbench, transport};
+use super::{Pane, Workbench, geometry::splitter::Editor, transport};
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
@@ -14,6 +14,10 @@ use gpui_kit::{
 };
 
 mod label;
+mod resize;
+pub(super) use resize::PreviewResize;
+#[cfg(test)]
+mod resize_tests;
 
 // Window-local state lasts only while this edge is mounted. Re-reveal a
 // focused tab on a geometry change, but let the user scroll away by hand.
@@ -132,7 +136,14 @@ impl Workbench {
             .min_h_0()
             .child(body.size_full())
             .when_some(slideout, |center, (id, edge, extent, pane)| {
-                center.child(self.slideout_view(id, edge, extent, pane, rails, cx))
+                // Use this frame's available space for both drawing and the
+                // accessible value. Kit's measured bounds can still be from
+                // the previous frame while resizing the window.
+                let area = size(viewport.width - rails.left - rails.right, side_height);
+                let rem = window.rem_size();
+                let scale = crate::style::scale(rem);
+                let visible = resize::visible_extent(edge, area, rem, f32::from(extent) / scale);
+                center.child(self.slideout_view(id, edge, px(visible * scale), pane, rails, cx))
             });
         div()
             .flex()
@@ -309,6 +320,7 @@ impl Workbench {
         cx: &Context<Self>,
     ) -> Div {
         let title = pane.read(cx).title;
+        let pane_key = pane.read(cx).key;
         let label = self.rail_label(id, cx);
         let session = self.preview_focus.scope.clone();
         div()
@@ -321,7 +333,13 @@ impl Workbench {
             .min_h_0()
             .overflow_hidden()
             .occlude()
-            .border_1()
+            .border_b_1()
+            // The splitter paints the inner border and owns its outermost pixel.
+            .map(|overlay| match edge {
+                DockPlacement::Left => overlay.border_l_1().border_t_1(),
+                DockPlacement::Right => overlay.border_r_1().border_t_1(),
+                _ => overlay.border_l_1().border_r_1(),
+            })
             .border_color(rgb(palette::BORDER))
             .bg(rgb(palette::SURFACE))
             .shadow_lg()
@@ -432,6 +450,8 @@ impl Workbench {
                     .child(pane)
                     .children(self.panel_playhead(id, cx)),
             )
+            .child(self.preview_splitter(pane_key, edge, extent, cx))
+            .child(Self::capture(cx))
     }
 }
 

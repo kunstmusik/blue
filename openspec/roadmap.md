@@ -922,13 +922,7 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 ### Phase 362 — Independent resizing for minimized panel previews
 
-Reproduce with Mixer minimized and three other tabs open in the bottom dock. Open Mixer from its rail and drag the top edge up. The reported drag resized the underlying group and left it hidden on release. [Preview sizing](../apps/blue/src/workbench/presentation.rs) currently reads the dock's desired extent. Compare [Electron's dedicated slideout handle](../packages/blue-app/src/renderer/components/workbench/AuxiliarySlideout.tsx).
-
-Extend [temporary preview](specs/desktop-workbench/spec.md#requirement-temporary-preview-of-a-collapsed-auxiliary-tab) in OpenSpec. Give the [slideout](../apps/blue/src/workbench/rail.rs) its own resize handle and drag capture. Follow Apache NetBeans RCP's [per-panel, per-edge size model](https://github.com/apache/netbeans/blob/master/platform/core.windows/src/org/netbeans/core/windows/model/ModesSubModel.java#L241-L260) and [resize handling](https://github.com/apache/netbeans/blob/master/platform/core.windows/src/org/netbeans/core/windows/Central.java#L2752-L2760). Store preview height for the bottom and width for each side by stable panel identity and edge. While docked, every panel takes its group's current size. Docking and resizing the group must leave remembered preview sizes intact. Resize the preview live and keep it anchored above its rail. Preserve the underlying dock's bounds, visibility, selected tab, tab order and saved size throughout drag, release, dismissal and reopening. Verify the matching width behavior on both side rails.
-
-Test coincident splitters, movement outside the original bounds, cancellation, focus loss, zoom and constrained windows. Release capture on switch, pin, float, close or reset. Reject stale events. Keep existing draft guards and leave project history and dirty state unchanged.
-
-Check Mixer and Output at two different preview heights. Pin them into one dock, resize the group, minimize again and confirm each recovers its own height. Follow [NetBeans layout persistence](https://github.com/apache/netbeans/blob/master/platform/core.windows/src/org/netbeans/core/windows/PersistenceHandler.java#L650-L656) when saving preferences. Accept old layouts without size entries, clamp restored sizes to available space and never restore an open preview on launch.
+[Implemented and tested](specs/desktop-workbench/evidence.md#phase-362-independent-preview-sizes) independent preview resizing and per-panel, per-edge layout memory. Pinning uses the dock size. Reopening a preview restores its own size, clamped to available space.
 
 ### Phase 363 — Select and copy Output text
 

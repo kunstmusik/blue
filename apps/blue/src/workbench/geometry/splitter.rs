@@ -59,6 +59,21 @@ pub(in crate::workbench) trait Editor<F: Copy + PartialEq + 'static, K: Copy + '
         true
     }
 
+    // The trailing pane grows when the pointer moves toward the leading edge.
+    fn extent_delta(_key: K, delta: f32) -> f32 {
+        delta
+    }
+
+    fn current_handle(
+        &self,
+        _key: K,
+        _focus: &FocusHandle,
+        _window: &Window,
+        _cx: &Context<Self>,
+    ) -> bool {
+        true
+    }
+
     fn handle(handle: Handle<K>, cx: &Context<Self>) -> Stateful<Div> {
         let Handle {
             id,
@@ -69,7 +84,6 @@ pub(in crate::workbench) trait Editor<F: Copy + PartialEq + 'static, K: Copy + '
             dragging,
             key,
         } = handle;
-        let focus = focus.clone();
         // The grip stays a hairline. The focus outline scales inside the hit area.
         let grip = div()
             .debug_selector(move || format!("{id}-grip"))
@@ -85,14 +99,14 @@ pub(in crate::workbench) trait Editor<F: Copy + PartialEq + 'static, K: Copy + '
                 |el| el.h(px(1.)).w(unit(40.)),
                 |el| el.w(px(1.)).h(unit(40.)),
             );
-        div()
+        let element = div()
             .id(id)
             .debug_selector(move || id.into())
             .group(id)
             .role(Role::Splitter)
             .aria_label(label)
             .aria_value(format!("{extent:.0} pixels"))
-            .track_focus(&focus)
+            .track_focus(focus)
             .tab_index(0)
             .flex_none()
             .flex()
@@ -112,13 +126,28 @@ pub(in crate::workbench) trait Editor<F: Copy + PartialEq + 'static, K: Copy + '
                 |el| el.h(unit(DIVIDER)).w_full().cursor_row_resize(),
                 |el| el.w(unit(DIVIDER)).h_full().cursor_ew_resize(),
             )
-            .child(grip)
+            .child(grip);
+        Self::bind_handle(element, key, focus, stacked, cx)
+    }
+
+    fn bind_handle(
+        element: Stateful<Div>,
+        key: K,
+        focus: &FocusHandle,
+        stacked: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let focus = focus.clone();
+        let keyboard = focus.clone();
+        element
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();
-                    if !this.prepare_resize(window, cx) {
+                    if !this.current_handle(key, &focus, window, cx)
+                        || !this.prepare_resize(window, cx)
+                    {
                         return;
                     }
                     this.cancel_resize(cx);
@@ -158,6 +187,9 @@ pub(in crate::workbench) trait Editor<F: Copy + PartialEq + 'static, K: Copy + '
                 }),
             )
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if !this.current_handle(key, &keyboard, window, cx) {
+                    return;
+                }
                 let Some(delta) = key_delta(
                     stacked,
                     &event.keystroke.key,
@@ -169,7 +201,7 @@ pub(in crate::workbench) trait Editor<F: Copy + PartialEq + 'static, K: Copy + '
                 this.cancel_resize(cx);
                 let frame = this.split_frame(key, window, cx);
                 let current = this.extent(key, frame);
-                let next = Self::limit(key, frame, current + delta);
+                let next = Self::limit(key, frame, current + Self::extent_delta(key, delta));
                 if next != current {
                     this.commit(key, frame, next, cx);
                     cx.notify();
@@ -204,7 +236,7 @@ pub(in crate::workbench) trait Editor<F: Copy + PartialEq + 'static, K: Copy + '
         let next = Self::limit(
             key,
             frame,
-            drag.baseline + f32::from(delta / scale(window.rem_size())),
+            drag.baseline + Self::extent_delta(key, f32::from(delta / scale(window.rem_size()))),
         );
         if release {
             let changed = drag.baseline != next;

@@ -47,6 +47,7 @@ pub(super) struct Preferences {
     focus: std::cell::Cell<Option<PanelId>>,
     pub(super) focus_file: Option<std::path::PathBuf>,
     last: Option<Layout>,
+    preview_sizes: Vec<PreviewSize>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -65,6 +66,16 @@ struct Layout {
     windows: Vec<Detached>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     score_header_width: Option<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    preview_sizes: Vec<PreviewSize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewSize {
+    panel: String,
+    edge: DockPlacement,
+    extent: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -100,6 +111,7 @@ struct Plan {
     rails: Parked,
     closed: Parked,
     windows: Vec<FrameLayout>,
+    preview_sizes: Vec<PreviewSize>,
 }
 
 fn scale(cx: &App) -> f32 {
@@ -116,6 +128,8 @@ impl Layout {
                 }
             }
         }
+        self.preview_sizes
+            .retain(|size| !retired_panel(&size.panel));
         Return::remove_retired_panels(&mut self.rails);
         Return::remove_retired_panels(&mut self.closed);
 
@@ -194,6 +208,7 @@ impl Layout {
             closed: names.save(&closed, scale)?,
             windows,
             score_header_width: None,
+            preview_sizes: shell.preferences.preview_sizes.clone(),
         })
     }
 
@@ -289,7 +304,17 @@ impl Layout {
         {
             return None;
         }
+        let mut targets = HashSet::new();
+        if self.preview_sizes.iter().any(|size| {
+            !panes.contains_key(&size.panel)
+                || size.edge == DockPlacement::Center
+                || !(1.0..=65536.).contains(&size.extent)
+                || !targets.insert((&size.panel, size.edge))
+        }) {
+            return None;
+        }
         Some(Plan {
+            preview_sizes: self.preview_sizes.clone(),
             docks,
             rails,
             closed,
@@ -299,6 +324,37 @@ impl Layout {
 }
 
 impl Workbench {
+    pub(super) fn preview_size(&self, key: PanelKey, edge: DockPlacement) -> Option<f32> {
+        self.preferences
+            .preview_sizes
+            .iter()
+            .find(|size| size.panel == key.name() && size.edge == edge)
+            .map(|size| size.extent)
+    }
+
+    pub(super) fn save_preview_size(
+        &mut self,
+        key: PanelKey,
+        edge: DockPlacement,
+        extent: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let sizes = &mut self.preferences.preview_sizes;
+        if let Some(size) = sizes
+            .iter_mut()
+            .find(|size| size.panel == key.name() && size.edge == edge)
+        {
+            size.extent = extent;
+        } else {
+            sizes.push(PreviewSize {
+                panel: key.name().into(),
+                edge,
+                extent,
+            });
+        }
+        self.schedule_layout(cx);
+    }
+
     pub(super) fn named_panes(&self, cx: &App) -> HashMap<String, Entity<Pane>> {
         self.panes()
             .map(|pane| (pane.read(cx).key.name().to_owned(), pane.clone()))
@@ -360,6 +416,7 @@ impl Workbench {
 
     fn apply_layout(&mut self, mut plan: Plan, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_rails(cx);
+        self.preferences.preview_sizes = plan.preview_sizes;
         self.area.update(cx, |area, cx| {
             area.set_zoomed_out(window, cx);
             for PreparedDock {
@@ -555,6 +612,7 @@ impl Workbench {
         self.preferences.reveal.set(None);
         self.preferences.focus.set(None);
         self.preferences.focus_file = None;
+        self.preferences.preview_sizes.clear();
         self.reset_live_splitters(cx);
         self.layout(window, cx);
         if self.preferences.ready {

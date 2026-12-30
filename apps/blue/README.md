@@ -532,6 +532,11 @@ When panel tabs overflow, click an edge chevron or scroll over the tabs to brows
 
 Drag tabs to move or split groups. For auxiliary panels, drop on the left, bottom or right edge, including an empty edge. Hold Shift during an edge drag to move the whole group. A lone tab has a drag grip. Right-click the tab title or open the group menu for move and minimize commands. Labels run down the left edge and up the right edge. Scroll each edge to reach more tabs. Click a minimized or collapsed tab to preview just that panel over your work. Click it again, click outside, or move focus to a different control or window to hide it. Menus and file pickers belonging to the panel can stay open. Correct or cancel a rejected field before leaving. Use **Dock** to pin that panel or the restore button to reopen the group. Toggling a dock preserves tabs you minimized separately.
 
+Drag the inner edge of a preview to resize it without moving the dock underneath.
+Press Escape during a drag to cancel. Blue remembers each panel’s preview height
+at the bottom and its width on each side. A pinned panel uses the group size.
+**Reset Windows** also clears remembered preview sizes.
+
 Use **View → Zoom Panel Group**, Shift+Escape or the Kit maximize control to expand and restore a group inside the workbench. This leaves application zoom and OS fullscreen unchanged. **View** toggles dock visibility. **Window → Reset Windows** keeps editor buffers and undo stacks. Closing a panel retains its view for this project window. Inline fields follow their usual validation on blur. Finish or cancel a rejected field before leaving the panel. Cmd/Ctrl+W in the main window still follows the document close policy.
 
 Blue remembers the layout for the next window of the same kind, including after a restart.

@@ -9,6 +9,8 @@ pub(super) const PANEL_POPUP: &str = "BluePanelPopup";
 
 pub(super) struct PreviewFocus {
     pub(super) scope: FocusHandle,
+    pub(super) splitter: FocusHandle,
+    pub(super) resize: Option<super::rail::PreviewResize>,
     departure: Option<Subscription>,
     transient: Option<Subscription>,
     queued: bool,
@@ -18,6 +20,8 @@ impl PreviewFocus {
     pub(super) fn new(cx: &App) -> Self {
         Self {
             scope: cx.focus_handle(),
+            splitter: cx.focus_handle(),
+            resize: None,
             departure: None,
             transient: None,
             queued: false,

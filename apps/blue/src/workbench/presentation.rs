@@ -218,10 +218,9 @@ impl Workbench {
         let rails = self.rails.read(cx);
         let id = rails.open?;
         let edge = rails.active(id)?.placement;
-        let extent = self.extents.iter().find(|e| e.placement == edge)?;
-        let scale = crate::style::scale(component::Theme::global(cx).font_size);
-        let height = extent.desired * (scale / extent.resized_at.unwrap_or(1.));
-        Some((id, edge, height, self.pane_by_id(id)?))
+        let pane = self.pane_by_id(id)?;
+        let extent = self.preview_pixels(pane.read(cx).key, edge, cx);
+        Some((id, edge, extent, pane))
     }
 
     fn notify_activity(&self, panel: PanelId, active: bool, cx: &mut App) {

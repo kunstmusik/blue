@@ -1469,3 +1469,53 @@ fn invalid_score_header_width_is_rejected_atomically(cx: &mut TestAppContext) {
         assert!((timeline.read(cx).split_width() - 200.).abs() <= 1.);
     });
 }
+
+#[gpui::test]
+fn preview_sizes_accept_v1_omission_and_reject_invalid_entries_before_applying(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, shell, _view) = no_phrase_project(cx);
+    cx.read(|cx| {
+        let s = shell.read(cx);
+        let original = Layout::capture(s, cx).unwrap();
+        let legacy = serde_json::to_value(&original).unwrap();
+        assert!(legacy.get("preview_sizes").is_none());
+        let mut layout: Layout = serde_json::from_value(legacy).unwrap();
+        assert!(layout.prepare(s, cx).is_some());
+        let valid = super::PreviewSize {
+            panel: PanelKey::Output.name().into(),
+            edge: DockPlacement::Bottom,
+            extent: 6000.,
+        };
+        layout.preview_sizes.push(valid.clone());
+        assert!(layout.prepare(s, cx).is_some());
+        for bad in [
+            valid.clone(),
+            super::PreviewSize {
+                edge: DockPlacement::Center,
+                ..valid.clone()
+            },
+            super::PreviewSize {
+                panel: "MissingPane".into(),
+                ..valid.clone()
+            },
+            super::PreviewSize {
+                extent: f32::NAN,
+                ..valid.clone()
+            },
+            super::PreviewSize {
+                extent: 0.,
+                ..valid.clone()
+            },
+            super::PreviewSize {
+                extent: 65537.,
+                ..valid.clone()
+            },
+        ] {
+            layout.preview_sizes.push(bad);
+            assert!(layout.prepare(s, cx).is_none());
+            layout.preview_sizes.pop();
+        }
+        assert_eq!(Layout::capture(s, cx).unwrap(), original);
+    });
+}

@@ -84,6 +84,8 @@ The [packaged Linux rollback check](specs/desktop-workbench/evidence.md#phase-35
 
 ## Window panels
 
+[Preview resizing](specs/desktop-workbench/evidence.md#phase-362-independent-preview-sizes) uses a dedicated grip like Electron. Each panel remembers a separate dimension on each edge, following NetBeans RCP.
+
 [Constrained dialogs](specs/desktop-workbench/evidence.md#phase-351-constrained-dialogs) have simulated control and focus checks. [Completion and managed hints](specs/desktop-workbench/evidence.md#phase-351-managed-overlays) have simulated popup checks. Full label fit and screen reader output remain open.
 
 [Window command checks](specs/desktop-workbench/visual-audit.md#phase-350-window-commands) cover all 26 shared commands in the simulated dispatch tree, including Libraries with unavailable storage. The [populated navigation matrix](specs/desktop-workbench/visual-audit.md#phase-350-populated-navigation) adds text and Score dispatch, traversal and editor overflow. Native menus and matched visual comparisons remain partial.

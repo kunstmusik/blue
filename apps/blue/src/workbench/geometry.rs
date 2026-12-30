@@ -49,6 +49,11 @@ impl Workbench {
         let previous = self.geometry.replace((viewport, scale));
         let old_scale = previous.map_or(scale, |(_, factor)| factor);
         let same_geometry = previous == self.geometry;
+        if !same_geometry {
+            // A gesture measured against the previous viewport, zoom or rail
+            // layout cannot resume even if those dimensions later return.
+            self.preview_focus.resize = None;
+        }
 
         let rails = self.rail_items(cx);
         let rail_extent = |placement, extent| {
