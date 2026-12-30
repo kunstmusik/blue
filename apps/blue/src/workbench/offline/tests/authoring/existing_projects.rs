@@ -1,19 +1,28 @@
-//! Opt-in desktop performance of two reviewed Electron originals. Read the
+//! Opt-in desktop performance of reviewed Electron originals. Read the
 //! examples only at test time so ordinary desktop builds remain independent.
 use super::{
     Entity, ProjectDocument, ProjectEditor, ProjectOperation, TestAppContext, VisualTestContext,
     Workbench, Workers, capture, click, drive, fs, gpui, read, render, submit, test_support,
     wait_for_render_worker, wait_until, welcome, workbench,
 };
-use blue_data::project::{MixerChannel, MixerChannelKind, MixerEdit, ScriptKind};
+use blue_data::project::{
+    MarkerEdit, MarkerPatch, MixerChannel, MixerChannelKind, MixerEdit, ScriptKind,
+};
 use std::{
     env,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy, Debug)]
+enum Edit {
+    MasterGain,
+    Marker,
+}
+
 struct Case {
-    file: &'static str,
+    edit: Edit,
+    source: &'static str,
     digest: &'static str,
     realtime_rate: u32,
     configured_output: Option<&'static str>,
@@ -25,7 +34,8 @@ fn reviewed_mixer(cx: &mut TestAppContext) {
     exercise(
         cx,
         Case {
-            file: "mixer.blue",
+            edit: Edit::MasterGain,
+            source: "packages/blue-app/assets/examples/features/mixer.blue",
             digest: "23c69812998a56980badba939078ad1cd9c234f5372ff8b0608fea6fef63fd9e",
             realtime_rate: 48_000,
             configured_output: Some("mixer.wav"),
@@ -39,7 +49,8 @@ fn reviewed_blue_live_midi(cx: &mut TestAppContext) {
     exercise(
         cx,
         Case {
-            file: "blueLiveMidi.blue",
+            edit: Edit::MasterGain,
+            source: "packages/blue-app/assets/examples/features/blueLiveMidi.blue",
             digest: "cddcbf3ef832c5705f98f02a425908a2650929780bde4a39cb5d7a2d8c2f405d",
             realtime_rate: 44_100,
             configured_output: None,
@@ -47,14 +58,46 @@ fn reviewed_blue_live_midi(cx: &mut TestAppContext) {
     );
 }
 
+// These projects retain legacy Blue Live command lines. Exercise only
+// Score through the same paced null server and temporary disk destination.
+#[gpui::test]
+#[ignore = "requires full checkout, BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; Score only, paced null and temporary WAV only"]
+fn reviewed_piano_roll(cx: &mut TestAppContext) {
+    exercise(
+        cx,
+        Case {
+            edit: Edit::Marker,
+            source: "packages/blue-app/assets/examples/soundObjects/pianoRoll.blue",
+            digest: "d80f15a9a1587513a6bbc6b9963415528f60f8beebacb5e81e359e6a362e8975",
+            realtime_rate: 44_100,
+            configured_output: Some("pianoRoll.wav"),
+        },
+    );
+}
+
+#[gpui::test]
+#[ignore = "requires full checkout, BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; Score only, paced null and temporary WAV only"]
+fn reviewed_line_object_two(cx: &mut TestAppContext) {
+    exercise(
+        cx,
+        Case {
+            edit: Edit::Marker,
+            source: "packages/blue-app/assets/examples/soundObjects/lineObject2.blue",
+            digest: "9b99964e292befb3d70dffd6f98602ed3775f73e0be60d2347ac9ae33b3487f6",
+            realtime_rate: 44_100,
+            configured_output: Some("lineObject2.wav"),
+        },
+    );
+}
+
 impl Case {
     fn reviewed_bytes(&self) -> Vec<u8> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let source = format!("packages/blue-app/assets/examples/features/{}", self.file);
+        let source = self.source;
         let manifest = fs::read(root.join("rust/parity/generation-manifest.json")).unwrap();
         let entries: Vec<serde_json::Value> = serde_json::from_slice(&manifest).unwrap();
-        let bytes = fs::read(root.join(&source)).unwrap();
-        check_review(&entries, &source, self.digest, &bytes)
+        let bytes = fs::read(root.join(source)).unwrap();
+        check_review(&entries, source, self.digest, &bytes)
             .unwrap_or_else(|reason| panic!("{source}: {reason}"));
         eprintln!("{source} verified {}", self.digest);
         bytes
@@ -132,11 +175,47 @@ fn master(doc: &ProjectDocument) -> MixerChannel {
         .unwrap()
 }
 
+impl Edit {
+    fn operation(self, doc: &ProjectDocument) -> ProjectOperation {
+        match self {
+            Self::MasterGain => {
+                ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetChannelLevel {
+                    target: master(doc).id,
+                    level: -6.,
+                }))
+            }
+            Self::Marker => ProjectOperation::Marker(MarkerPatch {
+                document: doc.document_id().into(),
+                revision: doc.revision(),
+                op: MarkerEdit::Add {
+                    beat: 4.,
+                    name: Some("Study cue".into()),
+                },
+            }),
+        }
+    }
+
+    fn verify(self, doc: &ProjectDocument, edited: bool) {
+        match self {
+            Self::MasterGain => assert_eq!(master(doc).level, if edited { -6. } else { 0. }),
+            Self::Marker => {
+                assert!(!doc.mixer_snapshot().enabled);
+                let markers = doc.marker_state().unwrap().markers;
+                assert_eq!(markers.len(), usize::from(edited));
+                if edited {
+                    assert_eq!(markers[0].name, "Study cue");
+                    assert_eq!(markers[0].beat, Some(4.));
+                }
+            }
+        }
+    }
+}
+
 fn open(
     cx: &mut TestAppContext,
     path: &Path,
     case: &Case,
-    level: f64,
+    edited: bool,
 ) -> (VisualTestContext, Entity<Workbench>, Entity<ProjectEditor>) {
     let mut view = welcome(cx);
     click(&mut view, "welcome-open");
@@ -148,9 +227,11 @@ fn open(
         let p = project.read(cx);
         assert!(same_file::is_same_file(p.path().unwrap(), path).unwrap());
         let history = p.history().unwrap();
-        assert!(!history.dirty() && history.undo_label().is_none());
+        assert!(
+            !history.dirty() && history.undo_label().is_none() && history.redo_label().is_none()
+        );
         let doc = history.document();
-        assert_eq!(master(doc).level, level);
+        case.edit.verify(doc, edited);
         let props = p.project_properties().unwrap();
         assert_eq!(props.filename, case.configured_output.unwrap_or_default());
         assert!(!props.audio_in && !props.midi_in && !props.midi_out);
@@ -169,7 +250,7 @@ fn open(
             .csd()
             .unwrap_or_else(|| panic!("desktop generation failed: {:?}", p.diagnostics()));
         assert!(!csd.is_empty());
-        eprintln!("Opened Master {level} dB, generated {} bytes", csd.len());
+        eprintln!("Opened edited={edited}, generated {} bytes", csd.len());
     });
     (view, shell, project)
 }
@@ -296,41 +377,44 @@ fn exercise(cx: &mut TestAppContext, case: Case) {
         eprintln!("{key} {tool:?}");
     }
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(case.file);
+    let filename = Path::new(case.source).file_name().unwrap();
+    let path = dir.path().join(filename);
     fs::write(&path, &original).unwrap();
     test_support::init(cx);
     cx.update(|cx| crate::recents::install_at(dir.path().join("recents.json"), cx));
 
     eprintln!("Unedited example");
-    let (mut view, shell, project) = open(cx, &path, &case, 0.);
+    let (mut view, shell, project) = open(cx, &path, &case, false);
     let before = perform(cx, &mut view, &shell, dir.path(), &case);
     assert_eq!(fs::read(&path).unwrap(), original);
     let edited = dir.path().join("edited");
     fs::create_dir(&edited).unwrap();
-    let copy = edited.join(case.file);
+    let copy = edited.join(filename);
 
-    eprintln!("Edit Master, undo, redo and Save As");
-    let initial = read(&mut view, &project, master);
-    submit(&mut view, &shell, |doc| {
-        ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::SetChannelLevel {
-            target: initial.id.clone(),
-            level: -6.,
-        }))
+    eprintln!("Edit {:?}, undo, redo and Save As", case.edit);
+    let initial = read(&mut view, &project, |doc| match case.edit {
+        Edit::MasterGain => Some(master(doc).id),
+        Edit::Marker => None,
     });
-    let check = |cx: &gpui::App, level| {
+    submit(&mut view, &shell, |doc| case.edit.operation(doc));
+    let check = |cx: &gpui::App, edited| {
         let history = project.read(cx).history().unwrap();
-        let channel = master(history.document());
-        assert_eq!(channel.id, initial.id);
-        assert_eq!(channel.level, level);
-        assert_eq!(history.dirty(), level != 0.);
+        let doc = history.document();
+        if let Some(id) = &initial {
+            assert_eq!(&master(doc).id, id);
+        }
+        case.edit.verify(doc, edited);
+        assert_eq!(history.dirty(), edited);
+        assert_eq!(history.undo_label().is_some(), edited);
+        assert_eq!(history.redo_label().is_some(), !edited);
     };
-    cx.read(|cx| check(cx, -6.));
+    cx.read(|cx| check(cx, true));
     view.dispatch_action(crate::UndoProject);
     view.run_until_parked();
-    cx.read(|cx| check(cx, 0.));
+    cx.read(|cx| check(cx, false));
     view.dispatch_action(crate::RedoProject);
     view.run_until_parked();
-    cx.read(|cx| check(cx, -6.));
+    cx.read(|cx| check(cx, true));
     view.dispatch_action(crate::SaveAsProject);
     view.run_until_parked();
     assert!(cx.did_prompt_for_new_path());
@@ -351,13 +435,20 @@ fn exercise(cx: &mut TestAppContext, case: Case) {
         "Edited example on fresh reopen {}",
         blue_host::sha256_hex(saved.as_bytes())
     );
-    let (mut view, shell, project) = open(cx, &copy, &case, -6.);
+    let (mut view, shell, project) = open(cx, &copy, &case, true);
     let after = perform(cx, &mut view, &shell, &edited, &case);
     assert_eq!(after.frames, before.frames);
+    let expected_db = match case.edit {
+        Edit::MasterGain => -6.,
+        Edit::Marker => 0.,
+    };
     for (raw, changed) in before.rms.into_iter().zip(after.rms) {
         let db = 20. * (changed / raw).log10();
         eprintln!("Measured disk level change {db:.3} dB");
-        assert!((db + 6.).abs() < 0.25, "expected -6 dB, measured {db} dB");
+        assert!(
+            (db - expected_db).abs() < 0.25,
+            "expected {expected_db} dB, measured {db} dB"
+        );
     }
     assert_eq!(fs::read_to_string(&copy).unwrap(), saved);
     assert_eq!(fs::read(&path).unwrap(), original);
