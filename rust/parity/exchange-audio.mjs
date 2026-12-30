@@ -1,4 +1,4 @@
-// Opt-in only. Verify both full exchanges before running any reviewed disk CSD.
+// Opt-in only. Verify every exchange before running any reviewed disk CSD.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -15,8 +15,7 @@ import { referenceRequire } from './reference-build.mjs';
 
 const engine = process.env.BLUE_ENGINE_PATH;
 assert.ok(engine && isAbsolute(engine), 'Set BLUE_ENGINE_PATH to the absolute Blue Engine path.');
-const directory = 'packages/blue-app/assets/examples/features/';
-// Original, TypeScript level edit, Rust timing edit. Never refresh from the manifest.
+// Original, TypeScript edit, Rust edit. Never refresh from the manifest.
 const approved = {
   'mixer.blue': [
     '28846eb4a334e17d4ee3f0dea86e2b476bc7e9c688731ff427af08dea984af62',
@@ -28,9 +27,26 @@ const approved = {
     '8fecbb235d509a68736f01b37082ab7e66ac9cb2e758ea2793cdf7e1e75f0d50',
     'd9961c907fbf8b0e23a69ed28c7839d974a11846856c70615b448296e583d679',
   ],
+  'lineObject2.blue': [
+    'dbb3cb41d1fca0c390819f81b40c5b9eb226e5e28119e20f99287f3a68abfb85',
+    'f6c74fce0efa0b16f2d272b1c7202fc6fd8f6ae077009c331e5442ee36019635',
+    'e06708b9273b6c66cade65616bd96d78d72fc584a909f0bed6fdaa46c662d296',
+  ],
+  'pianoRoll.blue': [
+    '47c3aa7212d443b44602bf802dec59ef59fbd69d833bbb46c1ff340dc6b58609',
+    '68d6415c8c7575047d7833519464fe7eedcf1994097172e7c8a9af894d88cf1a',
+    'e7c9adddac1ce572df7e4f2a622ec10856dfa8a8f87e9ff3226ae14bbceb5681',
+  ],
 };
 
-const names = Object.keys(approved).map((file) => 'bundled exchange ' + directory + file);
+const framesByStage = {
+  'mixer.blue': [176400, 176400, 176400],
+  'blueLiveMidi.blue': [298364, 298364, 356188],
+  'lineObject2.blue': [914386, 914386, 914386],
+  'pianoRoll.blue': [705600, 705600, 705600],
+};
+const originals = reviewedExamples();
+const names = originals.map(({ path }) => 'bundled exchange ' + path);
 const suite = projectSuite((_family, name) => names.includes(name));
 assert.equal(suite.matched, names.length);
 const suffix = process.platform === 'win32' ? '.exe' : '';
@@ -56,20 +72,27 @@ suite.verifyProjects('Native Rust', native);
 suite.verifyProjects('Node WASM', wasm);
 
 const { readProjectXml } = referenceRequire('index.js');
-const originals = reviewedExamples();
-const plans = Object.keys(approved).map((file) => {
-  const path = directory + file;
+function handoffs(result) {
+  if (result.arrangement) return [result.arrangement.before, result.arrangement.reopened];
+  return [
+    { xml: result.before, csd: result.csd[1] },
+    { xml: result.edited, csd: result.csd[3] },
+  ];
+}
+
+const plans = originals.map(({ path, xml: original }) => {
+  const file = path.split('/').at(-1);
   const i = suite.cases.findIndex(({ name }) => name === 'bundled exchange ' + path);
   assert.ok(i >= 0, path);
-  const original = originals.find((item) => item.path === path);
-  const scores = [original.xml, native[i].before, native[i].edited].map((xml, stage) => {
+  const edits = handoffs(native[i]);
+  const nodeEdits = handoffs(wasm[i]);
+  const scores = [original, ...edits.map(({ xml }) => xml)].map((xml, stage) => {
     const loaded = readProjectXml(xml);
     assert.ok(loaded.ok, path);
     const csd = loaded.value.toDiskCSD();
     if (!stage) return { ts: csd };
-    const reload = stage === 1 ? 1 : 3;
-    const rust = native[i].csd[reload].toDiskCSD;
-    const node = wasm[i].csd[reload].toDiskCSD;
+    const rust = edits[stage - 1].csd.toDiskCSD;
+    const node = nodeEdits[stage - 1].csd.toDiskCSD;
     return { ts: csd, rust, node };
   });
   return { file, scores };
@@ -78,9 +101,8 @@ const plans = Object.keys(approved).map((file) => {
 const dir = mkdtempSync(join(tmpdir(), 'blue-exchange-'));
 try {
   runApproved(plans, approved, ({ file, scores }) => {
-    const mixer = file === 'mixer.blue';
     const samples = scores.map(({ ts, rust, node }, stage) => {
-      const frames = mixer ? 176400 : stage === 2 ? 356188 : 298364;
+      const frames = framesByStage[file][stage];
       const stem = file + '-' + stage;
       const pcm = renderPcm(engine, dir, stem + '-ts', ts, rate);
       assert.equal(pcm.length, frames * 4, stem);

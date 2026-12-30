@@ -1197,21 +1197,32 @@ function exerciseArrangement(handle, edits) {
   const patch = () => JSON.parse(handle.patch(undefined, '{}'));
   const before = snapshot();
   let previous = before;
-  let lastPatch;
+  let replayLastPatch;
   const steps = edits.map(({ op, edit, copy, remember, outcome, reject, opcodeOwner }) => {
     const { document, revision } = patch();
     if (edit) {
+      const identities = () =>
+        JSON.stringify(targets().map(({ arrangementId, id }) => [arrangementId, id]));
+      const beforeIds = identities();
+      const checkIds = (stage) => {
+        if (identities() !== beforeIds)
+          throw new Error('Instrument identity changed after ' + stage);
+      };
       const input = handle.patch(
         undefined,
         JSON.stringify({ instrument: { ...edit, target: ids.get(edit.target) } }),
       );
       const inverse = handle.applyPatch(input);
+      checkIds('text edit');
+      replayLastPatch = () => handle.applyPatch(input);
       const changed = snapshot();
       if (changed.xml === previous.xml) throw new Error('Instrument text patch made no change');
       const redo = handle.applyPatch(inverse);
+      checkIds('text undo');
       if (JSON.stringify(snapshot()) !== JSON.stringify(previous))
         throw new Error('Instrument text inverse did not restore original content');
       handle.applyPatch(redo);
+      checkIds('text redo');
       if (JSON.stringify(snapshot()) !== JSON.stringify(changed))
         throw new Error('Instrument text redo did not restore edited content');
     } else {
@@ -1241,8 +1252,8 @@ function exerciseArrangement(handle, edits) {
       } else if (change && change.target !== wire.target)
         throw new Error('Arrangement edit changed a different target');
       if (outcome !== null) {
-        lastPatch = input;
-        expectError(() => apply(input));
+        replayLastPatch = () => apply(input);
+        expectError(replayLastPatch);
       }
       const present = new Set(targets().map(({ id }) => id));
       const affected = change?.target;
@@ -1259,7 +1270,7 @@ function exerciseArrangement(handle, edits) {
   });
   const report = JSON.parse(handle.loadXml(previous.xml, 'saved.blue', 'arrangement-reload'));
   if (!report.ok) throw new Error('Arrangement reload failed');
-  expectError(() => apply(lastPatch));
+  expectError(replayLastPatch);
   const reopened = snapshot();
   if (JSON.stringify(reopened) !== JSON.stringify(previous))
     throw new Error('Arrangement XML reload changed the snapshot');

@@ -3,9 +3,17 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { reviewedExamples } from './bundled-exchange.mjs';
 
-test('either changed example blocks the complete exchange before loading', () => {
+test('any changed example blocks the complete exchange before loading', () => {
   const inputs = reviewedExamples();
-  assert.equal(inputs.length, 2);
+  assert.deepEqual(
+    inputs.map(({ path }) => path.split('/').slice(-2).join('/')),
+    [
+      'features/mixer.blue',
+      'features/blueLiveMidi.blue',
+      'soundObjects/lineObject2.blue',
+      'soundObjects/pianoRoll.blue',
+    ],
+  );
   for (const { path } of inputs) {
     const read = (url) => {
       const copy = readFileSync(url);

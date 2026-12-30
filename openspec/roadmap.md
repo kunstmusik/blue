@@ -966,7 +966,7 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 ### Phase 373 — Real project exchange
 
-Extend bidirectional edit and reopen checks and compare measured offline audio for more bundled projects with the historical reference.
+[Four reviewed exchanges](specs/csd-generation/evidence.md#phase-373-instrument-edit-exchange) passed with native Rust, Node and Chromium WASM. New LineObject2 and PianoRoll edits passed measured offline comparisons.
 
 ### Phase 374 — Rendered desktop checks
 

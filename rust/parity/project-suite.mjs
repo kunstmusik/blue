@@ -547,12 +547,28 @@ export function projectSuite(matches, prefixes = new Map()) {
       });
       expected.push(mixerReference(name, xml, mixerSteps, load));
     } else if (options?.exchange) {
-      const { before, change, verifyExchange } = prepareExchange(
+      const { before, change, arrangementSteps, verifyExchange } = prepareExchange(
         options.exchange,
         readProjectXml,
         compilePair,
       );
-      evaluate(name, before, { change, verifyExchange });
+      if (arrangementSteps) {
+        const prefix = prefixes.get(name) ?? randomUUID();
+        cases.push({ name, xml: before, edit: {}, prefix, arrangementSteps });
+        const diagnostics = readProjectXml(before, {
+          kind: 'project',
+          label: 'saved.blue',
+        }).diagnostics;
+        const reference = arrangementReference(
+          name,
+          before,
+          arrangementSteps,
+          instrumentReference,
+          (xml) => load(xml, diagnostics),
+        );
+        reference.arrangement.diagnostics = diagnostics;
+        expected.push({ ...reference, verifyExchange });
+      } else evaluate(name, before, { change, verifyExchange });
     } else evaluate(name, xml, options);
   }
   return {
@@ -1370,6 +1386,15 @@ function verifyProjects(host, results, cases, expected) {
   for (const [i, result] of results.entries()) {
     const label = host + ' / ' + cases[i].name;
     const reference = expected[i];
+    if (reference?.arrangement && reference.verifyExchange) {
+      const { verifyExchange, ...expectedResult } = reference;
+      assert.deepEqual(result, expectedResult, label);
+      const { reopened, diagnostics } = result.arrangement;
+      const returned = load(reopened.xml, diagnostics);
+      assert.equal(returned.saveToString(), reopened.xml, label + ' TS re-save');
+      verifyExchange(returned, result.arrangement, label);
+      continue;
+    }
     if (reference?.scheduledScore || reference?.preparedTrack) {
       assert.deepEqual(result, reference, label);
       continue;

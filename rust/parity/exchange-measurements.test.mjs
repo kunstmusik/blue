@@ -38,18 +38,53 @@ test('held note loses 4 dB and releases later with a silent tail', () => {
   assert.throws(() => verify(original, level, timing), /audible tail/);
 });
 
-test('a changed final disk digest blocks the entire render batch', () => {
+test('a changed final disk digest or independently altered Rust result blocks all rendering', () => {
   const scores = ['original', 'level', 'timing'].map((ts) => ({ ts, rust: ts, node: ts }));
   const hashes = scores.map(({ ts }) => createHash('sha256').update(ts).digest('hex'));
   const plans = ['first', 'last'].map((file) => ({ file, scores: structuredClone(scores) }));
-  plans[1].scores[2] = { ts: 'changed', rust: 'changed', node: 'changed' };
   let calls = 0;
-  assert.throws(
-    () =>
-      runApproved(plans, { first: hashes, last: hashes }, () => {
-        calls += 1;
-      }),
-    /last disk CSD changed at stage 2/,
-  );
+  const run = () =>
+    runApproved(plans, { first: hashes, last: hashes }, () => {
+      calls += 1;
+    });
+  plans[1].scores[2] = { ts: 'changed', rust: 'changed', node: 'changed' };
+  assert.throws(run, /last disk CSD changed at stage 2/);
+  plans[1].scores[2] = { ...scores[2], rust: 'changed' };
+  assert.throws(run, /last Rust/);
+  plans[1].scores[2] = { ...scores[2], node: 'changed' };
+  assert.throws(run, /last WASM/);
   assert.equal(calls, 0);
+});
+
+test('LineObject edits halve the isolated voices independently', () => {
+  const original = signal(21, [0, 1000]);
+  const first = signal(21, [0, 500], [18, 1000]);
+  const both = signal(21, [0, 500]);
+  const verify = (...stages) => verifyEdits('lineObject2.blue', stages);
+  verify(original, first, both);
+  assert.throws(() => verify(original, both, both), /voice 2/);
+  assert.throws(() => verify(original, first, first), /gain/);
+  assert.throws(() => verify(original, first, signal(21, [0, 500], [18, -500])), /gain/);
+  assert.throws(() => verify(original, signal(21, [0, -500], [18, 1000]), both), /gain/);
+  both.writeInt16LE(900, rate * 4);
+  assert.throws(() => verify(original, first, both), /voice 1/);
+});
+
+test('PianoRoll edits halve both active channels twice', () => {
+  const original = signal(16, [0, 1000]);
+  const first = signal(16, [0, 500]);
+  const both = signal(16, [0, 250]);
+  const verify = (...stages) => verifyEdits('pianoRoll.blue', stages);
+  verify(original, first, both);
+  assert.throws(() => verify(original, first, first), /gain/);
+  assert.throws(() => verify(signal(16), signal(16), signal(16)), /gain/);
+  assert.throws(() => verify(original, first, signal(16, [0, -250])), /gain/);
+  assert.throws(() => verify(original, first, signal(16, [0, 250], [15, 0])), /gain/);
+  const tail = Buffer.from(both);
+  tail.writeInt16LE(252, tail.length - 2);
+  assert.throws(() => verify(original, first, tail), /channel 1 gain/);
+  tail.writeInt16LE(251, tail.length - 2);
+  verify(original, first, tail);
+  for (let i = 2; i < both.length; i += 4) both.writeInt16LE(500, i);
+  assert.throws(() => verify(original, first, both), /channel 1/);
 });

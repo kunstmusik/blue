@@ -38,7 +38,43 @@ function rms(pcm, start, end) {
   return Math.sqrt(energy / (samples.length / 2));
 }
 
+// Compare each active channel independently. Tolerate PCM16 rounding.
+function halfGain(a, b) {
+  assert.equal(b.length, a.length);
+  for (const channel of [0, 1]) {
+    let input = 0;
+    let output = 0;
+    for (let i = channel * 2; i < a.length; i += 4) {
+      const sample = a.readInt16LE(i);
+      const edited = b.readInt16LE(i);
+      // Each render quantizes independently. Allow one PCM16 step after halving.
+      if (Math.abs(edited - sample / 2) > 1)
+        assert.fail(
+          `channel ${channel} gain at window frame ${Math.floor(i / 4)}: ${sample} to ${edited}`,
+        );
+      input += sample ** 2;
+      output += edited ** 2;
+    }
+    const gain = Math.sqrt(output / input);
+    assert.ok(Math.abs(gain - 0.5) < 0.005, 'channel ' + channel + ' gain ' + gain);
+  }
+}
+
 export function verifyEdits(file, [original, level, timing]) {
+  if (file === 'lineObject2.blue') {
+    // Only voice 1 plays before 3.1875 seconds. Only voice 2 remains after 18.
+    halfGain(window(original, 0.25, 3), window(level, 0.25, 3));
+    assert.ok(window(original, 18, 20).equals(window(level, 18, 20)), 'voice 2 changed early');
+    halfGain(window(level, 18, 20), window(timing, 18, 20));
+    assert.ok(window(level, 0.25, 3).equals(window(timing, 0.25, 3)), 'voice 1 changed again');
+    return;
+  }
+  if (file === 'pianoRoll.blue') {
+    // The horn and the stereo pass-through each halve the signal.
+    halfGain(original, level);
+    halfGain(level, timing);
+    return;
+  }
   if (file === 'mixer.blue') {
     // Only one of two simultaneous voices loses 4 dB. The other now starts at 2/9 s.
     const gain = rms(level, 0, 2) / rms(original, 0, 2);
@@ -49,6 +85,7 @@ export function verifyEdits(file, [original, level, timing]) {
     assert.ok(late > 0.9 && late < 1.1, 'after delayed onset ' + late);
     return;
   }
+  assert.equal(file, 'blueLiveMidi.blue');
   // The held note moves its release from 4.765625 to ~6.61748 s.
   const held = rms(level, 1, 4);
   const db = 20 * Math.log10(held / rms(original, 1, 4));

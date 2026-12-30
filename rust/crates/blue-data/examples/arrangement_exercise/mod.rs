@@ -98,6 +98,13 @@ pub(super) fn exercise_arrangement(
         let history = doc.history_state();
         let original = snapshot(doc, true, include_opcodes);
         let outcome = if let Some(mut edit) = edit {
+            let identities = |doc: &ProjectDocument| {
+                doc.instrument_targets()
+                    .into_iter()
+                    .map(|target| (target.arrangement_id, target.id))
+                    .collect::<Vec<_>>()
+            };
+            let before_ids = identities(doc);
             edit.target = ids[&edit.target].clone();
             let operation = ProjectOperation::Text(doc.patch(
                 None,
@@ -106,7 +113,9 @@ pub(super) fn exercise_arrangement(
                     ..ProjectEdit::default()
                 },
             ));
-            let change = doc.submit(operation).unwrap().unwrap();
+            let change = doc.submit(operation.clone()).unwrap().unwrap();
+            assert_eq!(identities(doc), before_ids);
+            last_operation = Some(operation);
             assert!(matches!(
                 change.kind,
                 ChangeKind::Text {
@@ -117,9 +126,11 @@ pub(super) fn exercise_arrangement(
             let edited = snapshot(doc, true, include_opcodes);
             let committed = doc.history_state();
             let redo = doc.replay(&change.inverse).unwrap();
+            assert_eq!(identities(doc), before_ids);
             assert_eq!(doc.history_state(), history);
             assert_eq!(snapshot(doc, true, include_opcodes), original);
             doc.replay(&redo.inverse).unwrap();
+            assert_eq!(identities(doc), before_ids);
             assert_eq!(doc.history_state(), committed);
             assert_eq!(snapshot(doc, true, include_opcodes), edited);
             Some(String::from("text"))
