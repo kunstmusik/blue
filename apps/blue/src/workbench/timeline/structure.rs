@@ -341,17 +341,89 @@ impl Timeline {
         }
     }
 
+    pub(super) fn group_banner(
+        &self,
+        index: usize,
+        section: &Section<'_>,
+        processors_editable: bool,
+        paint: &ScorePaint<'_>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let sound = section.kind == SectionKind::Poly;
+        let label = if section.name.trim().is_empty() {
+            section.kind.label().to_owned()
+        } else if sound {
+            section.name.to_owned()
+        } else {
+            format!("{}  ·  {}", section.kind.label(), section.name)
+        };
+        let group = self.path.is_empty().then(|| &self.groups[index]);
+        let name = div()
+            .id(("group-name", index))
+            .debug_selector(move || format!("timeline-group-name-{index}"))
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .blue_text(TextRole::Callout)
+            .font_weight(FontWeight::NORMAL)
+            .text_color(rgb(if sound {
+                palette::MUTED
+            } else {
+                palette::LAYER_TEXT
+            }))
+            .child(crate::style::measured(label.clone()))
+            .when_some(group.filter(|_| sound), |el, group| {
+                let key = group.key.clone();
+                let generation = self.structure_generation;
+                el.when_some(self.structure_scope(true, paint, cx), |el, scope| {
+                    el.cursor_pointer()
+                        .aria_label(format!("Double-click to rename {label}"))
+                        .tooltip(move |window, cx| {
+                            crate::style::hint(format!("Double-click to rename {label}"))
+                                .build(window, cx)
+                        })
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            if event.click_count() == 2
+                                && this.structure_generation == generation
+                                && this.structure_current(&scope, window, cx)
+                                && this.audio_gesture.is_none()
+                                && this.timing_rows.drag_axis().is_none()
+                                && this.structure_popup.is_none()
+                            {
+                                this.rename_group(key.clone(), window, cx);
+                            }
+                        }))
+                })
+            });
+        div()
+            .debug_selector(move || format!("timeline-group-banner-{index}"))
+            .h(rems(ROW))
+            .flex_none()
+            .flex()
+            .items_center()
+            .bg(rgb(if sound {
+                palette::FIELD_BACKGROUND
+            } else {
+                palette::SURFACE
+            }))
+            .pl(unit(8.))
+            .pr(unit(4.))
+            .gap(unit(4.))
+            .child(name)
+            .when_some(group, |el, group| {
+                el.children(self.group_processor_control(group, processors_editable, cx))
+            })
+    }
+
     pub(super) fn group_spacers(
         &self,
         index: usize,
         count: usize,
-        editable: bool,
         paint: &ScorePaint<'_>,
         cx: &Context<Self>,
     ) -> (Div, Stateful<Div>) {
         use gpui_kit::component::{Icon, IconName};
 
-        let group = self.path.is_empty().then(|| &self.groups[index]);
         let owner = self
             .path
             .last()
@@ -359,7 +431,7 @@ impl Timeline {
             .unwrap_or_else(|| self.groups[index].key.to_opaque_id());
 
         let id = SharedString::from(format!("timeline-add-layer-{index}"));
-        let spacer = || div().flex_none().w_full().h(unit(36.));
+        let spacer = || div().flex_none().w_full().h(unit(20.));
         let add = div()
             .flex_1()
             .min_w_0()
@@ -371,7 +443,6 @@ impl Timeline {
             .justify_center()
             .overflow_hidden()
             .text_color(rgb(palette::MUTED))
-            .when(count == 0, |el| el.child("No layers in this group."))
             .when_some(self.structure_scope(true, paint, cx), |el, scope| {
                 let edit = StructureEdit::AddLayer {
                     group: owner.clone(),
@@ -384,7 +455,6 @@ impl Timeline {
                     .tooltip(|window, cx| {
                         crate::style::hint("Double-click to add a layer").build(window, cx)
                     })
-                    .hover(|style| style.bg(rgb(palette::SURFACE)))
                     .child(
                         div()
                             .invisible()
@@ -411,10 +481,7 @@ impl Timeline {
             .items_center()
             .border_b_1()
             .border_color(rgba(palette::DIVIDER))
-            .child(add)
-            .when_some(group, |el, group| {
-                el.children(self.group_processor_control(group, editable, cx))
-            });
+            .child(add);
         // Only the header appends. The matching canvas gap keeps blank-area selection.
         let canvas = self.background_input(
             spacer()

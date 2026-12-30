@@ -633,7 +633,8 @@ fn processor_line_and_time_warp_fields_keep_order_and_reject_invalid_pairs(
 fn layer_and_group_buttons_edit_independent_chains(cx: &mut TestAppContext) {
     use crate::style::{TextRole, palette, probe::Probe};
     let probe = Probe::start();
-    let (dir, _, project, mut view) = setup(cx, TARGETS);
+    let (dir, _, project, mut view) =
+        setup(cx, &TARGETS.replace("SoundObject Layer Group", "Chords"));
     probe.assert_label(
         "N",
         TextRole::Callout,

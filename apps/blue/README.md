@@ -1089,8 +1089,11 @@ Use **Edit Tempo Map** for beat positions, BPM and ramps, and **Edit Time Signat
 ### Edit a layer
 
 Double-click the blank strip below the last layer name in an editable
-top-level group to append a layer there. The **N** in that strip edits
-the group’s note processors. The **N** on a layer edits only that layer.
+top-level group to append a layer there. Hover to reveal **+**.
+Double-click a Sound group name to edit it in Score Manager. Press Enter to
+apply or Escape to cancel. The **N** beside the group name edits its note
+processors. Use the **Root** menu when the default heading is hidden.
+The **N** on a layer edits only that layer.
 
 Click a layer header to select it. Use Up or Down to move the selection
 and hold Shift to extend it. Alt+Up or Alt+Down (Option on macOS) moves

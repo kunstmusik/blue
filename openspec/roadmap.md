@@ -918,10 +918,7 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 ### Phase 361 — Sound layer group headers and spacing
 
-- Show the authored name alone on a darker header with muted text. Remove the “Sound layers ·” prefix and keep a readable fallback for unnamed groups. Double-clicking the label starts name editing for that exact group. Reuse the [group rename operation](../apps/blue/src/workbench/timeline/manager.rs) with Enter, Escape and one-step Undo.
-- Move the compact group **N** from the [add-layer spacer](../apps/blue/src/workbench/timeline/structure.rs) to the right of the group name. Keep layer buttons independent and highlight only populated chains. Preserve group access through the Root menu when the default single-group banner is hidden. Retain Pattern group processor access and existing Track behavior where these groups share the spacer. Never route a nested edit to the root.
-- Reduce the spacer height on both sides. Keep its dark background unchanged on hover and reveal only a centered **+**. Keep double-click to append one layer, the group context menu and blank canvas selection. Fill the band opposite the group heading with the normal Score canvas color.
-- Extend the [header](specs/desktop-workbench/spec.md#requirement-score-layer-headers) and [direct creation](specs/desktop-workbench/spec.md#requirement-direct-layer-creation-from-the-score) scenarios. Verify aligned rows, pointer targets and drag geometry at multiple zoom levels, empty and repeated names, scrolling, cancellation and history. Keep the rename, processor and add gestures separate.
+[Implemented](specs/desktop-workbench/evidence.md#phase-361-sound-group-headings) compact named Sound groups. Double-click a heading to rename that group in Score Manager. The group N sits beside the name. The shorter, dark spacer shows only + on hover.
 
 ### Phase 362 — Independent resizing for minimized panel previews
 

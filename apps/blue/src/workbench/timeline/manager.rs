@@ -371,6 +371,9 @@ impl Timeline {
                 s.act(&s.scope.clone(), Action::Remove(removal), window, cx);
             } else if let Some(group) = rename {
                 s.pick(&s.scope.clone(), Row::Group(group), true, window, cx);
+                if let Some(index) = s.group_index() {
+                    s.group_scroll.scroll_to_item(index);
+                }
             }
         });
         self.manager = Some(OpenManager {

@@ -1816,7 +1816,6 @@ impl Render for Timeline {
             .flex_col()
             .flex_none();
         for (g, section) in sections.iter().enumerate() {
-            let label = section.kind.label();
             let show_group = sections.len() > 1
                 || match section.kind {
                     SectionKind::Nested => false,
@@ -1843,23 +1842,7 @@ impl Render for Timeline {
                 .id(("header-group", g))
                 .w_full()
                 .when(show_group, |el| {
-                    el.child(
-                        div()
-                            .debug_selector(move || format!("timeline-group-banner-{g}"))
-                            .h(rems(ROW))
-                            .flex_none()
-                            .bg(rgb(palette::SURFACE))
-                            .blue_text(TextRole::Callout)
-                            .line_height(rems(ROW))
-                            .px_2()
-                            .truncate()
-                            .text_color(rgb(palette::LAYER_TEXT))
-                            .child(if section.name.is_empty() {
-                                label.to_owned()
-                            } else {
-                                format!("{label}  ·  {}", section.name)
-                            }),
-                    )
+                    el.child(self.group_banner(g, section, processors_editable, &paint, cx))
                 });
             let mut right_group =
                 div()
@@ -1868,10 +1851,11 @@ impl Render for Timeline {
                     .when(show_group, |el| {
                         el.child(
                             div()
+                                .debug_selector(move || format!("timeline-group-band-{g}"))
                                 .h(rems(ROW))
                                 .w(rems(axis.width()))
                                 .flex_none()
-                                .bg(rgb(palette::SURFACE)),
+                                .bg(rgb(palette::CANVAS)),
                         )
                     });
             if section.kind == SectionKind::Unsupported {
@@ -1893,13 +1877,7 @@ impl Render for Timeline {
                 right_group = right_group.child(right_row);
             }
             if !nested || section.placement_enabled {
-                let (header, canvas) = self.group_spacers(
-                    g,
-                    section.layers.len(),
-                    !nested && processors_editable,
-                    &paint,
-                    cx,
-                );
+                let (header, canvas) = self.group_spacers(g, section.layers.len(), &paint, cx);
                 left_group = left_group.child(header);
                 right_group = right_group.child(canvas);
             }

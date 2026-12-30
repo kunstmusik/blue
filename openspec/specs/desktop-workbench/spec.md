@@ -270,6 +270,20 @@ Headers SHALL present the layer name, color, M and S in Electron order. The time
 - **WHEN** a composer edits a layer name and color
 - **THEN** existing phrase colors remain intact and a new phrase inherits the new color
 
+#### Scenario: Rename a Sound group from its heading
+
+- **WHEN** a composer views visible Sound group headings, including unnamed or identically named groups
+- **THEN** show the authored name alone or a readable fallback in muted text on a dark heading with ordinary Score canvas opposite
+- **AND** double-clicking the editable label reveals that exact group's name field in Score Manager, even after scrolling
+- **AND** Escape cancels while Enter accepts a valid change as one undoable rename
+
+#### Scenario: Reach the correct group processors
+
+- **WHEN** a Sound or Pattern group heading is visible
+- **THEN** place its independent N beside the name and keep the button reachable with long names at app zoom
+- **AND** preserve Track behavior and never use a root group as a nested editing target
+- **AND** when a lone default Sound group heading is hidden, keep its group processor command in Root
+
 ### Requirement: Multi-phrase score interaction
 
 The score SHALL render selected phrases in the Electron style, support Shift toggles and marquee selection, and offer group movement and clipboard actions without stealing text input shortcuts.
@@ -4532,6 +4546,13 @@ The Score SHALL offer a double-click target beneath each editable top-level grou
 - **WHEN** a composer activates a note processor control
 - **THEN** the editor targets the requested layer or group without adding a layer
 
+#### Scenario: Hover a compact append spacer
+
+- **WHEN** a composer hovers an editable header spacer
+- **THEN** reveal only a centered plus on the unchanged dark background
+- **AND** align both spacer columns at 20 logical units across zoom levels and scrolling
+- **AND** keep the group context menu on the header side and blank Score selection on the canvas side
+
 ### Requirement: Select and push Score layers
 
 The Score SHALL select layers from their headers and push a contiguous top-level selection up or down by one row in the same group.
@@ -7766,8 +7787,8 @@ The desktop SHALL separate inactive dock tabs and expose control state without u
 
 #### Scenario: Check chain and keyboard routing
 
-- **WHEN** a group or layer contains no note processors
-- **THEN** show a quiet N control matching the other layer actions and distinguish a populated chain with a visible mark
+- **WHEN** a visible group or layer header offers note processor editing
+- **THEN** show a quiet N control for an empty chain matching the other layer actions and distinguish a populated chain with a visible mark
 - **AND** expose Virtual Keyboard routing as a dropdown with Focused Target and Direct Channel, identifying the selected mode
 
 ### Requirement: Stable library search presentation

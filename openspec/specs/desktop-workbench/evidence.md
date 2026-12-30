@@ -4285,3 +4285,13 @@ Follow-up review found two ways to act on the wrong target. A secondary press no
 On macOS arm64, dark at 2×, I compared 1200 × 768 at 100% and 900 × 650 at 120%. The isolated Electron form at dda3312a9 and the GPUI Sine Phrase inspector show the empty chain after Repeat Point. Electron wraps several labeled buttons. GPUI uses one row of four icons and a list menu. The narrow Rust inspector requires scrolling. Both captures show the entire six-item menu within the viewport when invoked over the empty list. Keyboard tests check focus, composition and a scrolled Add menu including Python. The comparison uses the Electron renderer without main-process integration and GPUI’s visual test app.
 
 On macOS arm64 the integrated `pnpm rust:ui:verify` suite passed 2,991 tests with 287 opt-in cases ignored. Independent implementation and adversarial review covered history, input ownership, dependency boundaries and the existing desktop license. No Node runtime or native service changes.
+
+## Phase 361 Sound group headings
+
+Sound headings show the authored name or a readable fallback in muted Callout on a dark background. The opposite band uses Score canvas color. Both spacers use 20 logical units, and hover reveals only the centered plus. The heading owns group N for visible Sound and Pattern groups, with Root access for a hidden default heading. Nested paths cannot rename a root. Double-clicking a Sound heading opens Score Manager editing the stable target and scrolls it into view. Enter accepts through project history and Escape cancels.
+
+Independent review found no blocking gesture or history issues and requested protected-mode and visible-input checks. The tests cover those cases, repeated and empty names, zoom, scroll, aligned append targets, undo and independent chains.
+
+On macOS arm64, dark at 2×, I compared 1200 × 768 at 100% and 900 × 650 at 120%. The retained Phase 235 Electron Sine Phrase captures show Layer 1 and the blank area below it. GPUI’s corresponding fixture names the group Strings to expose the additional heading absent from Electron. The muted name and N occupy the dark strip only on the left. Layer 1 and its object remain aligned. Pointer simulation shows the centered plus on the same dark background at both sizes. The hover treatment and smaller spacer deliberately differ from the reference.
+
+On macOS arm64 the integrated `pnpm rust:ui:verify` suite passed 2,991 tests with 287 opt-in cases ignored. Independent implementation and adversarial review covered history, input ownership, dependency boundaries and the existing desktop license. No Node runtime or native service changes.

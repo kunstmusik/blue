@@ -91,6 +91,7 @@ impl Render for Manager {
                             .child(
                                 div()
                                     .id("score-manager-groups")
+                                    .debug_selector(|| "score-manager-groups".into())
                                     .aria_label("Layer groups")
                                     .flex_1()
                                     .min_h_0()
