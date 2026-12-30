@@ -151,6 +151,21 @@ jobs:
         with:
           engine: ${{ steps.installed_loopback_paths.outputs.engine }}
           library: ${{ steps.installed_loopback_paths.outputs.library }}
+      - name: Verify Rust TCP credential requirements and rotation with the installed Windows DLL
+        id: installed_curve
+        if: matrix.target-id == 'windows-x64'
+        shell: bash
+        working-directory: rust
+        env:
+          BLUE_ZMQ_LIBRARY: ${{ steps.installed_loopback_paths.outputs.library }}
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          case_name=engine::zmq::tests::loopback_tcp_requires_credentials_and_rotates_both_keys_per_launch
+          log="$RUNNER_TEMP/installed-curve.log"
+          cargo test --locked -p blue-host --lib -- --ignored --exact "$case_name" | tr -d '\r' | tee "$log"
+          grep -Fx "test $case_name ... ok" "$log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload deb
         if: matrix.target-id == 'linux-x64'
         uses: actions/upload-artifact@v7

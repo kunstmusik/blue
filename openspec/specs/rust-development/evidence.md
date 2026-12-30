@@ -1240,7 +1240,7 @@ On 30 December 2026 the twelve consecutive `codex/rust-gpui` pushes from [12cf0a
 
 Without `--first`, the last push reported four initial jobs and three retried jobs across two additional attempts, without recounting carried successes. Total wait was 4,513 seconds and assigned time was 3,345 seconds. Four of ten first-attempt cancellations in the sample affected the separate host MIDI job. Consolidation removes one assignment per ordinary push. Its effect on queue and runner time needs a new sample.
 
-The desktop and MIDI host commands retain their independent workspaces. Local Apple silicon host checks with Rust 1.91.0 passed the no-default feature dependency guard and 13 MIDI tests with two opt-in skips. No equipment was opened. [Rollout and recovery](../../delivery.md#macos-runner-delays) require the listener on the default branch for GitHub event delivery. Hosted consolidation, automatic retry and subsequent measurements remain open.
+The desktop and MIDI host commands retain their independent workspaces. Local Apple silicon host checks with Rust 1.91.0 passed the no-default feature dependency guard and 13 MIDI tests with two opt-in skips. No equipment was opened. [Rollout and recovery](../../delivery.md#macos-runner-delays) require the listener on the default branch for GitHub event delivery. See [Phase 394](#phase-394-candidate-platform-and-runner-checks) for the hosted consolidation and live watcher retry. Listener delivery remains open.
 
 The combined local sequence passed 26 desktop MIDI tests, the full desktop verification with 3,026 passed and 288 opt-in skips on Rust 1.101.0, then the separate host checks above. The focused validator and runner suites passed 46 tests and the workflow checker passed 128 contracts. Independent review prompted fixes for empty job lists, superseded PRs, changed or ambiguous failures and unintended runner assignments. The reviewer verified all four corrections.
 
@@ -1308,3 +1308,34 @@ Across three launches the legacy instrument imported once. Downgrade retained si
 On Apple silicon the two Linux driver unit tests and 70 desktop cases passed with one ignored. Four separate engine runs covered publication, cancellation and retry. These include failed-save recovery, competing windows, render cleanup and destination protection at test seams. Forced interruption during actual disk writes, a native recovery picker and whole-system rollback on Windows and macOS remain open. Use isolated accounts and preserved profiles there.
 
 The [cross-client rollback harness](../../../rust/parity/rollback.mjs) also passed separately and in `pnpm rust:libraries:test` with all 22 library integration tests. A backup lacking import_changes passed SQLite integrity checks. Rust refused the staged image. The Electron repository refused startup and restored the damaged destination and its distinct WAL, SHM and journal sentinels. Both retained the selected backup, settings, XML and media by digest. These companions were controlled closed-file inputs. The Linux trial used a committed, uncheckpointed WAL left by a synthetic writer after exit.
+
+## Phase 394 Candidate platform and runner checks
+
+Candidate `ee570a411699804529452039af02ff5645535599` on [Develop 52773690012](https://github.com/kunstmusik/blue/actions/runs/52773690012) finished with 15 successful jobs and the expected reference-workspace skip. The [consolidated GPUI job](https://github.com/kunstmusik/blue/actions/runs/52773690012/job/163344655171) on macos-26 restored both desktop caches. It passed 26 targeted MIDI cases, 3,026 ordinary desktop tests (288 ignored), the portable dependency check and 13 host MIDI tests (two ignored).
+
+The live `node scripts/macos-runners.mjs --watch 52773690012` found two confirmed first-attempt acquisition misses and issued one failed-jobs retry. A read-only report after completion counted only two new jobs. All Mac labels are Apple silicon.
+
+| Job                                                                                       | Image    | Attempt | Queue s | Run s | Result    |
+| ----------------------------------------------------------------------------------------- | -------- | ------: | ------: | ----: | --------- |
+| GPUI                                                                                      | macos-26 |       1 |       3 |   589 | Passed    |
+| Installer                                                                                 | macos-26 |       1 |     901 |     0 | No runner |
+| Csound                                                                                    | macos-15 |       1 |     902 |     0 | No runner |
+| [Installer](https://github.com/kunstmusik/blue/actions/runs/52773690012/job/163369374555) | macos-26 |       2 |       3 |   698 | Passed    |
+| [Csound](https://github.com/kunstmusik/blue/actions/runs/52773690012/job/163369375272)    | macos-15 |       2 |     607 |  1852 | Passed    |
+
+Totals are 2,416 queue and 3,139 runner seconds summed across overlapping jobs. This proves the local watcher worked for this event. Verify `workflow_run` delivery separately after default-branch deployment. All three package jobs restored the installer vcpkg, release dependency, Maven and pnpm caches.
+
+| Artifact                                   |          ID | SHA-256                                                            |
+| ------------------------------------------ | ----------: | ------------------------------------------------------------------ |
+| blue-macos-arm64-0.1.0-ee570a411699.dmg    | 18253239092 | `8305ae1f40144e67ab97a227a96168db78cd74bfe142cb8beccc9cb4e3457806` |
+| blue-windows-x64-0.1.0-ee570a411699.exe    | 18251956334 | `a13a57a0085e9b64e6edac1d1e087c66dc7e6629fda8c9a622cc0f2014d5201a` |
+| blue-linux-x64-0.1.0-ee570a411699.deb      | 18250589532 | `05da1f0f85cb667fc971c57a3d76081f2990edc0dfe1f9a0a5496b0a0e903efe` |
+| blue-linux-x64-0.1.0-ee570a411699.AppImage | 18249913862 | `fdb1ae432e33cc0e3e26046eda47a1a8724c84eecfcf1f5a6d39b5ef8da29c2a` |
+
+Verified the artifact contents against size, format and digests. The DMG passed image verification. Its arm64 app copy passed deep strict ad hoc signature verification. Notarization is unverified. The Debian payload matched the extracted AppImage recursively. [Installed recovery](#phase-393-candidate-downgrade-and-recovery) used both. The [Windows package](https://github.com/kunstmusik/blue/actions/runs/52773690012/job/163344655223) installed under NSIS, passed both Rust host loopback cases with the installed DLL and engine, and found no surviving engine.
+
+The [Windows desktop](https://github.com/kunstmusik/blue/actions/runs/52773690012/job/163344655175) passed 2,965 headless cases, including endpoint checks and DLL ordering, the warmed offline launcher and file-backed virtual exFAT publication. The Linux desktop passed 3,016. Both [Windows](https://github.com/kunstmusik/blue/actions/runs/52773690012/job/163344655097) and [Linux](https://github.com/kunstmusik/blue/actions/runs/52773690012/job/163344655610) passed eight host MIDI cases. All three Stock Csound jobs passed four historical client ownership cases and both Rust host transport cases. The Mac DMG engine and libzmq also passed two local Rust host loopback integrations and two libzmq component checks.
+
+The Windows host job skipped its opt-in credential and per-launch key rotation case. Confirm that case with the installed DLL on a subsequent push. Exercise the installed desktop with its own process and device lifecycle separately. Require physical audio output, MIDI input and unplug, native keyboard, pointing devices and assistive technology in isolated test environments. A file-backed volume cannot establish physical device removal or reliability.
+
+After the candidate run, the Windows smoke step increased from 13 to 14 required tests and the installer job gained an explicit check using its own DLL after upload and cleanup. Locally 37 validator tests and 130 workflow contracts passed, including rejection of incorrect shell, working directory, missing test names and empty runs. The corresponding two desktop cases and the exact library test passed on Apple silicon.

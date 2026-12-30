@@ -308,6 +308,7 @@ jobs:
             style::contrast::custom_labels_selection_and_indicators \
             file_dialog::tests::starting_folder_resolution_canonicalizes_and_omits_missing \
             engine::server::tests::managed_transport_is_checked_before_endpoint_discovery \
+            engine::server::tests::windows_zmq_library_discovery_checks_exe_and_engine_dirs_in_order \
             workbench::timeline::tests::placement_tests::nested_move_previews_locally_while_click_picks_and_undo_restores \
             workbench::timeline::tests::ruler_commits_pending_text_and_preserves_saved_title_on_undo \
             workbench::files_test::welcome_new_project_saves_and_reopens_blank \
@@ -317,7 +318,9 @@ jobs:
           grep -F "test engine::offline::tests::offline_refuses_same_path_parent_replacement_at_publication ... ok" "$RUNNER_TEMP/desktop-tests.log" >> "$GITHUB_STEP_SUMMARY"
           grep -F "test workbench::orchestra::menu::files::tests::instrument_rejects_same_size_and_time_replacement_after_verification ... ok" "$RUNNER_TEMP/desktop-tests.log" >> "$GITHUB_STEP_SUMMARY"
           grep -F "test workbench::orchestra::menu::files::tests::instrument_respects_reader_denying_delete_and_allows_new_export ... ok" "$RUNNER_TEMP/desktop-tests.log" >> "$GITHUB_STEP_SUMMARY"
-          grep -F "test result: ok. 13 passed; 0 failed; 0 ignored;" "$RUNNER_TEMP/desktop-tests.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F "test engine::server::tests::managed_transport_is_checked_before_endpoint_discovery ... ok" "$RUNNER_TEMP/desktop-tests.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F "test engine::server::tests::windows_zmq_library_discovery_checks_exe_and_engine_dirs_in_order ... ok" "$RUNNER_TEMP/desktop-tests.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F "test result: ok. 14 passed; 0 failed; 0 ignored;" "$RUNNER_TEMP/desktop-tests.log" >> "$GITHUB_STEP_SUMMARY"
       # Keep all three results available if a smoke test or a lint fails.
       - name: Check Windows desktop including test code
         if: ${{ !cancelled() && runner.os == 'Windows' && steps.desktop_build.outcome == 'success' }}

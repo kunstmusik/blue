@@ -22,4 +22,6 @@
 - [x] 3.5b Add repeatable Windows packaging checks for the installed DLL and engine with the Rust host after the NSIS smoke test and upload. Verify command selection, exact case counts and failure handling locally.
 - [x] 3.5c Confirm a [hosted Windows run with the installed DLL and engine](../../specs/rust-development/platforms.md#installed-windows-loopback). Both Rust host cases and the final process scan passed at `303c03b04`.
 - [ ] 3.5d Qualify desktop playback, device loss, held-note release and driver teardown on hardware. Package checks already verify DLL path selection.
+- [x] 3.5e Verify the [candidate installer, host, launcher, DLL and virtual storage results](../../specs/rust-development/evidence.md#phase-394-candidate-platform-and-runner-checks). Require the desktop endpoint checks and opt-in Rust library credential test explicitly in Windows CI.
+- [ ] 3.5f Confirm the expanded named checks and the credential test with the installed Windows DLL on a hosted run.
 - [ ] 3.6 Keep Windows release blocked until native Windows tests verify authenticated commands and protected events for both clients, including rejection of unrelated clients, launch isolation and stop/replay with a real engine. The common engine rejection test ran through Electron. Retain separate Rust client rejection checks and repeat on the candidate.

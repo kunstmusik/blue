@@ -510,6 +510,31 @@ export function checkDesktopWorkflow(name, workflow) {
       'Build the Windows desktop in its own workspace before running Windows checks',
     );
     const desktopSteps = desktop?.steps ?? [];
+    const smokeCommand =
+      /^cargo test --locked --bin Blue --features gpui-kit\/test-support -- --exact \\$/m;
+    const smoke = desktopSteps[commandIndex(desktopSteps, smokeCommand, windows)];
+    const smokeLines = smoke?.run?.split('\n') ?? [];
+    check(
+      'DESKTOP_CHECKS',
+      required(smoke, windows) &&
+        (smoke.shell ?? desktop.defaults?.run?.shell) === 'bash' &&
+        (smoke['working-directory'] ?? desktop.defaults?.run?.['working-directory']) ===
+          'apps/blue' &&
+        [
+          'engine::server::tests::managed_transport_is_checked_before_endpoint_discovery',
+          'engine::server::tests::windows_zmq_library_discovery_checks_exe_and_engine_dirs_in_order',
+        ].every(
+          (name) =>
+            smokeLines.includes(`  ${name} \\`) &&
+            smokeLines.includes(
+              `grep -F "test ${name} ... ok" "$RUNNER_TEMP/desktop-tests.log" >> "$GITHUB_STEP_SUMMARY"`,
+            ),
+        ) &&
+        smokeLines.includes(
+          'grep -F "test result: ok. 14 passed; 0 failed; 0 ignored;" "$RUNNER_TEMP/desktop-tests.log" >> "$GITHUB_STEP_SUMMARY"',
+        ),
+      'Require Windows desktop endpoint and library discovery in the named smoke checks',
+    );
     const compilerIndex = desktopSteps.findIndex((s) => s.id === 'desktop_compiler');
     const compiler = desktopSteps[compilerIndex];
     check(
@@ -610,10 +635,7 @@ export function checkDesktopWorkflow(name, workflow) {
           windowsBuilt,
         ],
         [fullWindowsTest, windowsBuilt],
-        [
-          /^cargo test --locked --bin Blue --features gpui-kit\/test-support -- --exact \\$/m,
-          windows,
-        ],
+        [smokeCommand, windows],
       ],
     );
     check('DESKTOP_CHECKS', extraJobs.size === 0, 'Keep only reviewed desktop check jobs');
@@ -815,6 +837,26 @@ export function checkDesktopWorkflow(name, workflow) {
         steps[test].with?.engine === '${{ steps.installed_loopback_paths.outputs.engine }}' &&
         steps[test].with?.library === '${{ steps.installed_loopback_paths.outputs.library }}',
       'Test the installed Windows engine and client after uploading the verified EXE',
+    );
+    const curve = steps.find((step) => step.id === 'installed_curve');
+    check(
+      'INSTALLED_LOOPBACK',
+      required(curve, windowsTarget) &&
+        steps.indexOf(curve) > test &&
+        curve.shell === 'bash' &&
+        curve['working-directory'] === 'rust' &&
+        curve.env?.BLUE_ZMQ_LIBRARY === '${{ steps.installed_loopback_paths.outputs.library }}' &&
+        curve.run?.trim() ===
+          [
+            'set -o pipefail',
+            'export PATH="$HOME/.cargo/bin:$PATH"',
+            'case_name=engine::zmq::tests::loopback_tcp_requires_credentials_and_rotates_both_keys_per_launch',
+            'log="$RUNNER_TEMP/installed-curve.log"',
+            String.raw`cargo test --locked -p blue-host --lib -- --ignored --exact "$case_name" | tr -d '\r' | tee "$log"`,
+            'grep -Fx "test $case_name ... ok" "$log" >> "$GITHUB_STEP_SUMMARY"',
+            `grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log" >> "$GITHUB_STEP_SUMMARY"`,
+          ].join('\n'),
+      'Require the Rust credential and rotation test with the installed Windows client library',
     );
     check(
       'DESKTOP_UPLOAD_COUNT',

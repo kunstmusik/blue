@@ -255,6 +255,8 @@ test('Windows export and managed file checks require named passes', () => {
     [
       desktop,
       [
+        'engine::server::tests::managed_transport_is_checked_before_endpoint_discovery',
+        'engine::server::tests::windows_zmq_library_discovery_checks_exe_and_engine_dirs_in_order',
         'engine::offline::tests::offline_refuses_same_path_parent_replacement_at_publication',
         'workbench::orchestra::menu::files::tests::instrument_rejects_same_size_and_time_replacement_after_verification',
         'workbench::orchestra::menu::files::tests::instrument_respects_reader_denying_delete_and_allows_new_export',
@@ -266,7 +268,7 @@ test('Windows export and managed file checks require named passes', () => {
       .map((name) => 'test ' + name + ' ... ok')
       .join('\r\n');
     const output =
-      step === host ? passed : passed + '\ntest result: ok. 13 passed; 0 failed; 0 ignored;';
+      step === host ? passed : passed + '\ntest result: ok. 14 passed; 0 failed; 0 ignored;';
     assert.equal(cargoResult(step, output), 0);
     assert.notEqual(cargoResult(step, output, 1), 0);
     for (const name of names) {
@@ -673,6 +675,61 @@ test('Windows packaging tests the installed pair after EXE upload', () => {
       ),
     );
   });
+});
+
+test('Windows smoke checks require the exact desktop command and named discovery passes', () => {
+  const smoke = (draft) =>
+    draft.jobs['gpui-cross-platform'].steps.find((step) => step.run?.includes('desktop-tests.log'));
+  for (const override of [{ shell: 'pwsh' }, { 'working-directory': 'rust' }]) {
+    rejected(checks, 'DESKTOP_CHECKS', (draft) => Object.assign(smoke(draft), override));
+  }
+  for (const fragment of [
+    '--exact ',
+    '--locked ',
+    'managed_transport_is_checked',
+    'windows_zmq_library_discovery',
+    '14 passed;',
+  ]) {
+    rejected(checks, 'DESKTOP_CHECKS', (draft) => {
+      // A matching command in a different step cannot qualify the smoke run.
+      const step = smoke(draft);
+      draft.jobs['gpui-cross-platform'].steps.push({ if: step.if, run: step.run.split('\n')[1] });
+      step.run = step.run.replace(fragment, '');
+    });
+  }
+});
+
+test('Windows packaging tests credential requirements and rotation with the installed DLL', () => {
+  const probe = (draft) => packageJob(draft).steps.find((step) => step.id === 'installed_curve');
+  const name =
+    'engine::zmq::tests::loopback_tcp_requires_credentials_and_rotates_both_keys_per_launch';
+  const step = probe(workflow(packages));
+  const passed = `test ${name} ... ok\r\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;`;
+  const args = ['test', '--locked', '-p', 'blue-host', '--lib', '--', '--ignored', '--exact', name];
+  assert.equal(cargoResult(step, passed, 0, {}, args), 0);
+  assert.notEqual(cargoResult(step, passed, 1), 0);
+  for (const fragment of [name, '... ok', '1 passed;', '0 ignored;']) {
+    assert.notEqual(cargoResult(step, passed.replace(fragment, 'changed')), 0);
+  }
+  for (const change of [
+    (step) => {
+      step.env.BLUE_ZMQ_LIBRARY = 'build-output';
+    },
+    (step) => {
+      step['continue-on-error'] = true;
+    },
+    (step) => {
+      step.if = 'always()';
+    },
+    (step) => {
+      step.run = step.run.replace('--ignored', '');
+    },
+    (step) => {
+      step.run = step.run.replace(name, 'renamed');
+    },
+  ]) {
+    rejected(packages, 'INSTALLED_LOOPBACK', (draft) => change(probe(draft)));
+  }
 });
 
 test('Rust loopback keeps the reviewed client, probe, test and cleanup linked', () => {

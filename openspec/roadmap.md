@@ -1064,6 +1064,8 @@ Extend disposable Linux qualification across supported systems. Exercise setting
 
 Check the installed Windows launcher, engine transport and desktop client. Record audio, MIDI, storage, input and Apple silicon CI recovery results. Identify outstanding hardware, display, isolated account and default-branch requirements.
 
+[Verified candidate jobs](specs/rust-development/evidence.md#phase-394-candidate-platform-and-runner-checks) include Apple silicon watcher recovery and installed Windows host transport. Confirm the added Windows checks on the next push and the listener after default-branch deployment.
+
 ### Phase 395 — Release-readiness reassessment
 
 Assess one recorded installed candidate across platforms. Reconcile the parity inventory, capability evidence, migration-readiness report and active changes. Archive only verified work and separate release blockers from enhancements. Preserve independent decisions on release promotion, tagged workflows and Electron archival.
