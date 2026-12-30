@@ -318,7 +318,7 @@ fn recent_row(
                 }
             }
         }))
-        .child("×")
+        .child(crate::style::action_icon(IconName::X))
         .a11y_disabled(false);
 
     div()

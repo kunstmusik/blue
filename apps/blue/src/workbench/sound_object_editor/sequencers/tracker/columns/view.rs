@@ -47,7 +47,9 @@ impl TrackerColumns {
                     .gap(unit(4.))
                     .child(div().text_color(rgb(palette::MUTED)).child("Columns"))
                     .child(
-                        button("tracker-column-add", "+ Add Column")
+                        compact_action("tracker-column-add")
+                            .child(action_icon(ActionIcon::Plus))
+                            .blue_label("Add Column")
                             .debug_selector(|| "tracker-column-add".into())
                             .disabled(self.saving)
                             .on_click(cx.listener(|form, _, window, cx| form.add(window, cx))),
@@ -150,7 +152,8 @@ impl TrackerColumns {
                         }),
                 )
                 .child(
-                    button(("tracker-column-up", key), "↑")
+                    compact_action(("tracker-column-up", key))
+                        .child(action_icon(ActionIcon::ArrowUp))
                         .debug_selector(move || format!("tracker-column-up-{index}"))
                         .accessibility_label("Move column up")
                         .tooltip("Move column up")
@@ -160,7 +163,8 @@ impl TrackerColumns {
                         }),
                 )
                 .child(
-                    button(("tracker-column-down", key), "↓")
+                    compact_action(("tracker-column-down", key))
+                        .child(action_icon(ActionIcon::ArrowDown))
                         .debug_selector(move || format!("tracker-column-down-{index}"))
                         .accessibility_label("Move column down")
                         .tooltip("Move column down")
@@ -170,7 +174,8 @@ impl TrackerColumns {
                         }),
                 )
                 .child(
-                    button(("tracker-column-remove", key), "×")
+                    compact_action(("tracker-column-remove", key))
+                        .child(action_icon(ActionIcon::X))
                         .debug_selector(move || format!("tracker-column-remove-{index}"))
                         .text_color(rgb(palette::DANGER))
                         .accessibility_label("Remove column")

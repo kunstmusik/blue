@@ -1,13 +1,14 @@
 use super::launch::{BinState, LaunchFence, TransportAction, timing_label, track_key};
 use super::*;
-use crate::style::BlueButton;
 use crate::style::popup;
+use crate::style::{BlueButton, action_icon};
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{
     ClipLaunchMode, ClipLaunchQuantization, ClipMode, ClipsScene, ClipsTrack,
 };
 use blue_host::engine::ClipSource;
+use gpui_kit::assets::IconName;
 use gpui_kit::{
     component::{
         Disableable,
@@ -74,11 +75,11 @@ pub(super) fn track_name(track: &ClipsTrack, column: usize) -> String {
 }
 
 fn label_button(id: &'static str, label: impl Into<SharedString>) -> Button {
-    Button::new(id)
-        .compact()
-        .h(unit(30.))
-        .px(unit(10.))
-        .blue_label(label)
+    toolbar_button(id).blue_label(label)
+}
+
+fn toolbar_button(id: &'static str) -> Button {
+    Button::new(id).compact().h(unit(30.)).px(unit(10.))
 }
 
 fn menu_entries(
@@ -226,7 +227,8 @@ impl Clips {
         let entity = cx.weak_entity();
         let (play_label, can_play) = self.play_score_action(cx);
         let tracks = self.return_tracks();
-        label_button("clips-score-actions", "Score ⌄")
+        label_button("clips-score-actions", "Score")
+            .child(action_icon(IconName::ChevronDown))
             .debug_selector(|| "clips-score-actions".into())
             .accessibility_label("Score actions")
             .dropdown_menu(move |menu, popup_window, _| {
@@ -328,7 +330,7 @@ impl Clips {
                     .ghost()
                     .w(unit(24.))
                     .p_0()
-                    .blue_label("⋯")
+                    .child(action_icon(IconName::Ellipsis))
                     .accessibility_label(action_label)
                     .disabled(!return_ready && cancel.is_none())
                     .dropdown_menu(move |menu, popup_window, _| {
@@ -364,7 +366,11 @@ impl Clips {
                     .w(unit(24.))
                     .p_0()
                     .disabled(!self.track_stop_available(track))
-                    .blue_label(if cancel_stop { "×" } else { "■" })
+                    .child(action_icon(if cancel_stop {
+                        IconName::X
+                    } else {
+                        IconName::Square
+                    }))
                     .accessibility_label(transport_label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.transport_action(
@@ -446,7 +452,9 @@ impl Clips {
             .border_color(rgb(palette::SURFACE_EDGE))
             .bg(rgb(palette::SIDEBAR))
             .child(
-                label_button("clips-create-scene", "+ Create Scene")
+                toolbar_button("clips-create-scene")
+                    .child(action_icon(IconName::Plus))
+                    .blue_label("Create Scene")
                     .debug_selector(|| "clips-create-scene".into())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.act(&add, Action::Edit(ClipsEdit::CreateScene {}), window, cx);
@@ -466,8 +474,9 @@ impl Clips {
                         div().child(
                             label_button(
                                 "clips-launch-quantization",
-                                format!("{} ⌄", quantization_label(quantization)),
+                                quantization_label(quantization),
                             )
+                            .child(action_icon(IconName::ChevronDown))
                             .accessibility_label("Launch Quantization")
                             .dropdown_menu(select_quantization),
                         ),
@@ -481,26 +490,30 @@ impl Clips {
                     .child(div().text_color(rgb(palette::MUTED)).child("Launch Mode"))
                     .child(
                         div().child(
-                            label_button("clips-launch-mode", format!("{} ⌄", mode_label(mode)))
+                            label_button("clips-launch-mode", mode_label(mode))
+                                .child(action_icon(IconName::ChevronDown))
                                 .accessibility_label("Launch Mode")
                                 .dropdown_menu(select_mode),
                         ),
                     ),
             )
             .child(
-                label_button(
-                    "clips-stop-all",
-                    if self.preparing_clips() {
-                        "× Cancel Clip preparation"
+                toolbar_button("clips-stop-all")
+                    .child(action_icon(if self.preparing_clips() {
+                        IconName::X
                     } else {
-                        "■ Stop All Clips"
-                    },
-                )
-                .debug_selector(|| "clips-stop-all".into())
-                .disabled(!self.stop_all_available())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.transport_action(&release, TransportAction::StopAll, window, cx);
-                })),
+                        IconName::Square
+                    }))
+                    .blue_label(if self.preparing_clips() {
+                        "Cancel Clip preparation"
+                    } else {
+                        "Stop All Clips"
+                    })
+                    .debug_selector(|| "clips-stop-all".into())
+                    .disabled(!self.stop_all_available())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.transport_action(&release, TransportAction::StopAll, window, cx);
+                    })),
             )
             .child(self.score_menu(scope, cx))
             .when(view.tracks.is_empty(), |bar| {
@@ -622,11 +635,11 @@ impl Clips {
                     .h_full()
                     .p_0()
                     .disabled(!self.scene_available(scene))
-                    .blue_label(if feedback == Some("Queued") {
-                        "×"
+                    .child(action_icon(if feedback == Some("Queued") {
+                        IconName::X
                     } else {
-                        "▷"
-                    })
+                        IconName::Play
+                    }))
                     .accessibility_label(launch_label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select(Target::Scene(launch_scene.clone()), window, cx);
@@ -697,7 +710,7 @@ impl Clips {
                     .justify_center()
                     .cursor_grab()
                     .text_color(rgb(palette::MUTED))
-                    .child("⠿")
+                    .child(action_icon(IconName::GripVertical))
                     .on_drag(marker, drag_label),
             )
             .child(
@@ -707,7 +720,7 @@ impl Clips {
                     .ghost()
                     .w(unit(26.))
                     .p_0()
-                    .blue_label("⋯")
+                    .child(action_icon(IconName::Ellipsis))
                     .accessibility_label(format!("{}, scene actions", scene.name))
                     .dropdown_menu(move |menu, popup_window, _| {
                         let menu = crate::menus::bounded_popup(menu, popup_window);
@@ -863,13 +876,13 @@ impl Clips {
             _ => (false, BinState::default()),
         };
         let leading = if feedback.pending.is_some() {
-            "×"
+            IconName::X
         } else if feedback.playing || stopped {
-            "■"
+            IconName::Square
         } else if occupied {
-            "▷"
+            IconName::Play
         } else {
-            "□"
+            IconName::SquareDashed
         };
         let state = match cell {
             Some(ClipsCellContent::Clip { name, .. }) => name.as_str(),
@@ -1037,7 +1050,7 @@ impl Clips {
                             && !feedback.playing
                             && feedback.pending.is_none(),
                     )
-                    .blue_label(leading)
+                    .child(action_icon(leading))
                     .accessibility_label(leading_label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if occupied {

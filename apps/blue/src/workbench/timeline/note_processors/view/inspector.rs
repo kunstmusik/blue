@@ -42,8 +42,9 @@ impl Action {
 impl Draft {
     pub(super) fn inline_controls(&self, add: impl IntoElement, cx: &Context<Self>) -> Div {
         let target = MenuTarget::capture(self);
-        let control = |action: Action, mark: &'static str, label: &'static str| {
-            button(format!("inline-{}", action.id()), mark)
+        let control = |action: Action, mark: ActionIcon, label: &'static str| {
+            compact_action(format!("inline-{}", action.id()))
+                .child(action_icon(mark))
                 .debug_selector(move || format!("inline-{}", action.id()))
                 .w(unit(26.))
                 .px_0()
@@ -61,10 +62,22 @@ impl Draft {
             .flex_none()
             .flex_wrap()
             .gap(unit(4.))
-            .child(control(Action::Up, "▲", "Move processor up"))
-            .child(control(Action::Down, "▼", "Move processor down"))
+            .child(control(
+                Action::Up,
+                ActionIcon::ArrowUp,
+                "Move processor up",
+            ))
+            .child(control(
+                Action::Down,
+                ActionIcon::ArrowDown,
+                "Move processor down",
+            ))
             .child(add)
-            .child(control(Action::Remove, "−", "Remove processor"))
+            .child(control(
+                Action::Remove,
+                ActionIcon::Minus,
+                "Remove processor",
+            ))
     }
 
     pub(super) fn inline_list(

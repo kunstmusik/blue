@@ -197,7 +197,9 @@ impl Render for MidiImportDialog {
                 })))
             .child(div().child(Button::new("midi-import-help").ghost().with_size(Size::Small)
                 .debug_selector(|| "midi-import-help".into())
-                .blue_label(if self.help { "▾ Template placeholders" } else { "▸ Template placeholders" })
+                .icon(if self.help { IconName::ChevronDown } else { IconName::ChevronRight })
+                .blue_label("Template placeholders")
+                .aria_expanded(self.help)
                 .on_click(cx.listener(|dialog, _, _, cx| {
                     dialog.help = !dialog.help;
                     cx.notify();

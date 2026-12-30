@@ -175,6 +175,13 @@ impl PianoRollEditor {
             .ghost()
             .compact()
             .track_focus(&table.add_focus)
+            .child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| "piano-roll-add-field-icon".into())
+                    .child(Icon::new(IconName::Plus).size(unit(12.))),
+            )
+            .accessibility_label("Add Field")
             .disabled(disabled)
             .h(unit(15.))
             .min_w_0()
@@ -184,7 +191,7 @@ impl PianoRollEditor {
                 div()
                     .blue_text(TextRole::Callout)
                     .font_weight(FontWeight::NORMAL)
-                    .child("+ Add Field"),
+                    .child("Add Field"),
             )
             .on_click(cx.listener(move |editor, _, window, cx| {
                 editor.emit_field_request(FieldAction::Add, generation, window, cx);

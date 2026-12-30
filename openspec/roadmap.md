@@ -1006,7 +1006,7 @@ Shared modal frames use a common inset, edge, radius and predictable opening. Pr
 
 ### Phase 383 — Consistent action icons
 
-Replace text substitutes with labeled Kit icons.
+Compact toolbars use shared drawn icons and retain accessible action names. [Evidence](specs/desktop-workbench/evidence.md#phase-383-consistent-action-icons).
 
 ### Phase 384 — Panel layout corrections
 

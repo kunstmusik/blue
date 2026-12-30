@@ -81,7 +81,9 @@ fn add_button(id: &'static str, cx: &mut Context<BsbSurface>) -> Button {
         .px(unit(8.))
         .py_0()
         .rounded(ButtonRounded::Small)
-        .child(div().blue_text(TextRole::Callout).child("+ Add"))
+        .child(crate::style::action_icon(gpui_kit::assets::IconName::Plus))
+        .accessibility_label("Add")
+        .child(div().blue_text(TextRole::Callout).child("Add"))
 }
 
 fn submit(

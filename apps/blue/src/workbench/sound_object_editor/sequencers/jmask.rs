@@ -165,7 +165,8 @@ impl SoundObjectEditor {
         let menu_scope = scope.clone();
         let owner = cx.weak_entity();
         let binding = state.binding.clone();
-        let visibility = button("jmask-visibility", "⌄")
+        let visibility = compact_action("jmask-visibility")
+            .child(action_icon(ActionIcon::ChevronDown))
             .accessibility_label("Parameter Visibility")
             .disabled(!buttons)
             .dropdown_menu(move |menu, popup_window, _| {
@@ -232,7 +233,10 @@ impl SoundObjectEditor {
                     })
             });
         let add_scope = scope.clone();
-        let add = button("jmask-add", "+ Parameter")
+        let add = compact_action("jmask-add")
+            .child(action_icon(ActionIcon::Plus))
+            .blue_label("Parameter")
+            .accessibility_label("Add parameter")
             .disabled(!buttons)
             .on_click(cx.listener(move |view, _, window, cx| {
                 if let Some(scope) = &add_scope {
@@ -650,7 +654,14 @@ impl Row<'_, '_> {
                 let scope = self.scope.clone();
                 let id = key.selector();
                 div().child(
-                    button(id.clone(), label)
+                    compact_action(id.clone())
+                        .when(key.is_add(), |button| {
+                            button.child(action_icon(ActionIcon::Plus))
+                        })
+                        .blue_label(label)
+                        .when(key.is_add(), |button| {
+                            button.accessibility_label(format!("Add {label}"))
+                        })
                         .debug_selector(move || id.clone())
                         .disabled(!self.editable)
                         .on_click(self.cx.listener(move |view, _, window, cx| {

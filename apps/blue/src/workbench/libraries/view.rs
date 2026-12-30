@@ -4,7 +4,6 @@ use super::{
     type_label,
     worker::TYPES,
 };
-use crate::style::BlueButton;
 use crate::style::popup;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
@@ -267,10 +266,8 @@ impl Libraries {
                     .size(unit(28.))
                     .py_0()
                     .px_0()
-                    .font_weight(FontWeight::BOLD)
-                    .blue_text(TextRole::Title2)
                     .text_color(rgb(palette::MUTED))
-                    .blue_label_role("⋮", TextRole::Title2)
+                    .child(crate::style::action_icon(IconName::EllipsisVertical))
                     .accessibility_label("Library actions")
                     .dropdown_menu(move |menu, popup_window, _| {
                         let menu = crate::menus::bounded_popup(menu, popup_window);

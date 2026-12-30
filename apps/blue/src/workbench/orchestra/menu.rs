@@ -170,7 +170,8 @@ impl Orchestra {
                     .py_0()
                     .rounded(ButtonRounded::Small)
                     .bg(rgb(palette::SURFACE))
-                    .blue_label("+ Add")
+                    .child(crate::style::action_icon(gpui_kit::assets::IconName::Plus))
+                    .blue_label("Add")
                     .text_color(rgb(palette::BRIGHT))
                     .accessibility_label("Add an instrument")
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {

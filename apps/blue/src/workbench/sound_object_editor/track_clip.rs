@@ -404,7 +404,8 @@ impl SoundObjectEditor {
                         Button::new("track-clip-preview")
                             .with_size(Size::Small)
                             .outline()
-                            .blue_label("▶ Preview")
+                            .child(crate::style::action_icon(gpui_kit::assets::IconName::Play))
+                            .blue_label("Preview")
                             .disabled(!state.previewable() || self.track_field_pending(cx))
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 if let Some(scope) =

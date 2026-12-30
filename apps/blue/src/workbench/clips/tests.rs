@@ -50,6 +50,20 @@ fn clips_grid_authors_stops_and_score_text_through_history(cx: &mut TestAppConte
             .unwrap()
     };
     assert!(cx.read(snapshot).tracks.is_empty());
+    view.simulate_accessibility_activation();
+    for label in [
+        "Create Scene",
+        "Stop All Clips",
+        "Score actions",
+        "Launch Quantization",
+        "Launch Mode",
+    ] {
+        assert_eq!(
+            crate::style::probe::named_nodes(&mut view, gpui::Role::Button, label).len(),
+            1,
+            "{label}"
+        );
+    }
     assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
     click(&mut view, "clips-add-track");
     click(&mut view, "clips-create-scene");
@@ -58,7 +72,15 @@ fn clips_grid_authors_stops_and_score_text_through_history(cx: &mut TestAppConte
     assert_eq!(initial.tracks.len(), 1);
     assert_eq!(initial.scenes.len(), 2);
 
+    assert_eq!(
+        crate::style::probe::named_nodes(&mut view, gpui::Role::Button, "Set Stop marker").len(),
+        2
+    );
     click(&mut view, "clips-stop-0-0");
+    assert_eq!(
+        crate::style::probe::named_nodes(&mut view, gpui::Role::Button, "Clear Stop marker").len(),
+        1
+    );
     assert!(matches!(
         cx.read(snapshot).scenes[0].cells[0].content,
         ClipsCellContent::Stop

@@ -2,8 +2,9 @@
 mod jmask;
 mod tracker;
 
-use crate::style::BlueButton;
+use crate::style::{BlueButton, action_icon, compact_action};
 use crate::style::{BlueTypography, TextRole};
+use gpui_kit::assets::IconName as ActionIcon;
 pub(in crate::workbench) use tracker::TrackerColumns;
 
 use super::*;
@@ -416,13 +417,7 @@ impl SoundObjectEditor {
 }
 
 fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-    Button::new(id)
-        .outline()
-        .compact()
-        .h(unit(22.))
-        .px(unit(6.))
-        .py_0()
-        .blue_label(label)
+    compact_action(id).blue_label(label)
 }
 
 fn toolbar() -> Div {

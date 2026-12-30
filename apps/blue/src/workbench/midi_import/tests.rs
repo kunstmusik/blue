@@ -30,6 +30,18 @@ fn import_midi_cancels_or_opens_an_independent_unsaved_project(cx: &mut TestAppC
         });
         view.run_until_parked();
         assert!(view.debug_bounds("midi-import-settings").is_some());
+        if control == "midi-import-cancel" {
+            for expanded in [false, true] {
+                view.update(|window, _| {
+                    let help =
+                        gpui::base::test_support::find(window, &[], &"midi-import-help".into())
+                            .unwrap();
+                    assert_eq!(help.label(), Some("Template placeholders"));
+                    assert_eq!(help.expanded(), Some(expanded));
+                });
+                click(&mut view, "midi-import-help");
+            }
+        }
         click(&mut view, control);
         assert!(!cx.read(|cx| original.read(cx).picking));
         assert_eq!(

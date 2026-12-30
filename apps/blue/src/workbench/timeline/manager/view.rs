@@ -1,6 +1,7 @@
 use super::*;
 use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
+use gpui_kit::assets::IconName as ActionIcon;
 use gpui_kit::{
     component::{
         Disableable, Icon, IconName,
@@ -210,41 +211,57 @@ impl Manager {
         let scope = self.scope.clone();
         let view = cx.weak_entity();
         let insert = index.map_or(self.groups.len(), |i| i + 1);
-        let add = small_button("score-manager-group-add", "Add Layer Group", "+")
-            .disabled(self.confirmation.is_some())
-            .dropdown_menu(move |menu, popup_window, _| {
-                let menu = crate::menus::bounded_popup(menu, popup_window);
-                GROUP_TYPES
-                    .into_iter()
-                    .fold(menu, |menu, (group_type, label, id)| {
-                        let scope = scope.clone();
-                        let view = view.clone();
-                        menu.item(
-                            PopupMenuItem::element(move |_, _| {
-                                crate::style::popup::label(label)
-                                    .debug_selector(move || format!("score-manager-add-{id}"))
-                            })
-                            .accessibility_label(label)
-                            .on_click(move |_, w, cx| {
-                                let edit = StructureEdit::AddGroup {
-                                    group_type,
-                                    index: insert,
-                                };
-                                let _ = view.update(cx, |s, cx| {
-                                    s.act(
-                                        &scope,
-                                        Action::Edit(edit.clone(), After::Group(insert)),
-                                        w,
-                                        cx,
-                                    )
-                                });
-                            }),
-                        )
-                    })
-            });
+        let add = small_button(
+            "score-manager-group-add",
+            "Add Layer Group",
+            ActionIcon::Plus,
+        )
+        .disabled(self.confirmation.is_some())
+        .dropdown_menu(move |menu, popup_window, _| {
+            let menu = crate::menus::bounded_popup(menu, popup_window);
+            GROUP_TYPES
+                .into_iter()
+                .fold(menu, |menu, (group_type, label, id)| {
+                    let scope = scope.clone();
+                    let view = view.clone();
+                    menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            crate::style::popup::label(label)
+                                .debug_selector(move || format!("score-manager-add-{id}"))
+                        })
+                        .accessibility_label(label)
+                        .on_click(move |_, w, cx| {
+                            let edit = StructureEdit::AddGroup {
+                                group_type,
+                                index: insert,
+                            };
+                            let _ = view.update(cx, |s, cx| {
+                                s.act(
+                                    &scope,
+                                    Action::Edit(edit.clone(), After::Group(insert)),
+                                    w,
+                                    cx,
+                                )
+                            });
+                        }),
+                    )
+                })
+        });
         controls()
-            .child(self.control("score-manager-group-up", "Push Group Up", "▲", up, cx))
-            .child(self.control("score-manager-group-down", "Push Group Down", "▼", down, cx))
+            .child(self.control(
+                "score-manager-group-up",
+                "Push Group Up",
+                ActionIcon::ArrowUp,
+                up,
+                cx,
+            ))
+            .child(self.control(
+                "score-manager-group-down",
+                "Push Group Down",
+                ActionIcon::ArrowDown,
+                down,
+                cx,
+            ))
             .child(
                 div()
                     .debug_selector(|| "score-manager-group-add".into())
@@ -253,7 +270,7 @@ impl Manager {
             .child(self.control(
                 "score-manager-group-remove",
                 "Remove Layer Group",
-                "−",
+                ActionIcon::Minus,
                 remove,
                 cx,
             ))
@@ -321,13 +338,31 @@ impl Manager {
             })
         });
         controls()
-            .child(self.control("score-manager-layer-up", "Push Layer Up", "▲", up, cx))
-            .child(self.control("score-manager-layer-down", "Push Layer Down", "▼", down, cx))
-            .child(self.control("score-manager-layer-add", "Add Layer", "+", add, cx))
+            .child(self.control(
+                "score-manager-layer-up",
+                "Push Layer Up",
+                ActionIcon::ArrowUp,
+                up,
+                cx,
+            ))
+            .child(self.control(
+                "score-manager-layer-down",
+                "Push Layer Down",
+                ActionIcon::ArrowDown,
+                down,
+                cx,
+            ))
+            .child(self.control(
+                "score-manager-layer-add",
+                "Add Layer",
+                ActionIcon::Plus,
+                add,
+                cx,
+            ))
             .child(self.control(
                 "score-manager-layer-remove",
                 "Remove Layer",
-                "−",
+                ActionIcon::Minus,
                 remove,
                 cx,
             ))
@@ -337,7 +372,7 @@ impl Manager {
         &self,
         id: &'static str,
         label: &'static str,
-        text: &'static str,
+        icon: ActionIcon,
         action: Option<Action>,
         cx: &Context<Self>,
     ) -> Div {
@@ -347,7 +382,7 @@ impl Manager {
             .debug_selector(move || id.into())
             .when(disabled, |el| el.opacity(0.4))
             .child(
-                small_button(id, label, text)
+                small_button(id, label, icon)
                     .disabled(disabled)
                     .on_click(cx.listener(move |s, _, w, cx| {
                         if let Some(action) = action.clone() {
@@ -557,7 +592,7 @@ fn controls() -> Div {
         .border_color(rgba(palette::FAINT_DIVIDER))
 }
 
-fn small_button(id: &'static str, label: &'static str, text: &'static str) -> Button {
+fn small_button(id: &'static str, label: &'static str, icon: ActionIcon) -> Button {
     Button::new(id)
         .outline()
         .compact()
@@ -570,13 +605,5 @@ fn small_button(id: &'static str, label: &'static str, text: &'static str) -> Bu
         .text_color(rgb(palette::FOREGROUND))
         .accessibility_label(label)
         .tooltip(label)
-        .child(
-            div()
-                .blue_text(if matches!(text, "▲" | "▼") {
-                    TextRole::Subheadline
-                } else {
-                    TextRole::Body
-                })
-                .child(text),
-        )
+        .child(crate::style::action_icon(icon))
 }

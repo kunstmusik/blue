@@ -119,6 +119,10 @@ impl Key {
         Ok(())
     }
 
+    pub(super) fn is_add(self) -> bool {
+        self.part == Part::Add
+    }
+
     pub fn selector(self) -> String {
         let group = match self.group {
             Group::Generator => "generator",
@@ -463,7 +467,7 @@ impl Member<'_> {
                     row.push(key.part(Part::Remove(i)).control("Remove", Click));
                     items.push(key.control("", Row(row)));
                 }
-                items.push(page.footer(key, "+ Item"));
+                items.push(page.footer(key, "Item"));
                 key.control("", Section(items))
             }
         }
@@ -504,7 +508,7 @@ fn table_control(key: Key, table: &JMaskTable, pages: &Pages) -> Control {
         ]),
         ));
     }
-    rows.push(page.footer(key, "+ Point"));
+    rows.push(page.footer(key, "Point"));
     key.control("Table", Section(rows))
 }
 

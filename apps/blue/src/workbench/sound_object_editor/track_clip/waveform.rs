@@ -147,18 +147,26 @@ impl SoundObjectEditor {
     pub(super) fn track_zoom_controls(&self, state: &State, cx: &Context<Self>) -> Div {
         let selection = &state.selection;
         let presentation = self.presentation;
-        let button = |id: &'static str, label: String, accessible: &'static str, edit, disabled| {
+        let button = |id: &'static str,
+                      icon: Option<gpui_kit::assets::IconName>,
+                      accessible: &'static str,
+                      edit,
+                      disabled| {
             let selection = selection.clone();
-            Button::new(id)
+            let button = Button::new(id)
                 .debug_selector(move || id.into())
                 .with_size(ButtonSize::Small)
-                .outline()
-                .blue_label(label)
-                .accessibility_label(accessible)
-                .disabled(disabled)
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.change_track_view(&selection, presentation, edit, window, cx);
-                }))
+                .outline();
+            match icon {
+                Some(icon) => button.child(crate::style::action_icon(icon)),
+                None if state.viewport.zoom < 0.01 => button.blue_label("<1%"),
+                None => button.blue_label(format!("{:.0}%", state.viewport.zoom * 100.)),
+            }
+            .accessibility_label(accessible)
+            .disabled(disabled)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.change_track_view(&selection, presentation, edit, window, cx);
+            }))
         };
         let zoom = state.viewport.zoom;
         let duration = match &state.waveform {
@@ -198,7 +206,7 @@ impl SoundObjectEditor {
             .gap(unit(2.))
             .child(button(
                 "track-wave-zoom-out",
-                "−".into(),
+                Some(gpui_kit::assets::IconName::Minus),
                 "Zoom out waveform",
                 ViewEdit::Zoom {
                     factor: 1. / 1.5,
@@ -208,18 +216,14 @@ impl SoundObjectEditor {
             ))
             .child(button(
                 "track-wave-zoom-reset",
-                if zoom < 0.01 {
-                    "<1%".into()
-                } else {
-                    format!("{:.0}%", zoom * 100.)
-                },
+                None,
                 "Reset waveform zoom",
                 ViewEdit::Reset,
                 zoom == 1. && state.viewport.start == 0.,
             ))
             .child(button(
                 "track-wave-zoom-in",
-                "+".into(),
+                Some(gpui_kit::assets::IconName::Plus),
                 "Zoom in waveform",
                 ViewEdit::Zoom {
                     factor: 1.5,

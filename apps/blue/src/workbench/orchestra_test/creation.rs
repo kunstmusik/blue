@@ -26,7 +26,7 @@ fn add_builder_from_toolbar_and_row_submenu(cx: &mut TestAppContext) {
         );
     }
     probe.assert_label(
-        "+ Add",
+        "Add",
         crate::style::TextRole::Body,
         gpui::rgb(crate::style::palette::BRIGHT).into(),
     );

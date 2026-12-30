@@ -1,5 +1,4 @@
 use super::*;
-use crate::style::BlueButton;
 use crate::style::popup;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
@@ -227,7 +226,9 @@ impl Midi {
                     .h(unit(26.))
                     .px(unit(6.))
                     .bg(rgb(palette::SURFACE))
-                    .blue_label("…")
+                    .child(crate::style::action_icon(
+                        gpui_kit::assets::IconName::Ellipsis,
+                    ))
                     .accessibility_label("Load Scala scale")
                     .disabled(!enabled || loading)
                     .on_click(cx.listener(move |view, _, window, cx| {

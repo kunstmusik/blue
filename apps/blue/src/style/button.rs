@@ -1,10 +1,26 @@
 //! Kit sizes its internal row independently of the button's outer text style.
-use super::{BlueTypography, TextRole};
+use super::{BlueTypography, TextRole, unit};
 use gpui_kit::{
-    Div, FontWeight, ParentElement, SharedString, Styled,
-    component::{button::Button, checkbox::Checkbox},
+    Div, ElementId, FontWeight, ParentElement, SharedString, Styled,
+    assets::IconName,
+    component::{Icon, button::Button, checkbox::Checkbox},
     div,
 };
+
+/// A decorative child. The control owns its accessible name and input handlers.
+pub(crate) fn action_icon(name: IconName) -> Icon {
+    Icon::new(name).size(unit(14.))
+}
+
+/// Shared compact command frame for processor and sequencer toolbars.
+pub(crate) fn compact_action(id: impl Into<ElementId>) -> Button {
+    Button::new(id)
+        .outline()
+        .compact()
+        .h(unit(22.))
+        .px(unit(6.))
+        .py_0()
+}
 
 pub(crate) trait BlueButton: Sized {
     /// Set the visible and accessible label. Apply any more descriptive
@@ -88,8 +104,9 @@ mod tests {
                 )
                 .child(Button::new("save").xsmall().blue_label("Save"))
                 .child(
-                    Button::new("add")
-                        .blue_label_role("+", TextRole::Callout)
+                    compact_action("add")
+                        .child(action_icon(IconName::Plus))
+                        .blue_label_role("Add", TextRole::Callout)
                         .accessibility_label("Add channel"),
                 )
         }
@@ -106,7 +123,7 @@ mod tests {
         // text inherits the normal foreground before opacity is applied.
         probe.assert_label("Override", TextRole::Body, rgb(palette::FOREGROUND).into());
         probe.assert_label("Save", TextRole::Body, rgb(palette::BRIGHT).into());
-        probe.assert_label("+", TextRole::Callout, rgb(palette::BRIGHT).into());
+        probe.assert_label("Add", TextRole::Callout, rgb(palette::BRIGHT).into());
         view.update(|window, _| {
             for (id, name) in [
                 ("save", "Save"),

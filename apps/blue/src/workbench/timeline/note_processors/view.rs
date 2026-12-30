@@ -1,7 +1,8 @@
 mod inspector;
 use super::*;
-use crate::style::BlueButton;
+use crate::style::{BlueButton, action_icon, compact_action};
 use crate::style::{BlueTypography, TextRole};
+use gpui_kit::assets::IconName as ActionIcon;
 use gpui_kit::component::input::{Input, InputEvent};
 use inspector::{MenuTarget, import_menu};
 
@@ -46,13 +47,7 @@ impl Action {
 }
 
 pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-    Button::new(id)
-        .outline()
-        .compact()
-        .h(unit(22.))
-        .px(unit(6.))
-        .py_0()
-        .blue_label(label)
+    compact_action(id).blue_label(label)
 }
 
 pub(super) fn dialog_button(id: &'static str, label: &'static str) -> Button {
@@ -79,13 +74,15 @@ impl Render for Draft {
         } else {
             "processors-add"
         };
-        let add = button(id, if inline { "+" } else { "+ Add" })
+        let add = compact_action(id)
+            .child(action_icon(ActionIcon::Plus))
+            .when(!inline, |button| button.blue_label("Add"))
+            .accessibility_label("Add processor")
             .debug_selector(move || id.into())
             .when(inline, |button| {
                 button
                     .w(unit(26.))
                     .px_0()
-                    .accessibility_label("Add processor")
                     .tooltip("Add processor")
                     .disabled(self.inline_pending())
             })
@@ -298,7 +295,8 @@ impl Render for Draft {
                             .truncate(),
                     )
                     .child(
-                        button("processors-close", "×")
+                        compact_action("processors-close")
+                            .child(action_icon(ActionIcon::X))
                             .ghost()
                             .accessibility_label("Close")
                             .on_click(cx.listener(|form, _, window, cx| form.cancel(window, cx))),

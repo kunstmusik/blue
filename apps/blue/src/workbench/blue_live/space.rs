@@ -1,5 +1,6 @@
-use super::{controls::button, *};
+use super::*;
 use crate::style::{BlueTypography, TextRole};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Disableable,
     menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
@@ -122,7 +123,14 @@ impl BlueLive {
         let scope_down = scope.clone();
         let scope_add = scope.clone();
         let scope_remove = scope.clone();
-        let set_controls = |label, id| button(id, label).flex_1().min_w_0().h(unit(22.)).px_0();
+        let set_controls = |icon, id| {
+            controls::button_frame(id)
+                .child(crate::style::action_icon(icon))
+                .flex_1()
+                .min_w_0()
+                .h(unit(22.))
+                .px_0()
+        };
         div()
             .flex()
             .flex_col()
@@ -194,7 +202,7 @@ impl BlueLive {
                     .border_t_1()
                     .border_color(rgb(palette::SURFACE_EDGE))
                     .child(
-                        set_controls("↑", "blue-live-set-up")
+                        set_controls(IconName::ArrowUp, "blue-live-set-up")
                             .accessibility_label("Move set up")
                             .disabled(move_up.is_none())
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -211,7 +219,7 @@ impl BlueLive {
                             })),
                     )
                     .child(
-                        set_controls("↓", "blue-live-set-down")
+                        set_controls(IconName::ArrowDown, "blue-live-set-down")
                             .accessibility_label("Move set down")
                             .disabled(move_down.is_none())
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -228,7 +236,7 @@ impl BlueLive {
                             })),
                     )
                     .child(
-                        set_controls("+", "blue-live-set-add")
+                        set_controls(IconName::Plus, "blue-live-set-add")
                             .accessibility_label("Capture current enabled state")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let name = format!("Set {}", total + 1);
@@ -243,7 +251,7 @@ impl BlueLive {
                             })),
                     )
                     .child(
-                        set_controls("−", "blue-live-set-remove")
+                        set_controls(IconName::Minus, "blue-live-set-remove")
                             .accessibility_label("Remove selected set")
                             .disabled(selected.is_none())
                             .on_click(cx.listener(move |this, _, window, cx| {

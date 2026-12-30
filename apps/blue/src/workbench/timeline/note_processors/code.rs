@@ -165,7 +165,9 @@ fn code_view(input: Entity<EditorState>, owner: WeakEntity<Draft>) -> Div {
     let action = move |element: &'static str, label: &'static str, accept| {
         let owner = actions.clone();
         let button = if element == "processor-code-close" {
-            view::button(element, label)
+            crate::style::compact_action(element)
+                .child(crate::style::action_icon(gpui_kit::assets::IconName::X))
+                .accessibility_label(label)
         } else {
             view::dialog_button(element, label)
         };
@@ -206,11 +208,7 @@ fn code_view(input: Entity<EditorState>, owner: WeakEntity<Draft>) -> Div {
                 .border_b_1()
                 .border_color(rgb(palette::BORDER))
                 .child(crate::style::dialog_heading("PythonProcessor - Edit Code"))
-                .child(
-                    action("processor-code-close", "×", false)
-                        .ghost()
-                        .accessibility_label("Close"),
-                ),
+                .child(action("processor-code-close", "Close", false).ghost()),
         )
         .child(
             div()

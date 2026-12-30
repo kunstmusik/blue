@@ -3,6 +3,7 @@ use crate::style::BlueButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use fields::Field;
+use gpui_kit::assets::IconName as ActionIcon;
 use gpui_kit::{
     base::A11yDisabledExt as _,
     component::{
@@ -66,7 +67,7 @@ impl SoundObjectEditor {
                             .child(if zak { "ZAK LINES" } else { "LINES" }),
                     )
                     .child(
-                        compact_button("score-line-add", "+", "Add Line")
+                        compact_button("score-line-add", ActionIcon::Plus, "Add Line")
                             .disabled(!editable || dirty)
                             .on_click(cx.listener(move |editor, _, window, cx| {
                                 if let Some(scope) = &add_scope {
@@ -76,7 +77,7 @@ impl SoundObjectEditor {
                             })),
                     )
                     .child(
-                        compact_button("score-line-remove", "−", "Remove Line")
+                        compact_button("score-line-remove", ActionIcon::Minus, "Remove Line")
                             .disabled(!editable || dirty || active.is_none())
                             .on_click(cx.listener(move |editor, _, window, cx| {
                                 if let Some(scope) = &remove_scope {
@@ -367,12 +368,12 @@ fn toolbar() -> Div {
         .border_color(rgb(palette::SURFACE_EDGE))
 }
 
-fn compact_button(id: &'static str, text: &'static str, label: &'static str) -> Button {
+fn compact_button(id: &'static str, icon: ActionIcon, label: &'static str) -> Button {
     Button::new(id)
         .debug_selector(move || id.into())
         .with_size(ControlSize::Small)
         .outline()
-        .blue_label(text)
+        .child(crate::style::action_icon(icon))
         .accessibility_label(label)
 }
 

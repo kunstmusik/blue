@@ -6,7 +6,12 @@ fn field_table_renders_header_and_add_control_with_no_rows(cx: &mut TestAppConte
     click(&mut view, FIRST);
     click(&mut view, "piano-roll-tab-properties");
     assert!(view.debug_bounds("piano-roll-field-table").is_some());
-    assert!(view.debug_bounds("piano-roll-add-field").is_some());
+    let button = view.debug_bounds("piano-roll-add-field").unwrap();
+    let icon = view.debug_bounds("piano-roll-add-field-icon").unwrap();
+    assert_eq!(icon.size.height, px(12.));
+    assert_eq!(icon.size.width, px(12.));
+    assert_eq!(button.size.height, px(15.));
+    assert!(icon.top() >= button.top() && icon.bottom() <= button.bottom());
     assert!(view.debug_bounds("piano-roll-field-name-0").is_none());
 }
 

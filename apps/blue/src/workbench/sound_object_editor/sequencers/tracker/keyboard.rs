@@ -433,9 +433,10 @@ pub(super) fn toolbar_controls(
     let buttons = editable && !state.changed(cx);
     let toggle_scope = scope.clone();
     let octave = keyboard.octave;
-    let octave_button = |delta: i32, id: &'static str, label, accessibility| {
+    let octave_button = |delta: i32, id: &'static str, icon, accessibility| {
         let scope = scope.clone();
-        button(id, label)
+        compact_action(id)
+            .child(action_icon(icon))
             .debug_selector(move || id.into())
             .accessibility_label(accessibility)
             .disabled(!buttons || !(-8..=8).contains(&(octave + delta)))
@@ -483,13 +484,19 @@ pub(super) fn toolbar_controls(
         .child(octave_button(
             -1,
             "tracker-octave-down",
-            "−",
+            ActionIcon::Minus,
             "Lower octave",
         ))
         .child(div().w(unit(20.)).text_center().child(octave.to_string()))
-        .child(octave_button(1, "tracker-octave-up", "+", "Raise octave"))
+        .child(octave_button(
+            1,
+            "tracker-octave-up",
+            ActionIcon::Plus,
+            "Raise octave",
+        ))
         .child(
-            button("tracker-shortcuts", "?")
+            compact_action("tracker-shortcuts")
+                .child(action_icon(ActionIcon::CircleQuestionMark))
                 .debug_selector(|| "tracker-shortcuts".into())
                 .accessibility_label("Keyboard Shortcuts")
                 .on_click(|_, window, cx| shortcut_help(window, cx)),

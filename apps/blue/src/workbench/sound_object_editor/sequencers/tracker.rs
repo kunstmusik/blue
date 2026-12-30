@@ -82,7 +82,10 @@ impl SoundObjectEditor {
     ) -> Div {
         let buttons = editable && !state.changed(cx);
         let add_scope = scope.clone();
-        let add = button("tracker-add", "+ TRACK")
+        let add = compact_action("tracker-add")
+            .child(action_icon(ActionIcon::Plus))
+            .blue_label("TRACK")
+            .accessibility_label("Add track")
             .debug_selector(|| "tracker-add".into())
             .disabled(!buttons)
             .on_click(cx.listener(move |view, _, window, cx| {

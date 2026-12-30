@@ -5,7 +5,6 @@ mod form;
 mod tests;
 
 use super::{Binding, BsbSurface};
-use crate::style::BlueButton;
 use crate::{
     style::{palette, unit},
     workbench::{
@@ -113,7 +112,9 @@ pub(super) fn button(view: &BsbSurface, cx: &mut Context<BsbSurface>) -> AnyElem
     });
     Button::new("bsb-choose-font")
         .debug_selector(|| "bsb-choose-font".into())
-        .blue_label("…")
+        .child(crate::style::action_icon(
+            gpui_kit::assets::IconName::Ellipsis,
+        ))
         .accessibility_label("Choose Font")
         .compact()
         .flex_none()

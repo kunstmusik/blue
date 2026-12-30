@@ -2,7 +2,7 @@
 //! Authored score colors are computed separately by the score bar renderer.
 mod button;
 pub(crate) mod popup;
-pub(crate) use button::{BlueButton, control_text};
+pub(crate) use button::{BlueButton, action_icon, compact_action, control_text};
 #[cfg(test)]
 mod contrast;
 #[cfg(test)]
