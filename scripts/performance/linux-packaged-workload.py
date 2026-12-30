@@ -1,11 +1,16 @@
-"""Opt-in Linux AppDir diagnostic. Run on a disposable test host.
+"""Opt-in Linux package diagnostic. Run on a disposable test host.
 
 python3 scripts/performance/linux-packaged-workload.py /path/to/AppDir/AppRun [--count 1]
-One JSON line per fresh profile. X11 titles are observations, not presented frames.
+python3 scripts/performance/linux-packaged-workload.py /opt/blue-test/Blue --paired-mesa --after-marker save
+One JSON line per fresh profile. Paired mode runs two launches per count.
+Only Mesa's private shader cache survives between the launches in a pair.
+The framebuffer and process counters are sampled only in paired mode.
+X11 titles are observations, not presented frames.
 RSS sums include shared pages once per process and can miss short-lived children.
 """
 
 import argparse
+import binascii
 from contextlib import suppress
 import hashlib
 import json
@@ -14,6 +19,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -92,9 +98,61 @@ def verify_save(project):
         raise ValueError("original Sine Phrase did not survive Save")
 
 
-def measure(app, origin, row, binary):
+def executable(launcher):
+    if launcher.name == "AppRun":
+        return launcher.parent / "blue-test/Blue"
+    if launcher.is_absolute() and launcher.parts[-3:] == ("opt", "blue-test", "Blue"):
+        return launcher
+    raise ValueError("expected extracted AppRun or absolute installed .../opt/blue-test/Blue")
+
+
+def framebuffer(data):
+    # Xvfb -fbdir writes an XWD header, name, color map and pixel buffer.
+    # The diagnostic targets a 24-bit visual on little-endian Linux.
+    header = struct.unpack_from(">25I", data)
+    if (header[0] < 100 or header[1:6] != (7, 2, 24, 1200, 900)
+            or header[6:13] != (0, 0, 32, 0, 32, 32, 4800)
+            or header[13:17] != (4, 0xff0000, 0xff00, 0xff)):
+        raise ValueError("unexpected Xvfb framebuffer format")
+    start = header[0] + 12 * header[19]
+    end = start + 4800 * 900
+    if len(data) < end:
+        raise ValueError("incomplete Xvfb framebuffer")
+    # The Score marker flag is #ffd68a. Count only pixel-aligned BGR hits.
+    # A window may be in the middle of a repaint when sampled.
+    flags = 0
+    offset = start
+    while (offset := data.find(b"\x8a\xd6\xff", offset, end)) != -1:
+        if (offset - start) % 4 == 0:
+            flags += 1
+        offset += 3
+    return binascii.crc32(memoryview(data)[start:end]), flags
+
+
+def cpu_ticks(stat):
+    # A Linux task name can contain spaces and parentheses.
+    fields = stat.rsplit(")", 1)[1].split()
+    return int(fields[11]) + int(fields[12])
+
+
+def observe(pid, elapsed):
+    start = elapsed()
+    proc = Path("/proc") / str(pid)
+    main = cpu_ticks((proc / "task" / str(pid) / "stat").read_text())
+    total = cpu_ticks((proc / "stat").read_text())
+    crc, flags = framebuffer(Path("Xvfb_screen0").read_bytes())
+    return [start, elapsed(), main, total, crc, flags]
+
+
+def measure(app, origin, row, binary, after_marker="undo", probe=False):
     samples = row["rss"] = []
     events = row["events_us"] = {}
+
+    if probe:
+        row["ticks_per_second"] = os.sysconf("SC_CLK_TCK")
+        row["observation_fields"] = ["start_us", "end_us", "main_ticks", "process_ticks",
+                                     "screen_crc32", "marker_color_pixels"]
+        row["observations"] = []
 
     def elapsed():
         return (time.monotonic_ns() - origin) // 1000
@@ -114,6 +172,8 @@ def measure(app, origin, row, binary):
             if app.poll() is not None:
                 raise RuntimeError(f"Blue exited early with {app.returncode}")
             sample()
+            if probe and row["stage"] != "retained":
+                row["observations"].append(observe(app.pid, elapsed))
             ids = windows()
             try:
                 titles = [(wid, xdotool("getwindowname", wid)) for wid in ids]
@@ -147,8 +207,9 @@ def measure(app, origin, row, binary):
     sample("open")
     xdotool("windowfocus", "--sync", window)
     step("marker", "ctrl+m", dirty)
-    step("undo", "ctrl+z", clean)
-    step("redo", "ctrl+shift+z", dirty)
+    if after_marker == "undo":
+        step("undo", "ctrl+z", clean)
+        step("redo", "ctrl+shift+z", dirty)
     step("save", "ctrl+s", clean)
     verify_save(ET.parse("sine.blue").getroot())
     window = step("close", "ctrl+shift+w", "Blue")
@@ -170,14 +231,15 @@ def measure(app, origin, row, binary):
     row["stage"] = "complete"
 
 
-def trial(launcher):
+def trial(launcher, after_marker="undo"):
     row = {"stage": "launch", "status": "failed"}
     try:
         origin = time.monotonic_ns()
         app = subprocess.Popen([launcher, "--edit-project", str(Path.cwd() / "sine.blue")],
                                stdout=sys.stderr, stdin=subprocess.DEVNULL)
         try:
-            measure(app, origin, row, Path(launcher).parent / "blue-test/Blue")
+            measure(app, origin, row, executable(Path(launcher)), after_marker,
+                    probe="MESA_SHADER_CACHE_DIR" in os.environ)
             row["status"] = "ok"
         finally:
             if app.poll() is None:
@@ -213,17 +275,24 @@ def remove_profile(root):
     shutil.rmtree(root)
 
 
-def run(launcher, fixture, *, script=Path(__file__).resolve()):
+def run(launcher, fixture, *, script=Path(__file__).resolve(), cache=None, after_marker="undo"):
     root = Path(tempfile.mkdtemp(prefix="blue-workload-")).resolve()
     row = None
     try:
         (root / "sine.blue").write_bytes(fixture)
         # No CLI switch bypasses the private X server or D-Bus session.
-        command = ["xvfb-run", "-a", "-s", "-screen 0 1200x900x24 -nolisten tcp",
+        env = environment(root)
+        options = "-screen 0 1200x900x24 -nolisten tcp"
+        if cache is not None:
+            env["MESA_SHADER_CACHE_DIR"] = str(cache)
+            options += " -fbdir ."
+        command = ["xvfb-run", "-a", "-s", options,
                    "dbus-run-session", "--", sys.executable, "-I", "-c",
-                   'import runpy,sys; runpy.run_path(sys.argv[1])["trial"](sys.argv[2])',
+                   'import runpy,sys; runpy.run_path(sys.argv[1])["trial"](*sys.argv[2:])',
                    str(script), str(launcher)]
-        session = subprocess.Popen(command, cwd=root, env=environment(root),
+        if after_marker != "undo":
+            command.append(after_marker)
+        session = subprocess.Popen(command, cwd=root, env=env,
                                    start_new_session=True, stdout=sys.stderr)
         success = False
         try:
@@ -278,32 +347,66 @@ def check_interrupt():
         raise SystemExit(128 + interrupted)
 
 
+def trials(launcher, fixture, after_marker, paired):
+    def attempt(cache=None):
+        check_interrupt()
+        try:
+            return run(launcher, fixture, cache=cache, after_marker=after_marker)
+        except Exception as error:
+            return {"status": "failed", "stage": "session", "error": str(error)}
+
+    if not paired:
+        yield attempt()
+        return
+    with tempfile.TemporaryDirectory(prefix="blue-mesa-") as directory:
+        cache = Path(directory).resolve()
+        for condition in ("empty", "reused"):
+            row = attempt(cache)
+            # Count Mesa's multi-file cache entries separately from its
+            # preallocated index. Other storage layouts cannot prove priming.
+            sizes = {p.relative_to(cache).as_posix(): p.stat().st_size
+                     for p in cache.rglob("*") if p.is_file() and not p.is_symlink()}
+            entries = [size for name, size in sizes.items() if size and
+                       re.fullmatch(r"mesa_shader_cache/[0-9a-f]{2}/[0-9a-f]{38}", name)]
+            row.update(mesa_cache=condition, cache_files_after=len(sizes),
+                       cache_bytes_after=sum(sizes.values()), shader_files_after=len(entries),
+                       shader_bytes_after=sum(entries))
+            if row["status"] == "ok" and not entries:
+                row.update(status="failed", stage="cache", error="no recognized Mesa shader payloads")
+            yield row
+            if row["status"] != "ok":
+                break
+
+
 def main():
     signal.signal(signal.SIGTERM, terminate)
     signal.signal(signal.SIGINT, terminate)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("launcher", type=Path)
     parser.add_argument("--count", type=int, default=5)
+    parser.add_argument("--after-marker", choices=("undo", "save"), default="undo")
+    parser.add_argument("--paired-mesa", action="store_true")
     args = parser.parse_args()
+    if args.launcher.name != "AppRun" and not args.launcher.is_absolute():
+        parser.error("installed Blue requires an absolute path")
     launcher = args.launcher.resolve(strict=True)
-    if sys.platform != "linux" or launcher.name != "AppRun" or args.count < 1:
-        parser.error("requires Linux, extracted AppRun and a positive count")
+    if sys.platform != "linux" or args.count < 1:
+        parser.error("requires Linux and a positive count")
+    try:
+        binary = executable(launcher)
+    except ValueError as error:
+        parser.error(str(error))
     fixture = FIXTURE.read_bytes()
     if hashlib.sha256(fixture).hexdigest() != SINE_SHA256:
         parser.error("unrecognized sine.blue")
-    binary = launcher.parent / "blue-test/Blue"
     with binary.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     failed = False
     for index in range(1, args.count + 1):
-        check_interrupt()
-        try:
-            row = run(launcher, fixture)
-        except Exception as error:
-            row = {"status": "failed", "stage": "session", "error": str(error)}
-        print(json.dumps(dict(trial=index, binary_sha256=digest, fixture_sha256=SINE_SHA256,
-                              **row)), flush=True)
-        failed |= row["status"] != "ok"
+        for row in trials(launcher, fixture, args.after_marker, args.paired_mesa):
+            print(json.dumps(dict(trial=index, binary_sha256=digest, fixture_sha256=SINE_SHA256,
+                                  after_marker=args.after_marker, **row)), flush=True)
+            failed |= row["status"] != "ok"
     check_interrupt()
     return int(failed)
 

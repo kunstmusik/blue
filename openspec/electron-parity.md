@@ -72,6 +72,8 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Linux composition diagnostics](specs/rust-development/evidence.md#phase-355-linux-composition-diagnostics) cover headless progress, range edits and history across three projects. Next, profile dense Score presentation on a release build.
 
+[First edit latency](specs/rust-development/evidence.md#phase-372-first-edit-latency) reproduced on the Linux software renderer. Timing remains diagnostic.
+
 [Linux project exchange](specs/desktop-workbench/evidence.md#phase-356-linux-project-exchange) verified two bundled examples after a Master edit and compared separate native and Node exchange renders with TypeScript.
 
 [Offscreen Score controls](specs/desktop-workbench/evidence.md#phase-358b-dense-score-controls) retain full marquee and placement geometry. Simulated coverage includes focus after a menu scrolls out of view and dragging newly visible objects. [Optimized Linux and Windows measurements](specs/rust-development/evidence.md#phase-358e-optimized-score-comparison) cover range edits, Undo and Redo. The [Windows repeat](specs/rust-development/evidence.md#phase-358g-windows-generated-csd-isolation) isolates preceding Score work from Generated CSD measurements. Installed input-to-display comparisons remain open.

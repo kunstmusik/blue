@@ -962,7 +962,7 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 ### Phase 372 — First edit latency
 
-Separate Undo and Save after the first edit and compare cold and warm launches using isolated Linux profiles. Check visible progress as well as command completion.
+[Reproduced the delay](specs/rust-development/evidence.md#phase-372-first-edit-latency) between the first dirty title and immediate Undo on Linux. Compare immediate Save and Undo with separate fresh and reused Mesa caches. Keep native graphics separate.
 
 ### Phase 373 — Real project exchange
 
