@@ -1177,6 +1177,15 @@ Three fresh Phase 355 workload runs on the Ubuntu N100 software Vulkan host repe
 
 The [opt-in workload](../../../scripts/performance/linux-packaged-workload.py) pairs each immediate command with a fresh and reused private Mesa cache and samples framebuffer and CPU separately. Seven deterministic checks cover this extension. The host XWD has a 160-byte header, 256 color entries and 4,800 bytes per row. Reject incompatible masks and count recognized payloads separately from index files. A populated cache is insufficient evidence of a cache hit. Use the [predeclared comparison](../../changes/measure-desktop-composition-workloads/design.md#phase-372-first-edit).
 
+The [20 instrumented launches](phase372-mesa.jsonl) used the Phase 375 installed 1a0534d9c660 executable with Mesa software Vulkan and 1200×900 Xvfb. Run `python3 -I scripts/performance/linux-packaged-workload.py /absolute/opt/blue-test/Blue --paired-mesa --after-marker undo --count 5`, then repeat with save. Each pair used fresh Blue profiles. Each second launch reused the first launch’s private Mesa directory. Every launch found 28 shader payloads totalling 72,390 bytes after exit. All project and teardown checks passed.
+
+| Immediate command | Command to title, empty / reused (ms) | Add Marker through command, empty / reused (ms) |
+| ----------------- | ------------------------------------: | ----------------------------------------------: |
+| Undo              |                         1087.3 / 50.6 |                                  1130.6 / 100.0 |
+| Save              |                         1108.9 / 48.9 |                                   1200.8 / 95.9 |
+
+These are medians of five per condition. Two empty-cache Save trials spent much of the interval before the first dirty title. Combined time still exceeded 1.14 s in every empty-cache Save trial. The main thread gained at most one 10 ms CPU tick during sampled portions of the cold command waits, while the process gained 31–115 ticks. The first sample containing marker-colored pixels began 29.6–37.2 ms after the dirty title with reuse, compared with 323–1188 ms without. This timing is consistent with costly first rendering on software Vulkan. It cannot locate a specific shader or fence. The cache condition always ran second, and framebuffer samples do not prove presentation. Keep Undo and Save semantics intact. Recheck on native graphics before considering prewarming.
+
 ## Phase 375 Installed Linux rollback
 
 On the Ubuntu x86-64 host, used two published blue-test packages. The table gives the GitHub Actions artifact ID and SHA-256 of the unpacked Debian package.
@@ -1189,6 +1198,10 @@ On the Ubuntu x86-64 host, used two published blue-test packages. The table give
 Checked the trusted package control contents before installation. Installed previous → current → previous using dpkg with `--root` in one disposable user directory and an independent package database. Used `--force-not-root --force-depends` because the private database had no system packages. No administrator installation or dependency resolution claim. At each step dpkg-query returned the expected version and a recursive diff of opt/blue-test against the matching separate installation was empty. Both executables resolved their shared libraries on the host.
 
 [Rollback verification](../../../scripts/performance/linux-packaged-rollback.py) accepts those installed binaries and extracted AppRun launchers. Its migration check observes the live database and lease after the startup coordinator closes. Two deterministic tests cover delayed completion, missing payload and duplicate imports. The separate live Electron and Rust SQLite comparison and disposable profile rollback passed on macOS. Keep desktop picker, administrator installation and native recovery on other platforms separate.
+
+On the same host, ran `python3 -I scripts/performance/linux-packaged-rollback.py /old/opt/blue-test/Blue /new/opt/blue-test/Blue` from 7f60e5222 with Xvfb, a separate session bus and the software Vulkan driver. The [recorded run](phase375-rollback.jsonl) matched the installed executable hashes. The checksum-protected snapshot matched the sibling XML after an abrupt exit. The previous version opened a separate copy with its media, accepted a marker edit and returned to the savepoint. The original, sibling, snapshot and media stayed intact.
+
+The current, previous and current launches of a new library profile produced one completed automatic import with the same unsupported item bytes, identities and legacy source. A separate profile preserved all six nodes including a committed edit in a 20,632-byte WAL. The main-file-only control and restored initial backup had five nodes. Both backups were unchanged. The driver injects a layout and synthetic folder transactions. It does not automate a native picker or interactive library editing.
 
 ## Phase 376 Sustained desktop workloads
 
@@ -1204,4 +1217,14 @@ Ran the [Phase 354 desktop protocol](#phase-354-desktop-render-and-startup) on A
 
 [Late cancellation](phase376-disk.csv) to cleanup took 26.57 ms median and 41.16 ms p95. Each retry rendered 192,064 frames. Median throughput was 27.88 audio seconds per elapsed second. The test separately checked project state, worker cleanup and PCM. This does not measure physical latency or cancellation at a fixed early percentage.
 
-The [installed Linux driver](../../../scripts/performance/linux-packaged-sustained.py) adds 20 edit cycles across 39 saves per fresh process, checking the same canonical Score and initial phrase timing throughout. The supervisor checks the reserved process group after wrapper exit. All 25 deterministic driver tests passed including shifted timing, altered last save and a surviving helper. Host timings are opt-in.
+The [installed Linux driver](../../../scripts/performance/linux-packaged-sustained.py) adds 20 edit cycles across 39 saves per fresh process, checking the same canonical Score and initial phrase timing throughout. The supervisor checks the reserved process group after wrapper exit. All 17 Linux package driver tests passed including shifted timing, altered last save and a surviving helper. They run in the ordinary Ubuntu parity job. Local discovery also passed eight Score comparison tests. Host timings are opt-in.
+
+The [three installed Linux trials](phase376-linux.jsonl) used the same host, 1a0534d9c660 binary and driver setup as [Phase 372](#phase-372-first-edit-latency). Run `python3 -I scripts/performance/linux-packaged-sustained.py /absolute/opt/blue-test/Blue --count 3`. All 60 Add Marker, Undo and Redo cycles and 117 saves passed. Each process returned to Welcome and exited cleanly.
+
+| Trial | Opening title KiB | First marked save KiB | Last marked save KiB | Sampled peak KiB | Five seconds after close KiB |
+| ----- | ----------------: | --------------------: | -------------------: | ---------------: | ---------------------------: |
+| 1     |            178132 |                227312 |               227332 |           227900 |                       227900 |
+| 2     |            178552 |                227304 |               227324 |           227796 |                       227796 |
+| 3     |            177108 |                225516 |               225536 |           226076 |                       226076 |
+
+The first Add Marker through Undo took 1.13–1.15 s. Medians over cycles 2–20 were 92.2, 91.5 and 92.6 ms. RSS rose substantially between open and first save, then grew by 20 KiB from first through last marked save in each trial. The process retained the higher footprint at Welcome. This workload exercises repeated branching at a savepoint. It does not establish unbounded history behavior, allocator ownership or absence of leaks.

@@ -362,6 +362,9 @@ export function checkDesktopWorkflow(name, workflow) {
       [
         [/^node scripts\/validate-release-workflows\.mjs$/m],
         [/^node --test scripts\/validate-release-workflows\.test\.mjs$/m],
+        [
+          /^python3 -B -m unittest discover -s scripts\/performance -p 'test_linux_packaged_\*\.py'$/m,
+        ],
         [/^pnpm spec:check$/m],
         [/^pnpm test:governance$/m],
         [/^node scripts\/check-electron-parity\.mjs$/m],

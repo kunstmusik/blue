@@ -962,7 +962,7 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 ### Phase 372 — First edit latency
 
-[Reproduced the delay](specs/rust-development/evidence.md#phase-372-first-edit-latency) between the first dirty title and immediate Undo on Linux. Compare immediate Save and Undo with separate fresh and reused Mesa caches. Keep native graphics separate.
+[Reproduced the delay](specs/rust-development/evidence.md#phase-372-first-edit-latency) between the first dirty title and immediate Undo on Linux. Reusing the Mesa shader cache reduced median Add Marker through Save from 1.20 s to 96 ms. Native graphics remain separate.
 
 ### Phase 373 — Real project exchange
 
@@ -974,11 +974,11 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 ### Phase 375 — Installed recovery and rollback
 
-[Verified replacement and downgrade](specs/rust-development/evidence.md#phase-375-installed-linux-rollback) under a private dpkg root. Rehearse recovery, WAL restore and legacy migration with the same installed binaries.
+[Verified replacement and downgrade](specs/rust-development/evidence.md#phase-375-installed-linux-rollback) under a private dpkg root. Recovery, WAL restore and three launches with one automatic legacy migration passed.
 
 ### Phase 376 — Sustained workloads
 
-[Repeated desktop playback, cancellation and disk renders](specs/rust-development/evidence.md#phase-376-sustained-desktop-workloads) passed. Measure retained process memory over three installed Linux sessions with 20 edit cycles each.
+[Repeated desktop playback, cancellation and disk renders](specs/rust-development/evidence.md#phase-376-sustained-desktop-workloads) passed. Three installed Linux sessions passed 60 edit cycles and 117 saves. RSS rose 20 KiB between first and last marked save in each.
 
 ### Platform checks
 

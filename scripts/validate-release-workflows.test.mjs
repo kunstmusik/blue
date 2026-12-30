@@ -162,6 +162,7 @@ test('required checks cannot be dropped or made optional while keeping setup ste
   for (const [id, command] of [
     ['reference', 'pnpm test'],
     ['reference', 'pnpm lint'],
+    ['parity', 'test_linux_packaged_*.py'],
     ['parity', 'pnpm rust:verify'],
     ['parity', 'pnpm rust:libraries:test'],
     ['physical-midi', 'physical-midi midi::'],
