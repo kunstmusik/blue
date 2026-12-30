@@ -14,6 +14,32 @@ use std::{
 
 pub(crate) const MAX_FILE_BYTES: usize = 256 * 1024;
 
+/// A rejected file remains untouched by automatic saves until Reset Windows.
+/// Reopening a workspace in this session must not repeat the same notice.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Restore {
+    #[default]
+    Ready,
+    Rejected,
+    Reported,
+}
+
+impl Restore {
+    pub(crate) fn reject(&mut self) {
+        if *self == Self::Ready {
+            *self = Self::Rejected;
+        }
+    }
+
+    pub(crate) fn take_warning(&mut self) -> bool {
+        if *self != Self::Rejected {
+            return false;
+        }
+        *self = Self::Reported;
+        true
+    }
+}
+
 pub(crate) fn read(path: &Path, limit_message: &'static str) -> io::Result<Vec<u8>> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_file() {

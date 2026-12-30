@@ -1018,7 +1018,7 @@ Desktop labels use readable values, singular counts and consistent menu punctuat
 
 ### Phase 386 — Layout recovery diagnostics
 
-Show actionable restore failures in the desktop.
+Blue reports layout recovery and protects unreadable preferences until an explicit Reset Windows. [Evidence](specs/desktop-workbench/evidence.md#phase-386-layout-recovery-diagnostics).
 
 ### Platform checks
 

@@ -3,7 +3,7 @@
 mod origin;
 pub(super) mod storage;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 pub(super) mod tree;
 
 use super::{
@@ -43,6 +43,7 @@ pub(super) struct Preferences {
     revision: u64,
     reset_rev: u64,
     restoring: bool,
+    frame_warning: bool,
     reveal: std::cell::Cell<Option<PanelId>>,
     focus: std::cell::Cell<Option<PanelId>>,
     pub(super) focus_file: Option<std::path::PathBuf>,
@@ -388,8 +389,8 @@ impl Workbench {
                         self.preferences.restoring = true;
                         self.apply_layout(plan, window, cx);
                         self.preferences.last = Some(layout);
-                    } else {
-                        eprintln!("Ignoring invalid {profile} workbench panel layout");
+                    } else if let Some(restore) = storage::restore_state(cx, profile) {
+                        restore.reject();
                     }
                 }
                 Ok(Envelope {
@@ -397,10 +398,43 @@ impl Workbench {
                     layout: None,
                 }) => {}
                 _ => {
-                    eprintln!("Ignoring unreadable or incompatible {profile} workbench preferences")
+                    if let Some(restore) = storage::restore_state(cx, profile) {
+                        restore.reject();
+                    }
                 }
             }
         }
+        // Construction precedes installation of the Kit root. Only the current
+        // owner may consume a notice shared across windows of the same profile.
+        cx.defer_in(window, move |_, window, cx| {
+            if !Self::owns_window(window, cx) {
+                return;
+            }
+            let panels = storage::restore_state(cx, profile).is_some_and(|s| s.take_warning());
+            let windows = crate::window_layout::storage::take_restore_warning(cx);
+            if panels || windows {
+                let revision = crate::window_layout::reset_revision(cx);
+                restore_notice::<LayoutRestoreWarning>(
+                    "layout-restore-warning",
+                    move |cx| {
+                        // Another profile's reset releases the shared window file,
+                        // but cannot release this profile's panel file.
+                        let affected = match (
+                            panels,
+                            windows && crate::window_layout::reset_revision(cx) == revision,
+                        ) {
+                            (true, true) => format!("{profile} panels and window positions"),
+                            (true, false) => format!("{profile} panels"),
+                            (false, _) => "window positions and splits".into(),
+                        };
+                        format!("Couldn’t load {affected}. Layout won’t save.")
+                    },
+                    "Use Window → Reset Windows.",
+                    window,
+                    cx,
+                );
+            }
+        });
         if let Some(width) =
             crate::window_layout::split(crate::window_layout::SplitKey::ScoreMain, cx)
             && let Some(timeline) = &self.timeline
@@ -412,6 +446,24 @@ impl Workbench {
         }
         self.preferences.ready = true;
         self.schedule_layout(cx);
+    }
+
+    pub(super) fn report_recovered_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.preferences.frame_warning, true) {
+            return;
+        }
+        cx.defer_in(window, |_, window, cx| {
+            if Self::owns_window(window, cx) {
+                let message = "Couldn’t reopen a window. Its panels are docked here.";
+                restore_notice::<FrameRestoreWarning>(
+                    "frame-restore-warning",
+                    move |_| message.into(),
+                    "Right-click a tab and choose Float.",
+                    window,
+                    cx,
+                );
+            }
+        });
     }
 
     fn apply_layout(&mut self, mut plan: Plan, window: &mut Window, cx: &mut Context<Self>) {
@@ -580,6 +632,9 @@ impl Workbench {
         // Clear window-layout.json, session editor bounds, and broadcast ResetRevision
         // to every open workbench, Settings, and editor window.
         let profile = self.layout_profile(cx);
+        if let Some(restore) = storage::restore_state(cx, profile) {
+            *restore = crate::layout_storage::Restore::Ready;
+        }
         if self.preferences.ready {
             self.publish_layout(None, cx);
         } else {
@@ -608,6 +663,14 @@ impl Workbench {
     }
 
     fn apply_local_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::WindowExt;
+        let profile = self.layout_profile(cx);
+        if storage::restore_state(cx, profile)
+            .is_none_or(|s| *s == crate::layout_storage::Restore::Ready)
+        {
+            window.remove_notification::<LayoutRestoreWarning>(cx);
+        }
+        window.remove_notification::<FrameRestoreWarning>(cx);
         self.preferences.restoring = false;
         self.preferences.reveal.set(None);
         self.preferences.focus.set(None);
@@ -664,4 +727,48 @@ pub(crate) fn install(cx: &mut App) {
     {
         crate::window_layout::seed_score_main_from_legacy(width, cx);
     }
+}
+
+struct LayoutRestoreWarning;
+struct FrameRestoreWarning;
+
+fn restore_notice<T: 'static>(
+    selector: &'static str,
+    message: impl Fn(&App) -> String + 'static,
+    instruction: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use crate::style::{BlueTypography, TextRole};
+    use gpui_kit::component::{
+        WindowExt,
+        notification::{Notification, NotificationType},
+    };
+    window.push_notification(
+        Notification::new()
+            .id::<T>()
+            // Kit fixes the card width in pixels. Keep its gutters bounded
+            // while the icon and text follow the full workspace zoom.
+            .px(px(12.))
+            .gap(px(8.))
+            .with_type(NotificationType::Warning)
+            .autohide(false)
+            .content(move |_, _, cx| {
+                div()
+                    .debug_selector(|| selector.into())
+                    .blue_text(TextRole::Body)
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .w_full()
+                    .child(crate::style::measured(SharedString::from(message(cx))))
+                    .child(
+                        div()
+                            .debug_selector(|| "restore-instruction".into())
+                            .child(crate::style::measured(SharedString::from(instruction))),
+                    )
+                    .into_any_element()
+            }),
+        cx,
+    );
 }

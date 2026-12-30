@@ -1,7 +1,7 @@
 //! App-owned layout preferences. The caller owns the versioned envelope and
 //! validates its meaning. Storage bounds the bytes and publishes whole files.
 use crate::{
-    layout_storage::{self, MAX_FILE_BYTES, Writer},
+    layout_storage::{self, MAX_FILE_BYTES, Restore, Writer},
     preference_warnings::{Preference, Reporter},
 };
 use gpui_kit::{App, Global};
@@ -53,6 +53,7 @@ impl Profile {
 #[derive(Default)]
 struct Preferences {
     layouts: Snapshots,
+    restore: [Restore; 3],
     revisions: [u64; 3],
     writer: Option<Writer<3>>,
 }
@@ -81,11 +82,13 @@ pub(in crate::workbench) fn install(cx: &mut App, directory: Option<PathBuf>) {
 
     let preferences = if let Some(directory) = directory {
         // Read each small local file once before opening the first workbench.
+        let mut restore = [Restore::Ready; 3];
         let layouts = Profile::ALL.map(|profile| {
             let path = directory.join(profile.filename());
             read(&path)
                 .inspect_err(|error| {
                     if error.kind() != io::ErrorKind::NotFound {
+                        restore[profile as usize].reject();
                         eprintln!(
                             "Cannot read workbench layout from {}: {error}",
                             path.display()
@@ -100,6 +103,7 @@ pub(in crate::workbench) fn install(cx: &mut App, directory: Option<PathBuf>) {
             .ok();
         Preferences {
             layouts,
+            restore,
             writer,
             revisions: [0; 3],
         }
@@ -111,6 +115,11 @@ pub(in crate::workbench) fn install(cx: &mut App, directory: Option<PathBuf>) {
 
 pub(in crate::workbench) fn enabled(cx: &App) -> bool {
     cx.has_global::<Preferences>()
+}
+
+pub(super) fn restore_state<'a>(cx: &'a mut App, profile: &str) -> Option<&'a mut Restore> {
+    let profile = Profile::parse(profile)?;
+    enabled(cx).then(|| &mut cx.global_mut::<Preferences>().restore[profile as usize])
 }
 
 pub(super) fn revision(cx: &App, profile: &str) -> u64 {
@@ -144,10 +153,11 @@ pub(in crate::workbench) fn save(cx: &mut App, profile: &str, data: Vec<u8>) {
     }
     let preferences = cx.global_mut::<Preferences>();
     let data: Arc<[u8]> = Arc::from(data);
-    if preferences
-        .writer
-        .as_ref()
-        .is_none_or(|writer| !writer.save(profile as usize, data.clone()))
+    if preferences.restore[profile as usize] == Restore::Ready
+        && preferences
+            .writer
+            .as_ref()
+            .is_none_or(|writer| !writer.save(profile as usize, data.clone()))
     {
         reporter.published(profile.preference(), false);
     }

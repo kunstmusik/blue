@@ -1519,3 +1519,111 @@ fn preview_sizes_accept_v1_omission_and_reject_invalid_entries_before_applying(
         assert_eq!(Layout::capture(s, cx).unwrap(), original);
     });
 }
+
+pub(in crate::workbench) fn assert_warning_at_max_zoom(
+    view: &mut VisualTestContext,
+    selector: &'static str,
+) {
+    use gpui::{px, size};
+    view.simulate_resize(size(px(1280.), px(720.)));
+    for _ in 0..20 {
+        view.dispatch_action(crate::zoom::ZoomIn);
+    }
+    view.run_until_parked();
+    view.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    view.run_until_parked();
+    assert_eq!(view.read(crate::zoom::percent), 300);
+    let bounds = view.debug_bounds(selector).unwrap();
+    let instruction = view.debug_bounds("restore-instruction").unwrap();
+    assert!(
+        instruction.size.height >= px(48.) && instruction.bottom() == bounds.bottom(),
+        "{selector} {bounds:?} {instruction:?}"
+    );
+    assert!(
+        bounds.top() >= px(0.) && bounds.bottom() <= px(720. - 44.),
+        "{selector} {bounds:?}"
+    );
+    view.dispatch_action(crate::zoom::ActualSize);
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn damaged_layout_warns_once_and_preserves_files_until_reset(cx: &mut TestAppContext) {
+    use crate::window_layout::{self, storage as windows};
+    use gpui::component::WindowExt;
+    use std::fs;
+    test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let panels = dir.path().join("workbench-project.json");
+    let bounds = dir.path().join(window_layout::FILENAME);
+    let invalid = br#"{"version":99,"layout":null}"#;
+    fs::write(&panels, invalid).unwrap();
+    fs::write(&bounds, b"bad").unwrap();
+    cx.update(|cx| {
+        storage::install(cx, Some(dir.path().to_owned()));
+        windows::install(cx, Some(dir.path().to_owned()));
+    });
+    let (_shell, mut view) = project(cx);
+    assert_warning_at_max_zoom(&mut view, "layout-restore-warning");
+    view.update(|window, cx| {
+        assert_eq!(window.notifications(cx).len(), 1);
+        assert!(!window.has_active_prompt());
+        window_layout::save_split(window_layout::SplitKey::ScoreMain, Some(300.), cx);
+        storage::save(cx, "source", b"other profile".to_vec());
+    });
+    view.dispatch_action(crate::ShowOrchestra);
+    view.run_until_parked();
+    cx.read(|cx| {
+        storage::flush(cx);
+        windows::flush(cx);
+        assert_ne!(storage::load(cx, "project").unwrap(), invalid);
+        assert_eq!(
+            window_layout::split(window_layout::SplitKey::ScoreMain, cx),
+            Some(300.)
+        );
+    });
+    assert_eq!(fs::read(&panels).unwrap(), invalid);
+    assert_eq!(fs::read(&bounds).unwrap(), b"bad");
+    assert_eq!(
+        fs::read(dir.path().join("workbench-source.json")).unwrap(),
+        b"other profile"
+    );
+    let (_dir, _preview, mut preview) = test_support::open_score_in_app(cx, SCHEDULED, false);
+    preview.dispatch_action(crate::ResetLayout);
+    preview.run_until_parked();
+    view.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    view.run_until_parked();
+    assert!(view.debug_bounds("layout-restore-warning").is_some());
+    assert_eq!(fs::read(&panels).unwrap(), invalid);
+    let (_second, mut second) = project(cx);
+    assert!(second.debug_bounds("layout-restore-warning").is_none());
+    second.dispatch_action(crate::ResetLayout);
+    second.run_until_parked();
+    view.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    view.run_until_parked();
+    assert!(view.debug_bounds("layout-restore-warning").is_none());
+    view.update(|window, cx| assert!(window.notifications(cx).is_empty()));
+    cx.update(App::shutdown);
+    let reset: Envelope = serde_json::from_slice(&fs::read(panels).unwrap()).unwrap();
+    assert!(reset.layout.is_none());
+    assert!(window_layout::parse_snapshot(&fs::read(bounds).unwrap()).is_some());
+}
+
+#[gpui::test]
+fn unreadable_profile_is_preserved_through_shutdown(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workbench-project.json");
+    let bytes = vec![b'x'; crate::layout_storage::MAX_FILE_BYTES + 1];
+    std::fs::write(&path, &bytes).unwrap();
+    cx.update(|cx| storage::install(cx, Some(dir.path().to_owned())));
+    let (_shell, mut view) = project(cx);
+    assert!(view.debug_bounds("layout-restore-warning").is_some());
+    view.dispatch_action(crate::ShowOrchestra);
+    view.run_until_parked();
+    cx.update(App::shutdown);
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}

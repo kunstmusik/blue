@@ -722,6 +722,9 @@ impl Workbench {
                 Some((pane, origin))
             })
             .collect();
+        if !tabs.is_empty() {
+            self.report_recovered_frame(window, cx);
+        }
         self.area.update(cx, |area, cx| {
             for (pane, origin) in &tabs {
                 origin.restore(pane, area, window, cx);
@@ -1101,6 +1104,42 @@ mod tests {
     use gpui_kit::{
         self as gpui, TestAppContext, VisualTestContext, component::dock::DockPlacement, px, size,
     };
+
+    #[gpui::test]
+    fn restored_frame_failure_notifies_only_for_actual_panel_recovery(cx: &mut TestAppContext) {
+        use gpui::component::WindowExt;
+        let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+        crate::test_support::open_editor_and_output(&mut view);
+        let recover = |view: &mut VisualTestContext, detached: bool| {
+            view.update(|window, cx| {
+                shell.update(cx, |shell, cx| {
+                    let output = shell.output;
+                    let pane = shell.pane_by_id(output).unwrap();
+                    let origin = Origin::capture(shell.area.read(cx), output).unwrap();
+                    if detached {
+                        shell
+                            .area
+                            .update(cx, |area, cx| area.remove_panel(pane, window, cx));
+                    }
+                    shell.recover_restored_tabs(vec![(output, origin)], window, cx);
+                    assert!(locate(shell.area.read(cx), output).is_some());
+                })
+            });
+            view.run_until_parked();
+        };
+        recover(&mut view, false);
+        assert!(view.debug_bounds("frame-restore-warning").is_none());
+        recover(&mut view, true);
+        recover(&mut view, true);
+        crate::workbench::preferences::tests::assert_warning_at_max_zoom(
+            &mut view,
+            "frame-restore-warning",
+        );
+        view.update(|window, cx| {
+            assert_eq!(window.notifications(cx).len(), 1);
+            assert!(!window.has_active_prompt());
+        });
+    }
 
     #[gpui::test]
     fn restored_frame_clamps_bounds_and_keeps_project_focus(cx: &mut TestAppContext) {
