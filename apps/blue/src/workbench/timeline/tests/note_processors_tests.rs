@@ -120,6 +120,7 @@ fn score_chain_saves_in_order_and_recovers_after_validation(cx: &mut TestAppCont
     open_root(&mut view);
     click_add(&mut view, NoteProcessorKind::Retrograde);
     click(&mut view, "processors-cancel");
+    click(&mut view, "draft-discard");
     assert_eq!(cx.read(state), undone);
     view.dispatch_action(crate::RedoProject);
     view.run_until_parked();
@@ -262,6 +263,7 @@ fn pasted_processor_values_keep_literal_whitespace_and_reject_split_numbers(
     click(&mut view, "processor-row-0");
     paste(&mut view, VALUE, PASTED);
     click(&mut view, "processors-cancel");
+    click(&mut view, "draft-discard");
     assert_eq!(cx.read(state), before);
 
     open_root(&mut view);
@@ -378,7 +380,12 @@ fn processor_python_code_saves_to_the_chain_only_after_both_dialogs_accept(
     click(&mut view, "processor-edit-code");
     assert!(view.debug_bounds("processor-code-dialog").is_some());
     paste(&mut view, "processor-code-editor", "# cancelled draft");
+    click(&mut view, "processor-code-close");
+    click(&mut view, "draft-keep-editing");
+    assert!(view.debug_bounds("processor-code-dialog").is_some());
     click(&mut view, "processor-code-cancel");
+    click(&mut view, "draft-discard");
+    assert!(view.debug_bounds("score-note-processor-dialog").is_some());
     assert!(view.debug_bounds("processor-code-dialog").is_none());
     assert_eq!(cx.read(state), before);
 
@@ -443,7 +450,17 @@ fn processor_preset_save_as_checks_draft_and_imports_a_detached_chain(cx: &mut T
     click_add(&mut view, NoteProcessorKind::Add);
     replace_field(&mut view, "processor-value", "unfinished");
     click(&mut view, "processors-save-as");
+    replace_field(&mut view, "processors-preset-name", "Discard this name");
+    view.simulate_keystrokes("escape");
+    click(&mut view, "draft-discard");
+    assert!(view.debug_bounds("processors-preset-name").is_none());
+    assert!(view.debug_bounds("processor-value").is_some());
+    assert_eq!(cx.read(state), initial);
+    click(&mut view, "processors-save-as");
     replace_field(&mut view, "processors-preset-name", "Reusable");
+    view.simulate_keystrokes("escape");
+    click(&mut view, "draft-keep-editing");
+    assert_eq!(cx.read(state), initial);
     click(&mut view, "processors-preset-ok");
     assert!(view.debug_bounds("processors-error").is_some());
     assert_eq!(cx.read(state), initial);
@@ -463,6 +480,7 @@ fn processor_preset_save_as_checks_draft_and_imports_a_detached_chain(cx: &mut T
     );
     assert_eq!(preset.2, initial.2 + 1);
     click(&mut view, "processors-cancel");
+    click(&mut view, "draft-discard");
     assert_eq!(cx.read(state), preset);
 
     open_root(&mut view);

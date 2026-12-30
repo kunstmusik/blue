@@ -68,6 +68,8 @@ impl Inline {
         let pending = Rc::new(Cell::new(false));
         let draft = cx.new(|cx| {
             let mut draft = Draft {
+                initial: Vec::new(),
+                discard: Default::default(),
                 inline: Some(pending.clone()),
                 list_scroll: ScrollHandle::new(),
                 title: scope.title.clone(),

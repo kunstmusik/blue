@@ -48,6 +48,8 @@ pub(super) struct Fields {
     name: Entity<TextareaState>,
     inputs: Entity<TextareaState>,
     outputs: Entity<TextareaState>,
+    initial: [SharedString; 5],
+    initial_modern: bool,
     original_ports: [i64; 2],
     modern: bool,
     xin: SharedString,
@@ -191,6 +193,14 @@ impl Fields {
             }
         });
         Self {
+            initial: [
+                name.read(cx).value(),
+                inputs.read(cx).value(),
+                outputs.read(cx).value(),
+                code.read(cx).value(),
+                comments.read(cx).value(),
+            ],
+            initial_modern: initial.modern,
             tab: Tab::Interface,
             title,
             surface,
@@ -211,6 +221,18 @@ impl Fields {
             _input_events: input_events,
             _header_keys: header_keys,
         }
+    }
+
+    pub(super) fn changed(&self, cx: &App) -> bool {
+        self.modern != self.initial_modern
+            || self.initial
+                != [
+                    self.name.read(cx).value(),
+                    self.inputs.read(cx).value(),
+                    self.outputs.read(cx).value(),
+                    self.code.read(cx).value(),
+                    self.comments.read(cx).value(),
+                ]
     }
 
     pub(super) fn definition(&self, cx: &App) -> Result<EffectEdit, String> {

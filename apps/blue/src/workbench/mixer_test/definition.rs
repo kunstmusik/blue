@@ -181,8 +181,30 @@ fn definition_cancel_and_invalid_ports_leave_the_project_untouched(cx: &mut Test
 
     open_definition(&mut view, PRE_GAIN);
     replace(&mut view, NAME, "Discard me");
+    // Kit reserves the top 34 pixels for the title bar.
+    let outside = point(px(20.), view.debug_bounds(FIELDS).unwrap().center().y);
+    assert!(outside.y > px(34.));
+    assert!(!view.debug_bounds("dialog-0").unwrap().contains(&outside));
+    view.simulate_click(outside, Modifiers::default());
+    view.run_until_parked();
+    assert!(view.debug_bounds(FIELDS).is_some());
+    assert!(view.debug_bounds("draft-discard").is_none());
+    click(&mut view, CANCEL);
+    view.simulate_click(outside, Modifiers::default());
+    view.run_until_parked();
+    assert!(view.debug_bounds("draft-keep-editing").is_some());
+    key(&mut view, "escape");
+    assert!(view.debug_bounds("draft-discard").is_none());
+    click(&mut view, NAME);
+    project_key(&mut view, "a");
+    project_key(&mut view, "c");
+    assert_eq!(
+        cx.read(|cx| cx.read_from_clipboard().unwrap().text().unwrap()),
+        "Discard me"
+    );
     set_gain_midpoint(&mut view);
     click(&mut view, CANCEL);
+    click(&mut view, "draft-discard");
     assert!(view.debug_bounds(FIELDS).is_none());
     assert_eq!(effect(cx, &project, pre), original);
     assert_eq!(mixer(cx, &project), before);
@@ -224,6 +246,12 @@ fn definition_keyboard_cancel_discards_the_draft_and_noop_ok_leaves_history_clea
     replace(&mut view, NAME, "Do not publish");
     // Tab backwards from the first header input, past OK, to Cancel.
     key(&mut view, "shift-tab shift-tab enter");
+    assert!(view.debug_bounds("draft-keep-editing").is_some());
+    activate_control(&mut view, "enter");
+    assert!(view.debug_bounds("draft-discard").is_none());
+    assert!(view.debug_bounds(FIELDS).is_some());
+    click(&mut view, CANCEL);
+    click(&mut view, "draft-discard");
     assert_eq!(mixer(cx, &project), before);
     assert!(view.debug_bounds(FIELDS).is_none());
     assert_history(cx, &project, false, None);
@@ -231,6 +259,7 @@ fn definition_keyboard_cancel_discards_the_draft_and_noop_ok_leaves_history_clea
     open_definition(&mut view, PRE_GAIN);
     replace(&mut view, NAME, "Discard with Escape");
     key(&mut view, "escape");
+    click(&mut view, "draft-discard");
     assert!(view.debug_bounds(FIELDS).is_none());
     assert_eq!(mixer(cx, &project), before);
     open_definition(&mut view, PRE_GAIN);
@@ -442,6 +471,7 @@ fn definition_rejects_ok_after_an_external_project_revision(cx: &mut TestAppCont
     assert_history(cx, &project, true, Some("Disable Mixer"));
 
     click(&mut view, CANCEL);
+    click(&mut view, "draft-discard");
     assert!(view.debug_bounds(FIELDS).is_none());
     assert_eq!(definition_project_revision(cx, &project), current);
     assert_eq!(effect(cx, &project, pre), original);
@@ -492,6 +522,7 @@ fn definition_rejects_ok_after_save_as_retargets_the_same_revision(cx: &mut Test
     assert_eq!(effect(cx, &project, pre), original);
     assert_history(cx, &project, false, None);
     click(&mut view, CANCEL);
+    click(&mut view, "draft-discard");
     assert!(view.debug_bounds(FIELDS).is_none());
 }
 
@@ -529,6 +560,7 @@ fn new_effect_is_detached_until_valid_ok_and_replays_at_the_same_entry(cx: &mut 
     add_draft_knob(&mut view);
     replace(&mut view, NAME, "Discard this draft");
     click(&mut view, CANCEL);
+    click(&mut view, "draft-discard");
     assert!(view.debug_bounds(FIELDS).is_none());
     assert_eq!(mixer(cx, &project), before);
     assert_history(cx, &project, false, None);
@@ -653,6 +685,7 @@ fn new_effect_in_floating_mixer_rejects_a_stale_destination_and_can_reopen(
     assert!(changed.channels[1].post.is_empty());
     assert_history(cx, &project, true, Some("Set Channel Level"));
     click(&mut child, CANCEL);
+    click(&mut child, "draft-discard");
     assert!(child.debug_bounds(FIELDS).is_none());
 
     open_new_effect(&mut child, BUS_POST);

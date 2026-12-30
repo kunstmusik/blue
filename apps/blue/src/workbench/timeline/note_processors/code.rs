@@ -61,18 +61,9 @@ impl Draft {
                 .border_color(rgba(palette::MENU_BORDER))
                 .close_button(false)
                 .on_ok(|_, _, _| false)
-                .on_cancel(move |_, _, cx| {
-                    cancel
-                        .update(cx, |draft, cx| {
-                            if draft.code_dialog.as_ref().is_some_and(|state| {
-                                state.input.entity_id() == id && state.input.read(cx).is_composing()
-                            }) {
-                                return false;
-                            }
-                            draft.forget_code(id, cx);
-                            true
-                        })
-                        .unwrap_or(true)
+                .on_cancel(move |_, window, cx| {
+                    _ = cancel.update(cx, |draft, cx| draft.finish_code(id, false, window, cx));
+                    false
                 })
                 .on_close(move |_, _, cx| {
                     _ = closed.update(cx, |draft, cx| draft.forget_code(id, cx));
@@ -121,10 +112,31 @@ impl Draft {
         else {
             return;
         };
-        if state.input.read(cx).is_composing() {
+        if state.input.read(cx).is_composing() || window.active_dialog(cx) != Some(state.dialog) {
             return;
         }
         let dialog = state.dialog;
+        if !accept && state.input.read(cx).text() != state.initial.as_str() {
+            let text = state.input.read(cx).value();
+            self.discard.ask(
+                dialog,
+                "Discard changes to this processor’s code?",
+                window,
+                cx,
+                move |draft, window, cx| {
+                    if draft.code_dialog.as_ref().is_some_and(|state| {
+                        state.dialog == dialog
+                            && state.input.entity_id() == id
+                            && !state.input.read(cx).is_composing()
+                            && state.input.read(cx).value() == text
+                    }) {
+                        draft.forget_code(id, cx);
+                        window.close_dialog_by_id(dialog, cx);
+                    }
+                },
+            );
+            return;
+        }
         let row = state.row;
         if accept {
             let text = state.input.read(cx).text().to_string();

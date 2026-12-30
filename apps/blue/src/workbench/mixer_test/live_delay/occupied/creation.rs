@@ -56,6 +56,7 @@ fn exercise(cx: &mut TestAppContext, tap: MixerTap, play: bool) {
     command(&mut view, trim(tap), "mixer-add-effect");
     replace(&mut view, "effect-definition-name", "Discard me");
     click(&mut view, "effect-definition-cancel");
+    click(&mut view, "draft-discard");
     assert!(position() == before);
     assert_history(cx, &project, false, None);
     assert_eq!(mixer(cx, &project), initial);

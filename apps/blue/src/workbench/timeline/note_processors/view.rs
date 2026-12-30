@@ -413,7 +413,7 @@ impl Draft {
             }
             Action::Preset => {
                 if self.preset.is_some() {
-                    self.preset = None;
+                    self.cancel_preset(window, cx);
                 } else {
                     let input = cx.new(|cx| InputState::new(window, cx).placeholder("Chain name"));
                     crate::workbench::listeners::listen(

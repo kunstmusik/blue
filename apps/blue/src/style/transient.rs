@@ -22,6 +22,7 @@ pub(crate) fn drag_root(cx: &gpui_kit::App) -> gpui_kit::Div {
 // Preserve that title even though Kit currently fixes its heading metrics.
 pub(crate) fn dialog(dialog: Dialog) -> Dialog {
     dialog
+        .overlay_closable(false)
         .text_color(gpui_kit::rgb(super::palette::FOREGROUND))
         .blue_text(TextRole::Body)
         .font_weight(FontWeight::NORMAL)

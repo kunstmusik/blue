@@ -53,6 +53,7 @@ pub(in crate::workbench) struct Draft {
     host: AnyWindowHandle,
     active: Rc<Cell<bool>>,
     dialog: Option<DialogId>,
+    discard: crate::workbench::drafts::discard::DiscardPrompt,
     candidate: ProjectDocument,
     edits: Vec<EffectEdit>,
     opcode_handles: HashMap<String, String>,
@@ -158,6 +159,7 @@ fn open_draft(
         host,
         active: active.clone(),
         dialog: None,
+        discard: Default::default(),
         candidate,
         edits: Vec::new(),
         opcode_handles: HashMap::new(),
@@ -219,11 +221,9 @@ fn open_draft(
             // Escape bubbles to Fields after inline edits and selection.
             .keyboard(false)
             .on_ok(|_, _, _| false)
-            .on_cancel(move |_, _, cx| {
-                let d = cancel.read(cx);
-                !d.content
-                    .as_ref()
-                    .is_some_and(|c| c.fields.read(cx).is_composing(cx))
+            .on_cancel(move |_, window, cx| {
+                cancel.update(cx, |draft, cx| draft.dismiss(window, cx));
+                false
             })
             .on_close(move |_, _, _| closed.set(false))
             // The editor already manages its own scrollable canvas and code.
@@ -313,11 +313,7 @@ impl Draft {
             &fields,
             window,
             |this, fields, action: &Action, win, cx| match action {
-                Action::Cancel
-                    if !fields.read(cx).is_composing(cx) && !this.previewing_opcode(cx) =>
-                {
-                    this.close(win, cx)
-                }
+                Action::Cancel => this.dismiss(win, cx),
                 Action::Accept => this.accept(win, cx),
                 // Stage a new signature before the author writes its first
                 // caller. Rejection retains the text and still leaves Code
@@ -379,6 +375,44 @@ impl Draft {
         }
     }
 
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(dialog), Some(content)) = (self.dialog, &self.content) else {
+            return;
+        };
+        if window.active_dialog(cx) != Some(dialog)
+            || self.previewing_opcode(cx)
+            || content.fields.read(cx).is_composing(cx)
+        {
+            return;
+        }
+        if self.edits.is_empty()
+            && !content.fields.read(cx).changed(cx)
+            && !content.surface.read(cx).pending_field(cx)
+            && !content.opcodes.read(cx).dirty(cx)
+        {
+            self.close(window, cx);
+            return;
+        }
+        let revision = self.candidate.revision();
+        self.discard.ask(
+            dialog,
+            "Discard changes to this effect?",
+            window,
+            cx,
+            move |draft, window, cx| {
+                if draft.dialog == Some(dialog)
+                    && draft.candidate.revision() == revision
+                    && draft
+                        .content
+                        .as_ref()
+                        .is_some_and(|c| !c.fields.read(cx).is_composing(cx))
+                {
+                    draft.close(window, cx);
+                }
+            },
+        );
+    }
+
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.host == window.window_handle()
             && self.active.replace(false)
@@ -389,6 +423,7 @@ impl Draft {
                     view.set_effect_tab(false, window, cx);
                 });
             }
+            self.discard.close(window, cx);
             window.close_dialog_by_id(id, cx);
         }
     }

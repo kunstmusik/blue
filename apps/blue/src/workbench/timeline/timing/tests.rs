@@ -136,6 +136,10 @@ fn meter_map_cancel_retains_redo_and_initial_measure(cx: &mut TestAppContext) {
     replace(&mut view, "timing-value-0", "9/8");
     view.simulate_keystrokes("escape");
     view.run_until_parked();
+    click(&mut view, "draft-keep-editing");
+    assert!(view.debug_bounds("meter-map-editor").is_some());
+    click(&mut view, "timing-map-cancel");
+    click(&mut view, "draft-discard");
     assert!(view.debug_bounds("meter-map-editor").is_none());
     cx.read(|cx| {
         let history = project.read(cx).history().unwrap();
@@ -188,6 +192,8 @@ fn changing_the_score_revision_retires_a_floating_map(cx: &mut TestAppContext) {
     assert!(main.debug_bounds("tempo-map-editor").is_none());
     assert!(child.debug_bounds("tempo-map-editor").is_some());
     replace(&mut child, "timing-value-0", "144");
+    click(&mut child, "timing-map-cancel");
+    assert!(child.debug_bounds("draft-discard").is_some());
 
     main.update(|window, cx| {
         let project = project(&shell, cx);
@@ -203,6 +209,7 @@ fn changing_the_score_revision_retires_a_floating_map(cx: &mut TestAppContext) {
     });
     main.run_until_parked();
     child.run_until_parked();
+    assert!(child.debug_bounds("draft-discard").is_none());
     assert!(child.debug_bounds("tempo-map-editor").is_none());
     cx.read(|cx| {
         let project = project(&shell, cx);

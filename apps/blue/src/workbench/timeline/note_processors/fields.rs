@@ -393,6 +393,15 @@ impl Row {
             .any(|field| field.input.read(cx).is_composing())
     }
 
+    pub(super) fn changed(&self, original: &NoteProcessor, cx: &App) -> bool {
+        &self.original != original
+            || self
+                .fields
+                .iter()
+                .any(|field| field.input.read(cx).text() != field.clean.as_str())
+            || self.value(cx).as_ref() != Ok(original)
+    }
+
     pub(super) fn value(&self, cx: &App) -> Result<NoteProcessor, String> {
         let mut note = self.original.clone();
         for field in &self.fields {

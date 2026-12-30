@@ -107,6 +107,8 @@ struct Repair {
     scope: Scope,
     dialog: Option<DialogId>,
     rows: Vec<Row>,
+    discard: crate::workbench::drafts::discard::DiscardPrompt,
+    job: u64,
     busy: bool,
     message: Option<String>,
     _observe: Subscription,
@@ -184,6 +186,8 @@ impl Workbench {
             scope,
             dialog: None,
             rows,
+            discard: Default::default(),
+            job: 0,
             busy: false,
             message: None,
         });
@@ -191,6 +195,7 @@ impl Workbench {
         let id = window.open_dialog(cx, move |dialog, window, _| {
             let token = token.clone();
             let accept = content.downgrade();
+            let cancel = content.downgrade();
             crate::style::dialog(dialog)
                 .centered()
                 .entrance(DialogEntrance::None)
@@ -203,6 +208,10 @@ impl Workbench {
                 .close_button(false)
                 .on_ok(move |_, window, cx| {
                     let _ = accept.update(cx, |repair, cx| repair.apply(window, cx));
+                    false
+                })
+                .on_cancel(move |_, window, cx| {
+                    _ = cancel.update(cx, |repair, cx| repair.dismiss(window, cx));
                     false
                 })
                 .on_close(move |_, _, _| token.store(true, Ordering::Release))
@@ -314,7 +323,37 @@ impl Workbench {
 }
 
 impl Repair {
-    fn finish_job(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.dialog else { return };
+        if window.active_dialog(cx) != Some(dialog) {
+            return;
+        }
+        if self.rows.iter().all(|row| row.choice.is_none()) {
+            self.close(window, cx);
+            return;
+        }
+        // Invalidate the picker or validation before prompting. Keeping the
+        // draft never resumes a previously requested publication.
+        self.job += 1;
+        self.busy = false;
+        cx.notify();
+        self.discard.ask(
+            dialog,
+            "Discard the selected audio replacements?",
+            window,
+            cx,
+            move |repair, window, cx| {
+                if repair.dialog == Some(dialog) {
+                    repair.close(window, cx);
+                }
+            },
+        );
+    }
+
+    fn finish_job(&mut self, job: u64, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self.job != job || !self.busy {
+            return false;
+        }
         self.busy = false;
         cx.notify();
         if !self.scope.current(window, cx) {
@@ -334,6 +373,7 @@ impl Repair {
             return;
         }
         self.message = None;
+        let job = self.job;
         self.busy = true;
         cx.notify();
         let project_folder = self
@@ -383,7 +423,7 @@ impl Repair {
             };
             let _ = scope.window.update(cx, |_, window, cx| {
                 let _ = view.update(cx, |repair, cx| {
-                    if repair.finish_job(window, cx) {
+                    if repair.finish_job(job, window, cx) {
                         match result {
                             Ok(Some(choice)) => repair.rows[index].choice = Some(choice),
                             Ok(None) => {}
@@ -416,6 +456,7 @@ impl Repair {
         let scope = self.scope.clone();
         let probe = scope.clone();
         self.message = None;
+        let job = self.job;
         self.busy = true;
         cx.notify();
         let validate = cx.background_executor().spawn(async move {
@@ -446,7 +487,7 @@ impl Repair {
             let result = validate.await;
             let _ = scope.window.update(cx, |_, window, cx| {
                 let _ = view.update(cx, |repair, cx| {
-                    if repair.finish_job(window, cx) {
+                    if repair.finish_job(job, window, cx) {
                         match result {
                             Ok(replacements) => repair.publish(replacements, window, cx),
                             Err(error) => repair.message = Some(error),
@@ -658,7 +699,7 @@ impl Render for Repair {
                             .debug_selector(|| "missing-audio-close".into())
                             .blue_label("Cancel")
                             .on_click(
-                                cx.listener(|repair, _, window, cx| repair.close(window, cx)),
+                                cx.listener(|repair, _, window, cx| repair.dismiss(window, cx)),
                             ),
                     )
                     .child(

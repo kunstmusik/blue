@@ -185,10 +185,9 @@ impl Timeline {
                     let _ = accept.update(cx, |form, cx| form.confirm_key(window, cx));
                     false
                 })
-                .on_cancel(move |_, _, cx| {
-                    cancel
-                        .upgrade()
-                        .is_none_or(|form| !form.read(cx).composing(cx))
+                .on_cancel(move |_, window, cx| {
+                    _ = cancel.update(cx, |form, cx| form.dismiss(window, cx));
+                    false
                 })
                 .on_close(move |_, _, cx| {
                     let _ = closed.update(cx, |form, _| form.dialog = None);
@@ -332,6 +331,8 @@ struct MapEditor {
     source: WeakEntity<Timeline>,
     owner: WeakEntity<Workbench>,
     rows: Vec<Row>,
+    initial_rows: usize,
+    discard: crate::workbench::drafts::discard::DiscardPrompt,
     next: usize,
     dialog: Option<DialogId>,
     scroll: ScrollHandle,
@@ -368,6 +369,8 @@ impl MapEditor {
             scope,
             source,
             owner,
+            initial_rows: rows.len(),
+            discard: Default::default(),
             next: rows.len(),
             rows,
             dialog: None,
@@ -392,10 +395,39 @@ impl MapEditor {
         }
     }
 
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.dialog else { return };
+        if window.active_dialog(cx) != Some(dialog) || self.composing(cx) {
+            return;
+        }
+        if self.rows.len() == self.initial_rows
+            && self.rows.iter().enumerate().all(|(id, row)| {
+                let (coordinate, value) = row.original.labels();
+                row.id == id
+                    && row.coordinate.read(cx).value().as_str() == coordinate
+                    && row.value.read(cx).value().as_str() == value
+            })
+        {
+            self.close(window, cx);
+            return;
+        }
+        let message = match self.map {
+            TimingMap::Tempo => "Discard changes to the tempo map?",
+            TimingMap::Meter => "Discard changes to the time signature map?",
+        };
+        self.discard
+            .ask(dialog, message, window, cx, move |form, window, cx| {
+                if form.dialog == Some(dialog) && !form.composing(cx) {
+                    form.close(window, cx);
+                }
+            });
+    }
+
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.dialog.take()
             && self.scope.request.in_frame(window, cx)
         {
+            self.discard.close(window, cx);
             window.close_dialog_by_id(dialog, cx);
         }
     }
@@ -411,7 +443,7 @@ impl MapEditor {
             return;
         }
         if self.cancel.is_focused(window) {
-            self.close(window, cx);
+            self.dismiss(window, cx);
         } else if self.save.is_focused(window) {
             self.confirm(window, cx);
         }
@@ -562,15 +594,21 @@ impl MapEditor {
     }
 }
 
-impl Row {
-    fn new(id: usize, original: Original, window: &mut Window, cx: &mut App) -> Self {
-        let (coordinate, value) = match original {
+impl Original {
+    fn labels(self) -> (String, String) {
+        match self {
             Original::Tempo(point) => (point.beat.to_string(), point.bpm.to_string()),
             Original::Meter(entry) => (
                 entry.bar.to_string(),
                 format!("{}/{}", entry.numerator, entry.denominator),
             ),
-        };
+        }
+    }
+}
+
+impl Row {
+    fn new(id: usize, original: Original, window: &mut Window, cx: &mut App) -> Self {
+        let (coordinate, value) = original.labels();
         Self {
             id,
             original,

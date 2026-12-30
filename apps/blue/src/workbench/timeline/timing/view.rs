@@ -106,9 +106,7 @@ impl Render for MapEditor {
                                 button("timing-map-cancel", "Cancel")
                                     .track_focus(&self.cancel)
                                     .on_click(cx.listener(|form, _, window, cx| {
-                                        if !form.composing(cx) {
-                                            form.close(window, cx);
-                                        }
+                                        form.dismiss(window, cx);
                                     })),
                             )
                             .child(

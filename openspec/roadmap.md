@@ -980,6 +980,46 @@ The Windows portable and desktop launchers passed on `522dcd196`. Linux packaged
 
 [Repeated desktop playback, cancellation and disk renders](specs/rust-development/evidence.md#phase-376-sustained-desktop-workloads) passed. Three installed Linux sessions passed 60 edit cycles and 117 saves. RSS rose 20 KiB between first and last marked save in each.
 
+### Phase 377 — Guard editor drafts
+
+Changed editor drafts survive backdrop clicks and require an explicit discard decision. [Evidence](specs/desktop-workbench/evidence.md#phase-377-guard-editor-drafts).
+
+### Phase 378 — Align Project Properties fields
+
+Keep long notes readable and align metadata.
+
+### Phase 379 — Safe confirmation choices
+
+Make cancellation safe for destructive operations.
+
+### Phase 380 — Restore control contrast and zoom
+
+Reserve structural dividers for noninteractive surfaces and scale chrome.
+
+### Phase 381 — Keyboard access to colors and lines
+
+Expose swatches and line selection to keyboard users.
+
+### Phase 382 — Shared dialog presentation
+
+Unify frame defaults while preserving names and deliberate layouts.
+
+### Phase 383 — Consistent action icons
+
+Replace text substitutes with labeled Kit icons.
+
+### Phase 384 — Panel layout corrections
+
+Check narrow layouts, console alignment, dropdowns and state affordances.
+
+### Phase 385 — Desktop wording
+
+Use readable labels, counts, menu punctuation and language-specific comments.
+
+### Phase 386 — Layout recovery diagnostics
+
+Show actionable restore failures in the desktop.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.

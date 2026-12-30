@@ -473,6 +473,8 @@ impl Timeline {
             .detach();
             let next_id = processors.len();
             Draft {
+                initial: processors.clone(),
+                discard: Default::default(),
                 inline: None,
                 list_scroll: ScrollHandle::new(),
                 title: scope.title.clone(),
@@ -521,18 +523,18 @@ impl Timeline {
                     });
                     false
                 })
-                .on_cancel(move |_, _, cx| {
+                .on_cancel(move |_, window, cx| {
                     abort
                         .update(cx, |form, cx| {
                             if form.busy(cx) {
                                 return false;
                             }
-                            if form.preset.take().is_some() {
-                                form.error = None;
-                                cx.notify();
+                            if form.preset.is_some() {
+                                form.cancel_preset(window, cx);
                                 return false;
                             }
-                            true
+                            form.cancel(window, cx);
+                            false
                         })
                         .unwrap_or(true)
                 })
@@ -550,6 +552,8 @@ struct Clipboard(NoteProcessor);
 impl Global for Clipboard {}
 
 pub(in crate::workbench) struct Draft {
+    initial: Vec<NoteProcessor>,
+    discard: crate::workbench::drafts::discard::DiscardPrompt,
     inline: Option<Rc<std::cell::Cell<bool>>>,
     list_scroll: ScrollHandle,
     title: String,
@@ -606,6 +610,7 @@ impl Draft {
         let code = self.code_dialog.take();
         let dialog = self.dialog.take();
         if self.scope.in_frame(window, cx) {
+            self.discard.close(window, cx);
             if let Some(code) = code {
                 window.close_dialog_by_id(code.dialog, cx);
             }
@@ -615,10 +620,67 @@ impl Draft {
         }
     }
 
-    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.busy(cx) {
-            self.close(window, cx);
+    fn cancel_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.preset.clone() else {
+            return;
+        };
+        if let Some(dialog) = self.dialog
+            && !input.read(cx).value().is_empty()
+        {
+            self.discard.ask(
+                dialog,
+                "Discard the unsaved processor preset name?",
+                window,
+                cx,
+                move |form, window, cx| {
+                    if form.dialog == Some(dialog)
+                        && form.preset.as_ref() == Some(&input)
+                        && !form.busy(cx)
+                        && form.current(window, cx)
+                    {
+                        form.preset = None;
+                        form.error = None;
+                        cx.notify();
+                    }
+                },
+            );
+            return;
         }
+        self.preset = None;
+        self.error = None;
+        cx.notify();
+    }
+
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.dialog else { return };
+        if self.busy(cx) || window.active_dialog(cx) != Some(dialog) {
+            return;
+        }
+        if self
+            .preset
+            .as_ref()
+            .is_none_or(|name| name.read(cx).value().is_empty())
+            && self.rows.len() == self.initial.len()
+            && self
+                .rows
+                .iter()
+                .zip(&self.initial)
+                .all(|(row, original)| !row.changed(original, cx))
+        {
+            self.close(window, cx);
+            return;
+        }
+        self.discard.ask(
+            dialog,
+            "Discard changes to this note processor chain?",
+            window,
+            cx,
+            move |form, window, cx| {
+                if form.dialog == Some(dialog) && !form.busy(cx) {
+                    form.close(window, cx);
+                }
+            },
+        );
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {

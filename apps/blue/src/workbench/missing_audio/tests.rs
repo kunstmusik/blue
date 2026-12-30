@@ -158,7 +158,20 @@ fn populated_audio_repair_distinguishes_row_actions_and_cancels_staged_files(
     assert!(view.debug_bounds("missing-audio-clear-0").is_none());
     browse(cx, &mut view);
     assert!(view.debug_bounds("missing-audio-clear-0").is_some());
+    let metrics = probe::Probe::start();
     test_support::press_key(&mut view, "escape");
+    let keep = metrics.assert_button_in_dialog(
+        &mut view,
+        "dialog-1",
+        "draft-keep-editing",
+        "Keep Editing",
+        rgb(palette::BRIGHT).into(),
+    );
+    assert_eq!(keep.focused(), Some(true));
+    click(&mut view, "draft-keep-editing");
+    assert!(view.debug_bounds("missing-audio-clear-0").is_some());
+    click(&mut view, "missing-audio-close");
+    click(&mut view, "draft-discard");
     assert!(view.debug_bounds("missing-audio-assets").is_none());
     cx.read(|cx| {
         let editor = editor.read(cx);
@@ -166,6 +179,28 @@ fn populated_audio_repair_distinguishes_row_actions_and_cancels_staged_files(
         assert!(!editor.history().unwrap().dirty());
         assert_eq!(editor.history().unwrap().undo_label(), None);
     });
+}
+
+#[gpui::test]
+fn missing_audio_keep_editing_retires_the_outstanding_picker(cx: &mut TestAppContext) {
+    let (dir, _, editor, mut view) = setup(cx);
+    let replacement = dir.path().join("found.wav");
+    test_support::write_track_wave(&replacement, 100, 200);
+    click(&mut view, "missing-audio-browse-0");
+    cx.simulate_path_prompt_response(|_| Some(vec![replacement.clone()]));
+    view.run_until_parked();
+    click(&mut view, "missing-audio-browse-1");
+    assert!(cx.did_prompt_for_paths());
+    click(&mut view, "missing-audio-close");
+    click(&mut view, "draft-keep-editing");
+    cx.simulate_path_prompt_response(|_| Some(vec![replacement]));
+    view.run_until_parked();
+    assert!(view.debug_bounds("missing-audio-clear-0").is_some());
+    assert!(view.debug_bounds("missing-audio-clear-1").is_none());
+    click(&mut view, "missing-audio-clear-0");
+    click(&mut view, "missing-audio-close");
+    assert!(view.debug_bounds("missing-audio-assets").is_none());
+    cx.read(|cx| assert!(!editor.read(cx).history().unwrap().dirty()));
 }
 
 #[gpui::test]

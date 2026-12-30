@@ -62,6 +62,7 @@ fn private_post_gain(cx: &mut TestAppContext, play: bool) {
             key(&mut view, "shift-tab enter");
         } else {
             click(&mut view, CANCEL);
+            click(&mut view, "draft-discard");
             check(&mut view, 0, 0.5);
             assert_history(cx, &project, false, None);
         }
@@ -102,6 +103,7 @@ fn effect_completion_stays_in_its_candidate(cx: &mut TestAppContext) {
         let text = cx.read(|cx| cx.read_from_clipboard().unwrap().text().unwrap());
         assert_eq!(text, expected);
         click(&mut view, CANCEL);
+        click(&mut view, "draft-discard");
         assert_history(cx, &project, false, None);
     }
 }
@@ -243,6 +245,7 @@ fn effect_opcodes_invalid_draft_and_cancel_leave_project_intact(cx: &mut TestApp
     click(&mut v, "opcode-add");
     assert!(v.debug_bounds("opcode-row-1").is_some());
     click(&mut v, CANCEL);
+    click(&mut v, "draft-discard");
     assert!(v.debug_bounds(FIELDS).is_none());
     assert_eq!(effect(cx, &p, target), original);
     assert_history(cx, &p, false, None);
@@ -350,6 +353,7 @@ fn effect_opcodes_apply_stages_locally_before_escape_cancels_the_dialog(cx: &mut
     assert!(v.debug_bounds(ERROR).is_none());
     assert_eq!(effect(cx, &p, target), original);
     key(&mut v, "escape");
+    click(&mut v, "draft-discard");
     assert!(v.debug_bounds(FIELDS).is_none());
     assert_history(cx, &p, false, None);
     assert_eq!(effect(cx, &p, target), original);
@@ -450,6 +454,7 @@ fn effect_udo_group_selection_stays_in_the_draft_until_ok(cx: &mut TestAppContex
     assert!(view.debug_bounds("opcode-row-1").is_none());
     assert_eq!(cx.read(rows), added);
     click(&mut view, CANCEL);
+    click(&mut view, "draft-discard");
     assert_eq!(cx.read(rows), added);
 
     open_udo(&mut view);

@@ -1,4 +1,5 @@
 //! Coordinate competing editor drafts before a project command or change of host.
+pub(super) mod discard;
 use super::{
     Command, EditOwner, PanelKey, Playback, ProjectEditor, ProjectOperation, Workbench, files,
 };
