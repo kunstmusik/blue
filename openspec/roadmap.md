@@ -941,6 +941,34 @@ Extend [Output log commands](specs/desktop-workbench/spec.md#requirement-output-
 
 Test docked, detached and minimized previews. Preserve selection and reading position during appends, trim only evicted text and handle Clear safely. Check shortcuts from Output and neighboring editors, clipboard contents and project history. Keep simulated input separate from native clipboard and pointer checks.
 
+### Phase 364 — Share layout persistence machinery
+
+Share the bounded regular-file reader and coalescing writer used by [workbench preferences](../apps/blue/src/workbench/preferences/storage.rs) and [window bounds](../apps/blue/src/window_layout/storage.rs). Keep independent owners and latest snapshots per profile. Verify in-flight replacement, competing profiles, bounded reads, atomic writes, error reporting, poison handling and shutdown drains. Zoom needs individual results and Recents merges ordered operations. Leave those stores alone.
+
+### Phase 365 — Consolidate dynamic Mixer contracts
+
+Audit the seven [desktop resolution sites](../apps/blue/src/engine/live/mixer.rs) and share strip and Send limits. Distinguish protocol ceilings from session capacities. Share typed transition decisions where they agree, retaining validation at trust boundaries. Keep authored graphs and candidates in blue-data, physical slots, engine I/O and confirmed receipts in blue-host, and pending intent and recovery in the desktop. Verify Master last, Subchannel routing, stale replies, capacity, Undo/Redo and measured audio. Retain the linked edit protections from Phase 295.
+
+### Phase 366 — Separate launcher responsibilities
+
+Split [launcher admission and status, preparation, worker execution and refresh coordination](../apps/blue/src/engine/server/launcher.rs) where the ownership boundaries support it. Reuse launcher/refresh.rs. Test stale replies, cancellation, handoff, failure, session ownership and shutdown.
+
+### Phase 367 — Organize substantial test suites
+
+Compare discovered and ignored test IDs before and after extracting cohesive suites from project/session.rs, workbench/files/examples.rs, engine/server.rs, file_dialog.rs and host engine/unix/{mixer/routing,clips}.rs. Preserve fixture paths, CI filters and the file dialog source guard. Keep small focused tests inline where clearer. Production macOS still uses rfd.
+
+### Phase 368 — Give the engine session a cross-platform name
+
+Rename the shared blue-host engine/unix module to session. Keep OS-specific helpers at the leaves. Reconcile named Windows checks in [desktop checks](../.github/workflows/desktop-checks.yml) and [workflow validation](../scripts/validate-release-workflows.test.mjs) and update other active references. Preserve public contracts. Compare test discovery and distinguish local evidence from native Windows execution.
+
+### Phase 369 — Simplify Workbench ownership
+
+Group related asynchronous operations by lifetime. Start with cancellation and cleanup. Preserve frame, project and revision guards, permission revocation, focus, close, replacement and quit. Test competing operations and stale completions. Keep unrelated tasks separate.
+
+### Phase 370 — Disposable GPUI-free crate experiment
+
+Revisit [Phase 330](specs/rust-development/evidence.md#phase-330-desktop-library-boundaries) in a disposable checkout. Trial a coherent subset of engine state machines and history or session logic. Account for Player, playback snapshots, meters and UI dependencies. Use the same toolchain for baseline and trial. Measure clean and warm builds, focused tests, engine and unrelated UI edits, downstream relinking, linked test size, full verification and test discovery including ignored cases. Compare API complexity and record the recommendation. Keep the blue-gpui package identity. Only evidence and the recommendation belong on the branch. Do not land a production crate split or lib.rs conversion.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.
