@@ -42,6 +42,8 @@ pub(crate) struct OwnedStage {
     file: Handle,
     path: PathBuf,
     published: bool,
+    #[cfg(windows)]
+    exfat_export: bool,
 }
 
 impl OwnedStage {
@@ -49,11 +51,26 @@ impl OwnedStage {
         path: &Path,
         write: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> io::Result<Self> {
+        Self::new_checked(
+            path,
+            write,
+            #[cfg(windows)]
+            false,
+        )
+    }
+
+    pub(crate) fn new_checked(
+        path: &Path,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+        #[cfg(windows)] exfat_export: bool,
+    ) -> io::Result<Self> {
         let (file, mut temporary) = sibling(path)?.into_parts();
         let mut staged = Self {
             file: Handle::from_file(file)?,
             path: temporary.to_path_buf(),
             published: false,
+            #[cfg(windows)]
+            exfat_export,
         };
         temporary.disable_cleanup(true);
         write_durable(staged.file.as_file_mut(), write)?;
@@ -72,7 +89,19 @@ impl OwnedStage {
         self.path
             .symlink_metadata()
             .is_ok_and(|entry| entry.is_file())
-            && Handle::from_path(&self.path).is_ok_and(|found| found == self.file)
+            && Handle::from_path(&self.path).is_ok_and(|found| {
+                #[cfg(windows)]
+                if self.exfat_export
+                    && !blue_host::engine::WindowsExportDirectory::same_exfat_entry(
+                        self.file.as_file(),
+                        found.as_file(),
+                    )
+                    .unwrap_or(false)
+                {
+                    return false;
+                }
+                found == self.file
+            })
     }
 
     fn source(&self) -> io::Result<TempPath> {
@@ -124,6 +153,15 @@ impl OwnedStage {
 impl Drop for OwnedStage {
     fn drop(&mut self) {
         if !self.published && self.owned() {
+            #[cfg(windows)]
+            if self.exfat_export {
+                let _ = blue_host::engine::WindowsExportDirectory::remove_exfat_entry(
+                    self.file.as_file(),
+                    &self.path,
+                    None,
+                );
+                return;
+            }
             let _ = std::fs::remove_file(&self.path);
         }
     }

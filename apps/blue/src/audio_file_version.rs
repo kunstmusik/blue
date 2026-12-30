@@ -38,6 +38,38 @@ impl FileVersion {
     }
 
     pub(crate) fn check_path(&self, path: &Path) -> io::Result<bool> {
+        self.check_path_with(path, |identity| Ok(*identity == self.identity))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn remove_exfat_export(&self, path: &Path) -> io::Result<()> {
+        blue_host::engine::WindowsExportDirectory::remove_exfat_entry(
+            self.identity.as_file(),
+            path,
+            Some(&self.metadata),
+        )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn check_exfat_export(&self, path: &Path, published: bool) -> io::Result<bool> {
+        self.check_path_with(path, |identity| {
+            // Keep the original index check until Blue moves the file. The
+            // move itself may change that index, never the captured stamp.
+            if !published && *identity != self.identity {
+                return Ok(false);
+            }
+            blue_host::engine::WindowsExportDirectory::same_exfat_entry(
+                self.identity.as_file(),
+                identity.as_file(),
+            )
+        })
+    }
+
+    fn check_path_with(
+        &self,
+        path: &Path,
+        same_entry: impl FnOnce(&Handle) -> io::Result<bool>,
+    ) -> io::Result<bool> {
         // A symlink is never an owned file, even if it points to the copy.
         match path.symlink_metadata() {
             Ok(entry) if !entry.is_file() => return Ok(false),
@@ -50,7 +82,7 @@ impl FileVersion {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error),
         };
-        if identity != self.identity {
+        if !same_entry(&identity)? {
             return Ok(false);
         }
         let current = identity.as_file().metadata()?;

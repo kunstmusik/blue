@@ -8,6 +8,9 @@ use std::{
     path::Path,
 };
 
+mod export;
+pub use export::WindowsExportDirectory;
+
 #[repr(C)]
 #[derive(Default, PartialEq)]
 pub(crate) struct Identity {
@@ -32,6 +35,8 @@ unsafe extern "system" {
 }
 
 const READ_ATTRIBUTES: u32 = 0x80;
+const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+const REPARSE_POINT: u32 = 0x400;
 const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 impl Identity {
@@ -73,7 +78,6 @@ impl Identity {
 
     pub(super) fn remove_if_same(&self, path: &Path) -> io::Result<()> {
         const DELETE: u32 = 0x10000;
-        const FILE_DISPOSITION_INFO: i32 = 4;
         // Deny replacement while checking. Never follow a substituted link.
         let current = OpenOptions::new()
             .read(true)
@@ -84,22 +88,27 @@ impl Identity {
         if Self::read(&current)? != *self {
             return Ok(());
         }
-        let delete = 1_u8;
-        // SAFETY: FILE_DISPOSITION_INFO is a single BOOLEAN. Delete on
-        // close targets the verified handle, never a second lookup by name.
-        if unsafe {
-            SetFileInformationByHandle(
-                current.as_raw_handle(),
-                FILE_DISPOSITION_INFO,
-                (&raw const delete).cast(),
-                std::mem::size_of_val(&delete) as u32,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        delete_on_close(&current)
     }
+}
+
+fn delete_on_close(current: &File) -> io::Result<()> {
+    const FILE_DISPOSITION_INFO: i32 = 4;
+    let delete = 1_u8;
+    // SAFETY: FILE_DISPOSITION_INFO is a single BOOLEAN. Delete on
+    // close targets the verified handle, never a second lookup by name.
+    if unsafe {
+        SetFileInformationByHandle(
+            current.as_raw_handle(),
+            FILE_DISPOSITION_INFO,
+            (&raw const delete).cast(),
+            std::mem::size_of_val(&delete) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Keep an entry alive through an export check, preventing reuse of its ID.
@@ -121,18 +130,7 @@ impl WindowsPathIdentity {
     /// Open the leaf itself with attribute access only. Default sharing permits
     /// readers, writers and renames while the caller waits for confirmation.
     pub fn pin(path: &Path) -> io::Result<(Self, std::fs::Metadata)> {
-        use std::os::windows::fs::MetadataExt;
-        const BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        const REPARSE_POINT: u32 = 0x400;
-        let handle = OpenOptions::new()
-            .read(true)
-            .access_mode(READ_ATTRIBUTES)
-            .custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS)
-            .open(path)?;
-        let metadata = handle.metadata()?;
-        if metadata.file_attributes() & REPARSE_POINT != 0 {
-            return Err(io::Error::other("Cannot verify a reparse point."));
-        }
+        let (handle, metadata) = open_entry(path, false)?;
         let id = Identity::read(&handle)?;
         Ok((
             Self {
@@ -142,4 +140,27 @@ impl WindowsPathIdentity {
             metadata,
         ))
     }
+}
+
+fn open_entry(path: &Path, deny_delete: bool) -> io::Result<(File, std::fs::Metadata)> {
+    use std::os::windows::fs::MetadataExt;
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .access_mode(READ_ATTRIBUTES)
+        .custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS);
+    if deny_delete {
+        // Attribute-only opens do not enforce sharing restrictions.
+        const LIST_DIRECTORY: u32 = 1;
+        const SHARE_READ_WRITE: u32 = 3;
+        options
+            .access_mode(READ_ATTRIBUTES | LIST_DIRECTORY)
+            .share_mode(SHARE_READ_WRITE);
+    }
+    let handle = options.open(path)?;
+    let metadata = handle.metadata()?;
+    if metadata.file_attributes() & REPARSE_POINT != 0 {
+        return Err(io::Error::other("Cannot verify a reparse point."));
+    }
+    Ok((handle, metadata))
 }

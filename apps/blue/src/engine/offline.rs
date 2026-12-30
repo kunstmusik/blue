@@ -81,7 +81,7 @@ pub(crate) struct Destination {
     #[cfg(not(windows))]
     parent: fs::Metadata,
     #[cfg(windows)]
-    parent: blue_host::engine::WindowsPathIdentity,
+    parent: blue_host::engine::WindowsExportDirectory,
 }
 
 impl Destination {
@@ -94,7 +94,7 @@ impl Destination {
             })?;
         let directory = requested.with_file_name("").canonicalize()?;
         #[cfg(windows)]
-        let (parent, metadata) = blue_host::engine::WindowsPathIdentity::pin(&directory)?;
+        let (parent, metadata) = blue_host::engine::WindowsExportDirectory::pin(&directory)?;
         #[cfg(not(windows))]
         let parent = fs::metadata(&directory)?;
         #[cfg(not(windows))]
@@ -132,7 +132,7 @@ impl Destination {
     fn verify_parent(&self) -> io::Result<()> {
         let directory = self.requested.with_file_name("").canonicalize()?;
         #[cfg(windows)]
-        let unchanged = self.parent == blue_host::engine::WindowsPathIdentity::pin(&directory)?.0;
+        let unchanged = self.parent.matches(&directory)?;
         #[cfg(not(windows))]
         let unchanged = same_parent(&self.parent, &fs::metadata(&directory)?);
         if self.path.parent() != Some(directory.as_path()) || !unchanged {
@@ -155,7 +155,12 @@ impl Destination {
     pub(crate) fn export_csd(self, csd: &str, cancellation: &Cancellation) -> io::Result<PathBuf> {
         cancellation.check()?;
         self.verify_parent()?;
-        let staged = OwnedStage::new(&self.path, |file| file.write_all(csd.as_bytes()))?;
+        let staged = OwnedStage::new_checked(
+            &self.path,
+            |file| file.write_all(csd.as_bytes()),
+            #[cfg(windows)]
+            self.parent.is_exfat(),
+        )?;
         self.publish(staged, cancellation)
     }
 }
@@ -199,16 +204,20 @@ struct WaveStage {
     root: PathBuf,
     identity: same_file::Handle,
     version: Option<FileVersion>,
+    #[cfg(windows)]
+    exfat: bool,
 }
 
 impl WaveStage {
-    fn new(directory: TempDir) -> io::Result<Self> {
+    fn new(directory: TempDir, #[cfg(windows)] destination: &Destination) -> io::Result<Self> {
         let identity = same_file::Handle::from_path(directory.path())?;
         Ok(Self {
             root: directory.keep(),
             format: Some(PCM16_WAV),
             identity,
             version: None,
+            #[cfg(windows)]
+            exfat: destination.parent.is_exfat(),
         })
     }
 
@@ -223,7 +232,29 @@ impl WaveStage {
         self.root
             .symlink_metadata()
             .is_ok_and(|entry| entry.is_dir())
-            && same_file::Handle::from_path(&self.root).is_ok_and(|id| id == self.identity)
+            && same_file::Handle::from_path(&self.root).is_ok_and(|id| {
+                #[cfg(windows)]
+                if self.exfat
+                    && !blue_host::engine::WindowsExportDirectory::same_exfat_entry(
+                        self.identity.as_file(),
+                        id.as_file(),
+                    )
+                    .unwrap_or(false)
+                {
+                    return false;
+                }
+                id == self.identity
+            })
+    }
+
+    fn unchanged(&self, path: &Path) -> bool {
+        self.version.as_ref().is_some_and(|version| {
+            #[cfg(windows)]
+            if self.exfat {
+                return version.check_exfat_export(path, false).unwrap_or(false);
+            }
+            version.unchanged(path)
+        })
     }
 
     fn capture(&mut self) -> io::Result<()> {
@@ -265,11 +296,23 @@ impl Drop for WaveStage {
             return;
         }
         let path = self.path();
-        if self
-            .version
-            .as_ref()
-            .is_some_and(|version| version.unchanged(&path))
-        {
+        #[cfg(windows)]
+        if self.exfat {
+            if self.unchanged(&path)
+                && let Some(version) = self.version.take()
+            {
+                let _ = version.remove_exfat_export(&path);
+                // Close the retained reader to complete a pending delete
+                // before deleting the now-empty stage directory by handle.
+            }
+            let _ = blue_host::engine::WindowsExportDirectory::remove_exfat_entry(
+                self.identity.as_file(),
+                &self.root,
+                None,
+            );
+            return;
+        }
+        if self.unchanged(&path) {
             let _ = fs::remove_file(path);
         }
         let _ = fs::remove_dir(&self.root);
@@ -327,11 +370,13 @@ impl StagedWave {
                     .map_err(|e| publication_error(e.error))?;
                 published.files.push(PublishedWave {
                     path,
+                    #[cfg(windows)]
+                    exfat: wave.stage.exfat,
                     version: wave.stage.version.take().expect("validated staged wave"),
                 });
             }
             for wave in &published.files {
-                if !wave.version.check_path(&wave.path)? {
+                if !wave.check_path()? {
                     return Err(io::Error::other(format!(
                         "The audio file changed during publication: {}",
                         wave.path.display()
@@ -353,13 +398,7 @@ impl StagedWave {
     }
 
     fn verify_staged(&self) -> io::Result<()> {
-        if !self.stage.current()
-            || !self
-                .stage
-                .version
-                .as_ref()
-                .is_some_and(|version| version.unchanged(&self.stage.path()))
-        {
+        if !self.stage.current() || !self.stage.unchanged(&self.stage.path()) {
             return Err(io::Error::other(
                 "The staged audio file changed before publication.",
             ));
@@ -377,6 +416,18 @@ pub(crate) struct PublishedWaves {
 struct PublishedWave {
     path: PathBuf,
     version: FileVersion,
+    #[cfg(windows)]
+    exfat: bool,
+}
+
+impl PublishedWave {
+    fn check_path(&self) -> io::Result<bool> {
+        #[cfg(windows)]
+        if self.exfat {
+            return self.version.check_exfat_export(&self.path, true);
+        }
+        self.version.check_path(&self.path)
+    }
 }
 
 impl PublishedWaves {
@@ -393,9 +444,14 @@ impl PublishedWaves {
     fn remove_owned(&mut self) -> io::Result<()> {
         let mut outcome = Ok(());
         for wave in self.files.drain(..).rev() {
+            #[cfg(windows)]
+            if wave.exfat {
+                outcome = outcome.and(wave.version.remove_exfat_export(&wave.path));
+                continue;
+            }
             // Keep the version's handle open through the identity check and
             // removal so the original file's ID cannot be recycled.
-            let removed = wave.version.check_path(&wave.path).and_then(|owned| {
+            let removed = wave.check_path().and_then(|owned| {
                 if owned {
                     match fs::remove_file(&wave.path) {
                         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -466,7 +522,11 @@ pub(crate) fn stage_audio(
         .tempdir_in(destination.path.with_file_name(""))?;
     // Csound creates the output and is allowed to replace its inode. Validate
     // the file it actually closed rather than holding a pre-created handle.
-    let mut stage = WaveStage::new(directory)?;
+    let mut stage = WaveStage::new(
+        directory,
+        #[cfg(windows)]
+        &destination,
+    )?;
     stage.format = plan.resolved;
     let path = stage.path();
     let (mut command, snapshot) = Performance::command(&executable()?, text, Some(cwd))?;

@@ -90,7 +90,7 @@ try {
 
 Require one named pass. Record the commit, Windows version, volume type, filesystem, test output and any identity, move or cleanup error. The test uses a fresh temporary child directory, validates and publishes a synthetic 48 kHz stereo PCM16 WAV through the desktop's offline audio path, then reads back all 48,000 frames. A second staged WAV must fail with `AlreadyExists` when another writer creates the destination before publication. Both files must keep their bytes, with no staging entries after either attempt. The test closes its temporary directory explicitly. It exercises the filesystem boundary without running Csound, opening a device or testing the installed application's picker. Electron publication, concurrent changes during the final move and crash durability require separate evidence.
 
-The Apple silicon control passed on local APFS with the new test against `f51238641`. The enclosing disposable directory was empty afterward. Windows exFAT remains unverified.
+The Apple silicon control passed on local APFS with the new test against `f51238641`. The enclosing disposable directory was empty afterward. On [Windows Server 2022 at f2924ea27](https://github.com/kunstmusik/blue/actions/runs/52654963847/job/162949104683) the [hosted check](../../../scripts/test-windows-exfat.ps1) created a disposable 128 MiB file-backed virtual disk, verified exFAT and ran the named test. Destination::new returned error 87 before staging. The [repeat at ddb62a779](https://github.com/kunstmusik/blue/actions/runs/52655492873/job/162950792886) failed at the same point. Both jobs confirmed detachment and scratch cleanup. This failure preceded the no-clobber move and was independent of Electron’s hard-link behavior.
 
 ## Test installers after Phase 339
 

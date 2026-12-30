@@ -169,13 +169,21 @@ fn offline_validates_six_channel_pcm_extensible_format() {
 }
 
 pub(crate) fn staged_wave(target: &Path) -> StagedWave {
-    let destination = Destination::new(target).unwrap();
-    let directory = tempfile::tempdir_in(destination.directory()).unwrap();
+    let destination = Destination::new(target).expect("reserve the offline export directory");
+    let directory =
+        tempfile::tempdir_in(destination.directory()).expect("create private WAV stage");
     let path = directory.path().join("render.wav");
     crate::test_support::write_track_wave(&path, 10, 20);
-    let mut stage = WaveStage::new(directory).unwrap();
-    stage.capture().unwrap();
-    stage.finish(destination).unwrap()
+    let mut stage = WaveStage::new(
+        directory,
+        #[cfg(windows)]
+        &destination,
+    )
+    .expect("retain WAV stage identity");
+    stage.capture().expect("capture staged WAV");
+    stage
+        .finish(destination)
+        .expect("validate and sync staged WAV")
 }
 
 #[test]
@@ -194,7 +202,28 @@ fn offline_wave_publication_on_selected_volume() {
 
     let target = root.path().join("new export.wav");
     let staged = staged_wave(&target);
-    let published = staged.publish(&Cancellation::default()).unwrap();
+    #[cfg(windows)]
+    {
+        let other = tempfile::tempdir_in(root.path()).unwrap();
+        let parent = &staged.destination.parent;
+        assert!(
+            parent
+                .matches(root.path())
+                .expect("recheck selected parent")
+        );
+        assert!(
+            !parent
+                .matches(other.path())
+                .expect("verify distinct parent")
+        );
+        other.close().unwrap();
+        if parent.is_exfat() {
+            check_exfat_rollback_with_busy_files(root.path());
+        }
+    }
+    let published = staged
+        .publish(&Cancellation::default())
+        .expect("publish validated WAV without replacing");
     assert_eq!(published, target.canonicalize().unwrap());
     let bytes = fs::read(&target).unwrap();
     let (rate, samples) = crate::test_support::interleaved_pcm16(&bytes);
@@ -207,6 +236,58 @@ fn offline_wave_publication_on_selected_volume() {
             .all(|&frame| frame == [10, 20])
     );
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+
+    let csd = root.path().join("test.csd");
+    Destination::new(&csd)
+        .unwrap()
+        .export_csd("export", &Cancellation::default())
+        .expect("publish staged CSD");
+    assert_eq!(fs::read(&csd).unwrap(), b"export");
+    fs::remove_file(&csd).unwrap();
+    let reserved = Destination::new(&csd).unwrap();
+    fs::write(&csd, b"competing CSD").unwrap();
+    let error = reserved
+        .export_csd("export", &Cancellation::default())
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&csd).unwrap(), b"competing CSD");
+    fs::remove_file(csd).unwrap();
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+
+    let owned = root.path().join("owned.wav");
+    let replaced = root.path().join("replaced.wav");
+    let moved = root.path().join("moved.wav");
+    let edited = root.path().join("edited.wav");
+    let published = StagedWave::publish_batch(
+        vec![
+            staged_wave(&owned),
+            staged_wave(&replaced),
+            staged_wave(&edited),
+        ],
+        &Cancellation::default(),
+    )
+    .expect("verify published WAVs before rollback");
+    fs::write(&edited, b"in-place edit").unwrap();
+    let modified = fs::metadata(&replaced).unwrap().modified().unwrap();
+    fs::rename(&replaced, &moved).unwrap();
+    let replacement = vec![42; bytes.len()];
+    fs::write(&replaced, &replacement).unwrap();
+    OpenOptions::new()
+        .write(true)
+        .open(&replaced)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    published
+        .rollback()
+        .expect("recheck live WAV identities during rollback");
+    assert!(!owned.exists());
+    assert_eq!(fs::read(&replaced).unwrap(), replacement);
+    assert_eq!(fs::read(&moved).unwrap(), bytes);
+    assert_eq!(fs::read(&edited).unwrap(), b"in-place edit");
+    fs::remove_file(&edited).unwrap();
+    fs::remove_file(&replaced).unwrap();
+    fs::remove_file(moved).unwrap();
 
     let competing = root.path().join("competing export.wav");
     let staged = staged_wave(&competing);
@@ -222,11 +303,53 @@ fn offline_wave_publication_on_selected_volume() {
     root.close().unwrap();
 }
 
+#[cfg(windows)]
+fn check_exfat_rollback_with_busy_files(root: &Path) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let unlocked = root.join("unlocked.wav");
+    let read_path = root.join("reader.wav");
+    let write_path = root.join("writer.wav");
+    // Rollback walks backwards. Both sharing failures precede the free file.
+    let published = StagedWave::publish_batch(
+        vec![
+            staged_wave(&unlocked),
+            staged_wave(&read_path),
+            staged_wave(&write_path),
+        ],
+        &Cancellation::default(),
+    )
+    .unwrap();
+    let bytes = fs::read(&unlocked).unwrap();
+    let reader = OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(&read_path)
+        .unwrap();
+    let writer = OpenOptions::new().write(true).open(&write_path).unwrap();
+    let error = published.rollback().unwrap_err();
+    assert_eq!(
+        error.raw_os_error(),
+        Some(32),
+        "expected ERROR_SHARING_VIOLATION: {error}"
+    );
+    drop((reader, writer));
+    assert!(!unlocked.exists());
+    for path in [read_path, write_path] {
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        fs::remove_file(path).unwrap();
+    }
+}
+
 #[test]
 fn offline_batch_rejects_another_valid_wav_after_child_exit() {
     let root = tempfile::tempdir().unwrap();
     let destination = Destination::new(&root.path().join("target.wav")).unwrap();
-    let mut stage = WaveStage::new(tempfile::tempdir_in(root.path()).unwrap()).unwrap();
+    let mut stage = WaveStage::new(
+        tempfile::tempdir_in(root.path()).unwrap(),
+        #[cfg(windows)]
+        &destination,
+    )
+    .unwrap();
     let path = stage.path();
     crate::test_support::write_track_wave(&path, 10, 20);
     stage.capture().unwrap();

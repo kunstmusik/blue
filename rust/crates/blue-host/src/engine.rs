@@ -19,7 +19,7 @@ mod unix;
 #[cfg(windows)]
 pub(crate) use unix::WindowsFileIdentity;
 #[cfg(windows)]
-pub use unix::WindowsPathIdentity;
+pub use unix::{WindowsExportDirectory, WindowsPathIdentity};
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod zmq;
 use shared::clips::ClipAction;
