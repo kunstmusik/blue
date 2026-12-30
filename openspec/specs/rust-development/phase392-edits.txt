@@ -1,0 +1,69 @@
+dense-score step=1 pan_us=23426 select_us=126199 drag_us=171161 undo_us=35972 redo_us=32906
+dense-score step=2 pan_us=25590 select_us=104457 drag_us=174585 undo_us=39442 redo_us=34300
+dense-score step=3 pan_us=26457 select_us=107113 drag_us=178992 undo_us=38691 redo_us=35396
+dense-score step=4 pan_us=26975 select_us=105256 drag_us=177119 undo_us=38861 redo_us=35419
+dense-score step=5 pan_us=27064 select_us=104933 drag_us=181595 undo_us=48095 redo_us=38006
+dense-score step=6 pan_us=28390 select_us=107136 drag_us=179243 undo_us=39147 redo_us=35593
+dense-score step=7 pan_us=27124 select_us=105551 drag_us=179624 undo_us=39168 redo_us=35930
+dense-score step=8 pan_us=27518 select_us=106370 drag_us=179590 undo_us=39372 redo_us=36129
+dense-score step=9 pan_us=27707 select_us=106521 drag_us=180047 undo_us=39385 redo_us=36185
+dense-score step=10 pan_us=27754 select_us=106176 drag_us=180087 undo_us=39413 redo_us=36114
+dense-score step=11 pan_us=27900 select_us=106090 drag_us=180217 undo_us=39774 redo_us=36226
+dense-score step=12 pan_us=27891 select_us=106759 drag_us=180950 undo_us=39926 redo_us=36030
+dense-score step=13 pan_us=27658 select_us=106632 drag_us=180706 undo_us=41169 redo_us=37802
+dense-score step=14 pan_us=27978 select_us=107583 drag_us=181301 undo_us=39753 redo_us=36377
+dense-score step=15 pan_us=27909 select_us=106989 drag_us=181896 undo_us=40296 redo_us=36669
+dense-score step=16 pan_us=28436 select_us=107350 drag_us=181480 undo_us=40017 redo_us=36189
+dense-score step=17 pan_us=27833 select_us=106793 drag_us=181870 undo_us=39695 redo_us=36268
+dense-score step=18 pan_us=28206 select_us=114243 drag_us=182675 undo_us=43420 redo_us=38724
+dense-score step=19 pan_us=29855 select_us=112813 drag_us=193482 undo_us=49143 redo_us=36293
+dense-score step=20 pan_us=27944 select_us=107073 drag_us=185663 undo_us=40250 redo_us=36444
+dense-score step=21 pan_us=27929 select_us=107805 drag_us=180859 undo_us=39936 redo_us=36480
+dense-score step=22 pan_us=27915 select_us=107591 drag_us=181531 undo_us=40130 redo_us=36615
+dense-score step=23 pan_us=28103 select_us=107687 drag_us=182227 undo_us=39865 redo_us=36519
+piano-roll step=1 edit_us=6774 undo_us=6542 redo_us=6583
+piano-roll step=2 edit_us=6581 undo_us=6390 redo_us=6364
+piano-roll step=3 edit_us=6420 undo_us=6389 redo_us=6438
+piano-roll step=4 edit_us=6486 undo_us=6370 redo_us=6334
+piano-roll step=5 edit_us=6385 undo_us=6366 redo_us=6339
+piano-roll step=6 edit_us=6407 undo_us=6392 redo_us=6347
+piano-roll step=7 edit_us=7014 undo_us=7688 redo_us=7390
+piano-roll step=8 edit_us=6491 undo_us=6362 redo_us=6278
+piano-roll step=9 edit_us=6419 undo_us=6315 redo_us=6309
+piano-roll step=10 edit_us=6401 undo_us=6321 redo_us=6312
+piano-roll step=11 edit_us=6353 undo_us=6310 redo_us=6301
+piano-roll step=12 edit_us=6321 undo_us=6329 redo_us=6341
+piano-roll step=13 edit_us=6322 undo_us=6358 redo_us=6302
+piano-roll step=14 edit_us=6427 undo_us=6352 redo_us=6333
+piano-roll step=15 edit_us=6349 undo_us=6315 redo_us=6314
+piano-roll step=16 edit_us=6342 undo_us=6360 redo_us=6337
+piano-roll step=17 edit_us=6507 undo_us=6374 redo_us=6360
+piano-roll step=18 edit_us=6399 undo_us=6354 redo_us=6310
+piano-roll step=19 edit_us=6584 undo_us=6324 redo_us=6314
+piano-roll step=20 edit_us=6477 undo_us=6352 redo_us=6416
+piano-roll step=21 edit_us=6395 undo_us=6328 redo_us=6378
+piano-roll step=22 edit_us=6409 undo_us=6398 redo_us=6414
+piano-roll step=23 edit_us=6369 undo_us=6408 redo_us=6665
+nested-bsb step=1 edit_us=2366 undo_us=1909 redo_us=2006
+nested-bsb step=2 edit_us=1927 undo_us=1709 redo_us=1737
+nested-bsb step=3 edit_us=1871 undo_us=1612 redo_us=1698
+nested-bsb step=4 edit_us=1864 undo_us=1645 redo_us=1622
+nested-bsb step=5 edit_us=1816 undo_us=1623 redo_us=1639
+nested-bsb step=6 edit_us=1773 undo_us=1604 redo_us=1623
+nested-bsb step=7 edit_us=1793 undo_us=1568 redo_us=1625
+nested-bsb step=8 edit_us=1754 undo_us=1575 redo_us=1636
+nested-bsb step=9 edit_us=1734 undo_us=1578 redo_us=1623
+nested-bsb step=10 edit_us=1777 undo_us=1578 redo_us=1606
+nested-bsb step=11 edit_us=1724 undo_us=1567 redo_us=1594
+nested-bsb step=12 edit_us=1743 undo_us=1559 redo_us=1587
+nested-bsb step=13 edit_us=1991 undo_us=1733 redo_us=1720
+nested-bsb step=14 edit_us=1831 undo_us=1606 redo_us=1660
+nested-bsb step=15 edit_us=1871 undo_us=1642 redo_us=1614
+nested-bsb step=16 edit_us=1775 undo_us=1564 redo_us=1650
+nested-bsb step=17 edit_us=1743 undo_us=1582 redo_us=1594
+nested-bsb step=18 edit_us=1832 undo_us=1614 redo_us=1622
+nested-bsb step=19 edit_us=1731 undo_us=1574 redo_us=1595
+nested-bsb step=20 edit_us=1741 undo_us=1557 redo_us=1634
+nested-bsb step=21 edit_us=1743 undo_us=1595 redo_us=1574
+nested-bsb step=22 edit_us=1744 undo_us=1543 redo_us=1614
+nested-bsb step=23 edit_us=1730 undo_us=1567 redo_us=1579

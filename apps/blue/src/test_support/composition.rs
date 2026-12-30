@@ -43,3 +43,43 @@ pub(crate) fn dense() -> String {
     xml.push_str(suffix);
     xml
 }
+
+/// Time input through the headless event loop going idle. Prepare gestures,
+/// verify each state, and reset to the original without timing those steps.
+pub(crate) fn measure_edit_history<T>(
+    name: &str,
+    view: &mut gpui_kit::VisualTestContext,
+    prepare: impl Fn(&mut gpui_kit::VisualTestContext) -> T,
+    edit: impl Fn(&mut gpui_kit::VisualTestContext, T),
+    verify: impl Fn(&gpui_kit::App, bool),
+) {
+    use std::time::Instant;
+
+    view.read(|cx| verify(cx, false));
+    for step in 1..=23 {
+        let input = prepare(view);
+        let start = Instant::now();
+        edit(view, input);
+        view.run_until_parked();
+        let edit_us = start.elapsed().as_micros();
+        view.read(|cx| verify(cx, true));
+
+        let start = Instant::now();
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+        let undo_us = start.elapsed().as_micros();
+        view.read(|cx| verify(cx, false));
+
+        let start = Instant::now();
+        view.dispatch_action(crate::RedoProject);
+        view.run_until_parked();
+        let redo_us = start.elapsed().as_micros();
+        view.read(|cx| verify(cx, true));
+
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+        view.read(|cx| verify(cx, false));
+        // Keep all raw observations. Steps 1–3 warm up, 4–23 are measured.
+        eprintln!("{name} step={step} edit_us={edit_us} undo_us={undo_us} redo_us={redo_us}");
+    }
+}

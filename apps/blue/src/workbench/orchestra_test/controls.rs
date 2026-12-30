@@ -230,6 +230,66 @@ fn a_later_bank_covers_the_menu_beneath_it(cx: &mut TestAppContext) {
     });
 }
 
+fn scroll_to_banks(view: &mut VisualTestContext) -> gpui::Point<gpui::Pixels> {
+    let origin = view.debug_bounds("bsb-performance").unwrap().origin;
+    view.simulate_event(gpui::ScrollEvent {
+        position: origin + point(px(60.), px(90.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-1000.))),
+        ..Default::default()
+    });
+    view.run_until_parked();
+    view.debug_bounds("bsb-performance").unwrap().origin
+}
+
+#[gpui::test]
+#[ignore = "opt-in headless nested BSB bank edit and history measurement"]
+fn desktop_composition_edit_nested_bsb(cx: &mut TestAppContext) {
+    let (_dir, project, mut view) = open(cx, &crate::test_support::nested_banks());
+    view.simulate_resize(gpui::size(px(1200.), px(768.)));
+    view.run_until_parked();
+    scroll_to_banks(&mut view);
+    let initial = cx.read(|cx| xml(&project, cx));
+    crate::test_support::composition::measure_edit_history(
+        "nested-bsb",
+        &mut view,
+        |view| {
+            let origin = view.debug_bounds("bsb-performance").unwrap().origin;
+            let end = origin + point(px(85.), px(503.));
+            view.simulate_mouse_down(
+                origin + point(px(60.), px(468.)),
+                MouseButton::Left,
+                Modifiers::none(),
+            );
+            view.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+            view.run_until_parked();
+            view.read(|cx| assert!(!project.read(cx).history().unwrap().dirty()));
+            end
+        },
+        |view, end| view.simulate_mouse_up(end, MouseButton::Left, Modifiers::none()),
+        |cx, edited| {
+            let editor = project.read(cx);
+            let history = editor.history().unwrap();
+            assert_eq!(history.dirty(), edited);
+            assert_eq!(
+                history.undo_label(),
+                edited.then_some("Change BlueSynthBuilder control")
+            );
+            let values = if edited {
+                "0.5 0.75 0.25 0.75"
+            } else {
+                assert_eq!(xml(&project, cx), initial);
+                "0.25 0.75 0.25 0.75"
+            };
+            assert!(
+                editor
+                    .csd()
+                    .unwrap()
+                    .contains(&format!("; other controls {values} "))
+            );
+        },
+    );
+}
+
 #[gpui::test]
 fn nested_banks_keep_drag_ownership_and_cancel_before_recall(cx: &mut TestAppContext) {
     let (dir, project, mut view, shell) = open_with_shell(cx, &crate::test_support::nested_banks());
@@ -246,18 +306,8 @@ fn nested_banks_keep_drag_ownership_and_cancel_before_recall(cx: &mut TestAppCon
     };
     view.simulate_resize(gpui::size(px(1200.), px(768.)));
     view.run_until_parked();
-    let scroll = |view: &mut VisualTestContext| {
-        let origin = view.debug_bounds("bsb-performance").unwrap().origin;
-        view.simulate_event(gpui::ScrollEvent {
-            position: origin + point(px(60.), px(90.)),
-            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-1000.))),
-            ..Default::default()
-        });
-        view.run_until_parked();
-        view.debug_bounds("bsb-performance").unwrap().origin
-    };
     let start = view.debug_bounds("bsb-performance").unwrap().origin;
-    let origin = scroll(&mut view);
+    let origin = scroll_to_banks(&mut view);
     assert!(origin.y < start.y);
     let initial = cx.read(|cx| xml(&project, cx));
     let verify = |cx: &App, values: &str, undo, dirty| {
@@ -328,7 +378,7 @@ fn nested_banks_keep_drag_ownership_and_cancel_before_recall(cx: &mut TestAppCon
         (102., "0.75 0.5 0.875 0.125"),
         (336., "0.75 0.25 0.875 0.5"),
     ] {
-        let origin = scroll(&mut view);
+        let origin = scroll_to_banks(&mut view);
         view.simulate_click(origin + point(px(x), px(603.6)), mods);
         view.run_until_parked();
         cx.read(|cx| verify(cx, expected, Some("Change BlueSynthBuilder control"), true));

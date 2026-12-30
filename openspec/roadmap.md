@@ -1052,6 +1052,8 @@ Extend [cumulative desktop acceptance](electron-parity.md#cumulative-desktop-acc
 
 Keep timing opt-in and retain raw samples. Measure cold and warm startup, open and save, dense Score, Piano Roll, nested BSB edits, retained history, close and shutdown. Track compile, first verified audio, Stop, replay, render throughput and cancellation cleanup. Separate native presentation, null audio and hardware.
 
+[Raw observations](specs/rust-development/evidence.md#phase-392-installed-and-simulated-workload-results) cover 23 installed Linux sessions plus Apple silicon test application measurements. Native display, release editor and device results remain open.
+
 ### Phase 393 — Upgrade, recovery and rollback
 
 Extend disposable Linux qualification across supported systems. Exercise settings, library journals, legacy migration, referenced media, interrupted saves and renders, downgrade and reopen. Protect existing installations and profiles.

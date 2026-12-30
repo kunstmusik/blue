@@ -28,6 +28,8 @@ See the [measurement protocol and current results](../../specs/rust-development/
 
 - [x] 1.13 Require deterministic Linux package driver test discovery in the ordinary Ubuntu parity job. Verify that dropping, skipping or ignoring failures from that step fails workflow validation. Keep measured workloads opt-in.
 
+- [x] 1.14 Record installed Linux cache pairs, sustained saves and three serial GPUI editor probes with model checks outside timing. See [Phase 392](../../specs/rust-development/evidence.md#phase-392-installed-and-simulated-workload-results).
+
 ## Delivery
 
 - [x] 2.1 Checks — Run `node scripts/check-electron-parity.mjs`, `pnpm spec:check` and `git diff --check`. Separate simulated, runtime and physical results on macOS, Linux and Windows. Keep unavailable checks open with a next step in platforms.md.

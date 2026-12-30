@@ -1251,3 +1251,48 @@ A read-only replay used GitHub attempt data with a simulated write endpoint and 
 The [comparison workflow](../../../apps/blue/audit/README.md) produced six paired reports with 24 viewport and state pairs on macOS. The source baseline was ee570a411 plus the capture changes. See [inspected forms and limitations](../desktop-workbench/evidence.md#phase-388-matched-desktop-forms). Reports also generated for scripts, Clips and Csound. Generation alone does not establish visual acceptance. The new shared project fixture digest was `c3722285ed2cd224eafc6685b6547c9b005b706eee09285f7eca5a88a8160a01`.
 
 Review caught unnecessary scrolling of the wide Realtime form and interchangeable same-size screenshots. A fresh run verified the full wide form, capture hashes and the embedded and on-disk Properties fixture. The other studies check image hashes and rely on their own setup for content. All 14 audit tests and visual-audit Clippy passed. No production dependency changes.
+
+## Phase 392 Installed and simulated workload results
+
+Installed Ubuntu 24.04.4, Linux 7.0.0-31, Xvfb and software Vulkan on blue-linux. The Debian package from ee570a411 was installed under a private dpkg root. Every launch verified the executable identity and used a fresh Blue profile with a disposable sine.blue. The [paired driver](../../../scripts/performance/linux-packaged-workload.py) starts five pairs per condition with an empty private Mesa cache then reuses only that cache within the pair. No system cache flush. All observations count. These are title changes and process exit times, with polling and graphics instrumentation included.
+
+Median milliseconds across the two sequences. The [Undo sequence](phase392-paired.jsonl) adds a marker, undoes, redoes and saves. The [Save sequence](phase392-save.jsonl) saves immediately after adding the marker.
+
+| First command after marker | Mesa   | Launch to title | Marker |    Undo |    Save | Close | Quit to exit |
+| -------------------------- | ------ | --------------: | -----: | ------: | ------: | ----: | -----------: |
+| Undo                       | Empty  |          243.21 |  43.22 | 1081.83 |   51.59 | 58.58 |        36.19 |
+| Undo                       | Reused |          210.01 |  41.83 |   50.86 |   52.71 | 60.10 |        37.40 |
+| Save                       | Empty  |          254.79 |  43.10 |       — | 1103.05 | 64.19 |        44.21 |
+| Save                       | Reused |          211.62 |  72.65 |       — |   53.83 | 61.52 |        37.00 |
+
+The delay follows the command immediately after the first marker with an empty shader cache. It cannot yet be attributed to a particular function. These times cannot establish native GPU latency, first presented frame or independent project load time.
+
+The [three sustained sessions](phase392-sustained.jsonl) ran 20 Marker, Undo, Redo and Save cycles each, including 19 additional saves with markers removed. The driver validated all 117 saves. Sampled process-tree RSS in KiB follows. The peak includes shared pages per process and may miss short-lived allocations.
+
+| Trial |   Open | First marked save | Last marked save |   Peak | Five seconds after close |
+| ----- | -----: | ----------------: | ---------------: | -----: | -----------------------: |
+| 1     | 189348 |            235748 |           235780 | 236112 |                   236112 |
+| 2     | 190144 |            236256 |           236224 | 236580 |                   236580 |
+| 3     | 189436 |            236296 |           236316 | 236628 |                   236628 |
+
+RSS changed by at most 32 KiB between the first and last marked saves and stayed high at Welcome. These edits branch across the savepoint each time. They do not establish allocator ownership or bound memory with long linear histories.
+
+On Apple silicon the debug GPUI test executable used the engine and libzmq copied from the candidate DMG. Repeat the Phase 376 protocol with `desktop_exchange_stop_and_replay` and `desktop_exchange_cancel_and_render` serially. Each series has three warmups and twenty measured trials. Median and nearest-rank p95 in milliseconds follow.
+
+| Operation                                            |            Play |          Replay |
+| ---------------------------------------------------- | --------------: | --------------: |
+| [Preparation indicator clears](phase392-startup.csv) |   11.85 / 17.10 |   12.47 / 18.85 |
+| First reported progress                              | 172.48 / 199.58 | 165.81 / 190.62 |
+| [Stop to generation lock available](phase392-ok.csv) | 109.57 / 133.94 | 115.74 / 133.63 |
+
+All 46 paced null captures crossed the signal threshold at frame 12,033. That frame is a sample position. Neither preparation nor progress measures completion of compilation or sound at the hardware. All 23 [disk retries](phase392-disk.csv) verified 192,064 frames. Median throughput was 27.38 audio seconds per elapsed second. Cancel to cleanup took 36.80 / 40.40 ms with a finished staged WAV. Cancellation at 5% remains unmeasured.
+
+Run `pnpm rust:ui:test -- --ignored --nocapture --test-threads=1 desktop_dense_score_gestures desktop_composition_edit_` on the same Mac. The [serial debug GPUI run](phase392-edits.txt) excludes steps 1–3 from the median and p95 below. Discarded an overlapping preflight for timing. All three tests verify state outside the intervals. Each ends its timer on the parked event loop. The dense drag includes press, move and release. The other two time release after preview. Values in ms.
+
+| Workload    |            Edit |          Undo |          Redo |
+| ----------- | --------------: | ------------: | ------------: |
+| Dense Score | 181.13 / 185.66 | 39.90 / 48.09 | 36.28 / 38.01 |
+| Piano Roll  |     6.40 / 6.58 |   6.36 / 6.41 |   6.34 / 6.67 |
+| Nested BSB  |     1.76 / 1.87 |   1.58 / 1.65 |   1.62 / 1.66 |
+
+Dense pan took 27.90 / 28.44 and selection 106.89 / 112.81. All 2,000 positions were checked after 23 retained edits. The other probes undo to their original state between samples. No elapsed-time gates. Repeat with release binaries and presented frames before inferring user latency.

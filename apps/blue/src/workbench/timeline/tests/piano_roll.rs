@@ -352,6 +352,42 @@ fn detached_roll_edits_the_same_notes_and_rejects_a_queued_main_window_edit(
 }
 
 #[gpui::test]
+#[ignore = "opt-in headless Piano Roll note move and history measurement"]
+fn desktop_composition_edit_piano_roll(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup_active(cx, &fixture());
+    click(&mut view, FIRST);
+    let roll = cx.read(|cx| editor(&shell, cx));
+    let original = cx.read(|cx| binding(&project, cx));
+    assert_eq!(original.roll.notes.len(), 11);
+    let mut moved = original.roll.clone();
+    moved.notes[0].start = 1.;
+    moved.notes[0].scale_degree = 1;
+    assert_ne!(original.roll, moved);
+    crate::test_support::composition::measure_edit_history(
+        "piano-roll",
+        &mut view,
+        |view| {
+            let to = drag(view, &roll);
+            view.read(|cx| assert_eq!(binding(&project, cx).roll, original.roll));
+            to
+        },
+        |view, to| view.simulate_mouse_up(to, Left, Modifiers::default()),
+        |cx, edited| {
+            let history = project.read(cx).history().unwrap();
+            assert_eq!(history.dirty(), edited);
+            assert_eq!(
+                history.undo_label(),
+                edited.then_some("Move Piano Roll Note")
+            );
+            assert_eq!(
+                &binding(&project, cx).roll,
+                if edited { &moved } else { &original.roll }
+            );
+        },
+    );
+}
+
+#[gpui::test]
 fn a_note_move_uses_the_roll_scale_and_publishes_once(cx: &mut TestAppContext) {
     let (dir, shell, project, mut view) = setup_active(cx, &fixture());
     click(&mut view, FIRST);

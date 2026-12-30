@@ -824,3 +824,89 @@ fn resize_and_zoom_restore_edge_controls_and_keep_copy_focus(cx: &mut TestAppCon
     assert!(view.debug_bounds(SECOND).unwrap().left() > scroll.bounds().right());
     view.update(|window, cx| assert!(timeline.read(cx).track_copy_focus.is_focused(window)));
 }
+
+// Each sample starts with the previous edits retained. Measure input through
+// the parked headless frame only. Read model and projection outside timers.
+#[gpui::test]
+#[ignore = "opt-in dense Score pan, selection, drag and history measurement"]
+fn desktop_dense_score_gestures(cx: &mut TestAppContext) {
+    fn measure(view: &mut VisualTestContext, input: impl FnOnce(&mut VisualTestContext)) -> u128 {
+        let now = std::time::Instant::now();
+        input(view);
+        view.run_until_parked();
+        now.elapsed().as_micros()
+    }
+
+    let (_dir, shell, project, mut view) = setup(cx, &crate::test_support::composition::dense());
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let bar = view.debug_bounds(SECOND).unwrap();
+    let from = bar.center();
+    let to = from - point(bar.size.width * 0.5, px(0.));
+    let ruler = point(
+        bar.left(),
+        view.debug_bounds("timeline-ruler").unwrap().center().y,
+    );
+    let mods = Modifiers::default();
+    let revision = |cx: &App| project.read(cx).history().unwrap().document().revision();
+    let initial = cx.read(revision);
+    for step in 1..=23 {
+        let index = step + 1;
+        let original = (index * 2) as f64;
+        let start = |cx: &App| timeline.read(cx).groups[0].layers[0].objects[index].start_beat;
+        let pan = measure(&mut view, |view| {
+            view.simulate_event(gpui::ScrollEvent {
+                position: ruler,
+                delta: gpui::ScrollDelta::Pixels(point(-bar.size.width, px(0.))),
+                ..Default::default()
+            });
+        });
+        cx.read(|cx| {
+            let t = timeline.read(cx);
+            assert_eq!(t.scroll.offset().x, -bar.size.width * step as f32);
+            assert_eq!(t.scroll.offset().x, t.header_scroll.offset().x);
+            assert_eq!(start(cx), original);
+        });
+        view.simulate_mouse_move(from, None, mods);
+        view.run_until_parked();
+        let select = measure(&mut view, |view| view.simulate_click(from, mods));
+        cx.read(|cx| {
+            let object = &timeline.read(cx).groups[0].layers[0].objects[index];
+            assert_eq!(
+                project.read(cx).score_selection(),
+                [super::super::selection::object_selection_target(object)]
+            );
+            assert_eq!(revision(cx), initial + (step as u32 - 1) * 3);
+        });
+        let drag = measure(&mut view, |view| {
+            view.simulate_mouse_down(from, Left, mods);
+            view.simulate_mouse_move(to, Left, mods);
+            view.simulate_mouse_up(to, Left, mods);
+        });
+        assert_eq!(cx.read(start), original - 1.);
+        let undo = measure(&mut view, |view| view.dispatch_action(crate::UndoProject));
+        assert_eq!(cx.read(start), original);
+        let redo = measure(&mut view, |view| view.dispatch_action(crate::RedoProject));
+        assert_eq!(cx.read(start), original - 1.);
+        assert_eq!(cx.read(revision), initial + step as u32 * 3);
+        // Retain the three warmups (1–3) separately from measured steps 4–23.
+        eprintln!(
+            "dense-score step={step} pan_us={pan} select_us={select} drag_us={drag} undo_us={undo} redo_us={redo}"
+        );
+    }
+    cx.read(|cx| {
+        let rows = project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .keyed_score_timeline();
+        assert_eq!(rows[0].layers.len(), 40);
+        for (row, layer) in rows[0].layers.iter().enumerate() {
+            assert_eq!(layer.objects.len(), 50);
+            for (index, object) in layer.objects.iter().enumerate() {
+                let moved = row == 0 && (2..=24).contains(&index);
+                assert_eq!(object.start_beat, (index * 2 - usize::from(moved)) as f64);
+            }
+        }
+    });
+}

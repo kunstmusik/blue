@@ -16,6 +16,8 @@ See the [measurement protocol and current results](../../specs/rust-development/
 
 - [x] 1.5 Repeat the [sustained paced and offline trials](../../specs/rust-development/evidence.md#phase-376-sustained-desktop-workloads) with all playback and cancellation observations and process high-water memory.
 
+- [x] 1.6 Repeat startup, Stop and cancellation with packaged Apple silicon engine and libzmq. Retain all measured and warmup samples. See [Phase 392](../../specs/rust-development/evidence.md#phase-392-installed-and-simulated-workload-results).
+
 ## Delivery
 
 - [x] 2.1 Checks — Run `pnpm rust:ui:verify`, `pnpm spec:check` and `git diff --check`. Separate simulated, runtime and physical results on macOS, Linux and Windows. Keep unavailable checks open with a next step in platforms.md.
