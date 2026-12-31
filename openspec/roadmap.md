@@ -10,7 +10,7 @@ See [Phases 161–165](#next-acceptance-checks), [parity tracking and CI](#parit
 
 ## Starting point
 
-Through Phase 65.5, the workbench has separate project sessions, stable placement identities, reversible operations, markers and snap, and GenericScore creation, duplication, removal, movement and resizing. [PatternObject grids](specs/project-editing/evidence.md#phase-24-patternobject-grids) support step painting, row mute, [row text](specs/project-editing/evidence.md#phase-25-pattern-row-text) and [row and grid edits](specs/project-editing/evidence.md#phase-26-pattern-rows-and-dimensions). [Object properties](specs/project-editing/evidence.md#phase-23-score-object-properties) support placed GenericScores, PolyObjects, PatternObjects and PianoRolls, including nested timelines. The piano roll supports [selecting and moving](specs/project-editing/evidence.md#phase-27-piano-roll-note-movement) a note and [resizing either edge](specs/desktop-workbench/evidence.md#phase-28-piano-roll-note-resizing). It also supports [drawing and removing notes](specs/project-editing/evidence.md#phase-29-piano-roll-note-creation-and-removal) with stable runtime keys. [Chord editing](specs/project-editing/evidence.md#phase-30-piano-roll-group-edits) adds rectangle selection, Shift-click, Select All and single-step group moves, trims and removals. The [note clipboard](specs/project-editing/evidence.md#phase-31-piano-roll-clipboard) supports copy, cut and paste across placements in the same project window. The [PianoRoll Properties tab](specs/desktop-workbench/evidence.md#phase-32-piano-roll-properties) edits the instrument, note template, base frequency, pitch method and transposition. [Scale import and reset](specs/project-editing/evidence.md#phase-33-piano-roll-scales) preserve authored note coordinates and keys. [Additional Fields](specs/project-editing/evidence.md#phase-34-piano-roll-field-definitions) supports editing definitions without losing existing values. [Note values and overrides](specs/project-editing/evidence.md#phase-35-piano-roll-note-values) support per-note templates and group field changes. [Snap and ruler controls](specs/desktop-workbench/evidence.md#phase-36-piano-roll-timing) support a per-roll grid and local or inherited ruler rows. [Text editing](specs/project-editing/evidence.md#piano-roll-text-preservation) preserves template separators and legacy field names. [Group edits](specs/project-editing/evidence.md#phase-22-group-edits) support multiple selection, cross-layer moves and a per-window score clipboard. [Layer headers](specs/project-editing/evidence.md#phase-21-layer-controls) support names, colors, mute, solo and row height. See [project editing](specs/project-editing/evidence.md#phase-20-create-duplicate-and-remove) and [desktop evidence](specs/desktop-workbench/evidence.md). Electron is still the shipped app and the visual and behavioral reference.
+Through Phase 65.5, the workbench has separate project sessions, stable placement identities, reversible operations, markers and snap, and GenericScore creation, duplication, removal, movement and resizing. [PatternObject grids](specs/project-editing/evidence.md#phase-24-patternobject-grids) support step painting, row mute, [row text](specs/project-editing/evidence.md#phase-25-pattern-row-text) and [row and grid edits](specs/project-editing/evidence.md#phase-26-pattern-rows-and-dimensions). [Object properties](specs/project-editing/evidence.md#phase-23-score-object-properties) support placed GenericScores, PolyObjects, PatternObjects and PianoRolls, including nested timelines. The piano roll supports [selecting and moving](specs/project-editing/evidence.md#phase-27-piano-roll-note-movement) a note and [resizing either edge](specs/desktop-workbench/evidence.md#phase-28-piano-roll-note-resizing). It also supports [drawing and removing notes](specs/project-editing/evidence.md#phase-29-piano-roll-note-creation-and-removal) with stable runtime keys. [Chord editing](specs/project-editing/evidence.md#phase-30-piano-roll-group-edits) adds rectangle selection, Shift-click, Select All and single-step group moves, trims and removals. The [note clipboard](specs/project-editing/evidence.md#phase-31-piano-roll-clipboard) supports copy, cut and paste across placements in the same project window. The [PianoRoll Properties tab](specs/desktop-workbench/evidence.md#phase-32-piano-roll-properties) edits the instrument, note template, base frequency, pitch method and transposition. [Scale import and reset](specs/project-editing/evidence.md#phase-33-piano-roll-scales) preserve authored note coordinates and keys. [Additional Fields](specs/project-editing/evidence.md#phase-34-piano-roll-field-definitions) supports editing definitions without losing existing values. [Note values and overrides](specs/project-editing/evidence.md#phase-35-piano-roll-note-values) support per-note templates and group field changes. [Snap and ruler controls](specs/desktop-workbench/evidence.md#phase-36-piano-roll-timing) support a per-roll grid and local or inherited ruler rows. [Text editing](specs/project-editing/evidence.md#piano-roll-text-preservation) preserves template separators and legacy field names. [Group edits](specs/project-editing/evidence.md#phase-22-group-edits) support multiple selection, cross-layer moves and a per-window score clipboard. [Layer headers](specs/project-editing/evidence.md#phase-21-layer-controls) support names, colors, mute, solo and row height. See [project editing](specs/project-editing/evidence.md#phase-20-create-duplicate-and-remove) and [desktop evidence](specs/desktop-workbench/evidence.md). At Phase 65.5 Electron was the shipped app and the visual and behavioral reference.
 
 ## Piano roll follow-ups
 
@@ -890,7 +890,7 @@ Continue this work alongside the numbered phases. Record results and outstanding
 
 ## Remaining automation
 
-The [expanded Windows checks](specs/rust-development/evidence.md#hosted-verification-of-794ec0057) passed on `794ec0057`. Repeat the [matched visual comparisons](../apps/blue/audit/README.md) for remaining workflow states and add missing capture fixtures. After default-branch deployment, verify the [recovery listener](changes/reduce-macos-runner-contention/tasks.md) against an eligible run. Keep physical and installed checks in the [platform assessment](specs/rust-development/migration-readiness.md#phase-395-candidate-assessment).
+The [expanded Windows checks](specs/rust-development/evidence.md#hosted-verification-of-794ec0057) passed on `794ec0057`. Repeat the [matched visual comparisons](../apps/blue/audit/README.md) for remaining workflow states and add missing capture fixtures. The deployed [recovery listener](specs/rust-development/evidence.md#default-branch-runner-recovery) reported both integration runs. Keep physical and installed checks in the [platform assessment](specs/rust-development/migration-readiness.md#phase-395-candidate-assessment).
 
 ### Phases 348–358 and remaining checks
 
@@ -1132,35 +1132,35 @@ Carry the disposable exFAT test onto trusted develop pushes. Retain the existing
 
 ### Phase 409 — Draft integration PR (integration 398)
 
-Open a draft from `codex/rust-gpui` into `develop`. Check the merge revision, all three reference workspaces, browser correctness, applicable docs and npm tooling, packages and platform jobs. Resolve failures and stop for owner review. Keep the PR in draft.
+[Draft PR 825](https://github.com/kunstmusik/blue/pull/825) was held for owner review. The owner subsequently approved integration and beta publication in Phases 410–416.
 
 ### Phase 410 — Integrate the Rust desktop
 
-The owner approved the regular merge of #825 and the [beta.8 sequence](changes/release-rust-desktop-beta/tasks.md). Verify develop checks, installers, Windows exFAT and the macOS recovery listener. Retire temporary branch rules while preserving push and PR coverage.
+The owner approved the regular merge of [PR 825](https://github.com/kunstmusik/blue/pull/825). [Develop checks and all four installers](specs/rust-development/evidence.md#phase-410--rust-integration-on-develop) passed. Temporary branch rules were retired. The [Mac listener](specs/rust-development/evidence.md#default-branch-runner-recovery) reported both develop runs.
 
 ### Phase 411 — Package Blue 3.0.0-beta.8
 
-Use the desktop Cargo version. Give the four beta installers distinct identities, preserve test builds and review shipped notices and sources.
+[Distinct beta and test installers](specs/rust-development/evidence.md#phase-411--beta-package-identity) use the desktop Cargo version and include reviewed notices.
 
 ### Phase 412 — Transition tagged beta releases
 
-Replace Electron beta publication with verified Rust packages. Rehearse without publication. Protect the release environment, immutable tags, manifest, checksums and separate npm channel.
+[Tagged beta delivery](specs/rust-development/evidence.md#phase-412--tagged-beta-delivery) now uses Rust packages with read-only rehearsal, annotated tags, a manifest and checksums. The npm channel stays separate.
 
 ### Phase 413 — Upgrade and rollback
 
-Exercise disposable project, settings, media and library exchange, interrupted operations and restoration. Record any platform limits.
+[Disposable downgrade and restore](specs/rust-development/evidence.md#phase-413--disposable-downgrade-and-restore) demonstrated a beta.7 incompatibility with newer AudioClip timing data. Preserve the original projects and profile.
 
 ### Phase 414 — Desktop acceptance
 
-Qualify the integrated candidate with desktop, installed package and audio checks. Separate simulated coverage from native hardware and accessibility.
+[Candidate verification](specs/rust-development/evidence.md#phase-414--candidate-qualification-tooling) ran on the rehearsed and published files. Physical hardware and accessibility checks remain separate.
 
 ### Phase 415 — Tester documentation
 
-Publish upgrade, installation, rollback and support guidance with the beta changelog and known limitations. Distinguish historical Electron instructions.
+The [installation guide](../docs/beta-installation.md) records platform requirements, known limitations and rollback alongside the [beta changelog](../CHANGELOG.md).
 
 ### Phase 416 — Publish beta.8
 
-Rehearse on the exact revision, push the annotated v3.0.0-beta.8 tag after checks pass, verify the public prerelease, all six assets and documentation. Stable promotion and Electron archival remain separate decisions.
+[Blue 3.0.0-beta.8](https://github.com/kunstmusik/blue/releases/tag/v3.0.0-beta.8) shipped from `33b212348`. See [release evidence](specs/rust-development/evidence.md#phase-416--beta8-publication) and the [beta decision](specs/rust-development/migration-readiness.md#phase-416-beta-decision). Stable promotion and Electron archival remain separate decisions.
 
 ### Platform checks
 

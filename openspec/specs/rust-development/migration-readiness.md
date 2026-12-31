@@ -1,6 +1,12 @@
 # Desktop migration readiness
 
-**Rust is the main desktop app. The existing tag workflow still targets the Electron beta.** Start with the [Phase 395 assessment](#phase-395-candidate-assessment). Earlier assessments describe their recorded revisions. Their counts and platform findings are historical.
+**Rust is the main desktop app and ships as [Blue 3.0.0-beta.8](https://github.com/kunstmusik/blue/releases/tag/v3.0.0-beta.8).** The owner approved beta distribution after the [Phase 395 assessment](#phase-395-candidate-assessment). Earlier assessments describe their recorded revisions.
+
+## Phase 416 beta decision
+
+[Candidate and publication checks](evidence.md#phase-416--beta8-publication) support a prerelease for testing on copies. Retain the earlier app, original projects and media, and a complete backup of the shared profile. Beta.7 refuses newer AudioClip timing data. See [installation and rollback](../../../docs/beta-installation.md).
+
+Stable promotion, production migration and Electron archival remain separate decisions. Retain physical device and screen reader qualification, real-account upgrade and restore, and wider composition and audio comparisons. The Mac package uses ad hoc signing without notarization. The Windows package is unsigned.
 
 ## Phase 180 migration readiness assessment
 

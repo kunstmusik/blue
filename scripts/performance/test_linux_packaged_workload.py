@@ -3,7 +3,9 @@
 import importlib.util
 from itertools import count
 from pathlib import Path
+import os
 import struct
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 import xml.etree.ElementTree as ET
@@ -18,13 +20,56 @@ spec.loader.exec_module(driver)
 
 class LinuxWorkloadTests(unittest.TestCase):
     def test_packaged_executable_identity(self):
-        self.assertEqual(driver.executable(Path("/AppDir/AppRun")), Path("/AppDir/blue-test/Blue"))
         for root in (Path("/"), Path("/isolated dpkg root")):
-            binary = root / "opt/blue-test/Blue"
-            self.assertEqual(driver.executable(binary), binary)
-        for other in ("opt/blue-test/Blue", "/target/Blue", "/AppDir/app"):
+            for name in ("blue-test", "blue-beta"):
+                binary = root / "opt" / name / "Blue"
+                self.assertEqual(driver.executable(binary), binary)
+        for other in ("opt/blue-test/Blue", "opt/blue-beta/Blue", "/opt/blue/Blue",
+                      "/opt/blue-beta-extra/Blue", "/blue-beta/Blue", "/target/Blue", "/AppDir/app"):
             with self.subTest(path=other), self.assertRaises(ValueError):
                 driver.executable(Path(other))
+
+    @unittest.skipIf(os.name == "nt", "requires Unix execute bits")
+    def test_extracted_appimage_requires_one_executable_payload(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            launcher = root / "AppRun"
+            launcher.touch()
+            with self.assertRaises(ValueError):
+                driver.executable(launcher)
+            for name in ("blue-test", "blue-beta"):
+                binary = root / name / "Blue"
+                binary.parent.mkdir()
+                binary.touch()
+                with self.assertRaises(ValueError):
+                    driver.executable(launcher)
+                binary.chmod(0o755)
+                self.assertEqual(driver.executable(launcher), binary)
+                binary.unlink()
+                binary.parent.rmdir()
+            for name in ("blue-test", "blue-beta"):
+                binary = root / name / "Blue"
+                binary.parent.mkdir()
+                binary.touch(mode=0o755)
+            with self.assertRaises(ValueError):
+                driver.executable(launcher)
+
+    @unittest.skipIf(os.name == "nt", "requires Unix symbolic links")
+    def test_appimage_rejects_redirected_payload(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            payload = root / "blue-beta"
+            other = root / "other"
+            other.mkdir()
+            (other / "Blue").touch(mode=0o755)
+            payload.symlink_to(other, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                driver.executable(root / "AppRun")
+            payload.unlink()
+            payload.mkdir()
+            (payload / "Blue").symlink_to(other / "Blue")
+            with self.assertRaises(ValueError):
+                driver.executable(root / "AppRun")
 
     def test_samples_count_aligned_marker_pixels_only(self):
         header = [160, 7, 2, 24, 1200, 900, 0, 0, 32, 0, 32, 32, 4800, 4,

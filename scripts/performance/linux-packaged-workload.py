@@ -99,11 +99,21 @@ def verify_save(project):
 
 
 def executable(launcher):
+    packages = ("blue-test", "blue-beta")
     if launcher.name == "AppRun":
-        return launcher.parent / "blue-test/Blue"
-    if launcher.is_absolute() and launcher.parts[-3:] == ("opt", "blue-test", "Blue"):
+        payloads = [launcher.parent / name for name in packages]
+        present = [path for path in payloads if path.exists() or path.is_symlink()]
+        if len(present) != 1 or present[0].is_symlink():
+            raise ValueError("expected exactly one packaged AppRun payload")
+        binary = present[0] / "Blue"
+        if binary.is_symlink() or not binary.is_file() or not os.access(binary, os.X_OK):
+            raise ValueError("expected a regular executable Blue in the AppRun payload")
+        return binary
+    if launcher.is_absolute() and launcher.parts[-3:] in [
+        ("opt", name, "Blue") for name in packages
+    ]:
         return launcher
-    raise ValueError("expected extracted AppRun or absolute installed .../opt/blue-test/Blue")
+    raise ValueError("expected extracted AppRun or absolute .../opt/{blue-test,blue-beta}/Blue")
 
 
 def framebuffer(data):

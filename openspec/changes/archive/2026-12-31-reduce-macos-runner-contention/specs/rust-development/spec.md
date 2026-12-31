@@ -2,7 +2,7 @@
 
 ### Requirement: Apple silicon desktop check scheduling
 
-An ordinary codex/rust-gpui push SHALL request three Apple silicon jobs for GPUI including host MIDI, test packaging and stock Csound. Other platforms SHALL retain independent host checks.
+An ordinary develop push SHALL request one Apple silicon job each for GPUI including host MIDI, test packaging and stock Csound. The historical reference workspace MAY run separately. Other platforms SHALL retain independent host checks.
 
 #### Scenario: Native host and desktop MIDI coverage
 

@@ -1427,7 +1427,7 @@ The [desktop workflow](../../../.github/workflows/desktop-checks.yml) and [scrip
 
 [Windows](https://github.com/kunstmusik/blue/actions/runs/52884304672/job/163720429245) ran the updated PowerShell script on a file-backed virtual exFAT volume and passed the named WAV test. All 14 smoke tests and 2,976 headless tests passed with 288 headless tests ignored. [Installed loopback and credential rotation](https://github.com/kunstmusik/blue/actions/runs/52884304672/job/163720429801) passed. The local reference preflight passed native workspace checks, 173 Node script tests, the fixture conversion suite and workspace lint with warnings.
 
-Use the draft PR for the final head, tested merge revision and artifact links. Record reference workspace outcomes on macOS, Linux and Windows, Chromium correctness and applicable documentation and npm verification separately from branch checks. The virtual disk step must remain skipped on the PR. Keep the [release assessment](migration-readiness.md#phase-395-candidate-assessment) and [post-deployment recovery verification](../../changes/reduce-macos-runner-contention/tasks.md) open.
+Use the draft PR for the final head, tested merge revision and artifact links. Record reference workspace outcomes on macOS, Linux and Windows, Chromium correctness and applicable documentation and npm verification separately from branch checks. The virtual disk step must remain skipped on the PR. Keep the [release assessment](migration-readiness.md#phase-395-candidate-assessment) and [post-deployment recovery verification](#default-branch-runner-recovery) open.
 
 ### Integration notification correction
 
@@ -1503,3 +1503,61 @@ and document backup, downgrade, known limitations and support. Workspace
 tests, lint and 51 governance tests passed. Independent review verified
 corrections to the manual, release guide and CI coverage. Pages deployment
 and edition pinning are checked separately after publication.
+
+## Default branch runner recovery
+
+The [deployed listener](https://github.com/kunstmusik/blue/actions/runs/52918123126)
+matched Develop 52913186602, attempt 1. All four Apple silicon jobs succeeded
+with 52 aggregate seconds queued and 5,797 on runners. The [candidate listener](https://github.com/kunstmusik/blue/actions/runs/52929122004)
+matched Develop 52918520997, attempt 1. All four succeeded after 12,465 aggregate
+seconds queued and 5,527 on runners. Both listeners reported zero acquisition
+misses and correctly skipped retry. These runs confirm default-branch delivery
+and the no-retry path. Phase 394 records the separate live recovery exercise.
+
+## Phase 416 — Beta.8 publication
+
+On 2026-12-31 the owner-approved [Blue v3.0.0-beta.8 prerelease](https://github.com/kunstmusik/blue/releases/tag/v3.0.0-beta.8)
+shipped from `33b2123489f02ed79b786b5047a01e378378b9d6`, annotated tag object
+`503ae916663e242eab4151cc8f9745283b1a79e6`. The [Develop run](https://github.com/kunstmusik/blue/actions/runs/52918520997)
+passed all 18 jobs, including the three stock Csound lanes, desktop, Windows
+launcher, exFAT, reference workspaces and four tester packages. [Chromium](https://github.com/kunstmusik/blue/actions/runs/52918520903)
+and [Pages](https://github.com/kunstmusik/blue/actions/runs/52918520933) passed.
+An unrelated automated Dependabot update for npm tar failed separately.
+
+The [read-only rehearsal](https://github.com/kunstmusik/blue/actions/runs/52918529595)
+passed eight jobs and skipped publication. Independent review checked the six files,
+package contents, rollback hashes and archive 18314591645 (SHA-256
+`b3d669640ac8edd2d3593e0a2bb565eb50049ac33bc1a64a0ca0c38106f5c3aa`).
+The [tag run](https://github.com/kunstmusik/blue/actions/runs/52929196035)
+rebuilt all four packages and passed nine jobs. GitHub's release environment
+had no separate branch or tag policy. The workflow checked the event, tag
+object, commit and version. No environment settings were changed.
+
+All six public downloads were fetched without authentication. The public verifier
+matched the tag, commit, prerelease status, metadata, filenames, sizes and hashes.
+The installers matched the tagged artifacts. The earlier beta.7 remains available.
+
+| Public file           | SHA-256                                                            |
+| --------------------- | ------------------------------------------------------------------ |
+| macOS arm64 DMG       | `526f5489968daca31e8a5776f5a4605881c827b37c15c6a1e5aceef1df5014df` |
+| Windows x64 EXE       | `d512de3e8d2174709f974143a95da7a2baf90de8cf4faa933a6ed39a8b9ac4b5` |
+| Linux x64 DEB         | `a809696f727c5ecdbe47617ea5eb571438221593acb94c9dcfacf7ec8bb595ee` |
+| Linux x64 AppImage    | `1e03a83bd12c1eac17fcdc80e66a154e17bab7b4827a91da089313b69b998949` |
+| checksums-sha256.txt  | `bb628e1f13c552143a2a4762d04cff492207addaa483fe9053b991fff807a2a8` |
+| release-manifest.json | `6482f7061d9f955cd4ee6f45ddbbffb31e307258406238d537713d7cab7a1158` |
+
+Both the rehearsed and public DMGs passed mounted signature verification, all
+four installed probes and isolated Apple silicon rollback against tester
+`306b5e0dd934`. Zoom and node counts went from 110/6 to 120/6, 120/7
+on downgrade and 110/6 after restore with a 20,632-byte WAL. On Linux the
+first harness rejected the new beta path before launch. The corrected test
+recognizes distinct tester and beta paths and rejects ambiguous AppImage
+payloads. Both sets of extracted DEBs and AppImages passed crash, media,
+journal, downgrade and restore checks under Xvfb with software Vulkan. The
+published packages ran identical Blue binaries (SHA-256
+`0f4482d6a1f350b59b2bcd77f6fd3bf04fa9eaaadfcb94acc1eceadaef4d576c`).
+The journaled change yielded six nodes and the original backup restored five.
+The AppImage also passed on Debian, Fedora and Arch. Both Windows installer
+jobs passed installation checks, installed Rust loopback and DLL credential
+requirements and rotation. No manual Windows desktop or profile rollback
+claim follows. See [remaining qualification](migration-readiness.md#phase-416-beta-decision).

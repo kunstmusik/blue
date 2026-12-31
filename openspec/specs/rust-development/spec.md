@@ -462,3 +462,50 @@ A candidate assessment SHALL distinguish evidence for the exact build from later
 
 - **WHEN** the installed desktop is assessed for release
 - **THEN** record blockers and separate enhancements, retaining incomplete work and making no release or archival decision for the historical application
+
+### Requirement: Apple silicon desktop check scheduling
+
+An ordinary develop push SHALL request one Apple silicon job each for GPUI including host MIDI, test packaging and stock Csound. The historical reference workspace MAY run separately. Other platforms SHALL retain independent host checks.
+
+#### Scenario: Native host and desktop MIDI coverage
+
+- **WHEN** a Mac desktop verification runs
+- **THEN** it checks the portable dependency boundary, tests the physical MIDI adapter without hardware and verifies desktop MIDI routing and the full app
+
+### Requirement: Desktop macOS runner recovery
+
+Blue SHALL report macOS queue and execution durations, cancellations and acquisition misses separately. Automated retries SHALL require a completed desktop failure with only confirmed unassigned macOS acquisition cancellations, a fresh attempt check after a delay and at most two retries. Write permission MUST stay separate from build jobs.
+
+#### Scenario: No hosted Mac is assigned
+
+- **WHEN** GitHub records an acquisition failure for a cancelled Apple silicon job with no runner or steps
+- **THEN** a current eligible failure can retry after backoff without rerunning successful jobs or changing the commit
+
+#### Scenario: Recovery would repeat unrelated work
+
+- **WHEN** a job has run and failed, a cancellation is unexplained, the run is stale or the budget is exhausted
+- **THEN** the listener reports the outcome without requesting another attempt
+
+#### Scenario: GitHub repeats old job records
+
+- **WHEN** a retry carries over an earlier success
+- **THEN** runner and queue totals count the original execution only once
+
+### Requirement: Rust desktop beta delivery
+
+Blue SHALL derive Rust desktop beta releases from the desktop Cargo version and a matching immutable beta tag, using distinct beta and tester installations. Only the release environment MAY publish after verifying all packages, revision, manifest and SHA-256 checksums.
+
+#### Scenario: Rehearsal
+
+- **WHEN** a maintainer runs the release workflow manually on develop
+- **THEN** it verifies four native packages and release metadata without creating or publishing a release
+
+#### Scenario: Approved beta
+
+- **WHEN** a matching new beta tag passes qualification
+- **THEN** the publisher verifies and publishes the macOS arm64 DMG, Windows x64 EXE, Linux x64 DEB and AppImage, checksums and manifest as a GitHub prerelease
+
+#### Scenario: Publication refusal
+
+- **WHEN** the version disagrees, a release already exists or the assets fail validation
+- **THEN** the workflow refuses publication and preserves existing releases

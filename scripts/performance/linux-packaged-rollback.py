@@ -1,6 +1,6 @@
 """Exercise two installed Blue binaries or extracted AppImages on a disposable Linux test host.
 
-python3 scripts/performance/linux-packaged-rollback.py /old/opt/blue-test/Blue /new/opt/blue-test/Blue
+python3 scripts/performance/linux-packaged-rollback.py /old/opt/blue-test/Blue /new/opt/blue-beta/Blue
 Requires the same X11 tools and software Vulkan environment as linux-packaged-workload.
 Folder writes are synthetic. Recovery reopens a copy of verified XML, bypassing the picker.
 """

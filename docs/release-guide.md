@@ -96,7 +96,7 @@ Use the job-scoped GitHub token for releases. Never add user tokens to repositor
 
 Create a GitHub Environment named `release` before enabling tagged publication. For the current unsigned workflow it does not need Apple or Azure signing values. It scopes the final publisher job, permits tag-only deployment policy, and provides the future home for release-only signing configuration.
 
-Configure it under **Repository Settings → Environments → release**:
+At beta.8 publication the environment had no deployment branch or tag restriction. The workflow enforced the tag checks. For an additional GitHub restriction, configure **Repository Settings → Environments → release** as follows.
 
 1. Leave **Required reviewers** empty while Blue is a one-person project. Requiring another reviewer would make releases impossible, and self-approval would add ceremony without independent review.
 2. Under **Deployment branches and tags**, select **Selected branches and tags**, add a **Tag** rule for `v*.*.*`, and do not add a branch rule. This admits both `vX.Y.Z` and hyphenated prerelease tags such as `v3.0.0-beta.1`.
