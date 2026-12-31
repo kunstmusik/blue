@@ -172,7 +172,7 @@
 ```mermaid
 graph TD
     P1[Phase 1: Setup] --> P2[Phase 2: Foundational]
-    P2 --> US1[Phase 3: US1 - Live Level Meters (MVP)]
+    P2 --> US1["Phase 3: US1 - Live Level Meters (MVP)"]
     US1 --> US2[Phase 4: US2 - Shapes & Identities]
     US1 --> US3[Phase 5: US3 - Zero Impact & Scale]
     US1 --> US4[Phase 6: US4 - Detached Windows]

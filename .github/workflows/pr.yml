@@ -17,3 +17,15 @@ jobs:
     uses: ./.github/workflows/desktop-packages.yml
   audio:
     uses: ./.github/workflows/audio-clip-correctness.yml
+
+  mermaid:
+    name: Mermaid diagrams parse
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Check Mermaid diagrams
+        uses: jasonworden/mermaid-lint-action@ffa53876a81c77e956ebc74e7062bae3bf782faa # v1.10.0
