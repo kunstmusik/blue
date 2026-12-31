@@ -655,6 +655,7 @@ fn main() -> std::io::Result<()> {
     let Some(inputs) = launch::prepare(std::env::args_os().skip(1))? else {
         return Ok(());
     };
+    about::log_startup(std::io::stderr().lock());
     #[cfg(target_os = "macos")]
     macos::install()?;
     // On Linux GPUI consumes WAYLAND_SOCKET during construction, before

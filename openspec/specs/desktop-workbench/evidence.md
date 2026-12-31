@@ -4447,3 +4447,44 @@ A separate package copy with just Blue rebuilt from ffdabf32c plus the prompt fi
 The [unmodified Debian payload](https://github.com/kunstmusik/blue/actions/runs/52854217989/job/163619216907) at 0b1ac7816 passed all eight cases with all twelve cancellation paths. Artifact 18283418291 matched SHA-256 f744055dd97bb1c6ed929ce17bbf163dd448221748599330b2ca92e4c4eb7c8e. The extracted application matched e23df0ec60af70115bfc33dfe08888d6b835c4db694b1c1e12147e75ad3af908. No system installation was performed.
 
 On Apple silicon, 14 prompt tests passed and the integrated suite passed 3,033 with 294 ignored. The Python suite includes five probe tests. Keep engine text, physical input, native sheets and non-X11 environments separate.
+
+## Desktop build identification
+
+On Apple silicon, starting from `5ad3bbf932ea`, a disposable Cargo fixture
+verified revision refresh after a commit without source edits, packed refs
+becoming loose, detached HEAD and a linked worktree with a nested branch.
+A source archive under another repository, missing Git and malformed output
+produced `unknown`. A synthetic 64-digit ID produced a 12-digit display value.
+Independent review confirmed linked-worktree paths and identified a cache
+edge when adding Git metadata to an already built archive. The desktop
+[run guide](../../../apps/blue/README.md#run) documents the refresh step.
+No new runtime helper, dependency, asset or license change was needed.
+
+The existing Electron About renderer ran in a hidden macOS window with
+fixture metadata and no project. Its 520 × 460 view at 2× and 100% zoom
+overlapped Build date and Git hash with Licenses. The same dark About state
+captured from GPUI with temporary offscreen instrumentation at 520 × 461
+(2×, 100%) and 624 × 553 (2×, 120%) showed aligned Version, Build and
+Git hash rows, a clear gap before Licenses and a visible Close button.
+Rust retains native platform and architecture in place of Electron runtime
+versions. The test instrumentation was removed before desktop verification.
+
+A launch outside the checkout with a disposable home printed exactly
+`Blue 3.0.0-beta.8 (Git hash 5ad3bbf932ea, Debug, macOS aarch64)` on
+standard error. The package probe, project and mismatch checks, and
+one-shot compilation of `rust/fixtures/sine.blue` preserved stdout without
+the startup line. Repeat the launch and About checks on Windows and Linux.
+
+The first desktop run passed 3,040 tests. Only the factory catalog assertion
+failed because the developer checkout contained additional untracked examples.
+An isolated source archive of the same revision with the same desktop changes
+and only tracked examples passed all 3,041 enabled tests, with 295 ignored.
+The rendered About and startup assertion passed in both environments. An
+independent adversarial review found no blocker and verified the documented
+archive refresh procedure.
+
+The isolated `rust/dev.mjs ui-verify` run also passed formatting, both
+Clippy checks and the locked debug build. The macOS linker warned about
+the compact unwind table size. The resulting archive binary printed
+`Git hash unknown` once on launch and preserved the same three probe
+outputs and compilation behavior.

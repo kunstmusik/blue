@@ -35,6 +35,15 @@ pnpm rust:ui rust/fixtures/sine.blue
 pnpm rust:ui /path/to/piece.csd
 ```
 
+For a bug report, open **About Blue** or copy the startup line from the
+terminal. Both show the version, Git hash, build mode, platform and architecture.
+The first 12 digits identify the commit at build time. Local edits are not
+reflected in that hash. Builds without Git metadata show `unknown`. If you
+add Git metadata to an existing source archive, run `cargo clean -p blue-gpui`
+from `apps/blue` before rebuilding to refresh the cached revision.
+Normal launches write this line to standard error. Command-line compilation
+and package probes keep their existing output.
+
 ## Repeat desktop visual checks
 
 For the 296-state zoom and text matrix, use the [rendered typography audit](audit/README.md). It separates actual font selection and paint attempts from visible pixels. The smaller panel comparison remains available below.

@@ -8356,3 +8356,23 @@ The desktop SHALL provide named, visibly focusable actions for preset colors and
 - **WHEN** the user tabs to a selectable line and activates it with Enter or Space
 - **THEN** the editor exposes that line's fields without editing the project
 - **AND** focus movement alone leaves the selection and drafts intact
+
+### Requirement: Desktop build identification
+
+Blue SHALL show a short Git hash in About Blue and write one matching startup diagnostic to standard error on ordinary desktop launch. It SHALL include the application name, version, revision, build mode, platform and architecture. It SHALL use information embedded at build time and remain usable when no revision can be determined.
+
+#### Scenario: Running a built application
+
+- **WHEN** a user launches a build from a Git checkout outside that checkout and opens About Blue
+- **THEN** the terminal and About identify the same source commit even if the checkout has changed
+- **AND** opening other windows emits no extra startup line
+
+#### Scenario: Missing revision
+
+- **WHEN** the build has no usable Git revision
+- **THEN** the app reports an unknown revision and starts normally
+
+#### Scenario: Helper invocation
+
+- **WHEN** the executable handles a package probe, worker or diagnostic invocation
+- **THEN** the startup line does not change its output protocol

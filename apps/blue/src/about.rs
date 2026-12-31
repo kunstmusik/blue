@@ -4,7 +4,7 @@ mod manual;
 use crate::style::{BlueTypography, TextRole};
 pub(crate) use manual::{manual, manual_index};
 
-use crate::style::{palette, scale, unit};
+use crate::style::{observed, palette, scale, unit};
 use gpui_kit::{
     self as gpui,
     component::{ActiveTheme, Icon, IconName},
@@ -16,6 +16,24 @@ use std::sync::Arc;
 // packages/blue-app/assets/blueIcon.png at ddae24e43ac9837b89b7556858d2fc8b3c8d362e.
 // GPL-3.0-or-later, as for the other Blue-authored application assets.
 const ICON: &[u8] = include_bytes!("about/blue.png");
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const GIT_HASH: &str = env!("BLUE_GIT_HASH");
+const BUILD: &str = if cfg!(debug_assertions) {
+    "Debug"
+} else {
+    "Release"
+};
+const ARCH: &str = std::env::consts::ARCH;
+
+pub(crate) fn log_startup(mut output: impl std::io::Write) {
+    // Desktop launches may have no connected terminal.
+    _ = writeln!(
+        output,
+        "Blue {VERSION} (Git hash {GIT_HASH}, {BUILD}, {} {ARCH})",
+        platform()
+    );
+}
 
 struct AboutWindow(Option<AnyWindowHandle>);
 impl Global for AboutWindow {}
@@ -94,11 +112,6 @@ struct About {
 
 impl Render for About {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let build = if cfg!(debug_assertions) {
-            "Debug"
-        } else {
-            "Release"
-        };
         let body = div()
             .id("about-blue")
             .size_full()
@@ -143,11 +156,16 @@ impl Render for About {
                             .child(heading("Build details")),
                     )
                     .child(
-                        metadata_row("Version", env!("CARGO_PKG_VERSION"))
+                        metadata_row("Version", VERSION)
                             .border_b_1()
                             .border_color(rgb(palette::BORDER)),
                     )
-                    .child(metadata_row("Build", build))
+                    .child(
+                        metadata_row("Build", BUILD)
+                            .border_b_1()
+                            .border_color(rgb(palette::BORDER)),
+                    )
+                    .child(metadata_row("Git hash", GIT_HASH))
                     .child(
                         div().mt(unit(12.)).child(heading("Licenses")).child(
                             div().mt(unit(4.)).child(
@@ -161,7 +179,7 @@ impl Render for About {
                             .flex()
                             .gap(unit(12.))
                             .child(runtime_column("Platform", platform()))
-                            .child(runtime_column("Architecture", std::env::consts::ARCH)),
+                            .child(runtime_column("Architecture", ARCH)),
                     )),
             )
             .child(
@@ -266,8 +284,12 @@ fn metadata_row(label: &'static str, value: &'static str) -> Div {
         .flex()
         .justify_between()
         .py(unit(6.))
-        .child(div().text_color(rgb(palette::MUTED)).child(label))
-        .child(value)
+        .child(
+            div()
+                .text_color(rgb(palette::MUTED))
+                .child(observed(label, label)),
+        )
+        .child(observed(value, value))
 }
 
 fn runtime_column(label: &'static str, value: &'static str) -> Div {
@@ -295,6 +317,33 @@ fn platform() -> &'static str {
 mod tests {
     use super::{AboutWindow, show};
     use gpui_kit::{self as gpui, TestAppContext};
+
+    #[gpui::test]
+    fn about_and_startup_report_the_same_build(cx: &mut TestAppContext) {
+        use crate::style::{TextRole, palette, probe::Probe};
+
+        crate::test_support::init(cx);
+        let probe = Probe::start();
+        cx.update(show);
+        cx.run_until_parked();
+        probe.assert_label("Git hash", TextRole::Body, gpui::rgb(palette::MUTED).into());
+        let mut output = Vec::new();
+        super::log_startup(&mut output);
+        let line = String::from_utf8(output).unwrap();
+        assert!(line.starts_with("Blue "));
+        assert_eq!(line.lines().count(), 1);
+        for value in [
+            env!("CARGO_PKG_VERSION"),
+            env!("BLUE_GIT_HASH"),
+            super::BUILD,
+        ] {
+            probe.assert_label(value, TextRole::Body, gpui::rgb(palette::FOREGROUND).into());
+            assert!(line.contains(value), "{line}");
+        }
+        assert!(line.contains(super::platform()));
+        assert!(line.contains(std::env::consts::ARCH));
+    }
+
     #[gpui::test]
     fn about_reuses_the_open_window_and_can_reopen_after_escape(cx: &mut TestAppContext) {
         crate::test_support::init(cx);
