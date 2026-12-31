@@ -163,6 +163,35 @@ const triggers = {
 const linux = "runner.os == 'Linux'";
 const windows = "runner.os == 'Windows'";
 
+const exfatRefs = ["'refs/heads/codex/rust-gpui'", "'refs/heads/develop'"];
+
+// Require the preflight before any commands that could touch a disk.
+export function hasWindowsExfatPreflight(source) {
+  const preflight = [
+    'Set-StrictMode -Version Latest',
+    "$ErrorActionPreference = 'Stop'",
+    "if ($args.Count -or !$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or",
+    "    $env:GITHUB_EVENT_NAME -cne 'push' -or",
+    `    $env:GITHUB_REF -cnotin @(${exfatRefs.join(', ')}) -or`,
+    "    $env:GITHUB_REPOSITORY -cne 'kunstmusik/blue' -or $env:BLUE_TEST_EXPORT_DIR) {",
+    "    throw 'Expected a clean hosted Windows push on codex/rust-gpui or develop.'",
+    '}',
+    '',
+  ].join('\n');
+  return source
+    .replaceAll('\r\n', '\n')
+    .replace(/^(?:#[^\n]*\n)*/, '')
+    .startsWith(preflight);
+}
+
+const exfatScript = 'scripts/test-windows-exfat.ps1';
+findings.push({
+  file: exfatScript,
+  code: 'WINDOWS_EXFAT_PREFLIGHT',
+  ok: hasWindowsExfatPreflight(readRepoFile(exfatScript)),
+  message: 'Require trusted hosted Windows pushes before creating the disposable image',
+});
+
 function required(item, condition) {
   return item != null && item.if === condition && !item['continue-on-error'];
 }
@@ -603,7 +632,8 @@ export function checkDesktopWorkflow(name, workflow) {
     const [exfat] = exfatSteps;
     const hostedPush =
       windows +
-      " && runner.environment == 'github-hosted' && github.repository == 'kunstmusik/blue' && github.event_name == 'push' && github.ref == 'refs/heads/codex/rust-gpui'";
+      " && runner.environment == 'github-hosted' && github.repository == 'kunstmusik/blue' && github.event_name == 'push'" +
+      ` && (${exfatRefs.map((ref) => 'github.ref == ' + ref).join(' || ')})`;
     check(
       'WINDOWS_EXFAT',
       exfatSteps.length === 1 &&

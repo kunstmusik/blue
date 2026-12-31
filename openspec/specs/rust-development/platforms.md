@@ -148,9 +148,9 @@ All three restored setup caches for vcpkg, pnpm and Maven. The packaging workflo
 
 ### Phase 348 disposable Windows automation
 
-On pushes to codex/rust-gpui in the canonical repository, the [desktop job](../../../.github/workflows/desktop-checks.yml) runs [the storage check](../../../scripts/test-windows-exfat.ps1) after the frozen launcher. The PowerShell script takes no arguments. It requires a disposable GitHub-hosted Windows runner with existing administrative rights. DiskPart receives one create command for a new 128 MiB VHDX in a private runner directory. Verify the file, attached device, blank virtual disk and associated partition before use. Verify the filesystem and unique label, require the named WAV test, check an empty test directory, detach the image and verify cleanup. Missing privileges or uncertain identity fail the check. Leave uncertain resources to VM disposal. Never run the script against existing volumes.
+On pushes to `codex/rust-gpui` or `develop` in the canonical repository, the [desktop job](../../../.github/workflows/desktop-checks.yml) runs [the storage check](../../../scripts/test-windows-exfat.ps1) after the frozen launcher. The PowerShell script takes no arguments. It requires a disposable GitHub-hosted Windows runner with existing administrative rights. DiskPart receives one create command for a new 128 MiB VHDX in a private runner directory. Verify the file, attached device, blank virtual disk and associated partition before use. Verify the filesystem and unique label, require the named WAV test, check an empty test directory, detach the image and verify cleanup. Missing privileges or uncertain identity fail the check. Leave uncertain resources to VM disposal. Never run the script against existing volumes.
 
-The [workflow tests](../../../scripts/validate-release-workflows.test.mjs) check the job placement and guards. Keep an actual filesystem pass separate from those checks and from physical USB testing.
+The [workflow tests](../../../scripts/validate-release-workflows.test.mjs) check the job placement and guards. PRs, forks and self-hosted runners are excluded. Verify the develop push after integration. Keep an actual filesystem pass separate from those checks and from physical USB testing.
 
 ## Linux decision prompts and Output
 

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { checkDesktopWorkflow } from './validate-release-workflows.mjs';
+import { checkDesktopWorkflow, hasWindowsExfatPreflight } from './validate-release-workflows.mjs';
 
 const originals = new Map();
 function workflow(name) {
@@ -45,6 +45,7 @@ test('the committed branch workflows and all desktop lanes satisfy the tester co
 
 test('each entry point covers the same three branches and invokes all three lanes', () => {
   for (const name of ['pr', 'develop']) {
+    assert.equal(workflow(name).name, name === 'pr' ? 'PR' : 'Develop');
     rejected(name, 'DESKTOP_TRIGGER', (draft) => {
       draft.on[name === 'pr' ? 'pull_request' : 'push'].branches.pop();
     });
@@ -341,9 +342,16 @@ test('Windows lint and headless steps cannot be dropped or made optional', () =>
 test('the disposable exFAT image is exclusive to warmed, hosted Windows branch pushes', () => {
   const desktop = (draft) => draft.jobs['gpui-cross-platform'].steps;
   const image = (draft) => desktop(draft).find((step) => step.run?.includes('test-windows-exfat'));
+  const condition = image(workflow(checks)).if;
   for (const change of [
     { if: "runner.os == 'Windows'" },
-    { if: image(workflow(checks)).if.replace("'push'", "'pull_request'") },
+    { if: condition.replace("'push'", "'pull_request'") },
+    { if: condition.replace("'github-hosted'", "'self-hosted'") },
+    { if: condition.replace("'kunstmusik/blue'", "'fork/blue'") },
+    { if: condition.replace(" || github.ref == 'refs/heads/develop'", '') },
+    { if: condition.replace("github.ref == 'refs/heads/codex/rust-gpui' || ", '') },
+    { if: condition.replace(')', " || github.ref == 'refs/heads/main')") },
+    { if: condition.replace(/[()]/g, '') },
     { 'continue-on-error': true },
     { 'timeout-minutes': undefined },
     { run: '../../scripts/test-windows-exfat.ps1 E:' },
@@ -361,6 +369,26 @@ test('the disposable exFAT image is exclusive to warmed, hosted Windows branch p
   });
 });
 
+test('the PowerShell preflight independently restricts the disposable image to both trusted pushes', () => {
+  const source = readFileSync(new URL('./test-windows-exfat.ps1', import.meta.url), 'utf8');
+  assert.ok(hasWindowsExfatPreflight(source));
+  for (const [from, to] of [
+    ["'refs/heads/codex/rust-gpui', ", ''],
+    [", 'refs/heads/develop'", ''],
+    ["'refs/heads/develop'", "'refs/heads/develop', 'refs/heads/main'"],
+    ['-cnotin', '-notin'],
+    ["'push'", "'pull_request'"],
+    ["'github-hosted'", "'self-hosted'"],
+    ["'kunstmusik/blue'", "'fork/blue'"],
+    ['!$IsWindows -or ', ''],
+    ['$args.Count -or ', ''],
+    [' -or $env:BLUE_TEST_EXPORT_DIR', ''],
+    ['throw ', 'Write-Host '],
+  ]) {
+    assert.equal(hasWindowsExfatPreflight(source.replace(from, to)), false, from);
+  }
+});
+
 test('only the newly created image can supply a partition to the exFAT fixture', () => {
   const source = readFileSync(new URL('./test-windows-exfat.ps1', import.meta.url), 'utf8');
   assert.doesNotMatch(
@@ -369,9 +397,6 @@ test('only the newly created image can supply a partition to the exFAT fixture',
   );
   assert.match(source, /^\$command = "create vdisk file=.+" maximum=128 type=expandable.+"$/m);
   const steps = [
-    "$env:RUNNER_ENVIRONMENT -cne 'github-hosted'",
-    "$env:GITHUB_EVENT_NAME -cne 'push'",
-    "$env:GITHUB_REF -cne 'refs/heads/codex/rust-gpui'",
     'if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))',
     "$case = 'engine::offline::tests::offline_wave_publication_on_selected_volume'",
     '--ignored --exact $case --list',
