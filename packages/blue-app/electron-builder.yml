@@ -7,7 +7,7 @@
 # - Writes deterministic artifact names + output directory.
 # - Registers the .blue file association so the OS can hand Blue project
 #   files to the installed app.
-# - Copies assets/java/* (blue-java.jar + pythonLib) to installed
+# - Copies the staged Java distribution from dist/java to installed
 #   resources/assets/java (the preferred candidate in java-runtime-path.ts).
 # - Enables ASAR for application files but keeps native .node modules
 #   unpacked so they remain loadable from disk.
@@ -72,7 +72,7 @@ extraResources:
     to: licenses/Electron-LICENSE
   - from: node_modules/electron/dist/LICENSES.chromium.html
     to: licenses/Electron-LICENSES.chromium.html
-  - from: assets/java
+  - from: dist/java
     to: assets/java
     filter: ['**/*']
   - from: assets/examples

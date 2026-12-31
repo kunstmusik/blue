@@ -274,15 +274,16 @@ export class Instance extends AbstractSoundObject {
         recovery: 'Supply a nonempty reference ID or null sentinel.',
       });
     if (id !== 'null') {
-      obj._libraryId = id;
-      if (objRefMap?.has(id)) obj._soundObject = objRefMap.get(id) as SoundObject;
-      else
+      const link = objRefMap?.resolve(id);
+      if (!link)
         throw ctx.at(refNode).error({
           code: 'reference',
           value: id,
           message: 'Instance dependency is unresolved.',
           recovery: 'Load this resource with an accepted library reference map before insertion.',
         });
+      obj._libraryId = link.id;
+      obj._soundObject = link.object as SoundObject;
     }
 
     return context ? obj : requireXmlValue(ctx.result(obj), sink);

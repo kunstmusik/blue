@@ -24,7 +24,9 @@ export interface JavaRuntimePythonLibraryResolution {
 
 export function getJavaRuntimeArtifactCandidates(context: JavaRuntimePathContext): string[] {
   if (!context.isPackaged) {
-    return [path.resolve(context.mainModuleDir, '../../assets/java/blue-java.jar')];
+    return [
+      path.resolve(context.mainModuleDir, '../../../blue-java/target/distribution/blue-java.jar'),
+    ];
   }
 
   const resourcesPath = context.resourcesPath ?? '';
@@ -60,7 +62,9 @@ export function resolveJavaRuntimeArtifactPath(
 
 export function getJavaRuntimePythonLibraryCandidates(context: JavaRuntimePathContext): string[] {
   if (!context.isPackaged) {
-    return [path.resolve(context.mainModuleDir, '../../assets/java/pythonLib')];
+    return [
+      path.resolve(context.mainModuleDir, '../../../blue-java/target/distribution/pythonLib'),
+    ];
   }
 
   const resourcesPath = context.resourcesPath ?? '';

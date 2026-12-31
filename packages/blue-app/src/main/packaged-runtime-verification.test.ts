@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, onTestFinished } from 'vite-plus/test';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import {
@@ -25,6 +25,7 @@ function createEngineResources(
   arch = HOST_ARCH,
 ): string {
   const resources = mkdtempSync(path.join(tmpdir(), 'blue-packaged-runtime-'));
+  onTestFinished(() => rmSync(resources, { recursive: true, force: true }));
   const root = path.join(resources, 'assets', 'engine');
   mkdirSync(root, { recursive: true });
   const executableName = platform === 'win32' ? 'blue-engine.exe' : 'blue-engine';

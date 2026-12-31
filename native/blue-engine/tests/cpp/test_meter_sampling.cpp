@@ -34,6 +34,7 @@
 #include <thread>
 #include <vector>
 #include <zmq.h>
+#include "curve_fixture.h"
 
 // Global allocation hooks verifying zero perform-thread capture hot-path allocations (FR-014, T050)
 void *operator new(std::size_t size) {
@@ -158,6 +159,7 @@ class CommandClient {
 public:
   CommandClient(void *context, const std::string &address) {
     socket_ = zmq_socket(context, ZMQ_REQ);
+    testCurve().configure(socket_);
     zmq_connect(socket_, address.c_str());
   }
   ~CommandClient() {
@@ -238,7 +240,7 @@ int main(int argc, char **argv) {
   // publishes it to every later reader.
   engine.setThreadPriorityElevationEnabled(false);
   blue::ZmqHandler handler(engine, shm);
-  if (!handler.bind(kControlPort, kPubPort)) {
+  if (!handler.bind(testEndpoint(kControlPort), testEndpoint(kPubPort), &testCurve().credentials)) {
     std::cerr << "Failed to bind meter sampling test endpoints\n";
     return 1;
   }
@@ -257,6 +259,7 @@ int main(int argc, char **argv) {
   CommandClient commands(context, controlAddress);
 
   void *subscriber = zmq_socket(context, ZMQ_SUB);
+  testCurve().configure(subscriber);
   if (zmq_connect(subscriber, pubAddress.c_str()) != 0 ||
       zmq_setsockopt(subscriber, ZMQ_SUBSCRIBE, "engine.meters", 13) != 0) {
     std::cerr << "Failed to subscribe to engine.meters\n";

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vite-plus/test';
+import { afterAll, describe, expect, it, vi } from 'vite-plus/test';
 import { EventEmitter } from 'node:events';
 import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import {
@@ -49,10 +49,13 @@ import {
   FakeRegistrarIpcMain,
 } from './ipc-registrar-test-utils';
 import { EngineBridge } from '../engine-bridge';
+import { cleanupTempCsdSnapshots } from '../render-command';
 import { EngineSession } from '../engine-session';
 import { FakeChildProcess, FakeEngineClient } from '../engine-session.test-support';
 import { createDeferred } from '../project-history-test-support';
 import * as workbenchWindowHost from '../workbench-window-host';
+
+afterAll(cleanupTempCsdSnapshots);
 
 vi.mock('electron', () => ({
   BrowserWindow: class BrowserWindow {},

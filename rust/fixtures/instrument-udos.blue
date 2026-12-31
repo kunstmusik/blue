@@ -1,0 +1,77 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Instrument UDO Alias Study</title>
+    <sampleRate>44100</sampleRate><ksmps>64</ksmps><channels>2</channels><useZeroDbFS>true</useZeroDbFS><zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>44100</diskSampleRate><diskKsmps>1</diskKsmps><diskChannels>2</diskChannels><diskUseZeroDbFS>true</diskUseZeroDbFS><diskZeroDbFS>1</diskZeroDbFS>
+  </projectProperties>
+  <opcodeList>
+    <udo>
+      <style>CLASSIC</style><opcodeName>ToneGain</opcodeName><outTypes>a</outTypes><inTypes>a</inTypes>
+      <codeBody>aSignal xin
+aOut = aSignal * 0.125
+xout aOut</codeBody>
+      <comments>Project tone gain.</comments>
+    </udo>
+  </opcodeList>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument">
+        <name>Generic Tone</name>
+        <instrumentText>aDry poscil 0.2, 440
+aWet ToneGain aDry
+outs aWet, aWet</instrumentText>
+        <opcodeList>
+          <udo>
+            <style>CLASSIC</style><opcodeName>ToneGain</opcodeName><outTypes>a</outTypes><inTypes>a</inTypes>
+            <codeBody>aSignal xin
+aOut = aSignal * 0.5
+xout aOut</codeBody>
+            <comments>Generic tone gain.</comments>
+          </udo>
+        </opcodeList>
+      </instrument>
+    </instrumentAssignment>
+    <instrumentAssignment arrangementId="2" isEnabled="true">
+      <instrument type="blue.orchestra.BlueSynthBuilder">
+        <name>BSB Tone</name>
+        <instrumentText>aDry poscil 0.2, 440
+aWet ToneGain aDry
+aOut = aWet * &lt;gain&gt;
+outs aOut, aOut</instrumentText>
+        <opcodeList>
+          <udo>
+            <style>MODERN</style><opcodeName>ToneGain</opcodeName><outTypes>a</outTypes><inputArguments>aSignal</inputArguments>
+            <codeBody>aOut = aSignal * 3
+xout aOut</codeBody>
+            <comments>BSB tone gain.</comments>
+          </udo>
+        </opcodeList>
+        <graphicInterface>
+          <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" uniqueId="tone-gain-control" version="2">
+              <objectName>gain</objectName><x>12</x><y>12</y><label>Tone Gain</label><labelEnabled>true</labelEnabled>
+              <minimum>0</minimum><maximum>1</maximum><value>0.25</value><knobWidth>60</knobWidth>
+              <valueDisplayEnabled>true</valueDisplayEnabled><automationAllowed>true</automationAllowed>
+            </bsbObject>
+          </bsbObject>
+        </graphicInterface>
+        <parameterList><parameter name="gain" uniqueId="tone-gain-binding" min="0" max="1" value="0.25" bdresolution="-1"/></parameterList>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <score>
+    <soundObject type="blue.soundObject.PolyObject">
+      <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+      <subjectiveDuration type="BEATS"><csoundBeats>1</csoundBeats></subjectiveDuration>
+      <name>Instrument Tones</name><timeBehavior>2</timeBehavior>
+      <soundLayer name="Tone Events">
+        <soundObject type="blue.soundObject.GenericScore">
+          <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+          <subjectiveDuration type="BEATS"><csoundBeats>1</csoundBeats></subjectiveDuration>
+          <name>Separated Sines</name><timeBehavior>2</timeBehavior><score>i1 0 0.2
+i2 0.4 0.2</score>
+        </soundObject>
+      </soundLayer>
+    </soundObject>
+  </score>
+</blueData>

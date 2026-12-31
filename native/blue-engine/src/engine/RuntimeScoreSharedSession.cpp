@@ -40,7 +40,7 @@ bool sameSource(const RuntimeScoreSharedSource &a, const RuntimeScoreSharedSourc
 bool sameCommand(const RuntimeScoreSharedControl &a, const RuntimeScoreSharedControl &b) {
   return a.kind == b.kind && a.requiredAppliedRevision == b.requiredAppliedRevision &&
          a.runToken == b.runToken && a.positionBeat == b.positionBeat && a.boundedEndBeat == b.boundedEndBeat &&
-         a.clearBoundedEnd == b.clearBoundedEnd &&
+         a.clearBoundedEnd == b.clearBoundedEnd && a.expectedPending == b.expectedPending &&
          a.grid == b.grid && a.prepared == b.prepared && a.targetCommandId == b.targetCommandId && a.trackKeys == b.trackKeys &&
          a.expectedTrackKey == b.expectedTrackKey && a.expectedClipInstance == b.expectedClipInstance &&
          (!a.loop && !b.loop || a.loop && b.loop && a.loop->enabled == b.loop->enabled &&
@@ -49,7 +49,8 @@ bool sameCommand(const RuntimeScoreSharedControl &a, const RuntimeScoreSharedCon
           a.crossing->beat == b.crossing->beat && a.crossing->pass == b.crossing->pass) &&
          std::equal(a.changes.begin(), a.changes.end(), b.changes.begin(), b.changes.end(),
             [](const auto &x, const auto &y) {
-              return x.trackKey == y.trackKey && x.entry == y.entry && sameSource(x.source, y.source);
+              return x.trackKey == y.trackKey && x.entry == y.entry &&
+                     x.expectedPending == y.expectedPending && sameSource(x.source, y.source);
             });
 }
 
@@ -1606,6 +1607,25 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
       finishAudition(TxMode::Project);
       continue;
     }
+    // A pending launch can cross after the control thread's snapshot and
+    // restart the very same instance. Check membership before changing any
+    // voice or superseding any member of an atomic reservation.
+    const auto stillPending = [&](uint32_t key, uint64_t expected) {
+      if (!expected) return true;
+      for (const auto &group : state.groups) {
+        const auto &pending = group.result;
+        if (pending.identity != expected) continue;
+        return std::any_of(pending.members.begin(), pending.members.begin() + pending.memberCount,
+                           [key](const auto &member) { return member.trackKey == key; });
+      }
+      return false;
+    };
+    if ((request.kind == Kind::STOP_CLIP && !stillPending(request.expectedTrackKey, request.expectedPending)) ||
+        (request.kind == Kind::RESERVE && std::any_of(request.changes.begin(), request.changes.end(),
+            [&](const auto &change) { return !stillPending(change.trackKey, change.expectedPending); }))) {
+      reject(Code::STALE, Reason::STALE_SOURCE);
+      continue;
+    }
     if (request.kind == Kind::STOP_CLIP) {
       if (!knownTrack(request.expectedTrackKey)) {
         reject(Code::STALE, Reason::STALE_SOURCE);
@@ -1953,6 +1973,13 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     auto clock = transport_;
     auto tracks = state.tracks;
     bool valid = true;
+    // A fresh FromStart command can reuse a resident Clip instance.
+    // Treat that as a new activation, even on a Track already playing
+    // the same source. Retried command IDs are handled before this point.
+    const auto retriggers = [&](size_t i) {
+      return result.members[i].source.kind == Source::CLIP &&
+             group.entries[i] == ClipLaunchMode::FromStart;
+    };
     bool launch = false;
     for (size_t i = 0; i < result.memberCount; ++i) {
       auto &member = result.members[i];
@@ -1961,7 +1988,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
         break;
       }
       auto &track = tracks[trackIndex(member.trackKey)];
-      if (sameSource(track.source, member.source)) continue;
+      if (!retriggers(i) && sameSource(track.source, member.source)) continue;
       if (member.source.kind != Source::CLIP) {
         track.source = member.source;
         track.clip = {};
@@ -2034,7 +2061,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     for (size_t i = 0; i < result.memberCount; ++i) {
       const auto key = result.members[i].trackKey;
       const auto index = trackIndex(key);
-      if (sameSource(state.tracks[index].source, tracks[index].source)) continue;
+      if (!retriggers(i) && sameSource(state.tracks[index].source, tracks[index].source)) continue;
       const auto old = state.tracks[index].source.instanceId;
       releaseWhere([&](const Voice &voice) { return voice.trackKey == key && voice.clipId == old; }, &record);
     }
@@ -2113,7 +2140,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
   if (startOrchestra && !faulted_) beginOrchestraClock(now);
   // The previous cursors keep collected events alive across a wrap or One-shot end.
   state.tracks = std::move(tracks);
-  if (state.score && transport_.state() != State::Stopped) {
+  if (!active->launcherAutomation && state.score && transport_.state() != State::Stopped) {
     active->automation->processAtProjectBeat(transport_.positionBeat());
   }
   if (transport_.state() == State::Completed && state.playingAudition != kNoAudition) {
@@ -2138,6 +2165,10 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     }
     ++state.version;
   }
+  // Managed input can sound before launch and after Park. Evaluate the
+  // opted-in lane at the final Mixer beat of this boundary, just like Sends.
+  if (active && active->launcherAutomation)
+    active->automation->processAtProjectBeat(mixerAutomationBeat());
   return faulted_ ? Boundary::Failed : Boundary::Continue;
 }
 

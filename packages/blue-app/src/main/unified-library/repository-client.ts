@@ -34,6 +34,8 @@ export interface RepositoryWorkerPort {
 export class UnifiedLibraryRepositoryClient {
   private queue: Promise<void> = Promise.resolve();
   private closed = false;
+  private closePromise: Promise<void> | undefined;
+  private releaseLifetimeLease: (() => void) | undefined;
   private nextRequestId = 1;
   private readonly pending = new Map<number, PendingRequest>();
 
@@ -71,8 +73,12 @@ export class UnifiedLibraryRepositoryClient {
     return new UnifiedLibraryRepositoryClient(null, worker);
   }
 
-  static openForTesting(databasePath: string): UnifiedLibraryRepositoryClient {
+  static openInline(databasePath: string): UnifiedLibraryRepositoryClient {
     return new UnifiedLibraryRepositoryClient(UnifiedLibraryRepository.open(databasePath), null);
+  }
+
+  static openForTesting(databasePath: string): UnifiedLibraryRepositoryClient {
+    return UnifiedLibraryRepositoryClient.openInline(databasePath);
   }
 
   static openWorkerForTesting(worker: RepositoryWorkerPort): UnifiedLibraryRepositoryClient {
@@ -185,6 +191,7 @@ export class UnifiedLibraryRepositoryClient {
     parentId: string,
     targetIndex: number,
     expectedParentRevision?: number,
+    expectedContentRevision?: number,
   ): Promise<RepositoryNode> {
     return this.request<RepositoryNode>(
       'moveNode',
@@ -193,6 +200,7 @@ export class UnifiedLibraryRepositoryClient {
       parentId,
       targetIndex,
       expectedParentRevision,
+      expectedContentRevision,
     );
   }
 
@@ -200,8 +208,15 @@ export class UnifiedLibraryRepositoryClient {
     nodeId: string,
     expectedRevision: number,
     targetIndex: number,
+    expectedContentRevision?: number,
   ): Promise<RepositoryNode> {
-    return this.request<RepositoryNode>('reorderNode', nodeId, expectedRevision, targetIndex);
+    return this.request<RepositoryNode>(
+      'reorderNode',
+      nodeId,
+      expectedRevision,
+      targetIndex,
+      expectedContentRevision,
+    );
   }
 
   duplicateNode(
@@ -210,6 +225,7 @@ export class UnifiedLibraryRepositoryClient {
     parentId?: string,
     targetIndex?: number,
     expectedParentRevision?: number,
+    expectedContentRevision?: number,
   ): Promise<RepositoryNode> {
     return this.request<RepositoryNode>(
       'duplicateNode',
@@ -218,6 +234,7 @@ export class UnifiedLibraryRepositoryClient {
       parentId,
       targetIndex,
       expectedParentRevision,
+      expectedContentRevision,
     );
   }
 
@@ -225,8 +242,19 @@ export class UnifiedLibraryRepositoryClient {
     return this.request<string[]>('listDescendantNodeIds', nodeId);
   }
 
-  deleteNode(nodeId: string, expectedRevision: number): Promise<string[]> {
-    return this.request<string[]>('deleteNode', nodeId, expectedRevision);
+  deleteNode(
+    nodeId: string,
+    expectedRevision: number,
+    expectedNodeIds?: readonly string[],
+    expectedContentRevision?: number,
+  ): Promise<string[]> {
+    return this.request<string[]>(
+      'deleteNode',
+      nodeId,
+      expectedRevision,
+      expectedNodeIds,
+      expectedContentRevision,
+    );
   }
 
   createFolder(
@@ -299,15 +327,31 @@ export class UnifiedLibraryRepositoryClient {
     return this.enqueue(() => operation(this.repository as UnifiedLibraryRepository));
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return;
+  holdLifetimeLease(release: () => void): void {
+    if (this.closed || this.closePromise || this.releaseLifetimeLease)
+      throw new Error('Unified Library repository cannot acquire a lifetime lease');
+    this.releaseLifetimeLease = release;
+  }
+
+  close(): Promise<void> {
+    return (this.closePromise ??= this.closeTransport());
+  }
+
+  private async closeTransport(): Promise<void> {
     if (this.worker) {
-      await this.request<void>('close');
-      this.closed = true;
-      await this.worker.terminate();
-    } else {
+      try {
+        if (!this.closed) await this.request<void>('close');
+      } finally {
+        this.closed = true;
+        await this.worker.terminate();
+        this.releaseLifetimeLease?.();
+        this.releaseLifetimeLease = undefined;
+      }
+    } else if (!this.closed) {
       await this.enqueue(() => this.repository?.close());
       this.closed = true;
+      this.releaseLifetimeLease?.();
+      this.releaseLifetimeLease = undefined;
     }
   }
 
@@ -384,12 +428,14 @@ export class UnifiedLibraryRepositoryClient {
               String(args[2]),
               Number(args[3]),
               args[4] === undefined ? undefined : Number(args[4]),
+              args[5] === undefined ? undefined : Number(args[5]),
             ) as T;
           case 'reorderNode':
             return this.repository.reorderNode(
               String(args[0]),
               Number(args[1]),
               Number(args[2]),
+              args[3] === undefined ? undefined : Number(args[3]),
             ) as T;
           case 'duplicateNode':
             return this.repository.duplicateNode(
@@ -398,11 +444,17 @@ export class UnifiedLibraryRepositoryClient {
               args[2] === undefined ? undefined : String(args[2]),
               args[3] === undefined ? undefined : Number(args[3]),
               args[4] === undefined ? undefined : Number(args[4]),
+              args[5] === undefined ? undefined : Number(args[5]),
             ) as T;
           case 'listDescendantNodeIds':
             return this.repository.listDescendantNodeIds(String(args[0])) as T;
           case 'deleteNode':
-            return this.repository.deleteNode(String(args[0]), Number(args[1])) as T;
+            return this.repository.deleteNode(
+              String(args[0]),
+              Number(args[1]),
+              args[2] as readonly string[] | undefined,
+              args[3] === undefined ? undefined : Number(args[3]),
+            ) as T;
           case 'createFolder':
             return this.repository.createFolder(
               args[0] as Parameters<UnifiedLibraryRepository['createFolder']>[0],

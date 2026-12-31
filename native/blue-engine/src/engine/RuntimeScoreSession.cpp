@@ -258,6 +258,9 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
                              std::optional<RuntimeScoreSharedReaderDiagnostic> &readerDiagnostic,
                              bool audition, RuntimeScorePrivateBindings *privateBindings) {
   failure.kind = Rejection::INVALID_SCORE;
+  if (candidate.launcherAutomation && (!shared || stockScore_ || audition || !candidate.clips ||
+      candidate.automations.size() != 1 || !candidate.automations.front().enabled ||
+      !candidate.fixedChannels.empty())) return nullptr;
   if (shared && !stockScore_ && !audition && (candidate.tempo.size() != 1 || candidate.tempo.front().linear)) return nullptr;
   std::vector<RuntimeScoreTempoMap::Point> points;
   points.reserve(candidate.tempo.size());
@@ -294,6 +297,7 @@ RuntimeScoreSession::prepare(RuntimeScoreCandidate candidate, RuntimeScoreReject
       std::move(automatedChannels), candidate.loop, candidate.reanchorBeat, {}, std::nullopt, 0, {}, {}, {},
   });
   if (shared) {
+    revision->launcherAutomation = candidate.launcherAutomation;
     if (shared->scoreTrackKeys.size() != candidate.events.size() ||
         shared->scoreOrder.size() != candidate.events.size() ||
         shared->trackKeys.size() > RUNTIME_SCORE_MAX_CLIPS) return nullptr;

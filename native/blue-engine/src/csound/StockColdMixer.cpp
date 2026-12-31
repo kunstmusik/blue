@@ -1111,14 +1111,18 @@ OrchestraEvaluation evaluateProjectOrchestra(Instance *cs, const std::string &te
   return {compiled, diagnostics.initializerError};
 }
 
+bool stockColdBankAvailable() noexcept {
+  return Loader::csoundCompileOrc && Loader::csoundSetMessageStringCallback &&
+         Loader::csoundSetStringChannel && Loader::csoundGetChannels &&
+         Loader::csoundListChannels && Loader::csoundDeleteChannelList &&
+         Loader::csoundGetChannelPtr && Loader::csoundNewOpcodeList &&
+         Loader::csoundDisposeOpcodeList;
+}
+
 MixerRevisionPublication::PrepareCold openStockColdBank(
     Instance *cs, MixerRevisionPublication *publication, std::shared_ptr<const StockMixerMacros> macros,
     LiveSourceCompiler compile) {
-  if (!cs || !Loader::csoundSetMessageStringCallback ||
-      !Loader::csoundSetStringChannel ||
-      !Loader::csoundGetChannels || !Loader::csoundListChannels ||
-      !Loader::csoundDeleteChannelList || !Loader::csoundGetChannelPtr ||
-      !Loader::csoundNewOpcodeList || !Loader::csoundDisposeOpcodeList)
+  if (!cs || !stockColdBankAvailable())
     return {};
   installProjectEvaluationMessages(cs);
   if (!compile)

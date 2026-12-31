@@ -19,7 +19,7 @@ Separate authored instruments from definitions accepted by one running project. 
 
 ## Constitution Check
 
-[Constitution 4.1.0](../../.specify/memory/constitution.md). Phase 0 entry review passed. These are design checks. Implementation must still supply the evidence.
+[Constitution 4.1.0](https://github.com/kunstmusik/blue/blob/d2a584660bd9a3ea29c8c7c378de57ed55527d1c/.specify/memory/constitution.md). Phase 0 entry review passed. These are design checks. Implementation must still supply the evidence.
 
 | Gate | Before research |
 | --- | --- |

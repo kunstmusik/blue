@@ -97,6 +97,13 @@ void MixerRevisionPublication::consumeRoutingWrites() noexcept {
   if (read == end)
     return;
   const auto revision = routeBlockRevision();
+  bool clearedAutomation = false;
+  const auto clearLane = [&](RenderPlan::RouteLane &lane) {
+    if (!std::isnan(lane.value)) {
+      lane = {};
+      clearedAutomation = true;
+    }
+  };
   while (read < end) {
     const auto &write = routeWrites_[read++ % routeQueueCapacity];
     // A claimed revision owns this block and supersedes writes for its old base.
@@ -106,7 +113,7 @@ void MixerRevisionPublication::consumeRoutingWrites() noexcept {
       const auto *send = active_->routes->send(write.token);
       if (send && send->incarnation == write.incarnation) {
         if (write.kind == MixerRouteControl::Send)
-          active_->sendAutomation[send->token - MixerSendOffset] = {};
+          clearLane(active_->sendAutomation[send->token - MixerSendOffset]);
         sendOverrides_[send->token - MixerSendOffset][write.kind == MixerRouteControl::SendGate] =
             {revision, write.value};
       }
@@ -115,11 +122,16 @@ void MixerRevisionPublication::consumeRoutingWrites() noexcept {
       if (strip && strip->incarnation == write.incarnation) {
         const auto index = static_cast<size_t>(write.kind) - 1;
         if (index < 2)
-          active_->stripAutomation[strip->slot][index] = {};
+          clearLane(active_->stripAutomation[strip->slot][index]);
         stripOverrides_[strip->slot][index] = {revision, write.value};
       }
     }
   }
+  // A queued write can predate a curve installed later in the same block.
+  // Rebind once so still-installed curves reassert even completed values.
+  // Deleted curves leave their fixed overrides in control.
+  if (clearedAutomation)
+    bindingEpoch_.fetch_add(1, std::memory_order_release);
   routeRead_.store(end, std::memory_order_release);
 }
 

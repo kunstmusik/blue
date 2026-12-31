@@ -2,7 +2,7 @@ import { syncCompiledRuntimeParameterNames } from './runtime-parameter-sync';
 import { RuntimeScoreFixedChannels, makeRuntimeScoreCandidate } from './runtime-score-candidate';
 import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
-import { describe, expect, it, vi } from 'vite-plus/test';
+import { afterAll, describe, expect, it, vi } from 'vite-plus/test';
 import {
   compactHistoryRuntimePatches,
   structuralRuntimeInverse,
@@ -37,6 +37,7 @@ import {
 import type { ProjectRuntimeOutcome } from '../shared/project-history';
 import { BlueLiveTriggerController } from './blue-live-trigger-controller';
 import { EngineBridge } from './engine-bridge';
+import { cleanupTempCsdSnapshots } from './render-command';
 import { ProjectHistory } from './project-history';
 import { ProjectPerformance } from './project-performance';
 import { ProjectSession } from './project-session';
@@ -62,6 +63,8 @@ import {
   isRuntimeScoreProfileEnabled,
   runtimeScoreProfileReason,
 } from './runtime-score-publication';
+
+afterAll(cleanupTempCsdSnapshots);
 
 vi.mock('electron', () => ({
   BrowserWindow: class BrowserWindow {},

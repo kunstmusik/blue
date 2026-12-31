@@ -1,0 +1,33 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Scheduled Track media study</title>
+    <sampleRate>48000</sampleRate><ksmps>64</ksmps><channels>2</channels><useZeroDbFS>true</useZeroDbFS><zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>48000</diskSampleRate><diskKsmps>64</diskKsmps><diskChannels>2</diskChannels><diskUseZeroDbFS>true</diskUseZeroDbFS><diskZeroDbFS>1</diskZeroDbFS>
+  </projectProperties>
+  <arrangement/>
+  <mixer>
+    <enabled>false</enabled>
+    <extraRenderTime>0</extraRenderTime>
+    <channelListGroups>
+      <channelList listName="Media" association="media-group">
+        <channel association="media-track">
+          <name>Signal</name><outChannel>Master</outChannel><level>0</level>
+          <effectsChain bin="pre"/><effectsChain bin="post"/>
+        </channel>
+      </channelList>
+    </channelListGroups>
+  </mixer>
+  <score trackLayerMuteSoloMode="audio">
+    <trackLayerGroup name="Media" uniqueId="media-group">
+      <tracks>
+        <track name="Signal" uniqueId="media-track">
+          <audioClip>
+            <name>Source</name><audioFile>source.wav</audioFile><numChannels>2</numChannels>
+            <fileStart>0.125</fileStart><startTime>1</startTime><duration>0.75</duration><looping>false</looping>
+          </audioClip>
+        </track>
+      </tracks>
+    </trackLayerGroup>
+  </score>
+  <renderStartTime>1.25</renderStartTime><renderEndTime>1.625</renderEndTime>
+</blueData>

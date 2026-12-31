@@ -2,6 +2,19 @@ name: Performance measurements
 
 on:
   workflow_dispatch:
+    inputs:
+      windows_render_cancellation:
+        description: Run only the offline render cancellation study on codex/rust-gpui (Windows)
+        type: boolean
+        default: false
+      windows_score_comparison:
+        description: Compare two pinned Score release builds on Windows instead of the debug matrix
+        type: boolean
+        default: false
+      include_reference:
+        description: Also collect Electron reference and engine measurements
+        type: boolean
+        default: false
 
 concurrency:
   group: performance-${{ github.ref }}
@@ -11,7 +24,185 @@ permissions:
   contents: read
 
 jobs:
+  gpui-measurements:
+    if: ${{ !inputs.windows_score_comparison && !inputs.windows_render_cancellation }}
+    name: Headless GPUI debug diagnostics (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: apps/blue
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: Record the revision and verify the desktop toolchain
+        id: metadata
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          out="$RUNNER_TEMP/gpui-headless"
+          mkdir -p "$out"
+          pinned=$(sed -nE 's/^channel = "([0-9.]+)".*/\1/p' rust-toolchain.toml)
+          {
+            echo "Headless debug diagnostics on $RUNNER_OS $RUNNER_ARCH"
+            echo "Run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT"
+            git rev-parse HEAD
+            cat rust-toolchain.toml
+            rustc -vV
+            cargo -V
+          } | tr -d '\r' | tee "$out/metadata.txt"
+          grep -Fx "release: $pinned" "$out/metadata.txt"
+      - name: Install Linux desktop build prerequisites
+        id: linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libasound2-dev libfontconfig-dev \
+            libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            fontconfig fonts-dejavu-core
+          mkdir -p "$HOME/.local/share/fonts"
+          cp assets/fonts/*.ttf "$HOME/.local/share/fonts/"
+          fc-cache "$HOME/.local/share/fonts"
+      - name: Prepare the Metal toolchain
+        id: metal
+        if: runner.os == 'macOS'
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Measure Generated CSD and Score progress without hardware
+        id: measure
+        run: |
+          set -o pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cases=(
+            workbench::generated_test::desktop_generated_dense
+            workbench::generated_test::desktop_generated_syzygyr
+            workbench::generated_test::desktop_generated_tape_piece
+            workbench::timeline::tests::redraw::desktop_score_progress_dense
+            workbench::timeline::tests::redraw::desktop_score_progress_syzygyr
+            workbench::timeline::tests::redraw::desktop_score_progress_tape_piece
+          )
+          out="$RUNNER_TEMP/gpui-headless"
+          # Probes use stderr. Keep it separate from libtest's partial lines on stdout.
+          cargo test --locked --bin Blue -- --ignored --exact --nocapture --test-threads=1 "${cases[@]}" \
+            2> "$out/observations.log" | tr -d '\r' | tee "$out/results.log"
+          for name in "${cases[@]}"; do
+            grep -Fx "test $name ... ok" "$out/results.log"
+          done
+          grep -F 'test result: ok. 6 passed; 0 failed; 0 ignored;' "$out/results.log"
+
+          # Three warmups, then 20 samples for each action. No timing thresholds.
+          tr -d '\r' < "$out/observations.log" | awk '
+            BEGIN {
+              split("dense syzygyr tapePiece", studies)
+              split("visible=false visible=true", views)
+              split("edit undo redo", actions)
+              for (s in studies) for (i = 4; i <= 23; i++) {
+                expected[studies[s] " step=" i] = 1
+                for (v in views) for (a in actions)
+                  expected[studies[s] " " views[v] " step=" i " " actions[a]] = 1
+              }
+            }
+            /^(dense|syzygyr|tapePiece) step=[0-9]+ us=[0-9]+ / {
+              seen[$1 " " $2]++
+            }
+            /^(dense|syzygyr|tapePiece) visible=(false|true) step=[0-9]+ (edit|undo|redo) bytes=Some\([0-9]+\) command_us=[0-9]+ pane_us=[0-9]+ total_us=[0-9]+$/ {
+              seen[$1 " " $2 " " $3 " " $4]++
+            }
+            END {
+              for (key in expected) if (seen[key] != 1) {
+                print "Missing or duplicate sample: " key
+                exit 1
+              }
+            }'
+      - name: Upload the raw headless observations
+        id: observations
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gpui-headless-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gpui-headless/
+          if-no-files-found: error
+          retention-days: 14
+
+  windows-render-cancellation:
+    if: inputs.windows_render_cancellation && github.repository == 'kunstmusik/blue' && github.ref == 'refs/heads/codex/rust-gpui'
+    name: Measure offline render cancellation on Windows
+    runs-on: windows-2022
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blue-build
+        with:
+          require-runtime-score-host: 'true'
+          build-workspace: 'false'
+          rebuild-native: 'false'
+          build-java-runtime: 'false'
+      - name: Build and verify the native engine
+        shell: bash
+        run: |
+          pnpm --filter @blue/engine-native build
+          pnpm --filter @blue/engine-native verify
+      - name: Measure offline cancellation and retry without hardware
+        shell: pwsh
+        run: |
+          $env:BLUE_ENGINE_PATH = (Resolve-Path -LiteralPath native/blue-engine/dist/win32-x64/blue-engine.exe).Path
+          $env:CSOUND_LIBRARY_PATH = $env:LIBCSOUND_PATH
+          python -B scripts/performance/render-cancellation.py
+      - name: Upload render cancellation observations
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: render-cancellation-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/render-cancellation/
+          if-no-files-found: error
+          retention-days: 14
+
+  windows-score-comparison:
+    if: inputs.windows_score_comparison && !inputs.windows_render_cancellation
+    name: Compare Score release builds on Windows
+    runs-on: windows-2022
+    timeout-minutes: 110
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the comparison driver
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Check out the Score baseline
+        uses: actions/checkout@v5
+        with:
+          ref: da39aa7cc829a3cd72f64bca8a94cf87445bc75e
+          path: before
+          persist-credentials: false
+      - name: Check out the optimized Score
+        uses: actions/checkout@v5
+        with:
+          ref: 522dcd1960f5a335eb7f38ceefb1f33c9bbbf9a5
+          path: after
+          persist-credentials: false
+      - name: Test sample validation
+        run: python -B scripts/performance/test_score_comparison.py
+      - name: Measure both revisions without hardware
+        run: python scripts/performance/score-comparison.py before after --panel-order
+      - name: Upload Score comparison observations
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: score-comparison-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/score-comparison/
+          if-no-files-found: error
+          retention-days: 14
+
   measurements:
+    if: inputs.include_reference && !inputs.windows_render_cancellation
     name: Measurement collection (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -66,6 +257,7 @@ jobs:
         run: exit 1
 
   engine-measurements:
+    if: inputs.include_reference && !inputs.windows_render_cancellation
     name: Engine measurements (Csound 7.0.0, Linux)
     runs-on: ubuntu-22.04
     timeout-minutes: 30

@@ -564,11 +564,15 @@ bool liveMixerHostBuilt() noexcept {
   return runtimeScoreHostBuilt();
 }
 
+bool liveMixerHostAvailable() noexcept {
+  return liveMixerHostBuilt() && CsoundLoader::scoreHostApi() &&
+         CsoundLoader::csoundQueryGlobalVariable && CsoundLoader::csoundCreateGlobalVariable;
+}
+
 bool installLiveMixerHost(csound::CSOUND *cs, MixerRevisionPublication *publication,
                           size_t &installedOpcodes) noexcept {
 #ifdef BLUE_CSOUND_OPCODE_SDK
-  if (!CsoundLoader::scoreHostApi() || !CsoundLoader::csoundQueryGlobalVariable ||
-      !CsoundLoader::csoundCreateGlobalVariable)
+  if (!liveMixerHostAvailable())
     return false;
   auto slot = hostSlot(cs);
   if (!slot) {

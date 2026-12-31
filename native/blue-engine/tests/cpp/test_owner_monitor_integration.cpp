@@ -33,7 +33,7 @@ int main() {
   bool started = monitor.start(ownerPid, [&ownerLossReported, &callbackCount]() {
     ownerLossReported = true;
     callbackCount.fetch_add(1);
-  }, false);
+  }, blue::OwnerMonitor::Mode::NonParentForTest);
   if (!started || !monitor.isWatching()) {
     std::cerr << "Owner monitor did not start\n";
     return 1;

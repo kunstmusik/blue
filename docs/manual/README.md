@@ -1,7 +1,10 @@
 # Blue 3 manual
 
-The Quarto source here is versioned with the Blue 3 application. From the
-repository root, run:
+This manual describes the Blue 3 Electron betas. The Rust desktop packages
+also include it. For the current controls, project recovery, audio setup and
+permissions, use the [Rust desktop guide](../../apps/blue/README.md).
+
+Build the book from the repository root.
 
 ```sh
 quarto render docs/manual --to html

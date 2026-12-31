@@ -220,73 +220,71 @@ export class UnifiedLibraryRepository {
   }
 
   getSnapshot(): RepositorySnapshot {
-    this.assertOpen();
-    const itemCounts: Record<LibraryType, number> = {
-      instrument: 0,
-      udo: 0,
-      soundObject: 0,
-      effect: 0,
-    };
-    for (const row of this.readStatement(
-      "SELECT library_type, COUNT(*) AS count FROM library_nodes WHERE node_kind = 'item' GROUP BY library_type",
-    ).all()) {
-      itemCounts[asLibraryType(row.library_type)] = Number(row.count);
-    }
-    return { contentRevision: this.getContentRevision(), itemCounts };
+    return this.withTransaction(() => {
+      const itemCounts: Record<LibraryType, number> = {
+        instrument: 0,
+        udo: 0,
+        soundObject: 0,
+        effect: 0,
+      };
+      for (const row of this.readStatement(
+        "SELECT library_type, COUNT(*) AS count FROM library_nodes WHERE node_kind = 'item' GROUP BY library_type",
+      ).all()) {
+        itemCounts[asLibraryType(row.library_type)] = Number(row.count);
+      }
+      return { contentRevision: this.getContentRevision(), itemCounts };
+    }, 'read');
   }
 
   private refreshUnsupportedClassifications(): void {
-    const rows = this.readStatement(
-      `
-      SELECT nodes.id, nodes.library_type, payload.*
-      FROM library_nodes nodes
-      JOIN library_item_payloads payload ON payload.node_id = nodes.id
-      WHERE payload.support_status = 'unsupported'
-    `,
-    ).all();
-    if (rows.length === 0) return;
-
     this.withTransaction(() => {
+      const rows = this.readStatement(
+        `
+          SELECT nodes.id, nodes.library_type, payload.raw_hash, payload.payload_xml
+          FROM library_nodes nodes
+          JOIN library_item_payloads payload ON payload.node_id = nodes.id
+          WHERE payload.support_status = 'unsupported'
+        `,
+      ).all();
       let updated = 0;
       const now = new Date().toISOString();
       for (const row of rows) {
+        let classified: ReturnType<typeof classifyLibraryPayload>;
         try {
-          const payloadXml = String(row.payload_xml);
-          const classified = classifyLibraryPayload(
+          classified = classifyLibraryPayload(
             asLibraryType(row.library_type),
-            parseRawXmlDocument(payloadXml).root,
+            parseRawXmlDocument(String(row.payload_xml)).root,
           );
-          if (
-            classified.supportStatus !== 'supported' ||
-            classified.rawHash !== String(row.raw_hash)
-          )
-            continue;
-          this.readStatement(
-            `
+        } catch {
+          // Preserved unsupported payloads remain untouched when they cannot be classified safely.
+          continue;
+        }
+        if (classified.supportStatus !== 'supported' || classified.rawHash !== String(row.raw_hash))
+          continue;
+        this.readStatement(
+          `
             UPDATE library_item_payloads
             SET object_type = ?, support_status = 'supported',
                 support_reason_code = NULL, support_message = NULL,
-                preview_json = ?, dependency_json = ?,
+                canonical_content_hash = ?, preview_json = ?, dependency_json = ?,
                 metadata_revision = metadata_revision + 1
             WHERE node_id = ?
           `,
-          ).run(
-            classified.objectType,
-            JSON.stringify(classified.preview),
-            JSON.stringify(classified.dependencies),
-            String(row.id),
-          );
-          this.readStatement(
-            `
+        ).run(
+          classified.objectType,
+          classified.canonicalContentHash,
+          JSON.stringify(classified.preview),
+          JSON.stringify(classified.dependencies),
+          String(row.id),
+        );
+        this.readStatement(
+          `
             UPDATE library_nodes
             SET revision = revision + 1, updated_at = ?
             WHERE id = ?
           `,
-          ).run(now, String(row.id));
-          updated += 1;
-        } catch {
-          // Preserved unsupported payloads remain untouched when they cannot be classified safely.
-        }
+        ).run(now, String(row.id));
+        updated += 1;
       }
       if (updated > 0) this.incrementContentRevision();
     });
@@ -415,7 +413,6 @@ export class UnifiedLibraryRepository {
       libraryType === 'all'
         ? [`%${escaped}%`, boundedLimit + 1, boundedOffset]
         : [`%${escaped}%`, libraryType, boundedLimit + 1, boundedOffset];
-    const rows = this.readStatement(sql).all(...args);
     const countSql = `
       SELECT COUNT(*) AS count
       FROM library_nodes nodes
@@ -424,19 +421,22 @@ export class UnifiedLibraryRepository {
         ${libraryType === 'all' ? '' : 'AND nodes.library_type = ?'}
     `;
     const countArgs = libraryType === 'all' ? [`%${escaped}%`] : [`%${escaped}%`, libraryType];
-    const count = this.readStatement(countSql).get(...countArgs);
-    const page = rows.slice(0, boundedLimit);
-    const breadcrumbs = this.readBreadcrumbs(page.map((row) => String(row.id)));
-    return {
-      items: page.map((row) => ({
-        node: mapNode(row),
-        objectType: String(row.object_type),
-        supportStatus: row.support_status === 'supported' ? 'supported' : 'unsupported',
-        breadcrumb: breadcrumbs.get(String(row.id)) ?? [],
-      })),
-      hasMore: rows.length > boundedLimit,
-      total: Number(count?.count ?? 0),
-    };
+    return this.withTransaction(() => {
+      const rows = this.readStatement(sql).all(...args);
+      const count = this.readStatement(countSql).get(...countArgs);
+      const page = rows.slice(0, boundedLimit);
+      const breadcrumbs = this.readBreadcrumbs(page.map((row) => String(row.id)));
+      return {
+        items: page.map((row) => ({
+          node: mapNode(row),
+          objectType: String(row.object_type),
+          supportStatus: row.support_status === 'supported' ? 'supported' : 'unsupported',
+          breadcrumb: breadcrumbs.get(String(row.id)) ?? [],
+        })),
+        hasMore: rows.length > boundedLimit,
+        total: Number(count?.count ?? 0),
+      };
+    }, 'read');
   }
 
   getItemPayload(nodeId: string): RepositoryItemPayload {
@@ -577,9 +577,11 @@ export class UnifiedLibraryRepository {
     readonly parentId: string;
     readonly displayName: string;
     readonly sortIndex?: number;
+    readonly expectedContentRevision?: number;
     readonly createdByImportBatchId?: string | null;
   }): RepositoryNode {
     return this.withTransaction(() => {
+      this.requireContentRevision(input.expectedContentRevision);
       const parent = this.getNode(input.parentId);
       if (parent.libraryType !== input.libraryType || parent.nodeKind === 'item') {
         throw new Error('Invalid library folder parent');
@@ -602,10 +604,12 @@ export class UnifiedLibraryRepository {
     readonly parentId: string;
     readonly displayName: string;
     readonly sortIndex?: number;
+    readonly expectedContentRevision?: number;
     readonly payload: RepositoryItemPayloadInput;
     readonly createdByImportBatchId?: string | null;
   }): RepositoryNode {
     return this.withTransaction(() => {
+      this.requireContentRevision(input.expectedContentRevision);
       const parent = this.getNode(input.parentId);
       if (parent.libraryType !== input.libraryType || parent.nodeKind === 'item') {
         throw new Error('Invalid library item parent');
@@ -686,8 +690,10 @@ export class UnifiedLibraryRepository {
     parentId: string,
     targetIndex: number,
     expectedParentRevision?: number,
+    expectedContentRevision?: number,
   ): RepositoryNode {
     return this.withTransaction(() => {
+      this.requireContentRevision(expectedContentRevision);
       const node = this.getMutableNode(nodeId, expectedRevision);
       const parent = this.getNode(parentId);
       if (expectedParentRevision !== undefined && parent.revision !== expectedParentRevision) {
@@ -696,8 +702,11 @@ export class UnifiedLibraryRepository {
       if (parent.nodeKind === 'item' || parent.libraryType !== node.libraryType) {
         throw new Error('Invalid cross-type library move');
       }
-      if (node.nodeKind === 'folder' && this.isDescendant(parentId, node.id)) {
-        throw new Error('A folder cannot move into its descendant');
+      if (
+        node.nodeKind === 'folder' &&
+        (parentId === node.id || this.isDescendant(parentId, node.id))
+      ) {
+        throw new Error('A folder cannot move into itself or its descendant');
       }
       const oldParentId = node.parentId;
       const now = new Date().toISOString();
@@ -715,8 +724,14 @@ export class UnifiedLibraryRepository {
     });
   }
 
-  reorderNode(nodeId: string, expectedRevision: number, targetIndex: number): RepositoryNode {
+  reorderNode(
+    nodeId: string,
+    expectedRevision: number,
+    targetIndex: number,
+    expectedContentRevision?: number,
+  ): RepositoryNode {
     return this.withTransaction(() => {
+      this.requireContentRevision(expectedContentRevision);
       const node = this.getMutableNode(nodeId, expectedRevision);
       if (!node.parentId) throw new Error('Library roots cannot be reordered');
       this.normalizeSiblingOrder(node.parentId, node.id, targetIndex);
@@ -738,8 +753,10 @@ export class UnifiedLibraryRepository {
     parentId?: string,
     targetIndex?: number,
     expectedParentRevision?: number,
+    expectedContentRevision?: number,
   ): RepositoryNode {
     return this.withTransaction(() => {
+      this.requireContentRevision(expectedContentRevision);
       const node = this.getNode(nodeId);
       if (node.nodeKind === 'root' || node.parentId === null)
         throw new Error('Library roots cannot be duplicated');
@@ -752,19 +769,37 @@ export class UnifiedLibraryRepository {
       if (destination.nodeKind === 'item' || destination.libraryType !== node.libraryType) {
         throw new Error('Invalid duplicate destination type');
       }
+      if (
+        node.nodeKind === 'folder' &&
+        (destinationId === node.id || this.isDescendant(destinationId, node.id))
+      ) {
+        throw new Error('A folder cannot duplicate into itself or its descendant');
+      }
       const duplicate = this.duplicateSubtree(node, destinationId);
       if (targetIndex !== undefined)
         this.normalizeSiblingOrder(destinationId, duplicate.id, targetIndex);
       this.incrementContentRevision();
-      return duplicate;
+      return this.getNode(duplicate.id);
     });
   }
 
-  deleteNode(nodeId: string, expectedRevision: number): string[] {
+  deleteNode(
+    nodeId: string,
+    expectedRevision: number,
+    expectedNodeIds?: readonly string[],
+    expectedContentRevision?: number,
+  ): string[] {
     return this.withTransaction(() => {
+      this.requireContentRevision(expectedContentRevision);
       const node = this.getMutableNode(nodeId, expectedRevision);
       const parentId = node.parentId;
       const ids = this.listDescendantNodeIds(node.id);
+      if (
+        expectedNodeIds !== undefined &&
+        JSON.stringify(ids) !== JSON.stringify(expectedNodeIds)
+      ) {
+        throw new Error('Stale folder contents');
+      }
       const remove = this.readStatement('DELETE FROM library_nodes WHERE id = ?');
       for (const id of ids) remove.run(id);
       if (parentId) this.normalizeSiblingOrder(parentId);
@@ -840,8 +875,10 @@ export class UnifiedLibraryRepository {
     readonly mode: 'automatic' | 'manualJavaFolder' | 'manualXmlFiles';
     readonly sourceCount: number;
     readonly startedAt: string;
+    readonly expectedContentRevision?: number;
   }): void {
     this.withTransaction(() => {
+      this.requireContentRevision(input.expectedContentRevision);
       this.readStatement(
         `
         INSERT INTO import_batches (id, mode, status, started_at, source_count)
@@ -859,10 +896,13 @@ export class UnifiedLibraryRepository {
     readonly plan: LegacyLibraryDocumentPlan;
     readonly conflictPolicy?: 'preserve' | 'merge';
     readonly folderResolutions?: Readonly<Record<string, string>>;
+    readonly expectedContentRevision?: number;
   }): RepositoryImportSourceResult {
     return this.withTransaction(() => {
+      this.requireContentRevision(input.expectedContentRevision);
       const root = this.getRoot(input.plan.libraryType);
       const createdNodeIds: string[] = [];
+      const newMixedFolders = new Set<string>();
       let exactDuplicateCount = 0;
       let aliasCount = 0;
       this.readStatement(
@@ -894,7 +934,10 @@ export class UnifiedLibraryRepository {
           if (input.conflictPolicy === 'merge') {
             const matches = this.listChildren(parentId).filter(
               (candidate) =>
-                candidate.nodeKind === 'folder' && candidate.displayName === child.name,
+                candidate.nodeKind === 'folder' &&
+                candidate.displayName === child.name &&
+                // The first same-name sibling in a mixed document was not a preview target.
+                !newMixedFolders.has(candidate.id),
             );
             if (matches.length === 1) {
               child.children.forEach((nested, index) =>
@@ -903,7 +946,8 @@ export class UnifiedLibraryRepository {
               return;
             }
             if (matches.length > 1) {
-              const selectedNodeId = input.folderResolutions?.[sourceIndices.join('.')];
+              const selectedNodeId =
+                input.folderResolutions?.[`${parentId}:${sourceIndices.join('.')}`];
               const selected = matches.find((candidate) => candidate.id === selectedNodeId);
               if (!selected) throw new Error(`Ambiguous destination folder: ${child.name}`);
               child.children.forEach((nested, index) =>
@@ -920,6 +964,8 @@ export class UnifiedLibraryRepository {
             sortIndex: child.sourceIndex,
             createdByImportBatchId: input.batchId,
           });
+          if (input.conflictPolicy === 'merge' && input.plan.libraryType === 'soundObject')
+            newMixedFolders.add(folder.id);
           createdNodeIds.push(folder.id);
           recordChange.run(input.sourceId, folder.id, 'created', 1, '{}');
           child.children.forEach((nested, index) =>
@@ -1213,6 +1259,12 @@ export class UnifiedLibraryRepository {
     );
   }
 
+  private requireContentRevision(expected: number | undefined): void {
+    if (expected !== undefined && expected !== this.getContentRevision()) {
+      throw new Error('Stale library content revision');
+    }
+  }
+
   private getMutableNode(nodeId: string, expectedRevision: number): RepositoryNode {
     const node = this.getNode(nodeId);
     if (node.nodeKind === 'root') throw new Error('Library roots cannot be changed');
@@ -1291,9 +1343,10 @@ export class UnifiedLibraryRepository {
     ).run(now);
   }
 
-  private withTransaction<T>(operation: () => T): T {
+  private withTransaction<T>(operation: () => T, mode: 'read' | 'write' = 'write'): T {
     this.assertOpen();
-    this.database.exec('BEGIN IMMEDIATE');
+    if (mode === 'read' && this.database.isTransaction) return operation();
+    this.database.exec(mode === 'read' ? 'BEGIN' : 'BEGIN IMMEDIATE');
     try {
       const result = operation();
       this.database.exec('COMMIT');

@@ -320,4 +320,23 @@ describe('Toolbar display render isolation', () => {
 
     tree.unmount();
   });
+
+  it('sizes playhead and selection cards to content without truncation classes', () => {
+    seedProject();
+    const tree = renderRoot(<ToolbarDisplays />);
+    const cards = Array.from(tree.container.querySelectorAll('section.toolbar-display-card'));
+    expect(cards).toHaveLength(2);
+    expect(cards[0]!.className).toContain('min-w-48');
+    expect(cards[0]!.className).toContain('w-max');
+    expect(cards[0]!.className).not.toMatch(/(?:^|\s)w-48(?:\s|$)/);
+    expect(cards[1]!.className).toContain('min-w-64');
+    expect(cards[1]!.className).toContain('w-max');
+    expect(cards[1]!.className).not.toMatch(/(?:^|\s)w-48(?:\s|$)/);
+    for (const el of tree.container.querySelectorAll(
+      '.toolbar-display-main--playhead, .toolbar-display-secondary--playhead, .toolbar-display-secondary--selection',
+    )) {
+      expect(el.className).not.toContain('truncate');
+    }
+    tree.unmount();
+  });
 });

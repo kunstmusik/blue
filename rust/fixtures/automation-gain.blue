@@ -1,0 +1,50 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Automation gain study</title>
+    <sampleRate>44100</sampleRate><ksmps>64</ksmps><channels>2</channels><useZeroDbFS>true</useZeroDbFS><zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>44100</diskSampleRate><diskKsmps>1</diskKsmps><diskChannels>2</diskChannels><diskUseZeroDbFS>true</diskUseZeroDbFS><diskZeroDbFS>1</diskZeroDbFS>
+  </projectProperties>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+        <name>Sine</name>
+        <instrumentText>aTone poscil 0.16, 440
+blueMixerOut aTone, aTone * 0.5</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <mixer>
+    <enabled>true</enabled>
+    <extraRenderTime>0</extraRenderTime>
+    <channelList list="channels">
+      <channel><name>1</name><outChannel>Master</outChannel><level>0</level><muted>false</muted><solo>false</solo>
+        <effectsChain bin="pre"/><effectsChain bin="post"/>
+      </channel>
+    </channelList>
+    <channel>
+      <name>Master</name><outChannel>Master</outChannel><level>-6</level>
+      <effectsChain bin="pre"/><effectsChain bin="post"/>
+      <parameter name="Volume" label="dB" uniqueId="study-gain" min="-96" max="12" value="-6" bdresolution="-1" automationEnabled="false">
+        <line version="2" min="-96" max="12" bdresolution="-1" rightBound="false">
+          <linePoint x="0" y="-6"/><linePoint x="2" y="-6"/>
+          <linePoint x="4" y="-18"/><linePoint x="6" y="-18"/>
+        </line>
+      </parameter>
+    </channel>
+  </mixer>
+  <score>
+    <soundObject type="blue.soundObject.PolyObject">
+      <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+      <subjectiveDuration type="BEATS"><csoundBeats>6</csoundBeats></subjectiveDuration>
+      <name>Score</name><timeBehavior>2</timeBehavior>
+      <soundLayer name="Layer 1">
+        <soundObject type="blue.soundObject.GenericScore">
+          <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+          <subjectiveDuration type="BEATS"><csoundBeats>6</csoundBeats></subjectiveDuration>
+          <name>Tone</name><score>i1 0 6</score>
+        </soundObject>
+      </soundLayer>
+      <soundLayer name="Layer 2"/>
+    </soundObject>
+  </score>
+</blueData>

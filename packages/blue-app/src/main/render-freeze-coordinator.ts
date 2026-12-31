@@ -408,6 +408,10 @@ export function createRenderFreezeCoordinator(
           general: settings.general,
           outputFile,
           isCancelled: () => cancellationSignal.cancelled,
+          beginPublication: () => {
+            if (activeRenderCancellationSignal === cancellationSignal)
+              activeRenderCancellationSignal = null;
+          },
           javaScriptSession: deps.getJavaScriptSession() ?? undefined,
           javaRuntimeClient,
         },

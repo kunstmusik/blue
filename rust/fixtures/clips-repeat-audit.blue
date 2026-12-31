@@ -1,0 +1,25 @@
+<blueData version="3.0.0">
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument">
+        <name>Tone</name><instrumentText>a1 poscil 0.25, p4
+outs a1, a1</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <score>
+    <trackLayerGroup name="Band" uniqueId="group">
+      <tracks><track name="Lead" uniqueId="t1"/></tracks>
+    </trackLayerGroup>
+  </score>
+  <clips version="1">
+    <scene id="s1" name="Verse" color="#404040">
+      <clip id="c1" groupId="group" trackId="t1" mode="loop">
+        <soundObject type="blue.soundObject.GenericScore">
+          <subjectiveDuration>1</subjectiveDuration><startTime>0</startTime>
+          <name>Loop 440</name><score>i1 0 1 440</score>
+        </soundObject>
+      </clip>
+    </scene>
+  </clips>
+</blueData>

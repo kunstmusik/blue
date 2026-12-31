@@ -1,0 +1,82 @@
+<blueData version="2.10.1">
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+        <name>Tone</name>
+        <instrumentText>aTone poscil p5, p4
+outs aTone, aTone</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <mixer>
+    <enabled>false</enabled>
+    <channel>
+      <name>Master</name><outChannel>Master</outChannel><level>0</level>
+      <effectsChain bin="pre"/><effectsChain bin="post"/>
+      <parameter uniqueId="phrase-output" name="Volume" label="dB" min="-96.0" max="12.0" bdresolution="-1" automationEnabled="false" value="0.0">
+        <line name="" version="2" max="12.0" min="-96.0" bdresolution="-1" color="-8355712" rightBound="false" endPointsLinked="false"/>
+      </parameter>
+    </channel>
+  </mixer>
+  <score>
+    <soundObject type="blue.soundObject.PolyObject">
+      <name>Score</name><subjectiveDuration>12</subjectiveDuration><timeBehavior>2</timeBehavior>
+      <soundLayer name="Placed">
+          <soundObject type="blue.soundObject.PianoRoll">
+            <name>Phrase</name><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+            <instrumentId>1</instrumentId>
+            <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; &lt;AMP&gt;</noteTemplate>
+            <fieldDef name="AMP" fieldType="CONTINUOUS" min="0" max="1" default="0.25"/>
+          </soundObject>
+      </soundLayer>
+    </soundObject>
+    <patternsLayerGroup name="Sources">
+      <patternBeatsLength>4</patternBeatsLength>
+      <patternLayers>
+        <patternLayer name="Same">
+          <soundObject type="blue.soundObject.PianoRoll">
+            <name>Phrase</name><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+            <instrumentId>1</instrumentId>
+            <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; &lt;AMP&gt;</noteTemplate>
+            <fieldDef name="AMP" fieldType="CONTINUOUS" min="0" max="1" default="0.25"/>
+            <pianoNote>
+              <start>0</start><duration>0.5</duration><octave>8</octave><scaleDegree>0</scaleDegree>
+              <field name="AMP" val="0.25"/>
+            </pianoNote>
+          </soundObject>
+          <patternData>101</patternData>
+        </patternLayer>
+        <patternLayer name="Same">
+          <soundObject type="blue.soundObject.PianoRoll">
+            <name>Phrase</name><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+            <instrumentId>1</instrumentId>
+            <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; &lt;AMP&gt;</noteTemplate>
+            <fieldDef name="AMP" fieldType="CONTINUOUS" min="0" max="1" default="0.25"/>
+            <pianoNote>
+              <start>0</start><duration>0.5</duration><octave>8</octave><scaleDegree>4</scaleDegree>
+              <field name="AMP" val="0.25"/>
+            </pianoNote>
+          </soundObject>
+          <patternData>101</patternData>
+        </patternLayer>
+        <patternLayer name="Text">
+          <soundObject type="blue.soundObject.GenericScore"/>
+          <patternData>0</patternData>
+        </patternLayer>
+        <patternLayer name="Nested">
+          <soundObject type="blue.soundObject.PolyObject">
+            <soundLayer name="Child">
+              <soundObject type="blue.soundObject.PianoRoll">
+                <name>Phrase</name><subjectiveDuration>4</subjectiveDuration><timeBehavior>2</timeBehavior>
+                <instrumentId>1</instrumentId>
+                <noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; &lt;AMP&gt;</noteTemplate>
+                <fieldDef name="AMP" fieldType="CONTINUOUS" min="0" max="1" default="0.25"/>
+              </soundObject>
+            </soundLayer>
+          </soundObject>
+          <patternData>0</patternData>
+        </patternLayer>
+      </patternLayers>
+    </patternsLayerGroup>
+  </score>
+</blueData>

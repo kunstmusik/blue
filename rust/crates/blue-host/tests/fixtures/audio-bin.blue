@@ -1,0 +1,23 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <sampleRate>48000</sampleRate><ksmps>64</ksmps><channels>2</channels>
+    <useZeroDbFS>true</useZeroDbFS><zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>48000</diskSampleRate><diskKsmps>64</diskKsmps><diskChannels>2</diskChannels>
+    <diskUseZeroDbFS>true</diskUseZeroDbFS><diskZeroDbFS>1</diskZeroDbFS>
+  </projectProperties>
+  <score><trackLayerGroup name="Launcher" uniqueId="launcher"><tracks>
+    <track name="First" uniqueId="first"/>
+  </tracks></trackLayerGroup></score>
+  <clips version="1" launchQuantization="1 bar" launchMode="triggerFromStart">
+    <scene id="hit" name="Hit" color="#abcdef">
+      <clip id="take" groupId="launcher" trackId="first" mode="oneShot">
+        <audioClip><name>Take</name><audioFile>take.wav</audioFile>
+          <numChannels>2</numChannels><audioDuration>1</audioDuration>
+          <fileStart>0.25</fileStart><looping>false</looping>
+          <subjectiveDuration type="SECONDS"><totalSeconds>0.5</totalSeconds></subjectiveDuration>
+          <audioTiming version="1" mode="original" endSeconds="0.75"/>
+        </audioClip>
+      </clip>
+    </scene>
+  </clips>
+</blueData>

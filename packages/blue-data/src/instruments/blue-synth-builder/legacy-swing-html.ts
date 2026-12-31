@@ -4,6 +4,10 @@ const LEGACY_HTML_SIZE_RE = /size\s*=\s*['"]([^'"]*)['"]/i;
 const LEGACY_HTML_TAG_RE = /<[^>]*?>/g;
 const LEGACY_HTML_SIZE_MAP = [8, 10, 12, 14, 18, 24, 36] as const;
 
+export function hasLegacySwingHtmlSize(text: string): boolean {
+  return LEGACY_HTML_SIZE_RE.test(text);
+}
+
 export function parseLegacySwingHtmlFont(text: string): BSBFont {
   let sizeIndex = 2;
   const match = LEGACY_HTML_SIZE_RE.exec(text);

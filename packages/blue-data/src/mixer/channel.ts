@@ -69,6 +69,8 @@ export class Channel implements BlueDataObject {
   private _solo = false;
   private _level = 0;
   private _volume = 1.0;
+  // Historical file metadata only. The fader and its automation own gain.
+  private _legacyVolume?: number;
   private _pan = DEFAULT_PAN;
   private _stereoPanMode: StereoPanMode = DEFAULT_STEREO_PAN_MODE;
   private _panWidth = DEFAULT_PAN_WIDTH;
@@ -324,6 +326,8 @@ export class Channel implements BlueDataObject {
     elem.addElement('name').setText(this._name);
     elem.addElement('outChannel').setText(this._outChannel);
     elem.addElement(writeDouble('level', this._level));
+    if (this._legacyVolume !== undefined)
+      elem.addElement(writeDouble('legacyVolume', this._legacyVolume));
     elem.addElement(writeDouble('pan', this._pan));
     elem.addElement('stereoPanMode').setText(this._stereoPanMode);
     elem.addElement(writeDouble('panWidth', this._panWidth));
@@ -363,6 +367,7 @@ export class Channel implements BlueDataObject {
         'name',
         'outChannel',
         'level',
+        'legacyVolume',
         'muted',
         'solo',
         'pan',
@@ -379,6 +384,17 @@ export class Channel implements BlueDataObject {
       ['effectsChain', 'send', 'parameter'],
     );
     const channel = new Channel();
+    const legacy = data.getElement('legacyVolume');
+    if (legacy) {
+      const scalar = readDouble(legacy, ctx);
+      if (!data.getElement('level') || scalar === 1)
+        throw ctx.at(legacy).error({
+          code: 'conflict',
+          message: 'A retained legacy volume requires an explicit level and a non-unity value.',
+          recovery: 'Keep the level and omit redundant unity metadata.',
+        });
+      channel._legacyVolume = scalar;
+    }
     for (const field of ['name', 'outChannel'] as const) {
       const child = data.getElement(field);
       if (child) {
@@ -525,6 +541,7 @@ export class Channel implements BlueDataObject {
     copy._muted = this._muted;
     copy._solo = this._solo;
     copy._volume = this._volume;
+    copy._legacyVolume = this._legacyVolume;
     copy._pan = this._pan;
     copy._stereoPanMode = this._stereoPanMode;
     copy._panWidth = this._panWidth;

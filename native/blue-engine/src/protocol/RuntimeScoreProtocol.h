@@ -103,6 +103,7 @@ struct RuntimeScoreCandidate {
     std::optional<std::vector<RuntimeScoreClip>> clips;
     std::vector<ClipLaunchGridPoint> clipLaunchGrid;
     ClipLaunchMode clipLaunchMode = ClipLaunchMode::FromStart;
+    bool launcherAutomation = false;
 };
 
 enum class RuntimeScoreCommandKind : uint8_t { PLAY = 1, PAUSE, RESUME, SEEK, SET_LOOP, STOP };
@@ -275,6 +276,7 @@ struct RuntimeScoreSharedChange {
     uint32_t trackKey = 0;
     RuntimeScoreSharedSource source;
     ClipLaunchMode entry = ClipLaunchMode::FromStart;
+    uint64_t expectedPending = 0;
 };
 
 struct RuntimeScoreSharedBeat {
@@ -304,6 +306,7 @@ struct RuntimeScoreSharedControl {
     uint32_t expectedTrackKey = 0;
     uint64_t expectedClipInstance = 0;
     bool clearBoundedEnd = false; // Seek after clearing the selected render range.
+    uint64_t expectedPending = 0; // Optional STOP_CLIP precondition.
 };
 
 struct RuntimeScoreSharedRead {

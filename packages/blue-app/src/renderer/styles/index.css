@@ -173,7 +173,7 @@
   }
 
   .toolbar-displays__inner {
-    @apply flex items-center justify-center gap-3 min-w-0;
+    @apply flex flex-wrap items-center justify-center gap-3 min-w-0;
   }
 
   .toolbar-display-values {
@@ -182,18 +182,18 @@
 
   .toolbar-display-values--playhead {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(max-content, 1fr));
     align-items: baseline;
     column-gap: 20px;
   }
 
   .toolbar-display-values--selection {
-    @apply grid grid-cols-3 gap-4;
+    @apply grid grid-cols-[repeat(3,minmax(max-content,1fr))] gap-4;
   }
 
   .toolbar-display-values--playhead > div,
   .toolbar-display-values--selection > div {
-    @apply min-w-0 truncate text-right;
+    @apply whitespace-nowrap text-right tabular-nums;
   }
 
   .toolbar-display-main--playhead,

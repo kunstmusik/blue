@@ -177,7 +177,7 @@ describe('java-runtime-session', () => {
       clojureDependencies: [{ coordinates: 'org.clojure/data.json', version: '2.5.1' }],
       jythonPythonLibRoot: path.resolve(
         '/repo/packages/blue-app/dist/main',
-        '../../assets/java/pythonLib',
+        '../../../blue-java/target/distribution/pythonLib',
       ),
       jythonUserPythonLibRoot: path.join(
         '/Users/test/Library/Application Support/Blue',
@@ -376,7 +376,7 @@ describe('java-runtime-session', () => {
       clojureDependencies: [],
       jythonPythonLibRoot: path.resolve(
         '/repo/packages/blue-app/dist/main',
-        '../../assets/java/pythonLib',
+        '../../../blue-java/target/distribution/pythonLib',
       ),
       jythonUserPythonLibRoot: path.join(
         '/Users/test/Library/Application Support/Blue',

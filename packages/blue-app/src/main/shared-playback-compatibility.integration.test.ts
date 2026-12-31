@@ -2401,6 +2401,33 @@ it.runIf(Boolean(requireStock || sidecar)).each([
         ).toEqual({ ok: true });
       }
       const parked = bridge.getActiveSession();
+      // Cancel after a real worker has written audio but before the coordinator
+      // receives its success. Retry against the same pre-existing destination.
+      await writeFile(props.fileName, 'previous render');
+      let stagedOutput = '';
+      work.mockImplementationOnce(async (request, hooks) => {
+        const completed = await execute(request, hooks);
+        expect(completed.state).toBe('completed');
+        stagedOutput = request.args[request.args.lastIndexOf('-o') + 1]!;
+        expect(existsSync(stagedOutput)).toBe(true);
+        expect(
+          await coordinator.handleCancelRenderOperation({ operationId: request.operationId }),
+        ).toBe(true);
+        return completed;
+      });
+      expect(
+        await coordinator.handleRenderToDisk('play', 'cancel-before-publication'),
+      ).toMatchObject({
+        ok: false,
+        cancelled: true,
+        outputPath: null,
+      });
+      expect(await readFile(props.fileName, 'utf8')).toBe('previous render');
+      expect(existsSync(stagedOutput)).toBe(false);
+      expect(authorize).not.toHaveBeenCalled();
+      expect(playback).not.toHaveBeenCalled();
+      expect(coordinator.isRenderOperationActive()).toBe(false);
+      work.mockClear();
       result = coordinator.handleRenderToDisk('play', 'compatibility-render');
       await Promise.race([
         entered.wait,
@@ -2409,7 +2436,7 @@ it.runIf(Boolean(requireStock || sidecar)).each([
         }),
       ]);
       expect(coordinator.isRenderOperationActive()).toBe(true);
-      expect(existsSync(props.fileName)).toBe(false);
+      expect(await readFile(props.fileName, 'utf8')).toBe('previous render');
       expect(authorize).not.toHaveBeenCalled();
       expect(playback).not.toHaveBeenCalled();
       expect(bridge.getActiveSession()).toBe(parked);
@@ -2421,11 +2448,22 @@ it.runIf(Boolean(requireStock || sidecar)).each([
           throw new Error(early.error ?? 'Render completed before the worker response.');
         }),
       ]);
-      expect(existsSync(props.fileName)).toBe(true);
+      const args = work.mock.calls[0]![0].args;
+      expect(existsSync(args[args.lastIndexOf('-o') + 1]!)).toBe(true);
+      expect(await readFile(props.fileName, 'utf8')).toBe('previous render');
       expect(authorize).not.toHaveBeenCalled();
       expect(playback).not.toHaveBeenCalled();
+      let lateCancel: Promise<boolean> | undefined;
+      authorize.mockImplementationOnce((file) => {
+        expect(coordinator.isRenderOperationActive()).toBe(true);
+        lateCancel = coordinator.handleCancelRenderOperation({
+          operationId: 'compatibility-render',
+        });
+        return existsSync(file);
+      });
       reportFinished.release();
       expect(await result).toMatchObject({ ok: true, outputPath: props.fileName });
+      expect(await lateCancel).toBe(false);
       expect(work).toHaveBeenCalledTimes(1);
       expect(authorize).toHaveBeenCalledExactlyOnceWith(props.fileName);
       expect(playback).toHaveBeenCalledExactlyOnceWith(props.fileName);

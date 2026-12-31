@@ -104,7 +104,10 @@ function rgbaToCss(color: RgbaColor): string {
     return `#${componentToHex(color.r).toUpperCase()}${componentToHex(color.g).toUpperCase()}${componentToHex(color.b).toUpperCase()}`;
   }
 
-  return `rgba(${clampByte(color.r)},${clampByte(color.g)},${clampByte(color.b)},${Number(a.toFixed(2))})`;
+  // Keep existing CSS strings whenever two digits recover the exact alpha byte.
+  const rounded = Number(a.toFixed(2));
+  const alpha = clampByte(rounded * 255) === color.a ? rounded : Number(a.toFixed(3));
+  return `rgba(${clampByte(color.r)},${clampByte(color.g)},${clampByte(color.b)},${alpha})`;
 }
 
 export function decodeBsbColorToCss(

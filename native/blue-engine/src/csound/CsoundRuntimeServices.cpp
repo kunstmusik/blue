@@ -1,8 +1,10 @@
 #include "CsoundRuntimeServices.h"
 
 #include "CsoundLoader.h"
+#include "OneShotMeters.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <utility>
 
@@ -236,6 +238,46 @@ void CsoundRuntimeServices::drainMessages(csound::CSOUND *csound,
   }
 }
 
+bool CsoundRuntimeServices::queryOpcodes(
+    csound::CSOUND *csound, std::vector<CsoundOpcodeInfo> &opcodes,
+    std::string &error) {
+  opcodes.clear();
+  if (!csound || !CsoundLoader::csoundNewOpcodeList ||
+      !CsoundLoader::csoundDisposeOpcodeList) {
+    error = "Csound opcode listing symbols are unavailable";
+    return false;
+  }
+
+  // Csound loads plugin opcodes on first need, and listing alone is not one.
+  // Asking for a module loads them.
+  if (CsoundLoader::csoundGetModule) {
+    char *name = nullptr;
+    char *type = nullptr;
+    CsoundLoader::csoundGetModule(csound, 0, &name, &type);
+  }
+
+  csound::OpcodeListEntry *entries = nullptr;
+  const auto length = CsoundLoader::csoundNewOpcodeList(csound, &entries);
+  bool complete = length > 0 && entries;
+  for (int32_t index = 0; complete && index < length; ++index) {
+    const auto &entry = entries[index];
+    if (!entry.name) {
+      complete = false;
+      break;
+    }
+    opcodes.push_back({entry.name, entry.outputs ? entry.outputs : "",
+                       entry.inputs ? entry.inputs : "", entry.deprecated != 0});
+  }
+  if (entries) {
+    CsoundLoader::csoundDisposeOpcodeList(csound, entries);
+  }
+  if (!complete) {
+    opcodes.clear();
+    error = "Csound could not list its opcodes";
+  }
+  return complete;
+}
+
 int CsoundRuntimeServices::runUtility(
     csound::CSOUND *csound, const std::string &utilityName,
     const std::vector<std::string> &arguments,
@@ -286,7 +328,8 @@ int CsoundRuntimeServices::runUtility(
 
 int CsoundRuntimeServices::runPerformance(
     csound::CSOUND *csound, const std::vector<std::string> &arguments,
-    const CsoundMessageCallback &onMessage) {
+    const CsoundMessageCallback &onMessage,
+    CsoundProgressCallback progress, OneShotMeters *meters) {
   if (!csound || !CsoundLoader::csoundCompile || !CsoundLoader::csoundStart ||
       !CsoundLoader::csoundPerformKsmps) {
     return csound::CSOUND_ERROR;
@@ -304,11 +347,12 @@ int CsoundRuntimeServices::runPerformance(
 
   int result = CsoundLoader::csoundCompile(
       csound, static_cast<int32_t>(argv.size()), argv.data());
-  return performCompiled(csound, result, onMessage);
+  return performCompiled(csound, result, onMessage, progress, meters);
 }
 
 int CsoundRuntimeServices::performCompiled(
-    csound::CSOUND *csound, int result, const CsoundMessageCallback &onMessage) {
+    csound::CSOUND *csound, int result, const CsoundMessageCallback &onMessage,
+    CsoundProgressCallback progress, OneShotMeters *meters) {
   while (CsoundLoader::csoundGetMessageCnt &&
          CsoundLoader::csoundGetMessageCnt(csound) > 0) {
     drainMessages(csound, onMessage);
@@ -325,17 +369,38 @@ int CsoundRuntimeServices::performCompiled(
     return result;
   }
 
-  size_t kcycle = 0;
+  const bool checkErrors = progress != nullptr;
+  const double rate = progress ? CsoundLoader::csoundGetSr(csound) : 0;
+  const int block = progress ? CsoundLoader::csoundGetKsmps(csound) : 0;
+  if (!std::isfinite(rate) || rate <= 0 || block <= 0) progress = nullptr;
+  const auto interval = progress
+      ? static_cast<uint64_t>(std::ceil(rate * 0.04 / block)) : 0;
+  uint64_t kcycle = 0;
+  uint64_t lastReport = 0;
+  const auto report = [&] {
+    progress(static_cast<uint64_t>(std::llround(kcycle * 1e6 * block / rate)));
+    lastReport = kcycle;
+  };
+  if (meters) meters->start(csound);
+  if (progress) report();
   while ((result = CsoundLoader::csoundPerformKsmps(csound)) == 0) {
-    if ((++kcycle & 127) == 0 && CsoundLoader::csoundGetMessageCnt &&
+    ++kcycle;
+    if (meters) meters->onCompletedBlock(kcycle);
+    if (progress && kcycle - lastReport >= interval) report();
+    if ((kcycle & 127) == 0 && CsoundLoader::csoundGetMessageCnt &&
         CsoundLoader::csoundGetMessageCnt(csound) > 0) {
       drainMessages(csound, onMessage);
     }
   }
+  if (progress && kcycle != lastReport) report();
   while (CsoundLoader::csoundGetMessageCnt &&
          CsoundLoader::csoundGetMessageCnt(csound) > 0) {
     drainMessages(csound, onMessage);
   }
+  // End of score can still mean Csound deleted notes with init errors.
+  if (result > 0 && checkErrors &&
+      (!CsoundLoader::csoundErrCnt || CsoundLoader::csoundErrCnt(csound) != 0))
+    return csound::CSOUND_ERROR;
   return result > 0 ? csound::CSOUND_SUCCESS : result;
 }
 

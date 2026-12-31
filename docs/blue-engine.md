@@ -1,5 +1,62 @@
 # Blue Engine playback and live edits
 
+## GPUI project playback
+
+The [GPUI workbench](../apps/blue/README.md#play-audio) plays a committed
+project through an ordinary Blue Engine server. The project session captures
+the document, revision, range, directory and grants. One cancellable
+[host compilation](../rust/crates/blue-host/src/lib.rs) produces the Score,
+controls, automation, effective clock and optional Mixer bindings. This
+includes Play requests without host grants. Java, JavaScript and local WAV access are
+independent project grants. Only use `--javascript` with trusted projects. The
+native host runs a bounded QuickJS VM on a worker, without Node or host APIs.
+This in-process VM shares the application process.
+
+1. [Player](../apps/blue/src/engine.rs) owns the run. Its background
+   worker uses the [native host adapter](../rust/crates/blue-host/src/engine.rs)
+   to launch a separate process, verify the private peer and negotiate
+   [qualified ordinary startup](../native/blue-engine/README.md#qualified-ordinary-startup).
+   The adapter submits the orchestra and Score, installs supported curves and
+   seeds initial controls before the first performance block. A Score submission
+   acknowledgement confirms receipt. Check diagnostics and terminal state for the
+   same pass to verify performance.
+2. Reconcile progress and completion through `GET_ENGINE_STATE`. The engine's
+   frame count and sample rate drive position relative to the committed range.
+   Increasing frames can share a lifecycle sequence. When requested, use
+   [acknowledged meter windows](../native/blue-engine/README.md#acknowledged-ordinary-mixer-windows)
+   for normalized RMS, peak and interval maximum. Attribute readings to the
+   active pass and compiled strip bindings.
+3. Repeat only after natural completion with positive progress and zero Csound
+   errors. Retire the old process before starting a fresh pass from the same
+   plan. Stop, close and supersession invalidate old results before teardown.
+   Cleanup commands require a proven peer. Reap the owned child if peer
+   identity cannot be established.
+
+The explicit CSD editor uses `--run-csound` with
+`BLUE_ENGINE_REPORT_PROGRESS=1`. Read `BLUE_PROGRESS` microseconds from stdout
+and the diagnostics from stderr. Use process exit status for completion.
+A project can use this service for a compatible fixed Score after a known
+capability mismatch. The current fallback requires Loop off and no compiled
+control, gate, panner or meter bindings. Other startup failures surface in
+Output. Standalone playback and disk generation have separate entry points.
+
+Run the [native engine tests](../native/blue-engine/README.md#testing) and
+[desktop checks](../apps/blue/README.md#checks) for lifecycle or wire
+changes. Run actual audio-device checks separately. Shared audio and live
+updates below describe Electron.
+
+## Managed engine transport
+
+GPUI and Electron use private IPC by default on macOS and Linux. Windows
+uses [authenticated loopback TCP](../native/blue-engine/README.md#running).
+For TCP, upgrade the desktop client and sidecar together. The parent pins a
+fresh server identity and authorizes one client identity per child on both
+the command and event sockets. Keep launch-name checks for process ownership.
+The [qualification record](../openspec/specs/host-execution/evidence.md#authenticated-engine-sockets)
+separates forced loopback checks from native Windows playback.
+
+## Electron shared playback
+
 When you change a Track's source, Blue changes which events reach the existing instruments.
 When you move a delay, Blue changes the order in which the mixer calls existing processors.
 When you replace an Orchestra instrument, Blue needs a fresh compiled program. These operations
@@ -63,7 +120,7 @@ One call to `csoundPerformKsmps` renders `ksmps` sample frames. The performance 
    playback advances from native sample frames. The UI never drives the audio clock.
 3. Csound runs the source instruments. They feed the generated buses. The generated
    [BlueMixer](../packages/blue-data/src/blue-data/csd-mixer-codegen.ts) processes strips,
-   sends, submixes and master, writes the outputs and clears accumulators for reuse.
+   Sends, Subchannels and Master, writes the outputs and clears accumulators for reuse.
    A live insert runs **inside** this processing order at its pre- or post-fader position.
 4. Complete the mixer block, consume queued channel batches and sample the meter mirror.
    A published mixer change earns an applied receipt only after the dispatcher ran and
@@ -455,7 +512,7 @@ processors can reuse their original storage. A startup allocation can stay
 resident in Csound until the session ends.
 
 Moving an effect preserves its instance. A move, destination change or
-subchannel removal can change several inputs at once. `blueMixerTopologyChanged`
+Subchannel removal can change several inputs at once. `blueMixerTopologyChanged`
 flags the adoption block. The generated mixer adds the difference between
 the preceding output sample and the first sample of the new mix on each
 Master channel, then ramps this correction to zero over 10 ms. The same
@@ -479,7 +536,7 @@ pending. See the [routing engine contract](../specs/132-dynamic-mixer-routing/co
 Adding or enabling a Send opens its gate over 5 ms, beginning with the first
 control block. The independent performed CSD applies the same ramp.
 Disabling or deleting an enabled Send stops that tap on the accepted block.
-The return continues to process any tail. To avoid a click without running
+The destination Subchannel continues to process any tail. To avoid a click without running
 the old route twice, the mixer starts each Master lane at its last output
 sample and fades the correction to zero over 10 ms. The performed disk CSD
 uses the same boundary. Closing an already disabled Send needs no correction.
@@ -487,35 +544,46 @@ uses the same boundary. Closing an already disabled Send needs no correction.
 Score edits keep the installed strip and effect identities. Blue projects the
 current automation onto matching parameters and takes Extra Render Time from
 the project. Changing the compiled panning configuration requires reopening
-audio. A newly added stereo return has one live Balance control in version 1.
+audio. A new stereo Subchannel has one live Balance control in version 1.
 Stereo Pan and Dual Pan need additional controls, so Blue leaves those edits
 pending until the next audio session.
 
 Engines advertising `live-mixer-route-automation-v1` also accept automation
-for new Send amounts and return levels and balance. Main stages new curves
+for new Send amounts and for the levels and balance of new Subchannels. Main stages new curves
 before the route edit. The native automation manager resolves their names
 against the active graph and evaluates the current project beat on adoption.
 The slot and incarnation keep old curves away from replacements. Main retires
-removed bindings after confirmation. Startup controls keep their Csound channels.
+removed bindings after confirmation. Electron keeps its startup bindings on Csound channels.
 See the [port lifecycle](../specs/132-dynamic-mixer-routing/contracts/engine.md#runtime-automation).
+
+Electron uses the original route automation capability. Rust also requires
+`live-mixer-route-automation-handoff-v1` before enabling automation on a new
+route. This guarantees that a pending manual write cannot displace a held
+curve on the next block. Older engines can continue to accept manual edits.
+
+An engine with `live-mixer-startup-send-automation-v1` also exposes a
+routing port for each saved Send in the initial graph. Its token and
+incarnation address that Send only while the same attachment owns it.
+See the [engine contract](../native/blue-engine/README.md#automation-on-mixer-routes)
+for initial curve staging, readiness and the recompile guard.
 
 ### Routing order, controls and metering
 
 The main process validates the complete proposed graph, including muted
 or disabled edges. One accepted revision changes the graph at a control
-block boundary. Sources run first. The mixer then processes returns in
+block boundary. Sources run first. The mixer then processes Subchannels in
 reverse postorder, traversing outputs before ordered Sends to match the
 saved mix. Master runs last. An earlier tap hears only the processing
 before its position. A separate output to the same bus adds a second path.
 
 The renderer identifies strips independently of their labels. A restored
-return needs a fresh native incarnation. Control messages from an earlier
+Subchannel needs a fresh native incarnation. Control messages from an earlier
 occupant cannot target the reused slot. Route meters also clear accumulated
 power and peak on reuse. The engine stores dynamic meter values in a bounded
-native buffer, avoiding Csound channels for unused returns. Fixed strips measure each block’s mean square with
+native buffer, avoiding Csound channels for unused Subchannels. Fixed strips measure each block’s mean square with
 `downsamp` over all `ksmps` samples. They average those values until the
 roughly 30 Hz peak update and take one square root. The raw display window
-matches the dynamic return meter and avoids a per-sample smoothed RMS
+matches the meter for a new Subchannel and avoids a per-sample smoothed RMS
 calculation. No meter participates in the Master signal path.
 
 ## What happens to instrument edits?
@@ -554,7 +622,7 @@ The generic `COMPILE_ORC` path rejects a runtime schedule or a running live mixe
 Where allowed, the engine joins the performer at a block boundary and rebuilds cached
 channel pointers around compilation. Live Orchestra and live effects each have a
 separate private definition protocol and both use the stock compiler. Editing
-effect source requires a fresh session. Live changes to subchannels and Sends
+effect source requires a fresh session. Live changes to Subchannels and Sends
 use the negotiated routing path.
 
 ## Verify a change

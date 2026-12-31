@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "projects": [
+    {
+      "path": "packages/blue-app/assets/examples/features/mixer.blue",
+      "sha256": "23c69812998a56980badba939078ad1cd9c234f5372ff8b0608fea6fef63fd9e",
+      "compile": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-260b-desktop-example-audio"
+      },
+      "playback": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-260b-desktop-example-audio"
+      },
+      "offlineAudio": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-260b-desktop-example-audio"
+      }
+    },
+    {
+      "path": "packages/blue-app/assets/examples/features/blueLiveMidi.blue",
+      "sha256": "cddcbf3ef832c5705f98f02a425908a2650929780bde4a39cb5d7a2d8c2f405d",
+      "compile": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-260b-desktop-example-audio"
+      },
+      "playback": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-260b-desktop-example-audio"
+      },
+      "offlineAudio": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-260b-desktop-example-audio"
+      }
+    },
+    {
+      "path": "packages/blue-app/assets/examples/soundObjects/lineObject2.blue",
+      "sha256": "9b99964e292befb3d70dffd6f98602ed3775f73e0be60d2347ac9ae33b3487f6",
+      "compile": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-356-score-examples"
+      },
+      "playback": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-356-score-examples"
+      },
+      "offlineAudio": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-356-score-examples"
+      }
+    },
+    {
+      "path": "packages/blue-app/assets/examples/soundObjects/pianoRoll.blue",
+      "sha256": "d80f15a9a1587513a6bbc6b9963415528f60f8beebacb5e81e359e6a362e8975",
+      "compile": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-356-score-examples"
+      },
+      "playback": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-356-score-examples"
+      },
+      "offlineAudio": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-356-score-examples"
+      }
+    },
+    {
+      "path": "packages/blue-app/assets/examples/soundObjects/tracker.blue",
+      "sha256": "1f6c91599eeca633260e0af84f9da3bdf18077e0e7712b7a97be26a5cb34f1fa",
+      "compile": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-371-tracker-playback"
+      },
+      "playback": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-371-tracker-playback"
+      },
+      "offlineAudio": {
+        "status": "verified",
+        "evidence": "openspec/specs/desktop-workbench/evidence.md#phase-371-tracker-playback"
+      }
+    }
+  ]
+}

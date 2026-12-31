@@ -1,3 +1,8 @@
+import {
+  loadSoundObjectSnapshot,
+  loadEffectSnapshot,
+  requireOnlyBsbLineOrderWarnings,
+} from './snapshot-xml';
 import { LiveMachinePlacementError } from './machine-live-eligibility';
 import {
   BlueData,
@@ -27,7 +32,6 @@ import {
   PianoRoll,
   FieldDef,
   Column,
-  loadSoundObjectFromXML,
 } from '@blue/data';
 import { ParameterHelper } from '@blue/data';
 
@@ -499,7 +503,7 @@ export function applyBlueLivePatch(data: BlueData, patch: BlueLivePatch): boolea
         for (const entry of data.getSoundObjectLibrary().getEntries()) {
           references.register(entry.libraryId, entry.object);
         }
-        const soundObject = loadSoundObjectFromXML(serialized, references);
+        const soundObject = loadSoundObjectSnapshot(serialized, references);
         if (!soundObject || !isBlueLiveSoundObjectType(soundObject.constructor.name)) {
           return false;
         }
@@ -549,10 +553,6 @@ export function applyBlueLivePatch(data: BlueData, patch: BlueLivePatch): boolea
       return liveData.getLiveObjectSets().applySet(patch.index, liveData.getLiveObjectBins());
     }
   }
-}
-
-function createEffectFromXml(effectXml: string): Effect {
-  return Effect.loadFromXML(Element.parse(effectXml));
 }
 
 function generateUniqueSubChannelName(existingNames: ReadonlySet<string>): string {
@@ -626,7 +626,7 @@ export function applyEffectEditablePatchToEffect(
   let changed = false;
 
   if (patch.effectXml !== undefined) {
-    const loaded = createEffectFromXml(patch.effectXml);
+    const loaded = loadEffectSnapshot(patch.effectXml);
     effect.setName(loaded.getName());
     effect.setEnabled(loaded.isEnabled());
     effect.setNumIns(loaded.getNumIns());
@@ -634,7 +634,13 @@ export function applyEffectEditablePatchToEffect(
     effect.setStyle(loaded.getStyle());
     effect.setCode(loaded.getCode());
     effect.setComments(loaded.getComments());
-    effect.getGraphicInterface().loadFromXML(loaded.getGraphicInterface().saveAsXML());
+    effect
+      .getGraphicInterface()
+      .loadFromXML(
+        loaded.getGraphicInterface().saveAsXML(),
+        undefined,
+        requireOnlyBsbLineOrderWarnings,
+      );
     effect.getOpcodeList().clear();
     effect.getOpcodeList().addAll(loaded.getOpcodeList());
     changed = true;
@@ -808,7 +814,7 @@ function applyMixerPatchToChain(
       if (!effectXml) {
         return false;
       }
-      const effect = createEffectFromXml(effectXml);
+      const effect = loadEffectSnapshot(effectXml);
       getMixerEntrySnapshotId(effect, patch.entryId);
       const insertIndex = patch.insertIndex ?? chain.length;
       chain.splice(Math.min(Math.max(insertIndex, 0), chain.length), 0, effect);
@@ -863,7 +869,7 @@ function applyMixerPatchToChain(
 
       const current = chain[index] as Effect;
       if (patch.patch.effectXml !== undefined) {
-        const nextEffect = createEffectFromXml(patch.patch.effectXml);
+        const nextEffect = loadEffectSnapshot(patch.patch.effectXml);
         getMixerEntrySnapshotId(nextEffect, patch.entryId);
         chain[index] = nextEffect;
         return true;
@@ -919,7 +925,7 @@ function applyMixerPatchToChain(
         const copy =
           entry.kind === 'send'
             ? createPastedSend(mixer, entry)
-            : (createEffectFromXml(entry.effectXml!).deepCopy() as Effect);
+            : (loadEffectSnapshot(entry.effectXml!).deepCopy() as Effect);
         getMixerEntrySnapshotId(copy, patch.newEntryIds?.[index] ?? crypto.randomUUID());
         return copy;
       });

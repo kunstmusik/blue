@@ -1,0 +1,141 @@
+{
+  "toolchain": "cargo 1.100.1 (3acc79c0c 2026-11-05) (Homebrew)",
+  "samples": [
+    {
+      "incremental": false,
+      "scope": "ui",
+      "i": -1,
+      "warmup": true,
+      "seconds": 3.522208916954696,
+      "built": ["blue-data", "blue-gpui-probe"]
+    },
+    {
+      "incremental": false,
+      "scope": "ui",
+      "i": 0,
+      "warmup": false,
+      "seconds": 1.8850128343328834,
+      "built": ["blue-gpui-probe"]
+    },
+    {
+      "incremental": false,
+      "scope": "ui",
+      "i": 1,
+      "warmup": false,
+      "seconds": 1.793038667179644,
+      "built": ["blue-gpui-probe"]
+    },
+    {
+      "incremental": false,
+      "scope": "ui",
+      "i": 2,
+      "warmup": false,
+      "seconds": 1.93328637490049,
+      "built": ["blue-gpui-probe"],
+      "frameSeconds": 1.922452500090003,
+      "frame": "FRAME Bounds { origin: Point { x: 141px, y: 108px }, size: Size { 1230px \u00d7 833px } }"
+    },
+    {
+      "incremental": false,
+      "scope": "data",
+      "i": -1,
+      "warmup": true,
+      "seconds": 2.873990333173424,
+      "built": ["blue-data", "blue-gpui-probe"]
+    },
+    {
+      "incremental": false,
+      "scope": "data",
+      "i": 0,
+      "warmup": false,
+      "seconds": 2.8676826669834554,
+      "built": ["blue-data", "blue-gpui-probe"]
+    },
+    {
+      "incremental": false,
+      "scope": "data",
+      "i": 1,
+      "warmup": false,
+      "seconds": 2.854363459162414,
+      "built": ["blue-data", "blue-gpui-probe"]
+    },
+    {
+      "incremental": false,
+      "scope": "data",
+      "i": 2,
+      "warmup": false,
+      "seconds": 3.1529458328150213,
+      "built": ["blue-data", "blue-gpui-probe"],
+      "frameSeconds": 3.155988208949566,
+      "frame": "FRAME Bounds { origin: Point { x: 141px, y: 108px }, size: Size { 1230px \u00d7 833px } }"
+    },
+    {
+      "incremental": true,
+      "scope": "ui",
+      "i": -1,
+      "warmup": true,
+      "seconds": 4.645917958114296,
+      "built": ["blue-data", "blue-gpui-probe"]
+    },
+    {
+      "incremental": true,
+      "scope": "ui",
+      "i": 0,
+      "warmup": false,
+      "seconds": 2.038493790663779,
+      "built": ["blue-gpui-probe"]
+    },
+    {
+      "incremental": true,
+      "scope": "ui",
+      "i": 1,
+      "warmup": false,
+      "seconds": 1.8970033330842853,
+      "built": ["blue-gpui-probe"]
+    },
+    {
+      "incremental": true,
+      "scope": "ui",
+      "i": 2,
+      "warmup": false,
+      "seconds": 1.7961098751984537,
+      "built": ["blue-gpui-probe"],
+      "frameSeconds": 1.9195564999245107,
+      "frame": "FRAME Bounds { origin: Point { x: 141px, y: 108px }, size: Size { 1230px \u00d7 833px } }"
+    },
+    {
+      "incremental": true,
+      "scope": "data",
+      "i": -1,
+      "warmup": true,
+      "seconds": 2.333847500383854,
+      "built": ["blue-data", "blue-gpui-probe"]
+    },
+    {
+      "incremental": true,
+      "scope": "data",
+      "i": 0,
+      "warmup": false,
+      "seconds": 2.2763017090037465,
+      "built": ["blue-data", "blue-gpui-probe"]
+    },
+    {
+      "incremental": true,
+      "scope": "data",
+      "i": 1,
+      "warmup": false,
+      "seconds": 2.2130340416915715,
+      "built": ["blue-data", "blue-gpui-probe"]
+    },
+    {
+      "incremental": true,
+      "scope": "data",
+      "i": 2,
+      "warmup": false,
+      "seconds": 2.299657540861517,
+      "built": ["blue-data", "blue-gpui-probe"],
+      "frameSeconds": 1.9716970003210008,
+      "frame": "FRAME Bounds { origin: Point { x: 141px, y: 108px }, size: Size { 1230px \u00d7 833px } }"
+    }
+  ]
+}

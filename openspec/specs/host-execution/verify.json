@@ -1,0 +1,121 @@
+{
+  "mode": "unchanged",
+  "rounds": 3,
+  "warmups": 1,
+  "runtime": {
+    "platform": "darwin",
+    "release": "27.0.0",
+    "arch": "arm64",
+    "cpu": "Apple M3 Pro",
+    "node": "v26.13.1",
+    "rust": "rustc 1.91.0 (f8297e351 2025-10-28)",
+    "wasmDevOptLevel": "0",
+    "revision": "d88265794e336344e660acc28a00654d12b55b11",
+    "timestamp": "2026-12-18T02:27:34.745Z"
+  },
+  "samples": [
+    {
+      "scenario": "verify",
+      "i": -1,
+      "warmup": true,
+      "ms": 8955.603875,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 109 ms",
+        "TypeScript build and validation 78 ms",
+        "Reference 1365.7 ms",
+        "native 3129.2 ms",
+        "node 662.5 ms",
+        "chromium 1715.9 ms",
+        "All parity comparisons passed 6873.4 ms",
+        "Total parity time 7062 ms",
+        "TypeScript build and validation 49 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.02s",
+        "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s",
+        "    Finished `release` profile [optimized] target(s) in 0.02s",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s"
+      ]
+    },
+    {
+      "scenario": "verify",
+      "i": 0,
+      "warmup": false,
+      "ms": 8768.654916000001,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 108 ms",
+        "TypeScript build and validation 76 ms",
+        "Reference 1365.8 ms",
+        "native 2982.9 ms",
+        "node 655.4 ms",
+        "chromium 1679.9 ms",
+        "All parity comparisons passed 6684.2 ms",
+        "Total parity time 6870 ms",
+        "TypeScript build and validation 51 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.02s",
+        "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s",
+        "    Finished `release` profile [optimized] target(s) in 0.02s",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s"
+      ]
+    },
+    {
+      "scenario": "verify",
+      "i": 1,
+      "warmup": false,
+      "ms": 8759.311374999997,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 109 ms",
+        "TypeScript build and validation 79 ms",
+        "Reference 1384.7 ms",
+        "native 2961.3 ms",
+        "node 668.0 ms",
+        "chromium 1677.0 ms",
+        "All parity comparisons passed 6691.2 ms",
+        "Total parity time 6880 ms",
+        "TypeScript build and validation 49 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.02s",
+        "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s",
+        "    Finished `release` profile [optimized] target(s) in 0.02s",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s"
+      ]
+    },
+    {
+      "scenario": "verify",
+      "i": 2,
+      "warmup": false,
+      "ms": 8863.793000000001,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 110 ms",
+        "TypeScript build and validation 78 ms",
+        "Reference 1397.2 ms",
+        "native 3042.0 ms",
+        "node 675.7 ms",
+        "chromium 1686.6 ms",
+        "All parity comparisons passed 6801.8 ms",
+        "Total parity time 6992 ms",
+        "TypeScript build and validation 49 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.02s",
+        "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s",
+        "    Finished `release` profile [optimized] target(s) in 0.02s",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s"
+      ]
+    }
+  ],
+  "summary": {
+    "verify": {
+      "medianMs": 8768.654916000001,
+      "p95Ms": null,
+      "diskBytes": 1783846744
+    }
+  }
+}

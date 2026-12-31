@@ -1447,10 +1447,13 @@ export class UnifiedLibraryProjectAdapter {
       if (!entry) {
         throw new Error('Project Effect not found');
       }
-      return {
-        displayName: entry.getName() || 'Unnamed Effect',
-        value: Effect.loadFromXML(entry.saveAsXML()),
-      };
+      // A retained Java envelope can carry a warning on every reload.
+      // Preserve it for the receipt instead of failing the detached copy.
+      let diagnostics: readonly XmlDiagnostic[] | undefined;
+      const value = Effect.loadFromXML(entry.saveAsXML(), undefined, (issues) => {
+        diagnostics = issues;
+      });
+      return { displayName: entry.getName() || 'Unnamed Effect', value, diagnostics };
     }
     const library = project.data.getSoundObjectLibrary();
     const member = library.getObjectById(locator.libraryId);

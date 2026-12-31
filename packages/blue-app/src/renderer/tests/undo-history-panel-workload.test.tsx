@@ -55,31 +55,42 @@ function projectionAt(
   length: number,
   cursor: number,
   revision: number,
+  entries = WORKLOAD,
 ): ProjectHistoryStateProjection {
   return {
     canUndo: cursor > 0,
     canRedo: cursor < length,
-    undoLabel: cursor > 0 ? WORKLOAD[cursor - 1]!.label : null,
-    redoLabel: cursor < length ? WORKLOAD[cursor]!.label : null,
+    undoLabel: cursor > 0 ? entries[cursor - 1]!.label : null,
+    redoLabel: cursor < length ? entries[cursor]!.label : null,
     cursor,
     length,
     retainedBytes: length * 8,
     savedStateId: null,
-    stateId: cursor > 0 ? WORKLOAD[cursor - 1]!.afterStateId : 's0',
+    stateId: cursor > 0 ? entries[cursor - 1]!.afterStateId : 's0',
     revision,
   };
 }
 
-function rowLabels(container: HTMLDivElement): string[] {
-  return Array.from(container.querySelectorAll('[role="listitem"]')).map(
-    (row) => row.textContent ?? '',
-  );
+function expectAppliedRows(labels: string[]) {
+  const rows = Array.from(container.querySelectorAll('[role="listitem"]'));
+  expect(rows.map((row) => row.textContent?.replace(/\d\d:\d\d:\d\d/, ''))).toEqual(labels);
+  expect(rows.every((row) => row.getAttribute('data-history-state') === 'applied')).toBe(true);
+  expect(container.querySelectorAll('[role="separator"]')).toHaveLength(0);
 }
 
-function rowStates(container: HTMLDivElement): string[] {
-  return Array.from(container.querySelectorAll('[role="listitem"]')).map(
-    (row) => row.getAttribute('data-history-state') ?? '',
-  );
+function publishCursor(cursor: number, revision: number) {
+  act(() => {
+    setProjectHistoryProjection(projectionAt(WORKLOAD_SIZE, cursor, revision));
+    setProjectHistoryEntries(snapshotAt(WORKLOAD_SIZE, cursor));
+  });
+  const rows = container.querySelectorAll('[role="listitem"], [role="separator"]');
+  const undone = WORKLOAD_SIZE - cursor;
+  const expected = Array<string>(undone).fill('undone');
+  if (undone) expected.push('separator');
+  expected.push(...Array<string>(cursor).fill('applied'));
+  expect(
+    Array.from(rows, (row) => row.getAttribute('data-history-state') ?? row.getAttribute('role')),
+  ).toEqual(expected);
 }
 
 function expectedLabels(length: number): string[] {
@@ -121,7 +132,44 @@ afterEach(() => {
 });
 
 describe('UndoHistoryPanel 100-action workload (spec 106 SC-002)', () => {
-  it('tracks 100 mixed commits, undoes, redoes, and a branch discard exactly', () => {
+  it('keeps labels and the divider aligned through 120 mixed actions on one mount', () => {
+    let revision = 0;
+    let entries: WorkloadEntry[] = [];
+    function publish(cursor: number) {
+      revision += 1;
+      act(() => {
+        setProjectHistoryProjection(projectionAt(entries.length, cursor, revision, entries));
+        setProjectHistoryEntries({ documentId: 'doc-1', revision, cursor, entries });
+      });
+      const rows = container.querySelectorAll('[role="listitem"], [role="separator"]');
+      const actual = Array.from(rows, (row) => [
+        row.getAttribute('data-history-state') ?? row.getAttribute('role'),
+        row.textContent?.replace(/\d\d:\d\d:\d\d/, ''),
+      ]);
+      const expected = entries
+        .map((entry, i) => [i < cursor ? 'applied' : 'undone', entry.label])
+        .reverse();
+      if (cursor < entries.length)
+        expected.splice(entries.length - cursor, 0, ['separator', 'Current']);
+      expect(actual).toEqual(expected);
+    }
+
+    for (let cycle = 0; cycle < 20; cycle += 1) {
+      const index = cycle * 3;
+      entries = [...entries, WORKLOAD[index]!];
+      publish(entries.length);
+      entries = [...entries, WORKLOAD[index + 1]!];
+      publish(entries.length);
+      publish(entries.length - 1); // Undo
+      publish(entries.length); // Redo
+      publish(entries.length - 1); // Undo before branching
+      entries = [...entries.slice(0, -1), WORKLOAD[index + 2]!];
+      publish(entries.length);
+    }
+    expect(revision).toBe(120);
+  });
+
+  it('tracks all 100 consecutive commits in order', () => {
     // 100 commits: after each publication the list shows every entry applied,
     // most recent first, with no duplicates or reordering.
     for (let i = 1; i <= WORKLOAD_SIZE; i += 1) {
@@ -129,37 +177,24 @@ describe('UndoHistoryPanel 100-action workload (spec 106 SC-002)', () => {
         setProjectHistoryProjection(projectionAt(i, i, i));
         setProjectHistoryEntries(snapshotAt(i, i));
       });
-      const labels = rowLabels(container).map((label) => label.replace(/\d\d:\d\d:\d\d/, ''));
-      expect(labels).toEqual(expectedLabels(i));
-      expect(rowStates(container).every((state) => state === 'applied')).toBe(true);
+      expectAppliedRows(expectedLabels(i));
     }
+  });
 
-    // Undo the entire span: the cursor moves down one row per publication and
-    // the undone rows stay listed, muted, above the divider.
-    for (let cursor = WORKLOAD_SIZE - 1; cursor >= 0; cursor -= 1) {
-      act(() => {
-        setProjectHistoryProjection(
-          projectionAt(WORKLOAD_SIZE, cursor, 2 * WORKLOAD_SIZE - cursor),
-        );
-        setProjectHistoryEntries(snapshotAt(WORKLOAD_SIZE, cursor));
-      });
-      const states = rowStates(container);
-      expect(states).toHaveLength(WORKLOAD_SIZE);
-      expect(states.filter((state) => state === 'undone')).toHaveLength(WORKLOAD_SIZE - cursor);
-      expect(states.filter((state) => state === 'applied')).toHaveLength(cursor);
-    }
-    expect(container.querySelectorAll('[role="separator"]')).toHaveLength(1);
+  // Each case starts from the exact preceding snapshot. Check all 100 cursor
+  // transitions, including the position of the divider among the muted rows.
+  it.each([WORKLOAD_SIZE, WORKLOAD_SIZE / 2])(
+    'undoes 50 entries starting at cursor %i',
+    (start) => {
+      for (let cursor = start; cursor >= start - WORKLOAD_SIZE / 2; cursor -= 1) {
+        publishCursor(cursor, 2 * WORKLOAD_SIZE - cursor);
+      }
+    },
+  );
 
-    // Redo half the span.
-    for (let cursor = 1; cursor <= WORKLOAD_SIZE / 2; cursor += 1) {
-      act(() => {
-        setProjectHistoryProjection(
-          projectionAt(WORKLOAD_SIZE, cursor, 3 * WORKLOAD_SIZE + cursor),
-        );
-        setProjectHistoryEntries(snapshotAt(WORKLOAD_SIZE, cursor));
-      });
-      const states = rowStates(container);
-      expect(states.filter((state) => state === 'applied')).toHaveLength(cursor);
+  it('redoes half the history and discards the redo branch on a new commit', () => {
+    for (let cursor = 0; cursor <= WORKLOAD_SIZE / 2; cursor += 1) {
+      publishCursor(cursor, 3 * WORKLOAD_SIZE + cursor);
     }
 
     // A new commit at the half-way point discards the redo branch: the stack
@@ -188,9 +223,6 @@ describe('UndoHistoryPanel 100-action workload (spec 106 SC-002)', () => {
       });
     });
 
-    const labels = rowLabels(container).map((label) => label.replace(/\d\d:\d\d:\d\d/, ''));
-    expect(labels).toEqual(['Branched Final', ...expectedLabels(WORKLOAD_SIZE / 2)]);
-    expect(rowStates(container).every((state) => state === 'applied')).toBe(true);
-    expect(container.querySelectorAll('[role="separator"]')).toHaveLength(0);
+    expectAppliedRows(['Branched Final', ...expectedLabels(WORKLOAD_SIZE / 2)]);
   });
 });

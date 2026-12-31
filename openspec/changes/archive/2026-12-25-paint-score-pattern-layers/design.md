@@ -1,0 +1,23 @@
+## Context and decisions
+
+Phase 201a. Pattern Layer Group steps need direct editing on the shared Score ruler. The PatternObject editor addresses a different format.
+
+Use project/score/patterns.rs for row data and project/operation.rs for typed named fields. Project stable group and row keys, ordered active indices and patternBeatsLength without allocating an object per occurrence. Preserve Rust XML validation. Missing patternBeatsLength defaults to 4. Reject malformed values and integers outside 1–2147483647 on load and reject invalid edits atomically. Electron’s malformed display fallback cannot occur after this loader. Store complete 16-bit blocks through the final active index, exactly 16 zero bits for an empty row. Keep source objects, gates, colors and processor chains untouched. A checked upper bound on indices and batch size must precede allocation, including rounding to 16-step blocks. Report the bound and compare ordinary and far-index behavior with Electron.
+
+Compute each row’s beat extent using checked (last active index + 1) × patternBeatsLength, or zero when empty. Combine the maximum across rows with other Score extents. Refresh after paint, erase, length changes, undo, redo and reload. Ignore storage padding. Preserve the Phase 199a header source actions when removing the bar.
+
+Use timeline/drag.rs to own press, preview, release and cancellation. Resolve floor(local beat / step length) with the shared axis, reject invalid coordinates and draw only visible cells. Latch the opposite of the first cell and the original row. Fill skipped indices including reverse travel. Preview in disposable state, then submit one sparse batch. Abort before transport on Escape, blur, activation loss, changed geometry, document, revision, row, navigation or frame. Keep PatternObject steps and normal object placement independent.
+
+Open Set Step Length… from the Pattern Layer Group spacer context menu, including on empty groups. Prefill a Step length (beats) field from the captured group. Keep invalid input visible with an error and disable Apply until valid. Apply or Enter submits one validated group operation. Cancel, Escape, window closure or stale target discards the draft without editing.
+
+## Electron UI reference
+
+Inspect packages/blue-app/src/renderer/components/workbench/panels/ScorePanel.tsx at 324a652b6. Relative references below use the panels directory or the named package source root.
+
+ScorePanel.tsx and score/layer-groups/PatternsLayerGroupCanvas.tsx, renderer/tests/patterns-layer-group-canvas.test.tsx, renderer/browser/patterns-layer-group-canvas.browser.test.tsx and shared/patterns-layer-group-canvas.test.ts. Set Step Length… is a GPUI addition. Electron has the updatePatternBeatsLength patch, shared/patterns-layer-group-canvas.test.ts and renderer/stores/project-store/score-snapshot-reducer.ts, but no renderer dispatch at this revision. Use the existing layer height dialog as the visual reference for numeric entry. Compare empty grid, solid active blocks, source header, shared ruler and one playhead.
+
+The [Score panel audit](../../specs/desktop-workbench/panel-review.md) at ecbd0b403 records aligned beat starts, header column and row spacing, with transport wrapping in the constrained view. That resting view cannot verify this interaction. Before implementation capture the running dark Electron Score on macOS at 1200 × 768, 100% and 900 × 650, 120%, scale 2. Start with a disposable rust/fixtures/sine.blue copy, add the rows in task 1.1 and record exact state and revision. Match GPUI with the same inputs. Use Body 13/16 regular, 28–32 unit menu rows, semantic menu and focus colors, keyboard traversal and explicit disabled states. Retain Blue’s compact toolbar. Record deviations and distinguish headless checks from native input on macOS, Linux and Windows.
+
+## Constitution and license review
+
+Original GPL-3.0-or-later Rust and GPUI work under LICENSING.md. Electron provides behavioral and visual references only. Retain existing MIT notices. No incorporated source, assets, runtime, build or packaging dependencies, Node services, native bindings or permission changes. Keep .blue canonical, portable calculations host-neutral and execution opt-in. Publish durable changes through typed ProjectDocument operations and ProjectHistory after Workbench settles competing drafts. Preserve opaque inverses, revision checks and playback reconciliation. Use named fields for public edits, typed native rejection and existing WASM diagnostic conventions. Reject private replay forms. Recheck these boundaries after implementation.

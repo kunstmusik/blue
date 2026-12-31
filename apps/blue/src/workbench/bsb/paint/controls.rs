@@ -1,0 +1,269 @@
+use super::super::{line, numeric::SLIDER_THUMB_RADIUS as THUMB_RADIUS};
+use super::*;
+
+use blue_data::project::BsbLine;
+use std::f32::consts::PI;
+
+const SLIDER_FILL: u32 = 0x66b1fd;
+const SLIDER_THUMB: u32 = 0x26334c;
+const KNOB_INDEX: u32 = 0x608ec0;
+const KNOB_INDEX_EDGE: u32 = 0x101010;
+
+impl Canvas<'_> {
+    pub(super) fn knob(&mut self, rect: Rect, fraction: f32) {
+        let center = (rect.x + rect.w / 2., rect.y + rect.h / 2.);
+        let diameter = rect.w.min(rect.h) - 2.;
+        if diameter <= 0. {
+            return;
+        }
+        let radius = diameter / 2.;
+        let sweep = 1.5 * PI;
+        let start = 0.75 * PI;
+        let rotation = start + sweep * fraction;
+        let center_radius = 0.65 * radius;
+        let index_radius = diameter / 18.;
+        let index_edge = (diameter / 40.).max(0.5);
+        let polar = |r| (center.0 + r * rotation.cos(), center.1 + r * rotation.sin());
+
+        let track = |canvas: &Canvas<'_>, mut builder: PathBuilder, sweep: f32| {
+            let at = |angle: f32| {
+                canvas.point(
+                    center.0 + radius * angle.cos(),
+                    center.1 + radius * angle.sin(),
+                )
+            };
+            let scaled_radius = px(radius * canvas.scale);
+            builder.move_to(canvas.point(center.0, center.1));
+            builder.line_to(at(start));
+            builder.arc_to(
+                point(scaled_radius, scaled_radius),
+                px(0.),
+                sweep > PI,
+                true,
+                at(start + sweep),
+            );
+            builder.close();
+            builder
+        };
+
+        self.path(
+            track(self, PathBuilder::fill(), sweep),
+            rgb(PLOT).opacity(0.25),
+        );
+        if fraction > 0.001 {
+            self.path(
+                track(self, PathBuilder::fill(), sweep * fraction),
+                rgb(TRACK),
+            );
+        }
+        self.path(
+            track(self, PathBuilder::stroke(px(0.5 * self.scale)), sweep),
+            rgb(PLOT),
+        );
+        self.circle(center.0, center.1, center_radius, rgb(PLOT));
+
+        self.polyline(
+            [polar(radius / 2.), polar(radius - 2.)],
+            (diameter / 30.).max(1.5),
+            rgb(KNOB_INDEX),
+        );
+        // A rounded capsule has the same silhouette as the rotated SVG notch.
+        let index = [center, polar(center_radius)];
+        self.polyline(index, 2. * index_radius + index_edge, rgb(KNOB_INDEX_EDGE));
+        self.polyline(index, 2. * index_radius - index_edge, rgb(TRACK));
+    }
+
+    pub(super) fn slider(&mut self, rect: Rect, orientation: BsbOrientation, value: f32) {
+        const TRACK_WIDTH: f32 = 4.;
+        let cx = rect.x + rect.w / 2.;
+        let cy = rect.y + rect.h / 2.;
+
+        let (rail, filled, x, y) = match orientation {
+            BsbOrientation::Horizontal => {
+                let length = (rect.w - 2. * THUMB_RADIUS).max(0.);
+                let rail = Rect {
+                    x: rect.x + THUMB_RADIUS,
+                    y: cy - TRACK_WIDTH / 2.,
+                    w: length,
+                    h: TRACK_WIDTH,
+                };
+                let filled = Rect {
+                    w: length * value,
+                    ..rail
+                };
+                (rail, filled, rail.x + filled.w, cy)
+            }
+            BsbOrientation::Vertical => {
+                let length = (rect.h - 2. * THUMB_RADIUS).max(0.);
+                let rail = Rect {
+                    x: cx - TRACK_WIDTH / 2.,
+                    y: rect.y + THUMB_RADIUS,
+                    w: TRACK_WIDTH,
+                    h: length,
+                };
+                let y = rail.y + length * (1. - value);
+                let filled = Rect {
+                    y,
+                    h: length * value,
+                    ..rail
+                };
+                (rail, filled, cx, y)
+            }
+        };
+
+        self.rect(rail, 2., rgb(TRACK));
+        self.rect(filled, 2., rgb(SLIDER_FILL));
+        self.circle(x, y, THUMB_RADIUS, rgb(SLIDER_FILL));
+        self.circle(x, y, THUMB_RADIUS - 2., rgb(SLIDER_THUMB));
+    }
+
+    pub(super) fn checkbox(&mut self, rect: Rect, selected: bool) {
+        let (x, y) = (rect.x, rect.y);
+        self.boxed(
+            Rect {
+                x,
+                y,
+                w: 12.5,
+                h: 12.5,
+            },
+            2.,
+            rgb(SLIDER_THUMB),
+            rgb(TRACK),
+        );
+        if selected {
+            self.polyline(
+                [(x + 2., y + 6.), (x + 5., y + 9.), (x + 10., y + 4.)],
+                2.,
+                rgb(crate::style::palette::BSB_VALUE),
+            );
+        }
+    }
+
+    pub(super) fn xy(&mut self, item: &Placed, x_axis: &BsbAxis, y_axis: &BsbAxis) {
+        let plane = item.body;
+        let (x, y) = xy_position(plane, x_axis, y_axis);
+        self.boxed(
+            item.outer,
+            4.,
+            rgb(palette::SURFACE).opacity(0.3),
+            rgba(SOFT_BORDER),
+        );
+        self.rect(plane, 0., rgb(INPUT));
+        self.clipped(plane, |canvas| {
+            canvas.rect(Rect { x, w: 1., ..plane }, 0., rgba(FAINT_BORDER));
+            canvas.rect(Rect { y, h: 1., ..plane }, 0., rgba(FAINT_BORDER));
+            canvas.circle(x, y, 4., rgb(palette::PRIMARY));
+        });
+        if let Some(row) = item.value {
+            self.clipped(row, |canvas| {
+                canvas.rect(Rect { h: 1., ..row }, 0., rgba(FAINT_BORDER));
+                let text = format!("x: {:.2}   y: {:.2}", x_axis.value, y_axis.value);
+                canvas.text(
+                    row,
+                    &text,
+                    font("Roboto"),
+                    12.,
+                    rgb(palette::MUTED),
+                    TextAlign::Center,
+                );
+            });
+        }
+    }
+
+    pub(super) fn line_object(
+        &mut self,
+        item: &Placed,
+        width: f32,
+        height: f32,
+        lines: &[BsbLine],
+        selected: usize,
+    ) {
+        self.boxed(item.outer, 4., rgb(INPUT), rgba(SOFT_BORDER));
+
+        // The Electron SVG centers its authored viewbox in the plot's flex slot.
+        let body = item.body;
+        if let Some((plot, ratio)) = line::plot(body, width, height) {
+            self.clipped(body, |canvas| {
+                canvas.rect(plot, 0., rgb(PLOT));
+                let edge = 0.5;
+                canvas.boxed(
+                    Rect {
+                        x: plot.x - edge,
+                        y: plot.y - edge,
+                        w: plot.w + 2. * edge,
+                        h: plot.h + 2. * edge,
+                    },
+                    0.,
+                    rgba(0),
+                    rgb(crate::style::palette::BSB_CONTROL),
+                );
+                for (index, curve) in lines.iter().enumerate() {
+                    if index != selected {
+                        canvas.plot_line(plot, curve, false, ratio);
+                    }
+                }
+                if let Some(curve) = lines.get(selected) {
+                    canvas.plot_line(plot, curve, true, ratio);
+                }
+            });
+        }
+
+        if let Some(row) = item.value {
+            self.rect(Rect { h: 1., ..row }, 0., rgba(SOFT_BORDER));
+            let fallback = format!("Line {}", selected + 1);
+            let label = lines.get(selected).map_or("No lines", |curve| {
+                if curve.name.is_empty() {
+                    fallback.as_str()
+                } else {
+                    curve.name.as_str()
+                }
+            });
+            let [left, right] = line::selector(row);
+            for (button, direction) in [(left, Chevron::Left), (right, Chevron::Right)] {
+                self.boxed(button, 4., rgba(0), rgba(SOFT_BORDER));
+                self.chevron(
+                    (button.x + button.w / 2., button.y + button.h / 2.),
+                    12.,
+                    direction,
+                    rgb(palette::MUTED),
+                );
+            }
+            self.text(
+                inset_x(row, 36.),
+                label,
+                font(self.cx.theme().mono_font_family.clone()),
+                12.,
+                rgb(crate::style::palette::BSB_LABEL),
+                TextAlign::Center,
+            );
+        }
+    }
+
+    fn plot_line(&mut self, plot: Rect, line: &BsbLine, selected: bool, ratio: f32) {
+        let [r, g, b, _] = (line.color as u32).rotate_left(8).to_be_bytes();
+        let channel = |value: u8| {
+            if selected {
+                u32::from(value)
+            } else {
+                (f32::from(value) * 0.7) as u32
+            }
+        };
+        let color = rgb(channel(r) << 16 | channel(g) << 8 | channel(b));
+        let points = || {
+            line.points
+                .iter()
+                .map(|p| line::point_position(plot, line, *p))
+                .filter(|(x, y)| x.is_finite() && y.is_finite())
+        };
+
+        if line.points.len() >= 2 {
+            self.polyline(points(), if selected { 2.2 } else { 1.8 }, color);
+        }
+        if selected {
+            for (x, y) in points() {
+                self.circle(x, y, 3.5 * ratio + 0.6, color);
+                self.circle(x, y, 3.5 * ratio - 0.6, rgb(PLOT));
+            }
+        }
+    }
+}

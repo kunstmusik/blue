@@ -1,149 +1,65 @@
-# blue-electron Agent Guidance
+# Working on Blue 3
 
-This file contains stable, cross-cutting rules for coding agents. Feature-specific
-requirements belong in `specs/<feature>/`; historical changes belong in git history.
-The governing rules are in `.specify/memory/constitution.md`.
-See the [maintainer documentation index](docs/README.md) for project-wide
-guidance and where to record feature decisions and evidence.
+Blue’s main app is the [Rust/GPUI desktop](apps/blue/README.md). Start new product work there. The retired Electron desktop remains available for beta maintenance, compatibility checks and visual reference. Preserve tagged release tooling until a separate release decision. Consult [the constitution](openspec/constitution.md), [maintainer guides](docs/README.md) and local AGENTS.md files first.
 
-## Repository map
+## Start a session
 
-- `packages/blue-data` (`@blue/data`) — platform-neutral project models, XML, and CSD generation.
-  Before changing this package, read its [agent guidance](packages/blue-data/AGENTS.md).
-- `packages/blue-app` (`@blue/app`) — Electron main, preload, and renderer code.
-  Before changing this package, read its [agent guidance](packages/blue-app/AGENTS.md).
-- `packages/blue-engine-client` — versioned engine protocol and client.
-- `packages/blue-java` (`@blue/java-runtime`) — Java helper integration.
-- `native/blue-engine` — native Blue Engine source and build inputs.
-- `specs/` — feature specifications, plans, research, and tasks.
-- `.specify/` — Spec Kit workflow files and constitution.
+1. Confirm the intended checkout with `git rev-parse --show-toplevel`, `git status --short --branch` and `git log -5 --oneline`. Read the rules from that checkout. A sibling branch may still target Electron. Preserve unrelated changes.
+2. Read the scoped guidance below and the relevant [ownership map](docs/modularization.md#rust-and-gpui-ownership). On a fresh checkout, run the [filtered pnpm install](rust/README.md#run-from-the-repository-root) first. Run `pnpm exec openspec list` and read the active change. Check for overlapping work, agree on file ownership and use one writer per generated output directory.
+3. Start with the user's requested outcome and an observable acceptance test. For open-ended continuation, consult the [roadmap](openspec/roadmap.md) and unresolved acceptance work. The roadmap grants no permission to start unrelated work, commit, publish or run project scripts.
 
-## Validation
+## Where to work
 
-Run commands from the repository root with `pnpm`. The JavaScript and TypeScript
-tooling uses the workspace-local Vite+ installation. Use `pnpm exec vp` for direct tool access.
-`pnpm lint` runs the workspace lint and format checks. For formatting only, use
-`pnpm format:check` or `pnpm exec vp fmt --check <paths>`.
+| Task                                               | Starting point                                                                                                                       |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Model, XML, time, CSD, host requests               | `rust/crates/blue-data/`                                                                                                             |
+| WASM bindings and the JS consumer                  | `rust/crates/blue-data-wasm/` and `rust/js/`                                                                                         |
+| Native script and resource adapters                | `rust/crates/blue-host/`                                                                                                             |
+| Differential checks                                | `rust/parity/` and `rust/README.md`                                                                                                  |
+| Desktop and project sessions                       | `apps/blue/`                                                                                                                         |
+| Playback engine                                    | [GPUI playback](docs/blue-engine.md#gpui-project-playback) and [engine protocol](native/blue-engine/README.md#environment-variables) |
+| Electron maintenance and live TypeScript reference | `packages/` and the local guidance for `blue-data` and `blue-app`                                                                    |
 
-- Start with the affected package: `pnpm --filter @blue/app test` or the relevant package test.
-- Import Vitest APIs from `vite-plus/test` and browser helpers from `vite-plus/test/browser`.
-- For main-process changes, run `pnpm --filter @blue/app build:main`.
-- Before handoff, run `pnpm test` and `pnpm lint` when the change spans packages or shared behavior.
-- Run `git diff --check` for whitespace errors.
-- Keep functional workloads in ordinary CI when separating speed assertions. Use fake clocks
-  and work/render counts for deterministic behavior; split oversized correctness cases into
-  independent scenarios instead of moving them to performance-only execution.
-- Application speed measurements use the opt-in `test:performance`, `test:performance:browser`,
-  and `test:performance:engine` commands. Run acceptance on a controlled desktop/reference
-  machine; hosted performance CI is manual diagnostic collection, not a PR/push/scheduled gate.
-- Follow [the performance testing guide](docs/performance-testing.md) for tags, evidence,
-  measured boundaries, and `@blue/data`'s opt-in measurement command. A green
-  correctness or collection job does not establish performance acceptance.
+Read [Rust guidance](rust/AGENTS.md), [desktop guidance](apps/blue/AGENTS.md) or [package guidance](packages/AGENTS.md) before changing that area.
 
-## Git worktrees
+## Changes and evidence
 
-When the agent is responsible for choosing a Git worktree path, create it under:
+- Use [OpenSpec delivery](openspec/delivery.md) for material changes. Read `openspec/specs/<capability>/` and `openspec/changes/<change>/`. Keep the proposal, design, requirement deltas and testable tasks together. Recheck the constitution before research and after design. The numbered `specs/` tree is historical evidence.
+- Use the repository CLI through `pnpm exec openspec`. Use available project skills for the requested stage. A request for a plan ends at the plan. For explicitly authorized implementation, follow the end-to-end workflow in the delivery guide. Keep durable decisions and measurements with their capability.
+- Before coding, read [LICENSING.md](LICENSING.md), [Principle VI](openspec/constitution.md#vi-license-boundaries-and-source-provenance), component licenses, metadata, third-party notices and headers. Check destination and distribution terms for dependencies, assets, examples, tables, snippets, ports and translations. Public source, automated translation and owner approval cannot grant third-party rights. Cite original behavioral references. Record source URL, revision, license, destination, notices and distribution obligations. Preserve notices and update inventories and packaging checks. Block incorporation of unresolved material and continue unaffected work.
 
-`<repository-root>/.worktrees/<worktree-name>`
+## Cross-platform services
 
-For example:
+Prefer existing abstractions and maintained cross-platform Rust libraries for native services. Before writing platform bindings, compare behavior, safety, maintenance, licensing and distribution across macOS, Linux and Windows. Dependency count alone cannot justify handwritten FFI. Isolate necessary OS integration behind a narrow interface and follow the [platform review](openspec/delivery.md#review-native-services).
 
-`git worktree add .worktrees/feature-name -b feature-name`
+## Node.js dependency policy
 
-Do not manually create worktrees beside the repository or in a tool-specific default directory. If the host application creates the worktree before the task starts, configure that application separately; this instruction does not override its managed-worktree location.
+- Implement new desktop features in Rust. Keep platform services in native hosts. Do not add Node runtime dependencies, Node subprocesses, TypeScript helpers or production imports from Electron or its TypeScript packages.
+- Unified Libraries and Blue Share both use native Rust services. Keep the desktop dependency check at zero Node helper sites. The former transitional exception has ended.
+- Keep existing pnpm workflows, Electron maintenance, live TypeScript comparisons and WASM tests available. Prefer native build and packaging tools. Before adding any new Node requirement, obtain explicit project-owner approval and record the scope, rationale, approval and removal plan in the [OpenSpec design](openspec/delivery.md#review-dependencies).
 
-## Architecture boundaries
+## Desktop design
 
-- For large-module refactors, apply the review rule and boundary maps in `docs/modularization.md`.
-- For new or modified lifecycles, gestures, or asynchronous resource ownership, apply the
-  [lifecycle and gesture review](docs/modularization.md#lifecycle-and-gesture-review).
-  Document the owner, valid transitions, and cancellation/cleanup rules; verify competing
-  operations and stale completions at the lowest practical test seam.
-- `@blue/data` production source must remain browser-safe and host-neutral: no Node.js
-  built-ins, DOM APIs, Electron APIs, `require()`, dynamic `import()`, or inline
-  `import("...").Type` annotations.
-- Electron main owns filesystem, process, Java-runtime, engine, and other host APIs. Keep
-  renderer code on typed, serializable preload/IPC contracts.
-- `BlueData` is the canonical in-memory project owner and `.blue` XML is the canonical
-  project format. Load expected data, migrate documented historical forms, and diagnose
-  unexpected elements/attributes/types/values under explicit serialization contracts. Reject
-  unexpected input unless a documented rule permits a warning with safe save behavior;
-  do not silently discard meaningful content or accept arbitrary XML through opaque bags.
-  Route project mutations through the existing document bridge.
+Before choosing or changing UI typography, read [the typography guide](docs/typography.md). Follow its seven roles and the [Rust/GPUI design standard](DESIGN.md#gpui-ports) for new or changed desktop surfaces. Electron supplies the visual baseline. Record departures and matched comparisons in OpenSpec. Update the guides with any rule changes in the same review.
 
-## Licensing and source provenance
+## Shared rules
 
-- Before coding, read [LICENSING.md](LICENSING.md) and the affected component's license files,
-  package metadata, third-party notices, and file-specific headers. Check the destination scope;
-  the repository default does not override component or third-party terms.
-- Check compatibility before copying, translating, adapting, or moving code across license scopes,
-  including Java parity references. Also check new or changed dependencies, bundled assets,
-  examples, generated tables, and code snippets against how Blue will distribute them.
-- Public availability is not permission to reuse source code. Prefer original implementations
-  from public behavioral descriptions or mathematical rules; cite those references. Code
-  translation or AI generation does not remove obligations attached to incorporated material.
-- Record incorporated third-party material's source URL/revision, license, destination, and required
-  attribution, notices, license texts, or source distribution in feature research or the change
-  description. Preserve existing notices and update the applicable inventories and release checks.
-- Spec Kit plans must explicitly evaluate license compatibility and provenance in the Constitution
-  Check. For changes using only original code within an existing scope, a short statement suffices.
-- If permission or compatibility is unresolved, do not incorporate the affected material. Continue
-  unaffected work and use a compatible alternative or resolve the issue with the project owner;
-  owner approval alone does not grant third-party rights or change license terms.
+- For the Rust port, follow the current Electron application when it differs from Java. Start with the relevant source under `packages/` and use live TypeScript in differential tests. For GPUI, inspect rendered Electron screenshots and verify theme, layout and styling against matched GPUI screenshots before delivery. Explain and test intentional differences.
+- Preserve [Java compatibility evidence](openspec/constitution.md#parity-references) for legacy semantics, XML and migrations. Compare applicable Java artifacts and record loader and writer revisions.
+- Keep `.blue` XML canonical and one `BlueData` per document. Preserve supported fields even without a runtime. Migrate documented forms, diagnose unexpected input precisely and reject unsafe input atomically. Follow the [XML contract](openspec/constitution.md#xml-and-serialized-resources). Opaque XML bags cannot replace typed fields.
+- Route durable changes through typed operations and `ProjectHistory`. Verify semantic labels, commit, undo, redo, identity, dirty state and playback reconciliation. Keep selection, previews and drafts separate. Restore cancelled previews. Non-undoable changes require explicit owner approval and rationale.
+- Use the [module and lifecycle review](docs/modularization.md) for structural changes, gestures and asynchronous work. Identify one owner, transitions, stale completions, cancellation and cleanup. Use native filesystem paths until conversion at an explicit boundary. Escape embedded Csound paths with forward slashes. Follow the [portability rules](openspec/constitution.md#host-path-portability-and-boundary-forms).
+- Prefer functional design in Rust. Give deterministic domain calculations explicit inputs and outputs. Keep mutation local to a clear owner, validate before publication and pass immutable values across components and workers where practical. Hosts own I/O and lifecycle. Start with standard collections. Explain the measured need and licensing impact before adding a dependency.
+- Name new modules and tests for behavior. Prefer separate test modules for substantial Rust suites. As suites grow, group related cases by behavior. Keep small, focused tests inline when that makes the code easier to follow. Share fixtures at their owning boundary and keep deterministic work counts in ordinary tests. Keep timing opt-in.
+- Reuse contracts at their existing owner. Extract a helper when callers share an invariant and the helper provides a focused test seam. Keep mechanical moves reviewable separately from behavior changes.
+- Keep script execution and audio opt-in. Follow [Principle IV](openspec/constitution.md#iv-host-owned-external-runtimes-and-engine-isolation) for project Play on a private Blue Engine server, standalone CSD and independent project grants. Invalidate stale playback on replacement. Desktop JavaScript requires its own trusted-project grant and a bounded cancellable native VM without Node or host services.
 
-## Java-first parity
+## Delivery
 
-- Supported Java fields need authoritative model representations even when their runtime is
-  unavailable. Follow the [Java compatibility contract](.specify/memory/constitution.md#ii-java-compatible-behavior-and-explicit-serialization-contracts)
-  for load/save, retained payloads, and TypeScript extensions.
-- For behavior mismatches, rendering failures, XML compatibility, formatting, or parity bugs,
-  consult the Java implementation before changing TypeScript.
-- Primary references, when available, are `~/work/nbprojects/blue/blue-core` and
-  `~/work/nbprojects/blue/blue-ui-core`.
-- Compare Java-generated artifacts such as `~/work/blue/demo2026/01.csd`; document any
-  intentional TypeScript divergence and cover it with a focused test.
-- For serialization changes, record Java loader/writer revisions and evidence for historical
-  forms across project, disk, library, and BlueShare entry points. Follow the
-  [migration and evidence rules](.specify/memory/constitution.md#migration-ownership-and-historical-evidence).
+1. The primary agent owns the plan, integration and final verification. Delegate implementation in disjoint areas when agents are available and permitted. Give each a scope, files, acceptance checks and expected report. Keep implementation choices independent of any tool provider.
+2. Reuse existing tests where they establish the contract. Add focused regression coverage at the lowest practical seam for changed behavior and failure paths. Use [focused checks](openspec/delivery.md#verification-scope) while editing and component suites for broader feedback. At integration run all applicable full checks. For release verify the actual packages and notices on each target. Run `pnpm test` and `pnpm lint` for shared behavior or cross-package changes. Keep performance runs opt-in. Use workspace Vite+ for TypeScript.
+3. Before each phase commit, have an independent reviewer examine the integrated work adversarially against the spec, reference behavior, failure paths and licenses. Resolve findings and rerun affected checks. If independent review is unavailable, perform and label a self-review, report the gap and leave the phase commit for independent review.
+4. Keep incomplete work open. Preserve evidence and sync completed requirements, then archive through the CLI. Run `pnpm spec:check` and `git diff --check` and inspect new files. When commits are authorized, use logical Conventional Commit batches such as `feat(score): add layer mute` or `test(data): cover undo after reorder`. Stage only the intended paths.
+5. Report verified behavior, reference inputs, review outcome, remaining limits, skipped checks, commit IDs if any and the next relevant work. Carry forward unresolved acceptance criteria. Use the host-managed checkout when provided.
 
-## Serialization and migration boundaries
-
-- Migrate project-graph changes on raw XML before deserialization. Migrate class-local forms
-  at the resource loader shared by all entry points, or in the owning class. Standalone instruments
-  and effects must load without a `BlueData` project or a project version.
-- Apply the [XML acceptance rules](.specify/memory/constitution.md#xml-and-serialized-resources)
-  for diagnostics, atomic failure, significant whitespace, and independent XML copies.
-
-## Project history and undo/redo
-
-- Every user-visible action that changes active `BlueData` project content must use the canonical
-  `ProjectHistory` path through typed document patches or an approved direct structural mutation
-  adapter. Do not add direct project-model writes that bypass history preparation.
-- New or modified project mutations must provide a semantic history label and focused
-  commit→undo→redo tests covering canonical state, stable identities/references, dirty state, and
-  runtime reconciliation when the edit affects a running engine.
-- Transient previews and disposable renderer/runtime state are not history entries. If a preview
-  produces a durable edit, commit its final value through project history and restore canonical
-  document/runtime state on cancellation.
-- A deliberately non-undoable project mutation requires an explicit rationale and project-owner
-  approval in the feature spec and plan.
-
-## Host filesystem and embedded-text paths
-
-- Pass native paths to filesystem and process APIs. Convert at the boundary that needs a host
-  identity or external text. In embedded Csound strings, use forward slashes and escape quotes
-  and other Csound string syntax.
-- Use `path.join()`, `os.tmpdir()`, and synthetic Windows paths in tests. For permission failures,
-  inject `EACCES`/`EPERM` or use native Windows ACLs. Follow the
-  [host-path rules](.specify/memory/constitution.md#host-path-portability-and-boundary-forms)
-  for identity comparisons and Windows validation.
-
-## Import discipline
-
-- Use top-level static ES imports in `@blue/data` production source. Keep any host-specific or
-  test-only import exceptions outside that package boundary and document them when they affect
-  runtime behavior.
-- Fixed application-owned asset and module sets use explicit static imports.
-- `import.meta.glob` is prohibited by default. An exception requires an explicit feature
-  specification for automatic discovery and deterministic validation of missing, duplicate,
-  malformed, unexpected-member, and naming conditions.
+The default location for manually chosen worktrees is `<repository-root>/.worktrees/<worktree-name>`. Use a host-managed location when the host provides or requires one.

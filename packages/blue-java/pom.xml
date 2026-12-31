@@ -20,6 +20,8 @@
     <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.build.finalName>blue-java</project.build.finalName>
+    <maven.jar.forceCreation>true</maven.jar.forceCreation>
+    <blue.distribution>${project.build.directory}/distribution</blue.distribution>
     <junit.version>5.13.4</junit.version>
     <jackson.version>2.21.7</jackson.version>
     <jeromq.version>0.6.0</jeromq.version>
@@ -78,6 +80,25 @@
         <configuration>
           <useModulePath>false</useModulePath>
         </configuration>
+        <executions>
+          <execution>
+            <id>verify-distribution</id>
+            <phase>verify</phase>
+            <goals>
+              <goal>test</goal>
+            </goals>
+            <configuration>
+              <includes>
+                <include>**/JavaDistributionIT.java</include>
+              </includes>
+              <failIfNoTests>true</failIfNoTests>
+              <systemPropertyVariables>
+                <blue.distribution>${blue.distribution}</blue.distribution>
+                <blue.shadedJar>${project.build.directory}/${project.build.finalName}.jar</blue.shadedJar>
+              </systemPropertyVariables>
+            </configuration>
+          </execution>
+        </executions>
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
@@ -107,18 +128,44 @@
         <version>3.1.0</version>
         <executions>
           <execution>
-            <id>copy-helper-jar-to-app-assets</id>
+            <id>assemble-standalone-helper</id>
             <phase>package</phase>
             <configuration>
               <target>
-                <mkdir dir="${project.basedir}/../blue-app/assets/java" />
+                <delete dir="${blue.distribution}" />
                 <copy file="${project.build.directory}/${project.build.finalName}.jar"
-                      tofile="${project.basedir}/../blue-app/assets/java/${project.build.finalName}.jar"
-                      overwrite="true" />
-                <mkdir dir="${project.basedir}/../blue-app/assets/java/pythonLib" />
-                <copy todir="${project.basedir}/../blue-app/assets/java/pythonLib"
-                      overwrite="true">
+                      todir="${blue.distribution}" />
+                <copy todir="${blue.distribution}/pythonLib">
                   <fileset dir="${project.basedir}/src/main/resources/jython/pythonLib" />
+                </copy>
+                <copy todir="${blue.distribution}">
+                  <fileset dir="${project.basedir}/src/main/resources/META-INF">
+                    <include name="THIRD_PARTY_NOTICES.md" />
+                    <include name="NOTICE-BLUE-JAVA.txt" />
+                  </fileset>
+                </copy>
+                <copy todir="${blue.distribution}/licenses">
+                  <fileset dir="${project.basedir}/../../LICENSES">
+                    <include name="Apache-2.0.txt" />
+                    <include name="BSD-2-Clause.txt" />
+                    <include name="EPL-1.0.txt" />
+                    <include name="EPL-2.0.txt" />
+                    <include name="GPL-2.0.txt" />
+                    <include name="Jython-LICENSE.txt" />
+                    <include name="jsoup-MIT.txt" />
+                    <include name="MPL-2.0.txt" />
+                    <include name="slf4j-MIT.txt" />
+                    <include name="wxWindows-Library-License-3.1.txt" />
+                  </fileset>
+                </copy>
+                <copy todir="${blue.distribution}/source/java">
+                  <fileset dir="${project.basedir}/src/main/java" />
+                </copy>
+                <copy todir="${blue.distribution}/source">
+                  <fileset dir="${project.basedir}">
+                    <include name="pom.xml" />
+                    <include name="LICENSE" />
+                  </fileset>
                 </copy>
               </target>
             </configuration>

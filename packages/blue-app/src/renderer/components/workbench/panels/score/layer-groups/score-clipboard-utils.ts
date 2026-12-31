@@ -1,3 +1,4 @@
+import { loadSoundObjectSnapshot } from '../../../../../../shared/project-editor/snapshot-xml';
 import type {
   ScoreLayerGroupType,
   ScoreObjectEditorTargetSnapshot,
@@ -5,7 +6,6 @@ import type {
 import {
   getTrackPlacementForSoundObjectType,
   PolyObject,
-  loadSoundObjectFromXML,
   createSoundObject,
   Element,
   TimePosition,
@@ -355,7 +355,7 @@ export function createPolyObjectPasteObjectFromClipboard(args: {
     if (entry.serializedXml) {
       try {
         parsed = Element.parse(entry.serializedXml);
-        sObj = loadSoundObjectFromXML(parsed)?.deepCopy() ?? null;
+        sObj = loadSoundObjectSnapshot(parsed)?.deepCopy() ?? null;
         loadedFromXml = sObj !== null;
       } catch (error) {
         // Main owns the reference map. Keep dependency-bearing clipboard intent intact

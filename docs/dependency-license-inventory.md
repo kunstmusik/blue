@@ -1,5 +1,7 @@
 # Blue app production dependency license inventory
 
+This page covers Electron and npm tooling. For Rust use the [portable and host inventory](../rust/licenses/portable.json), [GPUI inventory](../rust/licenses/gpui.json) and [bundle review](../LICENSING.md#rust-dependency-and-bundle-review).
+
 Generated on 2026-11-16 from the installed production dependencies. Regenerate
 this inventory when the package graph changes. Use the lockfile and run:
 

@@ -208,10 +208,17 @@ export class SoundObjectLibrary implements BlueDataObject {
     }
   }
 
-  private generateId(): string {
+  private advanceId(): void {
+    // Beyond MAX_SAFE_INTEGER, incrementing a number can leave it unchanged.
+    this._nextId = this._nextId === Number.MAX_SAFE_INTEGER ? 0 : this._nextId + 1;
+  }
+
+  private generateId(reserved = new Set(this._idMap.values())): string {
     let id: string;
-    do id = `lib_${this._nextId++}`;
-    while ([...this._idMap.values()].includes(id));
+    do {
+      id = `lib_${this._nextId}`;
+      this.advanceId();
+    } while (reserved.has(id));
     return id;
   }
 
@@ -234,7 +241,11 @@ export class SoundObjectLibrary implements BlueDataObject {
     return root;
   }
 
-  /** Reconstructs the sound object library from its Blue XML element, using the supplied diagnostic context when provided. */
+  /**
+   * Reconstructs the library and publishes only unambiguous source keys to the
+   * supplied map. Generated IDs belong to the new library and its next save.
+   * @throws When an authored reference is missing, ambiguous or cyclic.
+   */
   static loadFromXML(
     data: Element,
     objRefMap?: ObjRefLoadMap,
@@ -265,12 +276,11 @@ export class SoundObjectLibrary implements BlueDataObject {
           library._nextId = Math.max(library._nextId, number + 1);
       }
     }
+    const { keys: sourceIds, ambiguous } = libraryReferenceKeys(nodes, context);
     const stableIds = nodes.map((node) => {
       const explicit = node.getAttribute('objRefId');
       if (explicit !== null) return explicit;
-      let generated: string;
-      do generated = library.generateId();
-      while (ids.has(generated));
+      const generated = library.generateId(ids);
       ids.add(generated);
       return generated;
     });
@@ -298,41 +308,91 @@ export class SoundObjectLibrary implements BlueDataObject {
       loading.delete(index);
       return object;
     };
-    for (let index = 0; index < nodes.length; index++)
-      map.registerLoader(stableIds[index], () => resolve(index));
-    for (let index = 0; index < nodes.length; index++) {
-      if (!nodes[index].hasAttribute('objRefId')) {
-        const historical = String(index);
-        if (map.has(historical))
-          throw context.at(nodes[index]).error({
-            code: 'reference',
-            value: historical,
-            message: 'Historical library index conflicts with an explicit ID.',
-            recovery: 'Supply explicit nonconflicting library identities.',
-          });
-        map.registerLoader(historical, () => resolve(index));
-      }
-    }
+    for (const [key, index] of sourceIds)
+      map.registerLoader(key, () => resolve(index), stableIds[index]);
     for (let index = 0; index < nodes.length; index++) {
       const object = resolve(index);
       library._objects.push(object);
       library._idMap.set(object, stableIds[index]);
     }
-    while (ids.has(`lib_${library._nextId}`)) library._nextId++;
+    while (ids.has(`lib_${library._nextId}`)) library.advanceId();
     if (!providedContext) requireXmlValue(context.result(library), sink);
     // Publish reference identities only after every nested owner accepted.
     if (objRefMap)
-      for (let index = 0; index < nodes.length; index++) {
-        objRefMap.register(stableIds[index], values[index]!);
-        if (!nodes[index].hasAttribute('objRefId'))
-          objRefMap.register(String(index), values[index]!);
-      }
+      for (const [key, index] of sourceIds)
+        if (!ambiguous.has(key)) objRefMap.register(key, values[index]!, stableIds[index]);
     return library;
   }
 
   deepCopy(mode: CopyMode = 'duplication'): BlueDataObject {
     return new SoundObjectLibrary(this, mode);
   }
+}
+
+// Historical Electron used the physical slot. Java Blue assigned ordinals
+// only to anonymous entries and counted skipped, qualified Instances.
+// Compare only references actually used, retaining explicit forward links.
+function libraryReferenceKeys(nodes: Element[], context: XmlLoadContext) {
+  const ambiguous = new Set<string>();
+  const keys = new Map<string, number>();
+  // Reserve every explicit key before diagnosing the anonymous row that
+  // would otherwise shadow it, regardless of document order.
+  for (const [index, node] of nodes.entries()) {
+    const explicit = node.getAttribute('objRefId');
+    if (explicit !== null) keys.set(explicit, index);
+  }
+  if (keys.size === nodes.length) return { keys, ambiguous };
+  for (const [index, node] of nodes.entries()) {
+    if (node.hasAttribute('objRefId')) continue;
+    const key = String(index);
+    if (keys.has(key))
+      throw context.at(node).error({
+        code: 'reference',
+        value: key,
+        message: 'Historical library index conflicts with an explicit ID.',
+        recovery: 'Supply explicit nonconflicting library identities.',
+      });
+    keys.set(key, index);
+  }
+
+  const java = new Map<string, number>();
+  function checkLinks(node: Element): void {
+    const type = node.getName() === 'soundObject' ? node.getAttribute('type') : null;
+    if (type === 'Instance' || type === 'blue.soundObject.Instance') {
+      const ref = node.getElement('soundObjectReference');
+      const key = ref?.getAttribute('soundObjectLibraryID');
+      if (!ref || !key || key === 'null') return;
+      const slot = keys.get(key);
+      const old = java.get(key);
+      const missing = old === undefined && slot === undefined;
+      if (missing || (old !== undefined && slot !== undefined && old !== slot))
+        throw context.at(ref).error({
+          code: 'reference',
+          value: key,
+          message: missing
+            ? 'Instance dependency is unresolved.'
+            : 'Ambiguous historical library index.',
+          recovery: 'Assign explicit IDs and update the affected references.',
+        });
+      return;
+    }
+    for (const child of node.getElements().toArray()) checkLinks(child);
+  }
+  // The Java reader bound nested Instances immediately, before registering
+  // their owner. A later explicit ID can replace one of its earlier ordinals.
+  let ordinal = 0;
+  for (const [index, node] of nodes.entries()) {
+    checkLinks(node);
+    if (node.getAttribute('type') === 'blue.soundObject.Instance') ordinal++;
+    else java.set(node.getAttribute('objRefId') ?? String(ordinal++), index);
+  }
+  // Other owners load through the published map. They must never see
+  // an ambiguous key, even if the library itself did not reference it.
+  for (const [key, index] of java) {
+    if (keys.has(key) && keys.get(key) !== index) ambiguous.add(key);
+    else keys.set(key, index);
+  }
+  return { keys, ambiguous };
 }
 
 /** Collects shared source objects referenced within a sound-object tree. */

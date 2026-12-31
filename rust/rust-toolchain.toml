@@ -1,0 +1,6 @@
+[toolchain]
+channel = "1.91.0"
+profile = "minimal"
+# rustfmt 1.8.0
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]

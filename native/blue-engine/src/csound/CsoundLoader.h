@@ -87,6 +87,7 @@ public:
 
   // Core lifecycle
   static int32_t (*csoundErrCnt)(csound::CSOUND *);
+  static double (*csoundGet0dBFS)(csound::CSOUND *);
   static uint32_t (*csoundGetChannels)(csound::CSOUND *, int32_t);
   static const void *(*csoundGetParams)(csound::CSOUND *);
   static void (*csoundEvent)(csound::CSOUND *, int32_t, const double *, int32_t, int32_t);

@@ -1,3 +1,4 @@
+import { loadEffectSnapshot } from '../../../../../shared/project-editor/snapshot-xml';
 import React, {
   useCallback,
   useEffect,
@@ -10,7 +11,7 @@ import React, {
 import * as ContextMenu from '@radix-ui/react-context-menu';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { Check, ArrowRight } from 'lucide-react';
-import { Effect, Element, type StereoPanMode } from '@blue/data';
+import { type StereoPanMode } from '@blue/data';
 import type {
   EffectEditorRequest,
   EffectEditorSnapshot,
@@ -294,7 +295,7 @@ function createProjectEffectSnapshotFromXml(
   projectRef: ProjectEffectRef,
   projectUdos: readonly UdoDefinitionSnapshot[],
 ): SerializedEffectEditorSnapshot {
-  const effect = Effect.loadFromXML(Element.parse(effectXml));
+  const effect = loadEffectSnapshot(effectXml);
   return createEffectEditorSnapshot(effect, entryId, 'project', {
     projectRef,
     projectUdos: [...projectUdos],
@@ -306,7 +307,7 @@ function applyEffectPatchToSnapshot(
   patch: EffectEditablePatch,
   projectUdos: readonly UdoDefinitionSnapshot[],
 ): SerializedEffectEditorSnapshot {
-  const effect = Effect.loadFromXML(Element.parse(snapshot.effectXml));
+  const effect = loadEffectSnapshot(snapshot.effectXml);
   applyEffectEditablePatchToEffect(effect, patch);
   return createEffectEditorSnapshot(effect, snapshot.effectId, snapshot.ownerType, {
     projectRef: snapshot.projectRef,

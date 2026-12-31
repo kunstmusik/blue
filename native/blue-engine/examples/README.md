@@ -1,5 +1,7 @@
 # Blue Engine Example Clients
 
+**Historical examples.** The plaintext TCP examples below cannot connect to the current server. Use the [managed launch protocol](../README.md#running) and update the client before running any example.
+
 This directory contains example clients for **blue-engine** in multiple languages. All clients exercise the same core set of audio tests against the engine via ZeroMQ.
 
 ## Shared Test Scenarios

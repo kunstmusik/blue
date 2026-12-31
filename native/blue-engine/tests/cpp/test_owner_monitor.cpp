@@ -2,6 +2,9 @@
 #include "OwnerMonitorTestSupport.h"
 
 #include <atomic>
+#ifdef NDEBUG
+#undef NDEBUG // Assertions exercise real monitor startup and teardown.
+#endif
 #include <cassert>
 #include <chrono>
 #include <iostream>
@@ -56,6 +59,14 @@ int main() {
     assert(!monitor.isWatching());
   }
 
+  {
+    blue::OwnerMonitor monitor;
+    assert(monitor.start(currentParentPid(), []() {}, blue::OwnerMonitor::Mode::OneShot));
+    assert(monitor.isWatching());
+    monitor.stop();
+    assert(!monitor.isWatching());
+  }
+
   // 5. Starts on running dummy process and fires callback on owner exit
   {
     DummyProcess dummy;
@@ -64,12 +75,13 @@ int main() {
 
     std::atomic<int> callbackCount{0};
     blue::OwnerMonitor monitor;
-    // A sibling process is not a valid production owner. The explicit false
-    // flag exercises the identity-monitoring seam used by these unit tests.
+    // A sibling process is not a valid production owner. Only the test
+    // seam permits exercising identity monitoring with this dummy.
     assert(!monitor.start(dummy.pid(), []() {}));
+    assert(!monitor.start(dummy.pid(), []() {}, blue::OwnerMonitor::Mode::OneShot));
     bool started = monitor.start(dummy.pid(), [&callbackCount]() {
       callbackCount.fetch_add(1);
-    }, false);
+    }, blue::OwnerMonitor::Mode::NonParentForTest);
     assert(started);
     assert(monitor.isWatching());
 
@@ -100,7 +112,7 @@ int main() {
     blue::OwnerMonitor monitor;
     assert(monitor.start(dummy.pid(), [&callbackCount]() {
       callbackCount.fetch_add(1);
-    }, false));
+    }, blue::OwnerMonitor::Mode::NonParentForTest));
 
     // Stop monitor before dummy exits
     monitor.stop();
@@ -118,7 +130,7 @@ int main() {
     assert(dummy.spawn());
     {
       blue::OwnerMonitor monitor;
-      assert(monitor.start(dummy.pid(), []() {}, false));
+      assert(monitor.start(dummy.pid(), []() {}, blue::OwnerMonitor::Mode::NonParentForTest));
       assert(monitor.isWatching());
     } // monitor destroyed here
     dummy.terminate();

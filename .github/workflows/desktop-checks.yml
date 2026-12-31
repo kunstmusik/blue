@@ -1,0 +1,422 @@
+name: Desktop checks
+
+on:
+  workflow_call:
+
+env:
+  CARGO_INCREMENTAL: '0'
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+      - name: Install test dependencies
+        run: |
+          pnpm --filter blue-workspace --filter @blue/data --filter @blue/engine-client --filter @blue/app --filter blue-cli install --frozen-lockfile --ignore-scripts
+          pnpm exec playwright install --with-deps chromium --only-shell
+      - name: Validate installer workflow contracts
+        run: |
+          node scripts/validate-release-workflows.mjs
+          node --test scripts/validate-release-workflows.test.mjs
+      - name: Test the desktop typography report
+        run: python3 -B -m unittest discover -s apps/blue/audit
+      - name: Test Linux package drivers with simulated inputs
+        run: python3 -B -m unittest discover -s scripts/performance -p 'test_linux_packaged_*.py'
+      - name: Validate current, proposed and archived specifications
+        run: pnpm spec:check
+        env:
+          OPENSPEC_TELEMETRY: '0'
+      - name: Install Rust tools
+        run: |
+          rustup toolchain install "$(node rust/toolchain.mjs portable --version)" --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
+      - name: Cache Cargo registry and wasm-bindgen CLI
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust/target/tools
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-portable-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/crates/blue-data-wasm/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-rust-portable-
+      - name: Install wasm-bindgen CLI
+        run: pnpm rust:setup
+      - name: Check development policy and portable dependency declarations
+        run: |
+          pnpm test:governance
+          node scripts/check-electron-parity.mjs
+          pnpm rust:licenses portable
+      - name: Check tooling, BlueX7 and native host notices
+        run: |
+          test -s .agents/skills/OpenSpec-MIT.txt
+          test -s rust/LICENSE-blue-data-MIT
+          test -s rust/crates/blue-data/resources/blue-x7-modern/LICENSES/Apache-2.0.txt
+          test -s rust/crates/blue-data/resources/blue-x7-modern/LICENSES/MIT.txt
+          test -s rust/crates/blue-data/resources/blue-x7-modern/ATTRIBUTION.md
+          test -s rust/crates/blue-data/resources/blue-x7-modern/provenance.json
+          test -s rust/licenses/rquickjs-MIT.txt
+          test -s rust/licenses/quickjs-ng-MIT.txt
+          test -s rust/licenses/foldhash-Zlib.txt
+          test -s rust/licenses/code-repository.txt
+          test -s rust/licenses/unified-library.txt
+          test -s rust/licenses/blue-share.txt
+          test -s rust/licenses/local-control.txt
+      - name: Verify Rust, WASM, TypeScript parity and opt-in hosts
+        run: |
+          cmp packages/blue-data/LICENSES/Apache-2.0.txt rust/crates/blue-data/resources/blue-x7-modern/LICENSES/Apache-2.0.txt
+          pnpm rust:verify
+      - name: Verify native Unified Library and Blue Share tests
+        run: pnpm rust:libraries:test
+
+  physical-midi:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: Cache Cargo registry
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-midi-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.toml', 'rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-rust-midi-
+      - name: Check the host without MIDI development packages
+        run: |
+          cargo check --locked -p blue-host --lib --no-default-features
+          cargo tree --locked -p blue-host --no-default-features --prefix none > "$RUNNER_TEMP/host-deps.txt"
+          if grep -E '^(midir|alsa|alsa-sys) v' "$RUNNER_TEMP/host-deps.txt"; then exit 1; fi
+      - name: Install ALSA for the optional adapter
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - name: Test the physical MIDI service without opening hardware
+        run: 'cargo test --locked -p blue-host --lib --no-default-features --features physical-midi midi::'
+
+      - name: Test Windows engine host and loopback transport without audio
+        if: runner.os == 'Windows'
+        run: |
+          set -o pipefail
+          cargo test --locked -p blue-host --lib --no-default-features --features physical-midi -- engine:: paths:: media::waveform::tests:: \
+            | tee "$RUNNER_TEMP/engine-tests.log"
+          grep -F "picker_temp_spelling_and_conventional_project_share_one_canonical_grant ... ok" "$RUNNER_TEMP/engine-tests.log"
+          grep -F "reads_signed_stereo_peaks_and_binds_the_selected_reference_to_its_grant ... ok" "$RUNNER_TEMP/engine-tests.log"
+          grep -F "loopback_tcp_allocates_distinct_non_zero_ports_and_formats_endpoints ... ok" "$RUNNER_TEMP/engine-tests.log"
+          grep -F "loopback_tcp_bound_probes_both_ports_before_reporting_ready ... ok" "$RUNNER_TEMP/engine-tests.log"
+          grep -F "test engine::session::tests::unchanged_staged_recording_is_cleaned_up ... ok" "$RUNNER_TEMP/engine-tests.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F "test engine::session::tests::replaced_staged_recording_survives_private_cleanup ... ok" "$RUNNER_TEMP/engine-tests.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F "test engine::session::tests::staged_recording_sharing_violation_preserves_file_until_reader_closes ... ok" "$RUNNER_TEMP/engine-tests.log" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify Windows PowerShell descendant cleanup after shell exit
+        if: runner.os == 'Windows'
+        run: |
+          set -o pipefail
+          case_name=powershell_job_owns_descendants_after_shell_exit
+          log="$RUNNER_TEMP/external-cleanup.log"
+          cargo test --locked -p blue-host --test external --no-default-features --features physical-midi -- --exact "$case_name" | tr -d '\r' | tee "$log"
+          grep -Fx "test $case_name ... ok" "$log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify the frozen Windows portable launcher after provisioning the default graph
+        if: runner.os == 'Windows'
+        run: |
+          set -o pipefail
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          rustc --edition=2024 blue-dev.rs -o target/blue-dev.exe
+          pin=$(awk -F'"' '/^channel = / {print $2}' rust-toolchain.toml)
+          [[ "$pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          log="$RUNNER_TEMP/blue-dev-portable.log"
+          ./target/blue-dev.exe portable check 2>&1 | tr -d '\r' | tee "$log"
+          sed -n 's/^\[.* Rust /[Rust /p' "$log" | grep -Fx "[Rust $pin] cargo check --frozen -p blue-data -p blue-host" >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^ +Finished `dev` profile .* target\(s\) in ' "$log" >> "$GITHUB_STEP_SUMMARY"
+
+  gpui:
+    runs-on: macos-26
+    timeout-minutes: 65
+    defaults:
+      run:
+        working-directory: apps/blue
+    steps:
+      - uses: actions/checkout@v5
+        id: checkout
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check the desktop Node dependency boundary
+        run: |
+          node ../../scripts/check-desktop-dependencies.mjs
+          node --test ../../scripts/check-desktop-dependencies.test.mjs
+      - name: Prepare the desktop toolchain
+        run: |
+          rustup toolchain install "$(node ../../rust/toolchain.mjs gpui --version)" --profile minimal --component rustfmt,clippy
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Cache desktop Cargo registry
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-${{ runner.arch }}-gpui-registry-${{ hashFiles('apps/blue/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-gpui-registry-
+      - name: Cache desktop dependency builds for this toolchain and dependency graph
+        uses: actions/cache@v5
+        with:
+          # Cargo 1.100 stores each crate's outputs and fingerprint under build/<crate>/.
+          path: |
+            apps/blue/target/debug/build/*
+            !apps/blue/target/debug/build/blue-data
+            !apps/blue/target/debug/build/blue-gpui
+            !apps/blue/target/debug/build/blue-host
+          key: ${{ runner.os }}-${{ runner.arch }}-gpui-build-macos-26-${{ hashFiles('apps/blue/rust-toolchain.toml', 'apps/blue/Cargo.toml', 'apps/blue/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/blue-*/Cargo.toml') }}
+      - name: Check the independent desktop dependency inventory
+        run: node ../../scripts/rust-licenses.mjs gpui
+      - name: Check desktop assets and font notices
+        run: |
+          test -s assets/blue.icns
+          test -s ../../LICENSES/Apache-2.0.txt
+          test -s assets/fonts/NOTICE.txt
+          test -s assets/fonts/Roboto-SemiBold.ttf
+          test -s assets/fonts/Roboto-SemiBold-OFL.txt
+      - name: Test desktop MIDI routing without opening hardware
+        run: 'node ../../rust/toolchain.mjs gpui test --locked --features gpui-kit/test-support -- workbench::midi::'
+      - name: Check the desktop app without an audio device
+        run: node ../../rust/dev.mjs ui-verify
+      # The host has its own rust-toolchain.toml. Keep both results even if desktop verification fails.
+      - name: Check the host without MIDI development packages
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        working-directory: rust
+        shell: bash
+        run: |
+          cargo check --locked -p blue-host --lib --no-default-features
+          cargo tree --locked -p blue-host --no-default-features --prefix none > "$RUNNER_TEMP/host-deps.txt"
+          if grep -E '^(midir|alsa|alsa-sys) v' "$RUNNER_TEMP/host-deps.txt"; then exit 1; fi
+      - name: Test the physical MIDI service without opening hardware
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        working-directory: rust
+        shell: bash
+        run: 'cargo test --locked -p blue-host --lib --no-default-features --features physical-midi midi::'
+
+  gpui-cross-platform:
+    name: GPUI build and headless workflows (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.os == 'windows-2022' && 60 || 45 }}
+    defaults:
+      run:
+        working-directory: apps/blue
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Linux desktop build prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libasound2-dev libfontconfig-dev \
+            libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            fontconfig fonts-dejavu-core openjdk-17-jre-headless
+          mkdir -p "$HOME/.local/share/fonts"
+          cp assets/fonts/*.ttf "$HOME/.local/share/fonts/"
+          fc-cache "$HOME/.local/share/fonts"
+          java -version
+      - name: Report the checked-in desktop toolchain
+        run: rustc -vV
+      - name: Cache desktop Cargo registry
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-${{ runner.arch }}-gpui-registry-${{ hashFiles('apps/blue/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-gpui-registry-
+      - name: Cache desktop dependency builds for this toolchain and dependency graph
+        uses: actions/cache@v5
+        with:
+          # Cargo 1.100 stores each crate's outputs and fingerprint under build/<crate>/.
+          path: |
+            apps/blue/target/debug/build/*
+            !apps/blue/target/debug/build/blue-data
+            !apps/blue/target/debug/build/blue-gpui
+            !apps/blue/target/debug/build/blue-host
+          key: ${{ runner.os }}-${{ runner.arch }}-gpui-build-${{ hashFiles('apps/blue/rust-toolchain.toml', 'apps/blue/Cargo.toml', 'apps/blue/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/blue-*/Cargo.toml') }}
+      # Match blue-dev's native sysroot path from the first Cargo fingerprint.
+      - name: Select the pinned Windows desktop compiler
+        id: desktop_compiler
+        if: runner.os == 'Windows'
+        run: |
+          set -eo pipefail
+          [[ -z "${RUSTC:-}" ]] || exit 1
+          pin=$(awk -F'"' '/^channel = / {print $2}' rust-toolchain.toml)
+          [[ "$pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          sysroot=$(rustup run "$pin" rustc --print sysroot | tr -d '\r')
+          [[ "$sysroot" == [A-Za-z]:\\* && "$sysroot" != *$'\n'* ]] || exit 1
+          compiler="$sysroot\bin\rustc.exe"
+          version=$("$compiler" --version)
+          [[ "$version" == "rustc $pin "* ]] || exit 1
+          printf 'RUSTC=%s\n' "$compiler" >> "$GITHUB_ENV"
+      # On Windows, the renderer uses fxc.exe from the runner's Windows SDK.
+      - name: Build the desktop binary
+        id: desktop_build
+        run: cargo build --locked --bin Blue
+      - name: Check Linux desktop including test and zoom code
+        if: runner.os == 'Linux'
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --bin Blue --features zoom-probe,gpui-kit/test-support -- -D warnings
+      - name: Run the full Linux headless suite
+        if: runner.os == 'Linux'
+        run: cargo test --locked --bin Blue
+      - name: Test Windows contrast, project files, authoring and layout using simulated windows
+        if: runner.os == 'Windows'
+        run: |
+          set -o pipefail
+          cargo test --locked --bin Blue --features gpui-kit/test-support -- --exact \
+            engine::offline::tests::offline_refuses_same_path_parent_replacement_at_publication \
+            workbench::orchestra::menu::files::tests::instrument_rejects_same_size_and_time_replacement_after_verification \
+            workbench::orchestra::menu::files::tests::instrument_respects_reader_denying_delete_and_allows_new_export \
+            style::contrast::contrast_composites_before_linearizing_and_never_rounds_up \
+            style::contrast::applied_theme_controls_and_focus \
+            style::contrast::custom_labels_selection_and_indicators \
+            file_dialog::tests::starting_folder_resolution_canonicalizes_and_omits_missing \
+            engine::server::tests::managed_transport_is_checked_before_endpoint_discovery \
+            engine::server::tests::windows_zmq_library_discovery_checks_exe_and_engine_dirs_in_order \
+            workbench::timeline::tests::placement_tests::nested_move_previews_locally_while_click_picks_and_undo_restores \
+            workbench::timeline::tests::ruler_commits_pending_text_and_preserves_saved_title_on_undo \
+            workbench::files_test::welcome_new_project_saves_and_reopens_blank \
+            workbench::orchestra_test::rows::blank_project_can_author_its_first_instrument_and_score \
+            workbench::preferences::tests::fresh_session_reopens_two_frames_and_recovers_rails_order_and_clean_history \
+            | tee "$RUNNER_TEMP/desktop-tests.log"
+          grep -F "test engine::offline::tests::offline_refuses_same_path_parent_replacement_at_publication ... ok" "$RUNNER_TEMP/desktop-tests.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F "test workbench::orchestra::menu::files::tests::instrument_rejects_same_size_and_time_replacement_after_verification ... ok" "$RUNNER_TEMP/desktop-tests.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F "test workbench::orchestra::menu::files::tests::instrument_respects_reader_denying_delete_and_allows_new_export ... ok" "$RUNNER_TEMP/desktop-tests.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F "test engine::server::tests::managed_transport_is_checked_before_endpoint_discovery ... ok" "$RUNNER_TEMP/desktop-tests.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F "test engine::server::tests::windows_zmq_library_discovery_checks_exe_and_engine_dirs_in_order ... ok" "$RUNNER_TEMP/desktop-tests.log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F "test result: ok. 14 passed; 0 failed; 0 ignored;" "$RUNNER_TEMP/desktop-tests.log" >> "$GITHUB_STEP_SUMMARY"
+      # Keep all three results available if a smoke test or a lint fails.
+      - name: Check Windows desktop including test code
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.desktop_build.outcome == 'success' }}
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Check Windows desktop with the zoom probe
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.desktop_build.outcome == 'success' }}
+        run: cargo clippy --locked --bin Blue --features zoom-probe,gpui-kit/test-support -- -D warnings
+      - name: Run the full Windows headless suite
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.desktop_build.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/desktop-full.log"
+          result=0
+          cargo test --locked --bin Blue | tee "$log" || result=$?
+          {
+            echo "### Windows headless tests at $GITHUB_SHA"
+            grep '^test result:' "$log" || echo 'No test summary produced.'
+            echo
+            echo 'No workflow filters. Rust target gates exclude the following groups.'
+            echo '- Unix shell children, pipes and signals require Unix process semantics. Run on Linux and exercise Windows teardown with the real loopback job.'
+            echo '- Unix permissions, symlinks and byte paths require POSIX fixtures. Run on Linux and verify Windows ACLs, junctions and file replacement separately.'
+            echo '- Apple font metrics, AppKit, CoreMIDI and SD2 resource forks require macOS. Run the macOS suite and check native Windows fonts and MIDI on hardware.'
+            echo
+            echo '### Ignored cases and prerequisites'
+            echo 'Run each by exact name on a provisioned host. Keep speaker tests and timing probes opt-in.'
+            echo '```text'
+            awk '/^test .* \.\.\. ignored/ { print }' "$log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if (( result != 0 )); then exit "$result"; fi
+          grep -E '^test result: ok\. [1-9][0-9]* passed; 0 failed; [0-9]+ ignored; 0 measured; 0 filtered out;' "$log"
+      # Keep test stdout separate from stderr. Fingerprints can include environment values.
+      - name: Exercise the offline launcher on the warmed Windows desktop
+        if: runner.os == 'Windows'
+        run: |
+          set -o pipefail
+          mkdir -p ../../rust/target
+          rustc --edition=2024 ../../rust/blue-dev.rs -o ../../rust/target/blue-dev.exe
+          rustc --edition=2024 --test ../../rust/blue-dev.rs -o ../../rust/target/blue-dev-tests.exe
+          ../../rust/target/blue-dev-tests.exe
+          if ../../rust/target/blue-dev.exe gpui check > "$RUNNER_TEMP/override.log" 2>&1; then exit 1; fi
+          tr -d '\r' < "$RUNNER_TEMP/override.log" | grep -Fx 'blue-dev: Unset RUSTC before running blue-dev'
+          unset RUSTC
+          case_name=launch::tests::reject_ambiguous_grants_and_compile_options_before_loading
+          log="$RUNNER_TEMP/blue-dev-gpui.log"
+          {
+            CARGO_LOG=cargo::compiler::fingerprint=info ../../rust/target/blue-dev.exe gpui test "$case_name" | tr -d '\r' | tee "$log"
+          } 2>&1 | awk '
+            /cargo::compiler::fingerprint:/ {
+              if (/package_id=cpufeatures v0\.3\.2 / && match($0, /dirty: [A-Za-z]+/))
+                print "cpufeatures v0.3.2 " substr($0, RSTART, RLENGTH) (/EnvVarChanged \{ name: "RUSTC",/ ? " (RUSTC)" : "")
+              next
+            }
+            { print }
+          '
+          grep -Fx "test $case_name ... ok" "$log" >> "$GITHUB_STEP_SUMMARY"
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify WAV publication on a disposable Windows exFAT image
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && github.repository == 'kunstmusik/blue' && github.event_name == 'push' && (github.ref == 'refs/heads/codex/rust-gpui' || github.ref == 'refs/heads/develop')
+        timeout-minutes: 5
+        shell: pwsh
+        run: ../../scripts/test-windows-exfat.ps1
+
+  reference:
+    name: Reference workspace (${{ matrix.os }})
+    if: github.ref == 'refs/heads/develop' || github.base_ref == 'develop' || github.base_ref == 'main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-22.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-blue-build
+        with:
+          require-runtime-score-host: 'true'
+      - name: Verify native Clips transfers
+        timeout-minutes: 5
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" node packages/blue-app/scripts/verify-clips-transfers.mjs
+          else
+            node packages/blue-app/scripts/verify-clips-transfers.mjs
+          fi
+      - name: Verify native workspace and artifact
+        run: |
+          pnpm verify:native-workspace
+          pnpm --filter @blue/engine-native verify
+      - name: Run workspace tests
+        env:
+          BLUE_REQUIRE_NATIVE_RENDER_TESTS: '1'
+        run: pnpm test
+      - name: Lint
+        run: pnpm lint

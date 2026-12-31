@@ -1390,10 +1390,10 @@ describe('Automation Protocol Encoding', () => {
   });
 
   it('encodes all curve types correctly', () => {
-    for (const [name, code] of [
-      ['STEP', AutomationCurveCode.STEP],
-      ['LINEAR', AutomationCurveCode.LINEAR],
-      ['EXPONENTIAL', AutomationCurveCode.EXPONENTIAL],
+    for (const code of [
+      AutomationCurveCode.STEP,
+      AutomationCurveCode.LINEAR,
+      AutomationCurveCode.EXPONENTIAL,
     ] as const) {
       const buf = encodeCreateAutomation('ch', code, true, '0', []);
       const payload = buf.subarray(5);
@@ -1554,6 +1554,25 @@ describe('Automation List Decoding', () => {
     expect(entries[0].enabled).toBe(true);
     expect(entries[1].channel).toBe('ch1');
     expect(entries[1].enabled).toBe(false);
+  });
+
+  it('preserves ordinary failure behavior with and without typed terminal diagnostics', () => {
+    const failure = {
+      state: 'stopped',
+      stopReason: 'error',
+      engineCreated: true,
+      running: false,
+      sampleFrames: 88200,
+      sampleRate: 44100,
+      ksmps: 64,
+      sequence: 7,
+      lastError: 'Two notes failed',
+    };
+    for (const extra of [{}, { passId: 6, csoundErrors: 2, failureReason: 'csound-errors' }]) {
+      expect(decodeEngineStatePayload(JSON.stringify({ ...failure, ...extra }))).toMatchObject(
+        failure,
+      );
+    }
   });
 
   it('decodes engine state snapshots from JSON payloads', () => {

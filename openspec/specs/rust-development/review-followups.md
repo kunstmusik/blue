@@ -1,0 +1,65 @@
+# Rust desktop review follow-ups
+
+Source recheck at `0c80846e2` of the 21 open items reported against `e2825b562`. The 15 previously closed findings stay closed. This review inspected code, tests and workflow definitions. It ran no application, builds, CI jobs, hardware checks or benchmarks. Paths below start at [desktop source](../../../apps/blue/src/) unless otherwise linked.
+
+These are provisional priorities. Split independent changes before implementation under [OpenSpec delivery](../../delivery.md). The reviewer's severity ratings add no release gates. Use the [migration decision record](migration-readiness.md#phase-215c-release-gates) and [platform inventory](platforms.md). Phase 219d completed the cited XML audit. Track remaining compatibility limits in its [disposition](../project-xml/migration-audit.md#audit-disposition).
+
+## Delivery and remaining checks
+
+The original recheck below records the issues as reported. Use the linked evidence for current results.
+
+- **RUST-1, RUST-15.** [Recovery and Examples](../desktop-workbench/evidence.md#phase-230-project-recovery) cover committed changes and conflicting installation records. Unapplied editor buffers and physical recovery prompts remain separate checks.
+- **CI-1, CI-4, RUST-10.** [Windows checks](evidence.md#phase-231-windows-verification) require the full desktop suite and real authenticated loopback. Collect passing Windows results before claiming qualification.
+- **GPUI-1, GPUI-2, RUST-5.** [Playback and generation](../desktop-workbench/evidence.md#phase-232-score-progress-and-generated-views) separate stationary progress and hidden views. Recheck scrolling, synchronous compilation and visible pane costs before further changes.
+- **UX-1, UX-10, ORG-1, RUST-3.** [Draft coordination and shutdown](../desktop-workbench/evidence.md#phase-233-independent-drafts-and-retirement) cover Track-only Apply, Score commands and retiring a project. Test additional editor owners as they change.
+- **RUST-2, ORG-5.** [Pass failures and preference reporting](../desktop-workbench/evidence.md#phase-234-engine-and-preference-failures) cover old and new peers and failed publication. Native warning presentation is unverified.
+- **UX-7, UX-8, UX-9.** [Output and Score controls](../desktop-workbench/evidence.md#phase-235-output-and-score-controls) cover log follow, whole-log selection and focus. [Populated panel checks](../../changes/audit-populated-panel-commands/tasks.md) remain open.
+- **ORG-2, RUST-4, ORG-3, ORG-4.** [Desktop ownership](evidence.md#phase-236-desktop-ownership) covers a Markers panel pilot, typed timeline decisions, incremental build measurements and [navigation](../../../docs/README.md). Keep broader extraction conditional on evidence.
+
+## 230. Recover unsaved work and resolve missing examples
+
+- **RUST-1 — Confirmed gap.** ProjectSession and ProjectFile have no restart recovery for dirty projects. [Competing saves](../desktop-workbench/evidence.md#phase-344-competing-save-comparison) cover a running app. Have the desktop file owner debounce committed snapshots, stage them privately with `atomic_file.rs` on a worker and publish only the current document and revision. Include untitled documents, original path and time. Specify pending text coverage and retention before enabling recovery. Retire only the matching recovery generation on successful save, confirmed discard or accepted normal close. Failed saves, vetoes and activity in another window must leave recoverable work intact. Offer recovery into an unsaved project without inheriting execution grants. Test forced exit after publication, two windows, damaged copies, stale writes after save or discard, close veto and unchanged originals. Separately test bounded, redacted panic diagnostics. Forced termination can bypass a panic hook.
+- **RUST-15 — Policy decision.** `workbench/files/examples.rs` deliberately refuses migration when the desktop folder is absent and current and legacy records differ, even before checking for legacy source files. Preserve that protection pending a choice between guided restoration and explicit fresh installation. Extend `migration_preserves_flat_edits_and_ignores_electron_generations` with both decisions, cancellation, missing legacy source, restart and unchanged user edits and Electron generations.
+
+## 231. Qualify Windows in parallel
+
+In the [e2825b562 push](https://github.com/kunstmusik/blue/actions/runs/51924489698) the selected Windows desktop tests, MIDI job and Windows installer job succeeded. The run did not pass overall. Three macOS jobs were cancelled. A successful installer job does not verify the two applications against a real Windows engine.
+
+- **RUST-10 — Implementation present, Windows qualification open.** Keep [transport tasks 3.5 and 3.6](../../changes/add-windows-engine-transport/tasks.md) as the Windows release authority. Native engine and client owners should record the exact Windows builds, authenticated commands and protected events in both apps, unrelated client rejection during playback, launch isolation, stop and replay, controls, meters, scheduling and teardown. Record physical playback separately.
+- **CI-4 — Integration coverage gap.** [Audio correctness](../../../.github/workflows/audio-clip-correctness.yml) includes C++ and Electron coverage on selected branches and manual runs. Add the two ignored [Rust loopback cases](../../../rust/crates/blue-host/tests/loopback_tcp.rs) to the Windows real-engine job with Csound 7 and a reviewed CURVE-capable libzmq 4.3.5. Assert both tests ran and passed serially. These paced null-backend cases alone leave the negative client and hardware checks above open.
+- **CI-1 — Confirmed scope difference.** [Desktop checks](../../../.github/workflows/desktop-checks.yml) build Windows and select seven simulated desktop tests. Stage default and zoom-probe Clippy, then the full applicable headless suite. Keep the seven cases running during expansion. Report actual counts and name each platform exclusion, reason and next check. Check job logs by revision before attributing any failure.
+
+## 232. Measure Score and edit responsiveness
+
+Use the [composition workload protocol](../../changes/measure-desktop-composition-workloads/tasks.md). The reported 11, 28 and 167 ms redraws and 41 and 68 ms Mixer edits came from `16e8c542`. Repeat on the same machine before and after each change with tapePiece, syzygyr and a 40-layer, 2,000-object fixture. Count work in ordinary tests and keep elapsed timing opt-in.
+
+- **GPUI-2 — Confirmed render side effects.** `workbench/timeline.rs` synchronizes scroll, consumes reveals and checks nine invalidations in render. Identify each owning project, geometry, focus or scroll transition. Move cancellation there incrementally, retaining layout-dependent checks where geometry becomes available. Test zoom, manual scroll, follow, stale drag release and repeated unchanged renders.
+- **GPUI-1 — Work confirmed, cost unverified.** `engine.rs` polls on a 40 ms timer. Timeline and Workbench observe Player. Timeline builds rows, objects and per-tick elements for non-pattern grids, with playheads in `workbench/timeline/ruler.rs`. Notifications can coalesce. [Redraw tests](../../../apps/blue/src/workbench/timeline/tests/redraw.rs) already separate renders from projection work. Isolate playhead updates and target zero full timeline renders per stationary-viewport progress step while asserting position. Measure offscreen work before clipping rows and objects or batching grids. Check follow crossings, hit testing and offscreen selections.
+- **RUST-5 — Confirmed synchronous path.** `project/session.rs` refresh generates CSD when host options are disabled. `workbench.rs` replaces Generated pane content on changed commands without a visibility check. Count compilation, editor construction and time to frame separately. Reuse the editor and test zero hidden pane builds and one current result on reveal. Evaluate deferred or worker compilation while preserving Output errors, grants, playback, export and stale-result rejection on undo, close and replacement. Separately measure `engine.rs` one-shot Process cleanup, which joins readers and can wait for a child. Retain inherited-pipe tests and distinguish managed server retirement.
+
+## 233. Resolve pending edits and close ownership
+
+- **UX-1 — Guards confirmed, reproduce each interaction.** In `workbench/timeline/`, marker and curve presses settle inline renames. `markers.rs`, `curves/editing.rs` and `note_processors.rs` still consult `can_set_range`, which rejects pending shared text. Test each with one press and with a competing panel field. Settle valid drafts before capturing a fresh target or give actionable feedback. Never reuse stale geometry after a commit. Preserve invalid text, IME and redo.
+- **UX-10 — Explicit policy.** `workbench/track_instrument.rs` discloses project-wide Apply and Track-only Discard. Confirm desired scope before changing it. Test two pending editors, Cancel, Apply, Discard, validation failure, stale prompt replies and undo boundaries.
+- **ORG-1 — Distributed coordination.** Trace `EditOwner`, `workbench/drafts.rs` and `workbench/score_panel.rs` edited-state reporting. Use the cases above to test a shared registration contract for pending status, settlement, cancellation and diagnostics. Keep local validation and gesture rules with editors. Exercise a test editor in a detached frame through Save, Undo, Redo and rejected publication.
+- **RUST-3 — Duplication confirmed, leak unproven.** In `workbench.rs` only root release explicitly clears the Orchestra Python test host. Exercise Workbench release, window close and root release in overlapping orders, including a retained player and unavailable owner. Share idempotent cleanup where lifetimes permit. Preserve the independent weak-player stop. Use [retirement counts](../desktop-workbench/evidence.md#phase-337-drain-stalled-library-work) to cover host, frames, callbacks and workers.
+
+## 234. Make failures diagnosable
+
+- **RUST-2 — Confirmed wording dependency.** `engine/server.rs` uses exact and suffix checks in `account_for` against [CsoundEngine.cpp](../../../native/blue-engine/src/engine/CsoundEngine.cpp). Plan a compatible typed reason and count across the shared engine, host and Electron clients. Test changed wording, mismatched counts, replaced passes, unrelated terminal errors and older peers before removing fallback handling.
+- **ORG-5 — Partial.** Zoom, recents and layout have stderr paths. `settings.rs` already surfaces Apply failures and all four stores use atomic staging. Inject write failures and test visible, bounded diagnostics, retry, recents merge, ordered shutdown and rollback. Share reporting where useful. Retain distinct publication and lock semantics.
+
+## 235. Verify Output and keyboard presentation
+
+- **UX-8 — Confirmed limit.** `panels.rs` offers whole-log actions and a scrolling area. Test following appended lines at the bottom, preserving position and selection while reading earlier lines, resuming at the end, truncation and Clear. Compare partial selection with Electron separately.
+- **UX-7 — No specific color defect demonstrated.** `style.rs` already tests focus, input, button states and active tab styling. Compare used controls against Electron, including hover, disabled and focused states. Record intentional defaults and test evidenced gaps.
+- **UX-9 — Visual verification pending.** Add Score toolbar alignment, Tab order, activation and visible focus to the [populated panel checks](../../changes/audit-populated-panel-commands/tasks.md). Compare matched normal and constrained windows at multiple zoom levels. Close on matching evidence or identify the failing control.
+
+## 236. Keep structural work proportional
+
+Follow the [engineering audit](evidence.md#phase-217-engineering-audit) when touching these owners.
+
+- **ORG-2 — Partial.** `workbench/registry.rs` already owns panel metadata and actions. Pilot extracting one construction and subscription path from `Workbench::new`. Verify one instance, reveal, focus, floating and teardown before extending the pattern.
+- **RUST-4 — Projection issue.** [Group](../../../rust/crates/blue-data/src/project/score/group.rs) is already an enum. Timeline still compares group names and object class suffixes. Evaluate typed dispatch at the projection boundary. Test nested PolyObjects, patterns, Tracks and retained classes with unchanged XML and WASM contracts.
+- **ORG-3 — Build hypothesis.** Measure a single engine, settings and UI edit separately, including test linking and incremental rebuilds. Count GPUI dependencies and sibling test coupling before considering a library extraction. Keep the portable and desktop builds independent.
+- **ORG-4 — Navigation issue to verify.** Desktop evidence and the app README are roughly 71k and 18k words. Test finding setup, a current requirement and its latest evidence from the maintained index. Improve navigation first. Check incoming anchors, delivery checks and parity links before moving history. Preserve active tasks and unresolved checks.

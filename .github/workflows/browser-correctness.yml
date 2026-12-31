@@ -1,4 +1,4 @@
-name: Browser correctness
+name: Electron reference browser correctness
 
 on:
   pull_request:

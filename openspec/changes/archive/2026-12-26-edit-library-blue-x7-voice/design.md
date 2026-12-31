@@ -1,0 +1,27 @@
+## Context
+
+Use an existing user BlueX7. Insert a clean copy, change its library original from Algorithm 19, zero semitones and Feedback 6 to Algorithm 5, +12 semitones and Feedback 2, save, reopen and insert again. The project must contain two independent voices. A library save must never change the first assignment or a running performance.
+
+## Electron UI reference
+
+At a0ccfb95c, packages/blue-app/src/renderer/components/libraries/editors/InstrumentLibraryEditor.tsx supplies the detached snapshot to InstrumentEditorPanel with an empty project UDO scope. The BlueX7 editor uses packages/blue-app/src/renderer/components/instruments/blue-x7/common-panel.tsx for Algorithm, Key Transpose and Feedback, in that order. Electron offers a diagram and additional voice controls and clamps numeric input.
+
+Baseline captures at e7af4591e. A pre-change capture in a disposable dark Electron session on macOS at 2×, 1200×768 at 100% and 900×650 at 120% (checkout e7af4591e while preparing, exact binary revision unverified), shows Voice & Global, disabled Undo/Redo, metadata and Common & Algorithms with diagram, Algorithm, Key Transpose, Feedback, Sync, operator enables and LFO. The imported voice showed Algorithm 19, Feedback 6 and Key Transpose 0. Changing Feedback to 2 and choosing Revert restored 6 with both other values unchanged. Compare the three editable values, focus and Revert. The additional sections remain separate.
+
+Retain the Library Item Editor name, comments and publication actions. Reuse the presentation of workbench/orchestra/blue_x7.rs common controls with the existing editor’s choice and numeric inputs. Show Algorithm 1–32, signed Key Transpose in semitones and Feedback 0–7. Use Body 13/16 with muted labels, visible focus, 4-unit label gaps and 8–12 units between groups. Match existing field heights and let fields wrap or scroll at narrow widths and higher zoom. Exclude automated controls from editable fields. Preserve invalid pending input for correction on failed validation. Keep this compact group independent of Orchestra selection, effective live values, diagrams and reset or import commands.
+
+## Preparation and publication
+
+- In rust/crates/blue-data/src/project/resource/editing.rs project the three common controls from the instrument’s BlueX7View. Use ResourceFieldKey variants BlueX7Algorithm, BlueX7Transpose and BlueX7Feedback mapped to common.algorithm, common.transpose and common.feedback. Reject unrelated owners and fields, duplicates, invalid integers, out-of-range values and changes to automated controls. Expose signed semitones in the range −24 to 24 in the resource field API, omitting the plus sign in canonical positive field text. Offset by 24 exactly once when preparing the stored value. Stored transpose runs from 0 through 48.
+- Prepare a detached candidate with blue_x7/editing.rs prepare_edit and VoiceChange::swap for SetControl. Keep the original immutable. Reuse the validated resource metadata path for Name and Comments on that candidate, followed by canonical reload validation. Never patch parameter XML by position. Returning to the original values alone yields no change. Keep parameter IDs, curves, operator differences, post code, enabled state and every unrelated setting intact.
+- In workbench/library_item draft and editor_view, bind each callback to the current user item, revision, request and owning editor frame. Include voice values in dirty detection, parking, local correction or undo, Revert and existing close handling. Guard IME, stale menus and delayed input. Save validates the whole draft before one revision-checked SQLite write. Keep conflicting and failed drafts available and use existing reconciliation for uncertain writes. No project history, audio writes or new storage worker for this step.
+
+## Independent transfer proof
+
+Build on blue_x7_library_sqlite_save_and_reopen_preserves_other_voice in library_item/editing_tests.rs. Seed a disposable profile with the existing AddBlueX7 export and a same-name sibling. Use the ordinary clean instrument paste path before and after Save and a fresh SQLite read. instrument/editing/library.rs prepare_assignment already rekeys BlueX7 parameters. Verify disjoint IDs, the first copy unchanged and second paste undo and redo with stable assignment keys and dirty state. On canonical project reload compare authored identity and values independently of runtime keys.
+
+Generate realtime and disk CSD for enabled assignments. Find each instrument body separately. In blue_x7/target.rs the specialized algorithm branch uses dx7_algo_19 or dx7_algo_05. Voice slots 134, 135 and 144 reference the assignment’s algorithm, feedback and stored transpose globals. Resolve the values per assignment and check the algorithm’s zero-based conversion. A global substring search can match the shared renderer definitions even when a voice is wrong. Record typed setup separately from actual clipboard and UI interaction. This check provides no audio evidence.
+
+## Constitution and license review
+
+Original Rust and GPUI work within GPL-3.0-or-later. Electron supplies behavior and visual references only. Preserve the existing Blue data MIT, BlueX7 Apache-2.0 and third-party notices. No new runtime, build or packaging dependencies, assets, native bindings, Node requirements, helper operations or production TypeScript imports. Keep storage in the native host and model validation portable. Recheck after integration.

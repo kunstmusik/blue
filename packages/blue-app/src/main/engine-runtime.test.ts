@@ -16,7 +16,7 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import {
   developmentEnginePath,
   EngineRuntimeService,
@@ -56,7 +56,9 @@ describe('EngineRuntimeService', () => {
   let runner: ProbeProcessRunner;
 
   beforeEach(async () => {
-    repoRoot = await mkdtemp(path.join(tmpdir(), 'blue-runtime-'));
+    const root = await mkdtemp(path.join(tmpdir(), 'blue-runtime-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    repoRoot = root;
     libraryPath = path.join(repoRoot, 'libcsound');
     await writeFile(libraryPath, 'test library');
     enginePath = developmentEnginePath(repoRoot, 'darwin', 'arm64');
@@ -130,6 +132,7 @@ describe('EngineRuntimeService', () => {
     'resolves the packaged %s-%s resource layout',
     async (platform, arch, executableName) => {
       const resourcesPath = await mkdtemp(path.join(tmpdir(), 'blue-packaged-engine-'));
+      onTestFinished(() => rm(resourcesPath, { recursive: true, force: true }));
       const packagedPath = path.join(resourcesPath, 'assets', 'engine', executableName);
       const bytes = Buffer.from(`${platform}-${arch}`);
       await mkdir(path.dirname(packagedPath), { recursive: true });
@@ -733,6 +736,17 @@ describe('EngineRuntimeService', () => {
     },
   );
 
+  async function isolateRenderScratch() {
+    if (process.platform !== 'darwin') return;
+    // The reusable scratch WAV belongs to this test's disposable profile.
+    const scratch = path.join(repoRoot, 'scratch');
+    await mkdir(scratch);
+    vi.stubEnv('TMPDIR', scratch);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+  }
+
   it.for(['commit', 'revoke', 'stale receipt', 'cancel', 'terminate', 'runner throws'] as const)(
     'owns descriptor staging through %s and fences native publication after the render child exits',
     async (outcome, context) => {
@@ -743,6 +757,7 @@ describe('EngineRuntimeService', () => {
       ) {
         context.skip('No staged Blue Engine is available for native staging cleanup.');
       }
+      await isolateRenderScratch();
       const cleanupCalls: string[][] = [];
       const observedStageDirs = new Set<string>();
       let ownedWavFd: number | undefined;
@@ -863,6 +878,8 @@ describe('EngineRuntimeService', () => {
         return;
       }
       const decoyDir = await mkdtemp(path.join(repoRoot, 'decoy-stage-'));
+      onTestFinished(() => rm(decoyDir, { recursive: true, force: true }));
+      await isolateRenderScratch();
       const decoyWav = path.join(decoyDir, 'render.wav');
       const controller = new AbortController();
       let publishedBytes: Buffer | null = null;
@@ -954,7 +971,6 @@ describe('EngineRuntimeService', () => {
           cleanupDirsToRemove.push(winStageDir);
         }
       } finally {
-        await rm(decoyDir, { recursive: true, force: true });
         for (const dir of cleanupDirsToRemove) {
           await rm(dir, { recursive: true, force: true });
         }

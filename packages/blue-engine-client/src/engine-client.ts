@@ -7,6 +7,7 @@
 import { isUtf8 } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
 import { Request, Subscriber } from 'zeromq';
+import type { EngineCurve } from './engine-curve';
 import {
   encodeSharedDecision,
   encodeSharedStage,
@@ -211,6 +212,8 @@ const STATUS_OK = 0x00;
 const STATUS_ERROR = 0x01;
 
 export interface EngineClientOptions {
+  /** Per-launch credentials for managed TCP sessions. */
+  curve?: EngineCurve;
   /** ZMQ endpoint (default: tcp://localhost:5555) */
   endpoint?: string;
   /** ZMQ pub/sub endpoint for engine state events (default: endpoint port + 1; supply explicitly for non-TCP transports) */
@@ -336,6 +339,7 @@ export class SharedTransactionTransportError extends Error {
 }
 
 export class EngineClient {
+  readonly #curve?: EngineCurve;
   private socket: Request | null = null;
   private subscriber: Subscriber | null = null;
   private endpoint: string;
@@ -357,6 +361,7 @@ export class EngineClient {
   private verifiedCapabilities: EngineCapabilities | null = null;
 
   constructor(options: EngineClientOptions = {}) {
+    this.#curve = options.curve;
     this.endpoint = options.endpoint ?? 'tcp://localhost:5555';
     this.pubEndpoint = options.pubEndpoint ?? derivePubEndpoint(this.endpoint);
     this.timeout = options.timeout ?? 5000;
@@ -367,8 +372,14 @@ export class EngineClient {
     socket.sendTimeout = this.timeout;
     socket.receiveTimeout = this.timeout;
     socket.linger = 0;
-    socket.connect(this.endpoint);
-    return socket;
+    try {
+      this.#curve?.configure(socket);
+      socket.connect(this.endpoint);
+      return socket;
+    } catch (error) {
+      socket.close();
+      throw error;
+    }
   }
 
   /**
@@ -400,13 +411,19 @@ export class EngineClient {
 
     this.socket = this.createRequestSocket();
 
-    this.subscriber = new Subscriber();
-    this.subscriber.linger = 0;
-    this.subscriber.subscribe(ENGINE_STATE_TOPIC);
-    if (this.meterListeners.size > 0) {
-      this.subscriber.subscribe(ENGINE_METERS_TOPIC);
+    try {
+      this.subscriber = new Subscriber();
+      this.subscriber.linger = 0;
+      this.#curve?.configure(this.subscriber);
+      this.subscriber.subscribe(ENGINE_STATE_TOPIC);
+      if (this.meterListeners.size > 0) {
+        this.subscriber.subscribe(ENGINE_METERS_TOPIC);
+      }
+      this.subscriber.connect(this.pubEndpoint);
+    } catch (error) {
+      await this.disconnect(false);
+      throw error;
     }
-    this.subscriber.connect(this.pubEndpoint);
     this.subscriptionClosed = false;
     this.subscriptionError = null;
     this.gateWriter = null;
@@ -615,6 +632,11 @@ export class EngineClient {
       if (!reply.ok) return reply;
       if (reply.message === `${LAUNCH_NAME_QUERY}:${launchOwner.name}`) {
         ownedName = launchOwner.name;
+      } else if (this.#curve && !reply.message.startsWith(`${LAUNCH_NAME_QUERY}:`)) {
+        return {
+          ok: false,
+          message: 'Blue Engine TCP requires launch-name-v1 ownership verification.',
+        };
       } else if (!reply.message && !launchOwner.hasLegacyReadySignal()) {
         return {
           ok: false,

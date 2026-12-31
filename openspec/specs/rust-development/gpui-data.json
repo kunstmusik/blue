@@ -1,0 +1,73 @@
+{
+  "toolchain": "cargo 1.100.1 (3acc79c0c 2026-11-05) (Homebrew)",
+  "samples": [
+    {
+      "incremental": "blue-data",
+      "scope": "ui",
+      "i": -1,
+      "warmup": true,
+      "seconds": 3.7040492920204997,
+      "built": ["blue-data", "blue-gpui-probe"]
+    },
+    {
+      "incremental": "blue-data",
+      "scope": "ui",
+      "i": 0,
+      "warmup": false,
+      "seconds": 1.8743367907591164,
+      "built": ["blue-gpui-probe"]
+    },
+    {
+      "incremental": "blue-data",
+      "scope": "ui",
+      "i": 1,
+      "warmup": false,
+      "seconds": 1.958479667082429,
+      "built": ["blue-gpui-probe"]
+    },
+    {
+      "incremental": "blue-data",
+      "scope": "ui",
+      "i": 2,
+      "warmup": false,
+      "seconds": 2.005873457994312,
+      "built": ["blue-gpui-probe"],
+      "frameSeconds": 1.9954089997336268,
+      "frame": "FRAME Bounds { origin: Point { x: 141px, y: 108px }, size: Size { 1230px \u00d7 833px } }"
+    },
+    {
+      "incremental": "blue-data",
+      "scope": "data",
+      "i": -1,
+      "warmup": true,
+      "seconds": 2.348094040993601,
+      "built": ["blue-data", "blue-gpui-probe"]
+    },
+    {
+      "incremental": "blue-data",
+      "scope": "data",
+      "i": 0,
+      "warmup": false,
+      "seconds": 2.3713899170979857,
+      "built": ["blue-data", "blue-gpui-probe"]
+    },
+    {
+      "incremental": "blue-data",
+      "scope": "data",
+      "i": 1,
+      "warmup": false,
+      "seconds": 2.432558207772672,
+      "built": ["blue-data", "blue-gpui-probe"]
+    },
+    {
+      "incremental": "blue-data",
+      "scope": "data",
+      "i": 2,
+      "warmup": false,
+      "seconds": 2.483259749598801,
+      "built": ["blue-data", "blue-gpui-probe"],
+      "frameSeconds": 1.7565465420484543,
+      "frame": "FRAME Bounds { origin: Point { x: 141px, y: 108px }, size: Size { 1230px \u00d7 833px } }"
+    }
+  ]
+}

@@ -1,0 +1,51 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Shared launcher PCM study</title>
+    <sampleRate>48000</sampleRate><ksmps>64</ksmps><channels>2</channels>
+    <useZeroDbFS>true</useZeroDbFS><zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>48000</diskSampleRate><diskKsmps>64</diskKsmps><diskChannels>2</diskChannels>
+    <diskUseZeroDbFS>true</diskUseZeroDbFS><diskZeroDbFS>1</diskZeroDbFS>
+  </projectProperties>
+  <globalOrcSco><globalSco>t 0 240</globalSco></globalOrcSco>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+        <name>Shared sine</name>
+        <instrumentText>aTone poscil p5, p4
+outs aTone, aTone</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <score>
+    <trackLayerGroup name="Launcher" uniqueId="launcher">
+      <tracks>
+        <track name="First" uniqueId="first"/>
+        <track name="Second" uniqueId="second"/>
+      </tracks>
+    </trackLayerGroup>
+  </score>
+  <clips version="1" launchQuantization="1 bar" launchMode="triggerFromStart">
+    <scene id="loop" name="Loop" color="#abcdef">
+      <clip id="low" groupId="launcher" trackId="first" mode="loop">
+        <soundObject type="blue.soundObject.GenericScore">
+          <startTime>0</startTime><subjectiveDuration>4</subjectiveDuration>
+          <name>Low</name><timeBehavior>2</timeBehavior><score>i1 0 3.9 220 0.12</score>
+        </soundObject>
+      </clip>
+      <clip id="high" groupId="launcher" trackId="second" mode="loop">
+        <soundObject type="blue.soundObject.GenericScore">
+          <startTime>0</startTime><subjectiveDuration>4</subjectiveDuration>
+          <name>High</name><timeBehavior>2</timeBehavior><score>i1 0 3.9 440 0.12</score>
+        </soundObject>
+      </clip>
+    </scene>
+    <scene id="hit" name="Hit" color="#abcdef">
+      <clip id="short" groupId="launcher" trackId="second" mode="oneShot">
+        <soundObject type="blue.soundObject.GenericScore">
+          <startTime>0</startTime><subjectiveDuration>1</subjectiveDuration>
+          <name>Short</name><timeBehavior>2</timeBehavior><score>i1 0 .75 660 0.12</score>
+        </soundObject>
+      </clip>
+    </scene>
+  </clips>
+</blueData>

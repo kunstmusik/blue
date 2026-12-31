@@ -1,14 +1,51 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
+  checkJavaHelperOutputs,
   checkStagedBlueEngine,
   checkReleaseMetadata,
   resolvePackageTarget,
 } from './verify-package-inputs.mjs';
+
+test('requires the exact standalone Java distribution in the Electron stage', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'blue-package-java-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const distribution = join(root, 'distribution');
+  const stage = join(root, 'stage');
+  await mkdir(join(distribution, 'pythonLib', 'blue'), { recursive: true });
+  await mkdir(join(distribution, 'source'));
+  await mkdir(join(distribution, 'licenses'));
+  const python = join('pythonLib', 'blue', 'test.py');
+  for (const file of [
+    'blue-java.jar',
+    'THIRD_PARTY_NOTICES.md',
+    'NOTICE-BLUE-JAVA.txt',
+    python,
+    join('source', 'pom.xml'),
+    join('licenses', 'EPL-2.0.txt'),
+  ]) {
+    await writeFile(join(distribution, file), file);
+  }
+  const check = () => checkJavaHelperOutputs(distribution, stage);
+
+  assert.equal(check().code, 'JAVA_STAGE_MISMATCH');
+  await cp(distribution, stage, { recursive: true });
+  assert.equal(check().ok, true);
+
+  await rm(join(stage, python));
+  assert.match(check().detail[0], /missing.*test\.py/);
+  await writeFile(join(stage, python), 'changed');
+  assert.match(check().detail[0], /differs.*test\.py/);
+  await writeFile(join(stage, python), python);
+  await writeFile(join(stage, 'old.py'), 'extra');
+  assert.match(check().detail[0], /Unexpected.*old\.py/);
+  await rm(join(stage, 'old.py'));
+  assert.equal(check().ok, true);
+});
 
 async function fixture({
   platform = 'darwin',

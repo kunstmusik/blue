@@ -100,7 +100,7 @@ export class ZakLineObject extends AbstractSoundObject {
   }
 
   override saveAsXML(_objRefMap?: ObjRefSaveMap): Element {
-    const elem = getBasicXML(this, 'blue.soundObject.ZakLineObject');
+    const elem = getBasicXML(this, 'blue.soundObject.ZakLineObject', this.getTimeBehavior());
     elem.addElement('zakSpace').setText(this._zakSpace.toString());
     for (const line of this._lines) {
       const lineElem = elem.addElement('zakline');

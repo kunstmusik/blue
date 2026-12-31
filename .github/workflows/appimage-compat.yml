@@ -1,87 +1,82 @@
 name: AppImage Compatibility
-
 on:
-  workflow_dispatch:
-  pull_request:
-    branches: [develop, main]
-    paths:
-      - 'native/blue-engine/**'
-      - 'packages/blue-app/**'
-      - '.github/actions/setup-blue-build/**'
-      - '.github/actions/setup-stock-csound/**'
-      - '.github/workflows/appimage-compat.yml'
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
-  build:
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup-blue-build
-        with:
-          require-runtime-score-host: 'true'
-      - name: Build and verify Linux AppImage
-        run: |
-          pnpm --filter @blue/app package:linux-x64
-          xvfb-run --auto-servernum pnpm --filter @blue/app verify:appimage
-          cp packages/blue-app/release/Blue-*.AppImage Blue-linux-x64.AppImage
-      - uses: actions/upload-artifact@v7
-        with:
-          name: blue-appimage-compat
-          path: Blue-linux-x64.AppImage
-          if-no-files-found: error
-          retention-days: 7
-
   test:
-    needs: build
     strategy:
       fail-fast: false
       matrix:
         include:
           - family: debian
             image: debian:bookworm-slim
-            install: apt-get update && apt-get install -y xvfb libgtk-3-0 libnss3 libasound2 libxss1 libgbm1
+            install: apt-get update && apt-get install -y libasound2 libfontconfig1 libwayland-client0 libxcb1 libxkbcommon0 libxkbcommon-x11-0 libstdc++6 libgl1
           - family: arch
             image: archlinux:base
-            install: pacman -Syu --noconfirm xorg-server-xvfb gtk3 nss alsa-lib libxss
+            install: pacman -Syu --noconfirm alsa-lib fontconfig wayland libxcb libxkbcommon libxkbcommon-x11 libglvnd
           - family: fedora
-            image: fedora:41
-            install: dnf install -y xorg-x11-server-Xvfb gtk3 nss alsa-lib libXScrnSaver
-    runs-on: ubuntu-22.04
+            image: fedora:latest
+            install: dnf install -y alsa-lib fontconfig libwayland-client libxcb libxkbcommon libxkbcommon-x11 libglvnd-glx
+    runs-on: ubuntu-24.04
     container: ${{ matrix.image }}
     steps:
-      - uses: actions/checkout@v5
-      - name: Install runtime libraries (${{ matrix.family }})
+      - name: Install desktop runtime libraries (${{ matrix.family }})
         shell: bash
         run: ${{ matrix.install }}
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          package-manager-cache: false
       - uses: actions/download-artifact@v8
         with:
-          name: blue-appimage-compat
-          path: packages/blue-app/release
-      - name: Verify direct and extracted AppRun without FUSE 2
+          pattern: blue-linux-x64-*.AppImage
+          merge-multiple: true
+          skip-decompress: true
+      - name: Verify the uploaded image and extracted launcher without FUSE
         shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          chmod +x packages/blue-app/release/Blue-linux-x64.AppImage
-          xvfb-run --auto-servernum node packages/blue-app/scripts/verify-appimage.mjs \
-            --appimage packages/blue-app/release/Blue-linux-x64.AppImage
-      - name: Record compatibility evidence
-        if: always()
-        shell: bash
-        run: |
-          {
-            echo "family=${{ matrix.family }}"
-            echo "image=${{ matrix.image }}"
-            echo "revision=${GITHUB_SHA}"
-          } > appimage-${{ matrix.family }}.txt
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: appimage-${{ matrix.family }}-diagnostics
-          path: appimage-${{ matrix.family }}.txt
-          retention-days: 7
+          set -euo pipefail
+          # Keep the capture and extracted payload outside each fresh profile.
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          isolated() (
+            profile=$(mktemp -d "$work/profile.XXXXXX")
+            cd "$profile"
+            # Only the image runtime gets separate extraction scratch.
+            # AppRun switches Blue back to the checked profile before exec.
+            scratch=$profile
+            if [[ $1 == --extract || $1 == *.AppImage ]]; then
+              scratch=$(mktemp -d "$work/runtime.XXXXXX")
+            fi
+            isolated_env=(env -i PATH="$PATH" HOME="$profile" TEMP="$profile" TMP="$profile"
+              XDG_CONFIG_HOME="$profile" XDG_DATA_HOME="$profile" XDG_STATE_HOME="$profile"
+              XDG_CACHE_HOME="$profile" XDG_RUNTIME_DIR="$scratch" TMPDIR="$scratch")
+            if [[ $1 == --extract ]]; then
+              cd "$work"
+              "${isolated_env[@]}" timeout -k 5 60 "$2" --appimage-extract >/dev/null
+            else
+              if [[ $1 == *.AppImage ]]; then
+                isolated_env+=(APPIMAGE_EXTRACT_AND_RUN=1 BLUE_CHECK_APPIMAGE=1)
+              fi
+              "${isolated_env[@]}" timeout -k 5 60 "$1" "--blue-package-$2" >"$work/diagnostic.txt"
+              cat "$work/diagnostic.txt"
+              [[ $(<"$work/diagnostic.txt") == "$3" && $(wc -c <"$work/diagnostic.txt") -eq ${#3}+1 ]] || exit 1
+            fi
+            rmdir "$profile"
+          )
+          images=("$PWD"/blue-linux-x64-*.AppImage)
+          [[ ${#images[@]} == 1 && -s ${images[0]} ]] || exit 1
+          suffix=${GITHUB_SHA:0:12}
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then suffix="pr$PR_NUMBER-$suffix"; fi
+          [[ ${images[0]} == *-"$suffix".AppImage ]] || exit 1
+          chmod +x "${images[0]}"
+          isolated --extract "${images[0]}"
+          version=$(<"$work/squashfs-root/blue-test/blue-version.txt")
+          [[ -n $version && ${images[0]} == "$PWD/blue-linux-x64-$version-$suffix.AppImage" ]] || exit 1
+          for launcher in "${images[0]}" "$work/squashfs-root/AppRun"; do
+            isolated "$launcher" probe blue-package-probe-v1
+            for check in metadata project mismatch; do
+              isolated "$launcher" "verify-$check" "blue-package-$check-v1 $version"
+            done
+          done

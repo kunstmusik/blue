@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   BlueData,
   Channel,
@@ -19,12 +19,15 @@ import { EngineSession } from './engine-session';
 import { allocateTcpEndpointPair } from './engine-endpoints';
 import { developmentEnginePath } from './engine-runtime';
 import { EngineBridge } from './engine-bridge';
+import { cleanupTempCsdSnapshots } from './render-command';
 import { EngineRuntimeService } from './engine-runtime';
 import { parseCSD } from './engine-bridge';
 import { buildMeterBindingMapPayload } from './meter-binding';
 import { getMixerChannelSnapshotId } from '../shared/project-editor';
 import { MeterStore } from '../renderer/stores/meter-store';
 import type { MeterFramePayload, MeterBindingMapPayload } from '../shared/meter-types';
+
+afterAll(cleanupTempCsdSnapshots);
 
 // Captures main-process window broadcasts so tests can subscribe exactly the
 // way the preload bridge does (onMeterBindingMap / onMeterFrame /

@@ -1,0 +1,17 @@
+## Electron UI reference
+
+Reference revision `823e164ac` on macOS. In a 1200 by 800 logical pixel window at 2× display scale, 100% zoom and dark theme, the live Electron renderer opened a disposable copy of the two-phrase score with two extra rows, muted Bass and solo Keys. The direct screenshot shows the left label, 16-pixel square swatch, then 20 by 16 M and S buttons followed by N and A. Rows are 22, 44 and 55 pixels high with top-aligned controls. The name starts at x=8, the color at 93 and the notes at 212. M is amber and S green with dark text when active. The color applies to new objects and the swatch. Existing phrases retain their own gray.
+
+Use `packages/blue-app/src/renderer/components/workbench/panels/ScorePanel.tsx` (SoundLayerHeader), `packages/blue-app/src/renderer/components/workbench/panels/score/PatternLayerHeader.tsx`, the layer height resize hook, `packages/blue-app/src/shared/project-editor/patch-score.ts` and the data layer height and color policies. Omit unsupported N and A editors and multi-row height selection. Use a Kit popover with twelve swatches, hue, saturation and lightness controls and hexadecimal RGB input. Escape cancels the pending color. A history command discards an unreleased slider preview. Preserve the existing Kit dock, focus and zoom conventions.
+
+## Ownership and behavior
+
+The document resolves a stable layer key at the captured revision. Preserve names, flags, historic colors and height representation for exact undo. Use event flags for ordinary layers and tracks in event mode or mixer bypass. In Audio mode edit the linked mixer channel and disable unlinked controls. Patterns have a fixed 22-pixel row. Sound and track rows support 22 through 660 logical pixels. Refuse a linked name change that would redirect a legacy instrument through name-based mixer lookup until the full routing editor can reconcile those links. A bus used for mute and solo keeps its own name. A new color is opaque, including when correcting a historical alpha value. Undo restores the original value.
+
+Controls reuse the axis and one resolved height for paint, pointer positions and scroll. Maintain at least 18 logical pixels per overlapping lane so stacked text remains legible. A drag starts at the displayed edge. A drag that cannot move that edge leaves the authored size alone. A temporary spacer preserves the scroll offset while the last row shrinks.
+
+The timeline owns inline drafts, temporary height previews and pointer listeners. Cancel on interruption, changed target or geometry. Commit once through the editor on accepted release. Preserve pending code, selection and keys. Session history invalidates old playback and refreshes projections. A failed reload or generation cannot silently replace the saved project or play old output. Test stale input, undo and redo across save, mixed clips, nested scopes and exact native and WASM parity.
+
+## Constitution and license review
+
+Checked ownership and licensing before research and after design. Original GPL-3.0-or-later edits in the current Rust and desktop components use existing dependencies. The MIT TypeScript model and GPL Electron controls provide behavioral evidence. Java Blue `3ca3f40579` SoundLayer and PolyObject document historical height fields. Reuse current XML loaders and preserve existing notices. No new migrations, assets, dependency terms, permissions or distribution changes.

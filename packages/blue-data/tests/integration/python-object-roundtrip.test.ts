@@ -174,6 +174,25 @@ describe('JavaScriptObject', () => {
   });
 });
 
+describe('explicit historical time behavior', () => {
+  for (const type of ['LineObject', 'blue.soundObject.ZakLineObject', 'CSDSoundObject']) {
+    for (const mode of ['-1', 'NOT_SUPPORTED']) {
+      it(`retains ${mode} on ${type} through copies and repeated saves`, () => {
+        const repeat = '<repeatPoint type="FRAME"><frameCount>240</frameCount></repeatPoint>';
+        const xml = Element.parse(
+          `<soundObject type="${type}"><timeBehavior>${mode}</timeBehavior>${repeat}</soundObject>`,
+        );
+        const object = loadSoundObjectFromXML(xml);
+        const first = object.saveAsXML();
+        expect(first.toXml()).toContain('<timeBehavior>-1</timeBehavior>');
+        expect(first.getElement('repeatPoint')?.toXml()).toBe(Element.parse(repeat).toXml());
+        expect(object.deepCopy().saveAsXML().toXml()).toBe(first.toXml());
+        expect(loadSoundObjectFromXML(first).saveAsXML().toXml()).toBe(first.toXml());
+      });
+    }
+  }
+});
+
 describe('CSDSoundObject', () => {
   it('creates with defaults', () => {
     const obj = new CSDSoundObject();

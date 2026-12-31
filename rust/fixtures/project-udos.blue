@@ -1,0 +1,32 @@
+<blueData version="2.10.1">
+  <projectProperties><title>Same-name Project UDOs</title></projectProperties>
+  <opcodeList>
+    <udo>
+      <style>CLASSIC</style>
+      <opcodeName>AdjustLevel</opcodeName>
+      <outTypes>a</outTypes>
+      <inTypes>ak</inTypes>
+      <codeBody>aSignal, kGain xin
+aScaled = aSignal * kGain
+xout aScaled</codeBody>
+      <comments>Classic audio multiplier.
+This definition takes a signal and gain.</comments>
+    </udo>
+    <udo>
+      <style>MODERN</style>
+      <opcodeName>AdjustLevel</opcodeName>
+      <outTypes>k</outTypes>
+      <inputArguments>kLevel, kOffset</inputArguments>
+      <codeBody>kAdjusted = kLevel + kOffset
+xout kAdjusted</codeBody>
+      <comments>Modern control offset.
+This definition shares the name only.</comments>
+    </udo>
+  </opcodeList>
+  <arrangement/>
+  <score>
+    <soundObject type="blue.soundObject.PolyObject">
+      <soundLayer name="Layer 1"/>
+    </soundObject>
+  </score>
+</blueData>
