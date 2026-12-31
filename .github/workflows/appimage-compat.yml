@@ -1,6 +1,10 @@
 name: AppImage Compatibility
 on:
   workflow_call:
+    inputs:
+      release-version:
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -34,6 +38,7 @@ jobs:
       - name: Verify the uploaded image and extracted launcher without FUSE
         shell: bash
         env:
+          RELEASE_VERSION: ${{ inputs.release-version }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
@@ -67,13 +72,20 @@ jobs:
           )
           images=("$PWD"/blue-linux-x64-*.AppImage)
           [[ ${#images[@]} == 1 && -s ${images[0]} ]] || exit 1
-          suffix=${GITHUB_SHA:0:12}
-          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then suffix="pr$PR_NUMBER-$suffix"; fi
-          [[ ${images[0]} == *-"$suffix".AppImage ]] || exit 1
+          if [[ -n ${RELEASE_VERSION:-} ]]; then
+            directory=blue-beta
+            suffix=''
+            [[ ${images[0]} == "$PWD/blue-linux-x64-$RELEASE_VERSION.AppImage" ]] || exit 1
+          else
+            directory=blue-test
+            suffix=-${GITHUB_SHA:0:12}
+            if [[ $GITHUB_EVENT_NAME == pull_request ]]; then suffix="-pr$PR_NUMBER$suffix"; fi
+            [[ ${images[0]} == *"$suffix".AppImage ]] || exit 1
+          fi
           chmod +x "${images[0]}"
           isolated --extract "${images[0]}"
-          version=$(<"$work/squashfs-root/blue-test/blue-version.txt")
-          [[ -n $version && ${images[0]} == "$PWD/blue-linux-x64-$version-$suffix.AppImage" ]] || exit 1
+          version=$(<"$work/squashfs-root/$directory/blue-version.txt")
+          [[ -n $version && ${images[0]} == "$PWD/blue-linux-x64-$version$suffix.AppImage" ]] || exit 1
           for launcher in "${images[0]}" "$work/squashfs-root/AppRun"; do
             isolated "$launcher" probe blue-package-probe-v1
             for check in metadata project mismatch; do

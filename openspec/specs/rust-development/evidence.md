@@ -1460,3 +1460,12 @@ The license inventory matched 146 portable and 902 GPUI declarations.
 Target notices for all three platforms passed verification and tampering checks.
 All 16 pinned Quarto assets matched. The [source inventory](../../../apps/blue/packaging/runtime-sources.md)
 records runtime provenance. The AppImage source downloads matched their pinned hashes.
+
+## Phase 412 — Tagged beta delivery
+
+A read-only dispatch on develop rehearses package assembly. Publication
+requires a matching annotated beta tag and the release environment. A fresh
+draft must match the title, notes and complete verified manifest before publication.
+The existing npm delivery remains separate. Workflow and packaging tests cover
+mismatched or replaced tags, swapped asset identities, altered checksums, wrong-run
+downloads and unexpected publisher steps. All 102 release workflow contracts passed.

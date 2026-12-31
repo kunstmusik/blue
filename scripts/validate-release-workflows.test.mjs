@@ -6,7 +6,11 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { checkDesktopWorkflow, hasWindowsExfatPreflight } from './validate-release-workflows.mjs';
+import {
+  checkBetaWorkflow,
+  checkDesktopWorkflow,
+  hasWindowsExfatPreflight,
+} from './validate-release-workflows.mjs';
 
 const originals = new Map();
 function workflow(name) {
@@ -1187,5 +1191,67 @@ test('every installer has its own direct, success-only, required upload', () => 
         change(packageJob(draft).steps.find((step) => step.with?.path?.endsWith('.' + extension)));
       });
     }
+  }
+});
+
+test('tagged beta publication cannot leak into rehearsals or skip verification', () => {
+  const failures = (draft) => checkBetaWorkflow(draft).filter((check) => !check.ok);
+  assert.deepEqual(failures(workflow('release')), []);
+  for (const mutate of [
+    (w) => {
+      Object.assign(w.jobs['verify-assets'].steps[2].with, {
+        'run-id': 42,
+        'github-token': 'token',
+      });
+    },
+    (w) => {
+      w.jobs['publish-release'].steps[2].with['digest-mismatch'] = 'ignore';
+    },
+    (w) => {
+      w.jobs['publish-release'].steps.push({ run: 'echo extra' });
+    },
+    (w) => {
+      w.jobs['validate-version'].steps.splice(2, 1);
+    },
+    (w) => {
+      delete w.on.workflow_dispatch;
+    },
+    (w) => {
+      w.permissions.contents = 'write';
+    },
+    (w) => {
+      delete w.jobs['publish-release'].if;
+    },
+    (w) => {
+      w.jobs['verify-assets'].environment = 'release';
+    },
+    (w) => {
+      w.jobs.package.with['release-version'] = '';
+    },
+    (w) => {
+      w.jobs['verify-assets'].steps.find((s) => s.id === 'candidate').if = 'always()';
+    },
+    (w) => {
+      w.jobs['publish-release'].steps.at(-1).env.TAG_OBJECT = '';
+    },
+    (w) => {
+      w.jobs['publish-release'].steps.find((s) => s.with?.['artifact-ids']).with['artifact-ids'] =
+        '123';
+    },
+    (w) => {
+      w.jobs['validate-version'].steps[0].with.ref = 'develop';
+    },
+    (w) => {
+      w.jobs['verify-assets'].steps.find((s) => s.run?.endsWith(' prepare')).run = 'echo skipped';
+    },
+  ]) {
+    const draft = workflow('release');
+    mutate(draft);
+    assert.ok(failures(draft).length > 0, String(mutate));
+  }
+  for (const lane of ['pr', 'develop']) {
+    rejected(lane, 'DESKTOP_CALL', (w) => {
+      w.jobs.installers.with = { 'release-version': '3.0.0-beta.8' };
+    });
   }
 });

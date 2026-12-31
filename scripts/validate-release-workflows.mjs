@@ -83,21 +83,6 @@ function requireSubstring(file, needle, code, message) {
  * @param {string} code
  * @param {string} message
  */
-function requireRegex(file, pattern, code, message) {
-  const text = readRepoFile(file);
-  if (!pattern.test(text)) {
-    findings.push({ ok: false, file, code, message });
-  } else {
-    findings.push({ ok: true, file, code, message: `${message} (matched: ${pattern})` });
-  }
-}
-
-/**
- * @param {string} file
- * @param {RegExp} pattern
- * @param {string} code
- * @param {string} message
- */
 function forbidRegex(file, pattern, code, message) {
   const text = readRepoFile(file);
   if (pattern.test(text)) {
@@ -113,9 +98,12 @@ for (const file of [
   '.github/workflows/release.yml',
   '.github/workflows/appimage-compat.yml',
 ]) {
-  const steps = readRepoFile(file).split(/^\s*- (?=name:|uses:)/m);
-  const nodeSteps = steps.filter((step) => /uses: actions\/setup-node@/.test(step));
-  const ok = nodeSteps.every((step) => /^\s*package-manager-cache: false\s*$/m.test(step));
+  // Parse aliases too. The release jobs reuse the same Node options.
+  const config = parse(readRepoFile(file));
+  const steps = config.runs?.steps ?? Object.values(config.jobs).flatMap((job) => job.steps ?? []);
+  const ok = steps
+    .filter((step) => step.uses?.startsWith('actions/setup-node@'))
+    .every((step) => step.with?.['package-manager-cache'] === false);
   findings.push({
     ok,
     file,
@@ -157,7 +145,9 @@ const triggers = {
     workflow_call: null,
     workflow_dispatch: null,
   },
-  'desktop-packages': { workflow_call: null },
+  'desktop-packages': {
+    workflow_call: { inputs: { 'release-version': { type: 'string', default: '' } } },
+  },
 };
 
 const linux = "runner.os == 'Linux'";
@@ -244,6 +234,7 @@ export function checkDesktopWorkflow(name, workflow) {
         'DESKTOP_CALL',
         calls.length === 1 &&
           calls[0].if == null &&
+          calls[0].with == null &&
           calls[0].needs == null &&
           calls[0].strategy == null &&
           calls[0].concurrency == null &&
@@ -713,6 +704,7 @@ export function checkDesktopWorkflow(name, workflow) {
         ) &&
         compatibility?.needs === 'package-linux' &&
         compatibility.uses === './.github/workflows/appimage-compat.yml' &&
+        compatibility.with?.['release-version'] === '${{ inputs.release-version }}' &&
         compatibility.if == null &&
         compatibility.strategy == null &&
         !compatibility['continue-on-error'],
@@ -824,7 +816,12 @@ export function checkDesktopWorkflow(name, workflow) {
         identity.if == null &&
         !identity['continue-on-error'] &&
         identity.run?.includes('apps/blue/Cargo.toml') &&
+        matrix.env?.RELEASE_VERSION === '${{ inputs.release-version }}' &&
         identity.run.includes('git rev-parse --short') &&
+        identity.run.includes(
+          '[[ $version == "$RELEASE_VERSION" && $GITHUB_EVENT_NAME != pull_request ]] || exit 1',
+        ) &&
+        identity.run.includes('BLUE_PACKAGE_TRACK=$track') &&
         identity.run.includes('suffix="pr$PR_NUMBER-$suffix"') &&
         steps[verify]?.run?.includes('"$BLUE_VERSION" "$BLUE_SUFFIX"'),
       'Include the GPUI version and short revision and any PR number in tester filenames',
@@ -856,8 +853,12 @@ export function checkDesktopWorkflow(name, workflow) {
         steps[installed].shell === 'pwsh' &&
         steps[installed].run?.trim() ===
           [
-            "$base = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs/Blue Test'",
-            '$destination = Join-Path $base "$env:BLUE_VERSION-$env:BLUE_SUFFIX"',
+            "$base = [Environment]::GetFolderPath('LocalApplicationData')",
+            "if ($env:BLUE_PACKAGE_TRACK -eq 'beta') {",
+            '  $destination = Join-Path $base "Programs/Blue Beta/$env:BLUE_VERSION"',
+            '} else {',
+            '  $destination = Join-Path $base "Programs/Blue Test/$env:BLUE_VERSION-$env:BLUE_SUFFIX"',
+            '}',
             "$engine = Join-Path $destination 'blue-engine.exe'",
             "$library = Join-Path $destination 'libzmq.dll'",
             '"engine=$engine" >> $env:GITHUB_OUTPUT',
@@ -924,205 +925,97 @@ if (isMain) {
   }
 }
 
-// === release.yml ===
-requireSubstring(
-  '.github/workflows/release.yml',
-  'tags:',
-  'RELEASE_TAG_TRIGGER',
-  'release.yml must trigger on tags',
-);
-requireRegex(
-  '.github/workflows/release.yml',
-  /v\*\.\*\.\*/,
-  'RELEASE_VXYZ_PATTERN',
-  'release.yml tag trigger must match the release tag pattern',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'environment: release',
-  'RELEASE_ENV',
-  'release.yml publisher must reference the protected release Environment',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'contents: write',
-  'RELEASE_PUBLISHER_WRITE',
-  'release.yml publisher must receive contents: write',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'verify:release-version',
-  'RELEASE_VERSION_VALIDATION',
-  'release.yml must validate tag/version agreement via the package script',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'release-channel: ${{ steps.version.outputs.release-channel }}',
-  'RELEASE_CHANNEL_OUTPUT',
-  'release.yml must derive the release channel from the validated package version',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'is-prerelease: ${{ steps.version.outputs.is-prerelease }}',
-  'RELEASE_PRERELEASE_OUTPUT',
-  'release.yml must expose whether the tagged release is a prerelease',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'BLUE_RELEASE_CHANNEL: ${{ needs.validate-version.outputs.release-channel }}',
-  'RELEASE_METADATA_CHANNEL',
-  'release.yml package jobs must use the validated release channel',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'prerelease: ${{ needs.validate-version.outputs.is-prerelease }}',
-  'RELEASE_PRERELEASE_FLAG',
-  'release.yml must mark prerelease GitHub Releases from the validated tag version',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'Build unsigned macOS package',
-  'RELEASE_MACOS_UNSIGNED',
-  'release.yml must build unsigned macOS packages by default',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'Build unsigned Windows installer',
-  'RELEASE_WINDOWS_UNSIGNED',
-  'release.yml must build unsigned Windows packages by default',
-);
-forbidRegex(
-  '.github/workflows/release.yml',
-  /package:macos-x64/,
-  'RELEASE_NO_MACOS_X64',
-  'release.yml must keep intentionally unsupported macos-x64 packaging out of the active matrix',
-);
-forbidRegex(
-  '.github/workflows/release.yml',
-  /prerelease:\s*false/,
-  'RELEASE_NO_FIXED_PRERELEASE',
-  'release.yml must not force every tagged release to stable',
-);
-forbidRegex(
-  '.github/workflows/release.yml',
-  /\b(CSC_LINK|APPLE_ID|APPLE_APP_SPECIFIC_PASSWORD|APPLE_TEAM_ID|AZURE_CLIENT_ID|AZURE_TENANT_ID|AZURE_SUBSCRIPTION_ID|AZURE_TRUSTED_SIGNING_|azure\/login|id-token:\s*write|release:preflight)\b/,
-  'RELEASE_NO_SIGNING_GATES',
-  'release.yml must not require current signing credentials or Azure OIDC',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'release-artifact-manifest.mjs validate',
-  'RELEASE_MANIFEST_VALIDATE',
-  'release.yml promoter must validate the consolidated manifest',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'needs: [validate-version, package-macos, package-windows, package-linux]',
-  'RELEASE_VERSION_OUTPUT_DEPENDENCY',
-  'release.yml publisher must directly depend on validate-version before using its outputs',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'path: packages/blue-app/release/blue-macos-${{ matrix.arch }}-${{ needs.validate-version.outputs.app-version }}.dmg\n          archive: false',
-  'RELEASE_MACOS_ARTIFACT',
-  'release.yml must directly upload the versioned macOS DMG',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'path: packages/blue-app/release/blue-windows-x64-${{ needs.validate-version.outputs.app-version }}.exe\n          archive: false',
-  'RELEASE_WINDOWS_ARTIFACT',
-  'release.yml must directly upload the versioned Windows installer',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'path: packages/blue-app/release/blue-linux-x64-${{ needs.validate-version.outputs.app-version }}.AppImage\n          archive: false',
-  'RELEASE_LINUX_APPIMAGE_ARTIFACT',
-  'release.yml must directly upload the versioned Linux AppImage',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'path: packages/blue-app/release/blue-linux-x64-${{ needs.validate-version.outputs.app-version }}.deb\n          archive: false',
-  'RELEASE_LINUX_DEB_ARTIFACT',
-  'release.yml must directly upload the versioned Linux Debian package',
-);
-requireRegex(
-  '.github/workflows/release.yml',
-  /package:linux-x64[\s\S]*?xvfb-run --auto-servernum pnpm --filter @blue\/app verify:packaged-app -- --no-playwright/,
-  'RELEASE_LINUX_SMOKE_DISPLAY',
-  'release.yml must provide a virtual display for the Linux packaged-project smoke',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'uses: actions/upload-artifact@v7',
-  'RELEASE_DIRECT_UPLOAD_VERSION',
-  'release.yml must use upload-artifact v7 direct-file support',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'uses: actions/download-artifact@v8',
-  'RELEASE_DIRECT_DOWNLOAD_VERSION',
-  'release.yml must use download-artifact v8 direct-file support',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  '--asset-mode packages',
-  'RELEASE_PACKAGE_MANIFEST',
-  'release.yml must generate and validate the native package manifest',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  '--require-verified',
-  'RELEASE_REQUIRE_VERIFIED',
-  'release.yml must require verified manifest entries',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  '[Installation guide](https://kunstmusik.github.io/blue/manual/${GITHUB_REF_NAME}/installation.html)',
-  'RELEASE_INSTALLATION_GUIDE',
-  'release.yml must link to the installation chapter for the exact release tag',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'consolidated/blue-*.dmg',
-  'RELEASE_PUBLISH_DMG',
-  'release.yml must publish the standardized macOS DMG',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'consolidated/blue-*.exe',
-  'RELEASE_PUBLISH_EXE',
-  'release.yml must publish the standardized Windows installer',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'consolidated/blue-*.AppImage',
-  'RELEASE_PUBLISH_APPIMAGE',
-  'release.yml must publish the standardized Linux AppImage',
-);
-requireSubstring(
-  '.github/workflows/release.yml',
-  'consolidated/blue-*.deb',
-  'RELEASE_PUBLISH_DEB',
-  'release.yml must publish the standardized Linux Debian package',
-);
-forbidRegex(
-  '.github/workflows/release.yml',
-  /Create stable release ZIP|--asset-mode bundles|consolidated\/blue-\*\.zip/,
-  'RELEASE_NO_DISTRIBUTION_ZIPS',
-  'release.yml must not wrap native distribution packages in ZIP files',
-);
-forbidRegex(
-  '.github/workflows/release.yml',
-  /\bname:\s*stable-release-/,
-  'RELEASE_NO_LEGACY_ARTIFACT_NAMES',
-  'release.yml must not use legacy stable-release-* artifact names',
-);
-forbidRegex(
-  '.github/workflows/release.yml',
-  /sha256sum[^\n]*\|\|\s*true/,
-  'RELEASE_CHECKSUM_FAILURES_BLOCK',
-  'release.yml must not suppress checksum failures',
-);
+// Keep publisher authority separate from the handoff of verified files.
+export function checkBetaWorkflow(workflow) {
+  const checks = [];
+  const check = (code, ok, message) =>
+    checks.push({ file: '.github/workflows/release.yml', code, ok: Boolean(ok), message });
+  const jobs = workflow.jobs ?? {};
+  const validate = jobs['validate-version'];
+  const packages = jobs.package;
+  const verify = jobs['verify-assets'];
+  const publish = jobs['publish-release'];
+  const runs = (job, command) =>
+    job?.steps?.find(
+      (step) => step.run === 'node scripts/desktop-release.mjs ' + command && required(step),
+    );
+  const sequence = (job, expected) =>
+    isDeepStrictEqual(
+      job?.steps?.map((step) => step.uses ?? step.run),
+      ['actions/checkout@v5', 'actions/setup-node@v5', ...expected],
+    );
+  const download = 'actions/download-artifact@v8';
+  const helper = 'node scripts/desktop-release.mjs ';
+  check(
+    'BETA_TRIGGER',
+    isDeepStrictEqual(workflow.on, { push: { tags: ['v*.*.*'] }, workflow_dispatch: null }) &&
+      workflow.concurrency?.['cancel-in-progress'] === false &&
+      workflow.concurrency?.group === 'tagged-release-${{ github.ref }}',
+    'Run a single publisher per tag and allow independent rehearsals',
+  );
+  check(
+    'BETA_PERMISSIONS',
+    isDeepStrictEqual(workflow.permissions, { contents: 'read' }) &&
+      Object.keys(jobs).length === 4 &&
+      [validate, packages, verify].every(
+        (job) => job && !job.environment && !job.permissions && !job.secrets && required(job),
+      ) &&
+      publish?.environment === 'release' &&
+      isDeepStrictEqual(publish.permissions, { contents: 'write' }) &&
+      required(publish, "github.event_name == 'push' && github.ref_type == 'tag'") &&
+      !/secrets(?:\.|\[)|CSC_LINK|APPLE_ID|AZURE_CLIENT_ID|azure\/login|id-token|@blue\/app/.test(
+        JSON.stringify(workflow),
+      ),
+    'Restrict publication to the release environment on tag pushes and keep builds unsigned',
+  );
+  check(
+    'BETA_SOURCE',
+    [validate, verify, publish].every(
+      (job) =>
+        job?.steps?.every((step) => required(step)) &&
+        job.steps[0]?.uses === 'actions/checkout@v5' &&
+        job.steps[0].with?.ref === '${{ github.sha }}' &&
+        job.steps[0].with?.['persist-credentials'] === false,
+    ) &&
+      sequence(validate, ['node --test scripts/desktop-release.test.mjs', helper + 'validate']) &&
+      sequence(verify, [download, helper + 'prepare', 'actions/upload-artifact@v7']) &&
+      sequence(publish, [download, helper + 'publish']) &&
+      runs(validate, 'validate')?.id === 'version' &&
+      validate.outputs?.['app-version'] === '${{ steps.version.outputs.app-version }}' &&
+      validate.outputs?.['tag-object'] === '${{ steps.version.outputs.tag-object }}' &&
+      packages?.needs === 'validate-version' &&
+      packages.uses === './.github/workflows/desktop-packages.yml' &&
+      packages.with?.['release-version'] === '${{ needs.validate-version.outputs.app-version }}',
+    'Validate the source and Cargo version before native packaging',
+  );
+  const archive = verify?.steps?.[4];
+  check(
+    'BETA_HANDOFF',
+    isDeepStrictEqual(verify?.needs, ['validate-version', 'package']) &&
+      isDeepStrictEqual(verify.steps?.[2]?.with, {
+        pattern: 'blue-*',
+        path: 'consolidated',
+        'skip-decompress': true,
+        'merge-multiple': true,
+      }) &&
+      archive?.id === 'candidate' &&
+      archive.with?.path === 'consolidated/' &&
+      archive.with['if-no-files-found'] === 'error' &&
+      verify.outputs?.['candidate-id'] === '${{ steps.candidate.outputs.artifact-id }}' &&
+      isDeepStrictEqual(publish?.needs, ['validate-version', 'verify-assets']) &&
+      isDeepStrictEqual(publish.steps?.[2]?.with, {
+        'artifact-ids': '${{ needs.verify-assets.outputs.candidate-id }}',
+        path: 'consolidated',
+        'merge-multiple': true,
+      }) &&
+      runs(publish, 'publish')?.env?.TAG_OBJECT ===
+        '${{ needs.validate-version.outputs.tag-object }}',
+    'Verify all direct uploads and revalidate the exact candidate ID and annotated tag before publication',
+  );
+  return checks;
+}
+
+findings.push(...checkBetaWorkflow(parse(readRepoFile('.github/workflows/release.yml'))));
 
 // === electron-builder.yml ===
 requireSubstring(
