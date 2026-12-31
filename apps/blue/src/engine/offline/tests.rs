@@ -138,6 +138,54 @@ fn offline_progress_shutdown_releases_reader_with_an_open_writer() {
     drop(writer);
 }
 
+#[cfg(windows)]
+#[test]
+fn offline_progress_polls_until_eof_or_cancel_with_an_inherited_writer() {
+    use crate::engine::{Progress, output::Output};
+    use std::thread;
+
+    for inherited in [false, true] {
+        let (reader, mut writer) = io::pipe().unwrap();
+        let cancel = Arc::default();
+        let mut pipe = Output::new(reader, &cancel);
+        pipe.poll_progress();
+        let (reports, observed) = mpsc::channel();
+        let progress = Progress(Arc::default(), Some(reports));
+        let worker = thread::spawn(move || progress.read(pipe));
+        writer.write_all(b"BLUE_PROGRESS 200000\n").unwrap();
+        let timeout = Duration::from_secs(3);
+        assert_eq!(observed.recv_timeout(timeout).unwrap().1, 200000);
+        if inherited {
+            // No EOF or further data to wake a blocking read.
+            cancel.store(true, Ordering::Release);
+            worker.thread().unpark();
+        } else {
+            writer.write_all(b"BLUE_PROGRESS 4001333\n").unwrap();
+            drop(writer);
+            assert_eq!(observed.recv_timeout(timeout).unwrap().1, 4001333);
+        }
+        assert_eq!(
+            observed.recv_timeout(timeout),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        worker.join().unwrap();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn offline_progress_checks_cancellation_even_with_pending_bytes() {
+    let (reader, mut writer) = io::pipe().unwrap();
+    let cancel = Arc::default();
+    let mut pipe = crate::engine::output::Output::new(reader, &cancel);
+    pipe.poll_progress();
+    writer.write_all(b"a").unwrap();
+    assert_eq!(pipe.read(&mut [0]).unwrap(), 1);
+    writer.write_all(b"b").unwrap();
+    cancel.store(true, Ordering::Release);
+    assert_eq!(pipe.read(&mut [0]).unwrap(), 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn offline_running_child_reports_progress_and_exits_on_cancel() {

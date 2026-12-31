@@ -1162,6 +1162,38 @@ The [installation guide](../docs/beta-installation.md) records platform requirem
 
 [Blue 3.0.0-beta.8](https://github.com/kunstmusik/blue/releases/tag/v3.0.0-beta.8) shipped from `33b212348`. See [release evidence](specs/rust-development/evidence.md#phase-416--beta8-publication) and the [beta decision](specs/rust-development/migration-readiness.md#phase-416-beta-decision). Stable promotion and Electron archival remain separate decisions.
 
+### Beta.9 stabilization
+
+These phases qualify the desktop on develop. Publication, signing, stable migration and retirement of the historical reference require separate decisions.
+
+### Phase 417 — Offline render cancellation
+
+Investigate the Windows progress misses. Repeat the five [cancellation series](changes/measure-desktop-audio-lifecycle/tasks.md) on Linux and Windows, retaining missed windows alongside worker retirement, destination integrity, cleanup and PCM retry results. Keep timing opt-in.
+
+### Phase 418 — Windows upgrade and rollback
+
+Run two verified Windows installers on a disposable hosted machine. Check profile migration, settings, Libraries journal replay, project and media preservation and independent backup restore. Distinguish process termination from graceful exit and in-place operating system upgrades.
+
+### Phase 419 — Windows engine transport
+
+Exercise the installed engine and client with stock Csound, managed commands and events, Stop, replay, launch isolation and process cleanup. Reconcile hosted coverage with the [Windows transport checks](changes/add-windows-engine-transport/tasks.md). Keep physical drivers and device loss separate.
+
+### Phase 420 — Real projects and measured sound
+
+Extend [the return edits](specs/csd-generation/evidence.md#phase-390-real-project-return-edits) beyond generation. Compare renderings of reviewed, digest-pinned copies across the reference and Rust, including duration, stereo output and audible edit effects. Retain script and External boundaries.
+
+### Phase 421 — Populated panels, keyboard and zoom
+
+Expand [panel command coverage](changes/audit-populated-panel-commands/tasks.md) across populated and constrained layouts. Exercise focus, accessible content, keyboard decisions and dialog clipping under zoom. Keep simulated events separate from native hardware and screen readers.
+
+### Phase 422 — Installed performance and memory
+
+Repeat startup, editing, save, history, close and process memory observations with a verified package and isolated sessions. Include audio lifecycle data where measured. Retain samples and failure stages, and distinguish software rendering from native display timing.
+
+### Phase 423 — User guidance and qualification review
+
+Update the manual for the Rust desktop. Reconcile the parity inventory, active OpenSpec tasks and remaining beta risks against recorded results. Review Apple silicon runner acquisition and keep hardware, signing and release decisions explicit.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.

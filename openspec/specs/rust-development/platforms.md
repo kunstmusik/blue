@@ -155,3 +155,7 @@ The [workflow tests](../../../scripts/validate-release-workflows.test.mjs) check
 ## Linux decision prompts and Output
 
 [Phase 405](../desktop-workbench/evidence.md#phase-405-linux-decision-prompts-and-output) exercises in-window decisions and the X11 clipboard under Xvfb. Repeat on an unlocked Wayland desktop and with a physical keyboard. Include engine logs, Ctrl+C and selection with the pointer. Check active macOS sheets, Command+C and Windows native questions separately.
+
+## Windows offline progress
+
+The [Phase 417 reader](evidence.md#phase-417-windows-progress-and-linux-cancellation) changes only the Windows offline stdout wait. Repeat the five manual series on the Windows build and check shutdown with a writer left open. Distinguish reported progress before a click from progress during simulated delivery. Linux and macOS keep their interruptible stream.

@@ -215,8 +215,6 @@ impl Process {
         meters: Option<MeterPass>,
         offline: bool,
     ) -> io::Result<Self> {
-        #[cfg(windows)]
-        let _ = offline; // Windows keeps its nonblocking pipe availability check.
         command.env_remove(meter::REQUEST_ENV).stdin(Stdio::null());
         let meter_pipe = meters.as_ref().and_then(|pass| {
             let (pipe, writer) = output::meter_pipe().ok()?;
@@ -253,16 +251,16 @@ impl Process {
                 .name("csound-messages".into())
                 .spawn(move || capture(pipe, log))?,
         );
-        let pipe = output::Output::new(stdout, &run.cancel);
-        #[cfg(unix)]
-        let pipe = if offline {
-            let mut pipe = pipe;
+        let mut pipe = output::Output::new(stdout, &run.cancel);
+        if offline {
             // Process already owns the child and readers on any setup error.
-            run.progress_interrupt = Some(pipe.wait_for_progress()?);
-            pipe
-        } else {
-            pipe
-        };
+            #[cfg(unix)]
+            {
+                run.progress_interrupt = Some(pipe.wait_for_progress()?);
+            }
+            #[cfg(windows)]
+            pipe.poll_progress();
+        }
         let progress = run.progress.clone();
         run.readers.push(
             thread::Builder::new()

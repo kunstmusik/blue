@@ -383,8 +383,7 @@ pub(super) fn capture(mut pipe: impl Read, log: Log) {
 pub(super) struct Output<T> {
     pipe: T,
     cancel: Arc<AtomicBool>,
-    #[cfg(unix)]
-    timed_read: bool,
+    offline_progress: bool,
 }
 
 #[cfg(unix)]
@@ -457,9 +456,13 @@ impl<T> Output<T> {
         Self {
             pipe,
             cancel: cancel.clone(),
-            #[cfg(unix)]
-            timed_read: false,
+            offline_progress: false,
         }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn poll_progress(&mut self) {
+        self.offline_progress = true;
     }
 }
 
@@ -472,7 +475,7 @@ impl Output<Stream> {
         self.pipe
             .set_read_timeout(Some(Duration::from_millis(50)))?;
         self.pipe.set_nonblocking(false)?;
-        self.timed_read = true;
+        self.offline_progress = true;
         Ok(interrupt)
     }
 }
@@ -494,7 +497,7 @@ impl<T: Read + PipeHandle> Read for Output<T> {
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     #[cfg(unix)]
                     Err(e)
-                        if self.timed_read
+                        if self.offline_progress
                             && matches!(
                                 e.kind(),
                                 io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
@@ -505,6 +508,14 @@ impl<T: Read + PipeHandle> Read for Output<T> {
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
                     result => return result,
                 }
+            }
+            #[cfg(windows)]
+            if self.offline_progress {
+                // One coarse park can batch the first and last reports of a
+                // short render. Rust's Windows sleep can use a high-resolution
+                // timer. Keep peeking so inherited writers cannot block teardown.
+                thread::sleep(Duration::from_micros(500));
+                continue;
             }
             thread::park_timeout(Duration::from_millis(5));
         }
