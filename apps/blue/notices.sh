@@ -29,6 +29,7 @@ notice LICENSES/MPL-2.0.txt MPL-2.0.txt
 notice LICENSES/libsodium-ISC.txt libsodium-ISC.txt
 notice LICENSES/BSL-1.0.txt BSL-1.0.txt
 notice LICENSES/LGPL-2.1-or-later.txt LGPL-2.1-or-later.txt
+notice apps/blue/packaging/Cargo-MIT.txt Cargo-MIT.txt
 notice apps/blue/assets/objc2-MIT.txt objc2-MIT.txt
 notice apps/blue/assets/fonts/NOTICE.txt Roboto-NOTICE.txt
 notice apps/blue/assets/fonts/Roboto-SemiBold-OFL.txt Roboto-SemiBold-OFL.txt

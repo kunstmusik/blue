@@ -1,7 +1,7 @@
 ## Release sequence
 
 - [x] 1.1 Integrate #825, verify develop, retire transitional rules and preserve trusted push checks.
-- [ ] 1.2 Version and stage distinct native beta installs, review bundled materials and test identities.
+- [x] 1.2 Version and stage distinct native beta installs, review bundled materials and test identities.
 - [ ] 1.3 Switch tagged beta delivery to Cargo and support a read-only rehearsal.
 - [ ] 1.4 Exercise disposable migration and rollback, recording limits of installed testing.
 - [ ] 1.5 Qualify candidate packages, audio and desktop behavior, separating physical checks.

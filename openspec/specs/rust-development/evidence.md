@@ -1447,3 +1447,16 @@ and [browser correctness](https://github.com/kunstmusik/blue/actions/runs/529131
 also passed. The default branch delivered [the listener event](https://github.com/kunstmusik/blue/actions/runs/52918123126).
 The isolated transition tree passed 131 workflow contracts and 49 tests.
 Push and PR verification continue on develop after removing the temporary branch rules.
+
+## Phase 411 — Beta package identity
+
+The desktop Cargo version is 3.0.0-beta.8. Identity tests distinguish beta,
+tester and historical installation paths. Both NSIS variants compiled.
+Both Apple silicon DMGs passed local mounted application probes and signature
+verification with existing native and Java staging inputs. These local builds
+establish package behavior only. Hosted builds supply candidate evidence.
+
+The license inventory matched 146 portable and 902 GPUI declarations.
+Target notices for all three platforms passed verification and tampering checks.
+All 16 pinned Quarto assets matched. The [source inventory](../../../apps/blue/packaging/runtime-sources.md)
+records runtime provenance. The AppImage source downloads matched their pinned hashes.

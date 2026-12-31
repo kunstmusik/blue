@@ -80,7 +80,7 @@
   "block2@0.6.2 crates.io": "MIT",
   "blocking@1.7.0 crates.io": "Apache-2.0 OR MIT",
   "blue-data@0.1.0 rust/crates/blue-data/Cargo.toml": "GPL-3.0-or-later",
-  "blue-gpui@0.1.0 apps/blue/Cargo.toml": "GPL-3.0-or-later",
+  "blue-gpui@3.0.0-beta.8 apps/blue/Cargo.toml": "GPL-3.0-or-later",
   "blue-host@0.1.0 rust/crates/blue-host/Cargo.toml": "GPL-3.0-or-later",
   "blue-retained-derive@0.1.0 rust/crates/blue-retained-derive/Cargo.toml": "GPL-3.0-or-later",
   "borsh-derive@1.9.0 crates.io": "Apache-2.0",

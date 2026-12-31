@@ -16,10 +16,16 @@ def verify(app, version):
             info = plistlib.load(stream)
         short = version.split("-", 1)[0].split("+", 1)[0]
         icon = app.parent.parent / "Resources" / "blue.icns"
-        if (info.get("CFBundleIdentifier") != "com.kunstmusik.blue.gpui"
+        beta = os.environ.get("BLUE_PACKAGE_TRACK") == "beta"
+        identifier = "com.kunstmusik.blue.beta" if beta else "com.kunstmusik.blue.gpui"
+        name = "Blue Beta" if beta else "Blue"
+        build = version.replace("-beta.", "b") if beta else short
+        if (info.get("CFBundleIdentifier") != identifier
+                or info.get("CFBundleName") != name
+                or app.parents[2].name != name + ".app"
                 or info.get("CFBundleExecutable") != app.name
                 or info.get("CFBundleShortVersionString") != short
-                or info.get("CFBundleVersion") != short
+                or info.get("CFBundleVersion") != build
                 or info.get("CFBundleIconFile") != icon.name
                 or icon.is_symlink() or not icon.is_file() or not icon.stat().st_size
                 or info.get("CFBundleGetInfoString") != f"Blue {version}"):

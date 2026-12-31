@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build host-native test installers from an already validated, self-contained payload.
+# Build host-native installers from an already validated, self-contained payload.
 set -euo pipefail
 export LC_ALL=C
 
@@ -16,12 +16,9 @@ case "$target" in
     *) fail "unknown target $target" ;;
 esac
 
-number='(0|[1-9][0-9]*)'
-identifier="($number|[0-9]*[a-zA-Z-][a-zA-Z0-9-]*)"
-semver="^$number\.$number\.$number(-$identifier(\.$identifier)*)?(\+[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*)?$"
-[[ $version =~ $semver && ${#version} -le 64 ]] || fail "invalid version"
-[[ $suffix =~ ^(pr[1-9][0-9]{0,9}-)?[0-9a-f]{7,40}$ ]] || fail "invalid suffix"
-build=$version-$suffix
+# shellcheck source=identity.sh
+source "$(dirname "$0")/identity.sh"
+installer_identity "$suffix"
 name=blue-$target-$build
 
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -52,7 +49,15 @@ esac
 for executable in "$bin/Blue$extension" "$bin/blue-engine$extension"; do
     [[ -f $executable && -s $executable && -x $executable ]] || fail "missing executable: $executable"
 done
+printf '%s\n' "$version" | cmp - "$resources/blue-version.txt" || fail "wrong payload version"
 sh "$here/../notices.sh" check "$resources/licenses"
+
+if [[ $track == beta ]]; then
+    python=python3
+    if [[ $target == windows-x64 ]]; then python=python; fi
+    "$python" "$here/cargo-notices.py" check "$target" "$resources/licenses"
+    cmp "$here/../../../docs/site/quarto-1.10.18-NOTICES.md" "$resources/manual/QUARTO-NOTICES.md"
+fi
 
 work=$(mktemp -d "$out/.installers.XXXXXXXX")
 mounted=
@@ -65,16 +70,16 @@ trap cleanup EXIT
 
 macos() {
     mkdir "$work/image" "$work/mount"
-    ditto "$payload/Blue.app" "$work/image/Blue.app"
+    ditto "$payload/Blue.app" "$work/image/$bundle_name.app"
     ln -s /Applications "$work/image/Applications"
-    hdiutil create -volname "Blue Test" -srcfolder "$work/image" -format UDZO "$work/test.dmg"
+    hdiutil create -volname "$product" -srcfolder "$work/image" -format UDZO "$work/test.dmg"
     hdiutil verify "$work/test.dmg"
     hdiutil attach -readonly -nobrowse -mountpoint "$work/mount" "$work/test.dmg"
     mounted=$work/mount
     [[ $(readlink "$mounted/Applications") == /Applications ]] || fail "missing Applications link"
-    codesign --verify --deep --strict "$mounted/Blue.app"
-    diff -qr "$payload/Blue.app" "$mounted/Blue.app"
-    python3 "$here/verify-installed.py" "$mounted/Blue.app/Contents/MacOS/Blue" "$version"
+    codesign --verify --deep --strict "$mounted/$bundle_name.app"
+    diff -qr "$payload/Blue.app" "$mounted/$bundle_name.app"
+    python3 "$here/verify-installed.py" "$mounted/$bundle_name.app/Contents/MacOS/Blue" "$version"
     hdiutil detach "$mounted"
     mounted=
     mv "$work/test.dmg" "$out/$name.dmg"
@@ -88,7 +93,32 @@ windows() {
     cp "$work/blue.ico" "$work/payload/blue.ico"
     (
         cd "$work"
-        LC_ALL=C.UTF-8 makensis -V2 "-DBUILD=$build" windows.nsi
+        defines=("-DBUILD=$build")
+        if [[ $track == beta ]]; then
+            [[ ! -e payload/Uninstall.exe ]] || fail "reserved uninstaller filename"
+            defines+=("-DBETA=$beta")
+            # Generate literal names at build time. Never trust a mutable
+            # manifest during uninstall or recursively delete an install tree.
+            python - <<'MANIFEST'
+from pathlib import Path, PureWindowsPath
+
+root = Path("payload")
+files, folders, checks = [], [], []
+for item in sorted(root.rglob("*"), reverse=True):
+    relative = str(PureWindowsPath(item.relative_to(root)))
+    if any(c in relative for c in '"$*?\r\n'):
+        raise SystemExit("Unsupported NSIS filename: " + relative)
+    if item.is_dir():
+        folders.append(f'RMDir "$INSTDIR\\{relative}"\n')
+        checks.append(f'StrCpy $1 "$INSTDIR\\{relative}"\nCall un.CheckDirectory\n')
+    else:
+        files.append(f'Delete "$INSTDIR\\{relative}"\n')
+Path("check-directories.nsh").write_text("".join(reversed(checks)), encoding="utf-8-sig")
+Path("remove-files.nsh").write_text("".join(files), encoding="utf-8-sig")
+Path("remove-directories.nsh").write_text("".join(folders), encoding="utf-8-sig")
+MANIFEST
+        fi
+        LC_ALL=C.UTF-8 makensis -V2 "${defines[@]}" windows.nsi
         7z x -y -overified installer.exe
         # Depending on 7-Zip's NSIS reader, the root may be named explicitly.
         root=verified
@@ -104,44 +134,31 @@ windows() {
         # for VM teardown and refuse to touch an existing installation.
         if [[ ${GITHUB_ACTIONS:-} == true ]]; then
             [[ ${BLUE_RUNNER_ENVIRONMENT:-} == github-hosted ]] || fail "requires a fresh hosted runner"
-            cat > verify.ps1 <<'POWERSHELL'
-param([string]$Build)
-$ErrorActionPreference = 'Stop'
-$base = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs/Blue Test'
-$destination = Join-Path $base $Build
-$link = Join-Path ([Environment]::GetFolderPath('Programs')) "Blue Test $Build.lnk"
-if ((Test-Path -LiteralPath $base) -or (Test-Path -LiteralPath $link)) {
-    throw 'Expected a fresh runner profile'
-}
-$process = Start-Process -FilePath "$PWD/installer.exe" -ArgumentList '/S' -PassThru
-if (!$process.WaitForExit(120000)) {
-    $process.Kill()
-    throw 'Silent installation timed out'
-}
-if ($process.ExitCode -ne 0) { throw "Installer exited with $($process.ExitCode)" }
-if (!(Test-Path -LiteralPath $link -PathType Leaf)) { throw 'Missing Start Menu shortcut' }
-$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
-if ($shortcut.TargetPath -ne (Join-Path $destination 'Blue.exe')) { throw 'Wrong shortcut target' }
-POWERSHELL
-            pwsh -NoProfile -NonInteractive -File verify.ps1 "$build"
-            diff -qr payload "$(cygpath -u "$LOCALAPPDATA")/Programs/Blue Test/$build"
-            python "$here/verify-installed.py" "$(cygpath -u "$LOCALAPPDATA")/Programs/Blue Test/$build/Blue.exe" "$version"
+            pwsh -NoProfile -NonInteractive -File "$here/verify-windows.ps1" "$build" "$product"
+            installed="$(cygpath -u "$LOCALAPPDATA")/Programs/$product/$build"
+            if [[ $track == beta ]]; then
+                [[ -s $installed/Uninstall.exe ]] || fail "missing beta uninstaller"
+                diff -qr -x Uninstall.exe payload "$installed"
+            else
+                diff -qr payload "$installed"
+            fi
+            python "$here/verify-installed.py" "$installed/Blue.exe" "$version"
         fi
     )
     mv "$work/installer.exe" "$out/$name.exe"
 }
 
 desktop() {
-    cat > "$1/blue-test.desktop" <<DESKTOP
+    cat > "$1/$package.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=Blue Test
+Name=$product
 Exec=$2
-Icon=blue-test
+Icon=$package
 Terminal=false
 Categories=AudioVideo;Audio;Music;
 DESKTOP
-    desktop-file-validate "$1/blue-test.desktop"
+    desktop-file-validate "$1/$package.desktop"
 }
 
 linux() {
@@ -149,29 +166,31 @@ linux() {
     [[ ${APPIMAGE_RUNTIME:-} == /* && -s $APPIMAGE_RUNTIME ]] || fail "set APPIMAGE_RUNTIME to the pinned runtime"
     local deb=$work/deb app=$work/AppDir icons=usr/share/icons/hicolor/512x512/apps
     mkdir -p "$deb/DEBIAN" "$deb/opt" "$deb/usr/share/applications" "$deb/$icons"
-    cp -a "$payload" "$deb/opt/blue-test"
-    chmod 755 "$deb/opt/blue-test"
-    desktop "$deb/usr/share/applications" /opt/blue-test/Blue
-    cp "$here/../assets/blueIcon.png" "$deb/$icons/blue-test.png"
+    cp -a "$payload" "$deb/opt/$package"
+    chmod 755 "$deb/opt/$package"
+    desktop "$deb/usr/share/applications" "/opt/$package/Blue"
+    cp "$here/../assets/blueIcon.png" "$deb/$icons/$package.png"
     cat > "$deb/DEBIAN/control" <<CONTROL
-Package: blue-test
-Version: $build
+Package: $package
+Version: $debian_version
 Architecture: amd64
 Maintainer: Steven Yi <stevenyi@gmail.com>
 Section: sound
 Priority: optional
 Depends: libasound2t64 | libasound2, libc6, libgcc-s1, libstdc++6, libfontconfig1, libwayland-client0, libxcb1, libxkbcommon0, libxkbcommon-x11-0
-Description: Blue music composition environment (test build)
+Description: $description
 CONTROL
     dpkg-deb --build --root-owner-group "$deb" "$work/test.deb"
+    [[ $(dpkg-deb -f "$work/test.deb" Package) == "$package" &&
+        $(dpkg-deb -f "$work/test.deb" Version) == "$debian_version" ]] || fail "wrong Debian identity"
     dpkg-deb --extract "$work/test.deb" "$work/extracted"
-    diff -qr "$payload" "$work/extracted/opt/blue-test"
-    python3 "$here/verify-installed.py" "$work/extracted/opt/blue-test/Blue" "$version"
+    diff -qr "$payload" "$work/extracted/opt/$package"
+    python3 "$here/verify-installed.py" "$work/extracted/opt/$package/Blue" "$version"
 
     mkdir "$app"
-    cp -a "$payload" "$app/blue-test"
+    cp -a "$payload" "$app/$package"
     desktop "$app" AppRun
-    cp "$deb/$icons/blue-test.png" "$app/"
+    cp "$deb/$icons/$package.png" "$app/"
     cat > "$app/AppRun" <<'RUN'
 #!/bin/sh
 # Keep runtime extraction separate from the installed application's
@@ -186,11 +205,12 @@ if [ "${BLUE_CHECK_APPIMAGE:-}" = 1 ]; then
 fi
 exec "$(dirname "$0")/blue-test/Blue" "$@"
 RUN
+    if [[ $track == beta ]]; then sed -i 's|/blue-test/Blue|/blue-beta/Blue|' "$app/AppRun"; fi
     chmod 755 "$app/AppRun"
     ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "${APPIMAGETOOL:-appimagetool}" \
         --runtime-file "$APPIMAGE_RUNTIME" "$app" "$work/test.AppImage"
     (cd "$work" && ./test.AppImage --appimage-extract >/dev/null)
-    diff -qr "$payload" "$work/squashfs-root/blue-test"
+    diff -qr "$payload" "$work/squashfs-root/$package"
     test -x "$work/squashfs-root/AppRun"
     python3 "$here/verify-installed.py" "$work/test.AppImage" "$version"
     python3 "$here/verify-installed.py" "$work/squashfs-root/AppRun" "$version"

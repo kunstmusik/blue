@@ -9,10 +9,8 @@ target=$1
 out=$2
 version=$3
 export LC_ALL=C
-number='(0|[1-9][0-9]*)'
-identifier="($number|[0-9]*[a-zA-Z-][a-zA-Z0-9-]*)"
-semver="^$number\.$number\.$number(-$identifier(\.$identifier)*)?(\+[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*)?$"
-[[ $version =~ $semver && ${#version} -le 64 ]] || fail "Invalid SemVer version"
+# shellcheck source=identity.sh
+source "$(dirname "$0")/identity.sh"
 desktop=apps/blue
 java=packages/blue-java/target/distribution
 manual=docs/manual/_build/html
@@ -20,9 +18,9 @@ zmq=${BLUE_ZMQ_LIBRARY:?Supply the built libzmq shared library}
 suffix=
 python=python3
 
-if [[ -n ${CI:-} || -n ${GITHUB_ACTIONS:-} ]]; then
+if [[ $track == beta || -n ${CI:-} || -n ${GITHUB_ACTIONS:-} ]]; then
     [[ -z ${BLUE_PACKAGE_BINARY+x}${BLUE_PACKAGE_SKIP_JAVA+x}${BLUE_PACKAGE_SKIP_MANUAL+x} ]] ||
-        fail "Local rehearsal overrides are prohibited in CI"
+        fail "Local rehearsal overrides are prohibited in CI or beta builds"
 fi
 case "$target" in
     macos-arm64) platform=darwin-arm64; library=libzmq.5.dylib ;;
@@ -162,9 +160,18 @@ if [[ ${BLUE_PACKAGE_SKIP_MANUAL:-0} != 1 ]]; then
     [[ -s "$manual/index.html" ]] || fail "Missing rendered Blue manual"
     cp -R "$manual" "$resources/manual"
     cp docs/manual/COPYING.GFDL "$resources/manual/"
+    if grep -Fq '<meta name="generator" content="quarto-1.10.18">' "$manual/index.html"; then
+        [[ -s docs/site/quarto-1.10.18-NOTICES.md ]] || fail "Missing Quarto asset notices"
+        cp docs/site/quarto-1.10.18-NOTICES.md "$resources/manual/QUARTO-NOTICES.md"
+    elif [[ $track == beta ]]; then
+        fail "Render the beta manual with the reviewed Quarto 1.10.18 release"
+    fi
 fi
 sh "$desktop/notices.sh" stage "$resources/licenses"
 sh "$desktop/notices.sh" check "$resources/licenses"
+if [[ $track == beta ]]; then
+    "$python" "$desktop/packaging/cargo-notices.py" stage "$target" "$resources/licenses"
+fi
 cat > "$resources/licenses/ZeroMQ-client.txt" <<'NOTICE'
 Blue's desktop client uses libzmq 4.3.5 (MPL-2.0.txt) with static
 libsodium 1.0.22 (libsodium-ISC.txt). Sources:
@@ -175,17 +182,16 @@ NOTICE
 
 if [[ $target == macos-arm64 ]]; then
     cp "$desktop/assets/blue.icns" "$resources/"
-    short=${version%%[-+]*}
     cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.kunstmusik.blue.gpui</string>
+<key>CFBundleIdentifier</key><string>$bundle_id</string>
 <key>CFBundleExecutable</key><string>Blue</string>
 <key>CFBundleIconFile</key><string>blue.icns</string>
-<key>CFBundleName</key><string>Blue</string>
+<key>CFBundleName</key><string>$bundle_name</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$short</string>
-<key>CFBundleVersion</key><string>$short</string>
+<key>CFBundleVersion</key><string>$bundle_version</string>
 <key>CFBundleGetInfoString</key><string>Blue $version</string>
 </dict></plist>
 PLIST
