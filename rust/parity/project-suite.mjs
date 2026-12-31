@@ -587,6 +587,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       assert.equal(actual.length, edits.length, host);
       edits.forEach((edit, i) => edit.verify(actual[i]));
       console.log(host + ' passed ' + edits.length + ' TypeScript return edits');
+      return new Map(edits.map(({ fixture }, i) => [fixture.name, actual[i]]));
     },
   };
 

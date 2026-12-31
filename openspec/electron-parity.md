@@ -34,7 +34,7 @@ Start with [composing from scratch](#cumulative-desktop-acceptance), [Window pan
 
 [Phase 389](specs/desktop-workbench/visual-audit.md#phase-389-dialog-zoom-and-command-coverage) compares converter zoom, completion and help. Kit’s accessible title slot has a documented typography exception.
 
-[Phase 390](specs/csd-generation/evidence.md#phase-390-real-project-return-edits) extends the four reviewed exchanges. The additional edit is checked through generation. The five desktop audio cases use the packaged Mac engine.
+[Phase 390](specs/csd-generation/evidence.md#phase-390-real-project-return-edits) extends the four reviewed exchanges. [Phase 420](specs/csd-generation/evidence.md#phase-420-return-edit-audio) verifies all four return edits through stereo PCM. The five desktop audio cases use the packaged Mac engine.
 
 [Phase 397](specs/desktop-workbench/visual-audit.md#phase-397-window-command-routing) checks 52 simulated Window command routes on macOS. Native keyboard and accessibility verification remain open.
 

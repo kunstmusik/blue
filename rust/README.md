@@ -209,7 +209,7 @@ BLUE_ENGINE_PATH="$PWD/native/blue-engine/dist/darwin-arm64/blue-engine" pnpm --
 
 The [audio check](parity/audio.mjs) renders trusted fixtures including a line-controlled tracker, an automated Audio Machine and scripts to temporary stereo WAV files using TypeScript, native and Node WASM disk CSD. It compares PCM samples, checks gain and silence, and cleans up after itself. It does not open the audio device.
 
-With the same prerequisites and `BLUE_ENGINE_PATH` set, run `node rust/parity/exchange-audio.mjs` from the repository root to check only the reviewed mixer.blue and blueLiveMidi.blue exchanges. It verifies both edits and the exact disk CSD before rendering, then compares the stereo PCM against live TypeScript. It ignores project command lines and removes its temporary files. Review any source or CSD digest change before authorizing another render.
+With the same prerequisites and `BLUE_ENGINE_PATH` set, run `node rust/parity/exchange-audio.mjs` from the repository root. It checks four reviewed projects, `mixer.blue`, `blueLiveMidi.blue`, `lineObject2.blue` and `pianoRoll.blue`. The original and three successive edits must match their disk CSD digests before rendering. Each edit compares stereo PCM from native Rust and Node WASM with live TypeScript. The check also measures changes in onset, release or gain. It ignores project command lines and removes its temporary files. Review source and CSD changes before authorizing further renders.
 
 ## Optional hosts and editing
 

@@ -23,3 +23,7 @@ Before the GPUI comparison, Electron attempted Play on the variable-tempo return
 ## Ordinary render cancellation follow-up
 
 The [direct output control](../../specs/desktop-workbench/evidence.md#direct-render-cancellation-gap) exposed a data-loss defect in the retained Electron reference. Its main process already stages audible excerpts. Use that publication boundary for ordinary application-managed disk output too. Leave user-defined complete command overrides outside this contract. Preserve the requested format, output location and explicit overwrite of an unchanged regular file. A cancelled or failed operation must leave existing output intact and remove only its own temporary files. Once publication starts, cancellation must no longer report success. Reject a detected destination or directory replacement. Check cancellation, errors, concurrent writes, late cancellation, success and retry using disposable directories and a silent engine. No new executable, dependencies, permission, license or release change.
+
+## Phase 420 bundled return edits
+
+Extend the existing four host-free exchanges through the final TypeScript edit. Check all original and edited digests before any render. Compare edited native and Node WASM output with TypeScript through the same engine. Verify frame counts and audible changes, including the affected voice and channel. Reuse the original examples and measurement helpers without new execution grants, third-party material or dependencies. Keep the separate desktop composition and visual protocol intact.
