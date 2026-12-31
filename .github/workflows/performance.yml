@@ -3,6 +3,10 @@ name: Performance measurements
 on:
   workflow_dispatch:
     inputs:
+      windows_render_cancellation:
+        description: Run only the offline render cancellation study on codex/rust-gpui (Windows)
+        type: boolean
+        default: false
       windows_score_comparison:
         description: Compare two pinned Score release builds on Windows instead of the debug matrix
         type: boolean
@@ -21,7 +25,7 @@ permissions:
 
 jobs:
   gpui-measurements:
-    if: ${{ !inputs.windows_score_comparison }}
+    if: ${{ !inputs.windows_score_comparison && !inputs.windows_render_cancellation }}
     name: Headless GPUI debug diagnostics (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -122,8 +126,44 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  windows-render-cancellation:
+    if: inputs.windows_render_cancellation && github.repository == 'kunstmusik/blue' && github.ref == 'refs/heads/codex/rust-gpui'
+    name: Measure offline render cancellation on Windows
+    runs-on: windows-2022
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blue-build
+        with:
+          require-runtime-score-host: 'true'
+          build-workspace: 'false'
+          rebuild-native: 'false'
+          build-java-runtime: 'false'
+      - name: Build and verify the native engine
+        shell: bash
+        run: |
+          pnpm --filter @blue/engine-native build
+          pnpm --filter @blue/engine-native verify
+      - name: Measure offline cancellation and retry without hardware
+        shell: pwsh
+        run: |
+          $env:BLUE_ENGINE_PATH = (Resolve-Path -LiteralPath native/blue-engine/dist/win32-x64/blue-engine.exe).Path
+          $env:CSOUND_LIBRARY_PATH = $env:LIBCSOUND_PATH
+          python -B scripts/performance/render-cancellation.py
+      - name: Upload render cancellation observations
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: render-cancellation-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/render-cancellation/
+          if-no-files-found: error
+          retention-days: 14
+
   windows-score-comparison:
-    if: inputs.windows_score_comparison
+    if: inputs.windows_score_comparison && !inputs.windows_render_cancellation
     name: Compare Score release builds on Windows
     runs-on: windows-2022
     timeout-minutes: 110
@@ -162,7 +202,7 @@ jobs:
           retention-days: 14
 
   measurements:
-    if: inputs.include_reference
+    if: inputs.include_reference && !inputs.windows_render_cancellation
     name: Measurement collection (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -217,7 +257,7 @@ jobs:
         run: exit 1
 
   engine-measurements:
-    if: inputs.include_reference
+    if: inputs.include_reference && !inputs.windows_render_cancellation
     name: Engine measurements (Csound 7.0.0, Linux)
     runs-on: ubuntu-22.04
     timeout-minutes: 30

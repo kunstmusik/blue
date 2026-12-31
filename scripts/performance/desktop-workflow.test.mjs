@@ -17,15 +17,24 @@ test('manual diagnostics default to Rust with independent reference jobs', () =>
   assert.equal(reference.type, 'boolean');
   assert.equal(reference.default, false);
   for (const id of ['measurements', 'engine-measurements']) {
-    assert.equal(workflow.jobs[id].if, 'inputs.include_reference');
+    assert.equal(
+      workflow.jobs[id].if,
+      'inputs.include_reference && !inputs.windows_render_cancellation',
+    );
   }
   assert.deepEqual(workflow.permissions, { contents: 'read' });
   assert.equal(job.permissions, undefined);
   const comparison = workflow.on.workflow_dispatch.inputs.windows_score_comparison;
   assert.equal(comparison.type, 'boolean');
   assert.equal(comparison.default, false);
-  assert.equal(job.if, '${{ !inputs.windows_score_comparison }}');
-  assert.equal(workflow.jobs['windows-score-comparison'].if, 'inputs.windows_score_comparison');
+  assert.equal(
+    job.if,
+    '${{ !inputs.windows_score_comparison && !inputs.windows_render_cancellation }}',
+  );
+  assert.equal(
+    workflow.jobs['windows-score-comparison'].if,
+    'inputs.windows_score_comparison && !inputs.windows_render_cancellation',
+  );
   assert.equal(job.needs, undefined);
   assert.equal(job.strategy['fail-fast'], false);
   assert.deepEqual(job.strategy.matrix, { os: ['macos-26', 'ubuntu-24.04', 'windows-2022'] });
@@ -41,6 +50,65 @@ test('manual diagnostics default to Rust with independent reference jobs', () =>
   assert.ok(upload.with.name.includes('${{ matrix.os }}'));
   assert.ok(upload.with.name.includes('${{ github.run_attempt }}'));
   assert.equal(upload.with.path, '${{ runner.temp }}/gpui-headless/');
+});
+
+test('Windows render cancellation runs only the fixed study against the verified native engine', () => {
+  const input = workflow.on.workflow_dispatch.inputs.windows_render_cancellation;
+  assert.equal(input.type, 'boolean');
+  assert.equal(input.default, false);
+  const render = workflow.jobs['windows-render-cancellation'];
+  assert.equal(
+    render.if,
+    "inputs.windows_render_cancellation && github.repository == 'kunstmusik/blue' && github.ref == 'refs/heads/codex/rust-gpui'",
+  );
+  assert.equal(render['runs-on'], 'windows-2022');
+  assert.equal(render['timeout-minutes'], 110);
+  assert.equal(render.permissions, undefined);
+  assert.equal(render.needs, undefined);
+  assert.equal(render.env, undefined);
+  assert.equal(render.defaults, undefined);
+  assert.ok(!render['continue-on-error']);
+  assert.deepEqual(
+    render.steps.map(({ name: _name, ...step }) => step),
+    [
+      {
+        uses: 'actions/checkout@v5',
+        with: { ref: '${{ github.workflow_sha }}', 'persist-credentials': false },
+      },
+      {
+        uses: './.github/actions/setup-blue-build',
+        with: {
+          'require-runtime-score-host': 'true',
+          'build-workspace': 'false',
+          'rebuild-native': 'false',
+          'build-java-runtime': 'false',
+        },
+      },
+      {
+        shell: 'bash',
+        run: 'pnpm --filter @blue/engine-native build\npnpm --filter @blue/engine-native verify\n',
+      },
+      {
+        shell: 'pwsh',
+        run: [
+          '$env:BLUE_ENGINE_PATH = (Resolve-Path -LiteralPath native/blue-engine/dist/win32-x64/blue-engine.exe).Path',
+          '$env:CSOUND_LIBRARY_PATH = $env:LIBCSOUND_PATH',
+          'python -B scripts/performance/render-cancellation.py',
+          '',
+        ].join('\n'),
+      },
+      {
+        if: 'always()',
+        uses: 'actions/upload-artifact@v7',
+        with: {
+          name: 'render-cancellation-windows-${{ github.run_id }}-${{ github.run_attempt }}',
+          path: '${{ runner.temp }}/render-cancellation/',
+          'if-no-files-found': 'error',
+          'retention-days': 14,
+        },
+      },
+    ],
+  );
 });
 
 test('the Windows Score comparison keeps the driver and both pinned source trees separate', () => {

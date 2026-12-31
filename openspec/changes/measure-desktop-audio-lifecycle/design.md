@@ -37,3 +37,9 @@ A reported end through the request excludes that pair and fails the series after
 ## Phase 406 cancellation timing
 
 Repeat the Phase 403 original 64-frame study unchanged and with the pointer located before worker release. Begin both button events only after the qualifying report and destination creation. Record dispatch, accepted request, worker observation, kill attempt and reaping separately. Retain three warmups and all twenty measured pairs for each, including misses. A buffered report is not a synthesis clock. A kill attempt does not establish the exact block interrupted.
+
+## Linux and Windows cancellation verification
+
+Exercise the same five Phase 406 filters on the published desktop revision. Use the dedicated Linux host and a manual Windows performance workflow. Build the Windows engine from the same checkout and use the existing stock Csound setup. Do not run timing on push. Use the pinned locked desktop test binary with its linked host, fresh private profiles, disposable files, one test thread and the original sample counts. Validate actual selection, every pair and successful retry independently of timing. Preserve all attempted series and fail on missed windows or incomplete coverage. Keep host, timing and installed desktop claims separate.
+
+Original GPL-3.0-or-later development automation with the Python standard library and existing workflow tools. No new product dependencies, assets, services, permissions or packaging changes.

@@ -1398,3 +1398,9 @@ Compared ffdabf32c and 0b1ac7816 with disposable projects and profiles. These ch
 ## Phase 406 Offline render cancellation timing
 
 The [Phase 406 comparison](phase406-audio.md) preserves the initial two missed windows after adding a worker wake. After the Unix reader change, the original, prelocated and stacked series each caught 20 of 20 measured windows. The same monotonic clock records worker retirement and observed desktop cleanup separately. The prior Phase 403 failures remain recorded.
+
+## Cross-platform render cancellation diagnostics
+
+At `46eb95093` plus the [manual Windows driver](../../../scripts/performance/render-cancellation.py), two Apple silicon rehearsals using the Phase 406 packaged engine retained all 115 pairs per run. The original simulated gesture reached the end report on pairs 0, 5 and 8 in the first run and 0, 1 and 8 in the second. Pairs 0 and 1 are warmups. Both runs failed as intended after verifying the retries. The other four series passed in both runs. These additional runs do not supersede the earlier observations.
+
+The workflow is manual and read-only. Use the [test guide](../../../docs/performance-testing.md#ci-policy) to run it. Independent review led to checking threshold and retirement records against each pair and selecting the test executable with the linked host. The parser tests cover incomplete samples, contradictory timestamps, missed windows and filtered tests. No product or packaging changes. Verify hosted outcomes separately from local rehearsals.
