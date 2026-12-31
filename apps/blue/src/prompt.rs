@@ -1,12 +1,12 @@
-//! Native decisions and Blue’s in-window prompt for Linux and project Revert.
+//! Native decisions and Blue’s in-window prompt for Linux and destructive replacements.
 //! Use GPUI’s prompt slot to preserve close guards and focus restoration.
-use crate::style::{BlueTypography, TextRole, palette, unit};
+use crate::style::{BlueTypography, DialogActionRole as Emphasis, TextRole, palette, unit};
 use gpui_kit::{component::ActiveTheme, prelude::FluentBuilder, *};
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::answer_revert;
+pub(crate) use tests::{answer_revert, check_prompt_focus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Decision {
@@ -40,7 +40,24 @@ impl Pending {
             (Decision::Commit, PromptButton::new(commit)),
         ];
         let buttons = choices.each_ref().map(|(_, button)| button.clone());
+        let drawn = cx.has_global::<InWindowPrompts>();
+        if drawn {
+            use_overlay(
+                cx,
+                choices
+                    .each_ref()
+                    .map(|(action, _)| match action {
+                        Decision::Cancel => Emphasis::Neutral,
+                        Decision::Discard => Emphasis::Danger,
+                        Decision::Commit => Emphasis::Primary,
+                    })
+                    .to_vec(),
+            );
+        }
         let reply = window.prompt(PromptLevel::Warning, message, Some(detail), &buttons, cx);
+        if drawn {
+            use_overlay(cx, Vec::new());
+        }
         async move {
             reply
                 .await
@@ -55,21 +72,43 @@ pub(crate) fn confirm_revert(
     window: &mut Window,
     cx: &mut App,
 ) -> impl Future<Output = bool> + use<> {
+    confirm_replacement(
+        "Revert to last saved version?",
+        "Unsaved changes to this project will be lost.",
+        "Cancel",
+        "Revert",
+        window,
+        cx,
+    )
+}
+
+/// Only an explicit second choice authorizes replacing unsaved work.
+pub(crate) fn confirm_replacement(
+    message: &'static str,
+    detail: &'static str,
+    keep: &'static str,
+    replace: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl Future<Output = bool> + use<> {
     // Neither native two-button ordering guarantees safe Return and Space.
     // GPUI consumes the builder synchronously and stores the resulting view
     // on this window. Restore the platform default before awaiting a reply.
-    let temporary = !cx.has_global::<InWindowPrompts>();
-    if temporary {
-        use_overlay(cx);
-    }
+    let choices = [
+        (PromptButton::cancel(keep), Emphasis::Neutral),
+        (PromptButton::new(replace), Emphasis::Danger),
+    ];
+    use_overlay(cx, choices.iter().map(|(_, role)| *role).collect());
     let reply = window.prompt(
         PromptLevel::Warning,
-        "Are you sure you want to revert to the last saved version of this project?",
-        Some("You will lose your current work if you proceed."),
-        &[PromptButton::cancel("Cancel"), PromptButton::new("Revert")],
+        message,
+        Some(detail),
+        &choices.map(|(button, _)| button),
         cx,
     );
-    if temporary {
+    if cx.has_global::<InWindowPrompts>() {
+        use_overlay(cx, Vec::new());
+    } else {
         cx.reset_prompt_builder();
     }
     async move { matches!(reply.await, Ok(1)) }
@@ -100,11 +139,11 @@ impl Global for InWindowPrompts {}
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn install(cx: &mut App) {
     cx.set_global(InWindowPrompts);
-    use_overlay(cx);
+    use_overlay(cx, Vec::new());
 }
 
-fn use_overlay(cx: &mut App) {
-    cx.set_prompt_builder(|_, message, detail, choices, handle, window, cx| {
+fn use_overlay(cx: &mut App, emphasis: Vec<Emphasis>) {
+    cx.set_prompt_builder(move |_, message, detail, choices, handle, window, cx| {
         let view = cx.new(|cx: &mut Context<PromptView>| {
             let focus = cx.focus_handle();
             let blur = cx.on_blur(&focus, window, |view, _, _| view.reset_keys());
@@ -129,6 +168,7 @@ fn use_overlay(cx: &mut App) {
                 message: message.to_owned(),
                 detail: detail.map(str::to_owned),
                 choices: choices.to_vec(),
+                emphasis: emphasis.clone(),
                 cancel,
                 selected,
                 scroll: ScrollHandle::new(),
@@ -158,6 +198,7 @@ struct PromptView {
     message: String,
     detail: Option<String>,
     choices: Vec<PromptButton>,
+    emphasis: Vec<Emphasis>,
     cancel: Option<usize>,
     selected: Option<usize>,
     scroll: ScrollHandle,
@@ -261,36 +302,58 @@ impl Render for PromptView {
         {
             self.scroll.scroll_to_item(index);
         }
+        let rem = window.rem_size();
         let height = window.viewport_size().height;
+        let width = unit(360.)
+            .to_pixels(rem)
+            .min(window.viewport_size().width * 0.95);
+        // Each action reserves four units per side for a separate focus ring.
+        // Adjacent rings supply the eight-unit gap between the button faces.
+        let inset = unit(18.).to_pixels(rem).min(width * 0.05);
+        let mut needed = inset * 2. + px(2.);
+        for choice in &self.choices {
+            let label = choice.label();
+            let mut run = window.text_style().to_run(label.len());
+            run.font = font(cx.theme().font_family.clone());
+            let line = window.text_system().layout_line(
+                label.clone(),
+                unit(TextRole::Body.size()).to_pixels(rem),
+                &[run],
+                None,
+            );
+            needed += (line.width.ceil() + unit(32.).to_pixels(rem) + px(2.))
+                .max(unit(76.).to_pixels(rem))
+                + unit(8.).to_pixels(rem);
+        }
+        let stacked = needed > width;
         let buttons = self.choices.iter().enumerate().map(|(index, choice)| {
             let selected = self.selected == Some(index);
-            div()
+            let (fill, hover, edge) = self
+                .emphasis
+                .get(index)
+                .copied()
+                .unwrap_or_default()
+                .colors();
+            let button = div()
                 .id(("prompt-choice", index))
                 .debug_selector(move || format!("prompt-{index}"))
                 .role(accesskit::Role::Button)
                 .aria_label(choice.label().clone())
-                .w_full()
-                .flex_none()
-                .flex()
-                .justify_center()
-                .px(unit(8.))
-                .py(unit(6.))
-                .rounded(unit(4.))
-                .border(unit(2.))
                 .when(selected, |row| row.aria_active_descendant())
-                .border_color(rgb(if selected {
-                    palette::CONTROL_FOCUS
-                } else {
-                    palette::CONTROL_EDGE
-                }))
-                .bg(rgb(if selected {
-                    palette::BUTTON_ACTIVE
-                } else {
-                    palette::BUTTON
-                }))
-                .hover(|s| s.bg(rgb(palette::BUTTON_HOVER)))
+                .when(!stacked, |button| button.min_w(unit(76.)))
+                .min_h(unit(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(if stacked { unit(4.) } else { unit(16.) })
+                .rounded(unit(6.))
+                .border_1()
+                .border_color(rgb(if selected { palette::BORDER } else { edge }))
+                .bg(rgb(fill))
+                .text_color(rgb(palette::DIALOG_LABEL))
+                .hover(move |s| s.bg(rgb(hover)))
                 .cursor_pointer()
-                .child(choice.label().clone())
+                .child(crate::style::measured(choice.label().clone()))
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     if this.cancelling() {
@@ -304,7 +367,19 @@ impl Render for PromptView {
                         return;
                     }
                     cx.emit(PromptResponse(index));
+                }));
+            div()
+                .flex_none()
+                .when(stacked, |row| row.w_full())
+                .rounded(unit(10.))
+                .border_2()
+                .border_color(rgb(if selected {
+                    palette::DIALOG_FOCUS
+                } else {
+                    palette::DIALOG_FOOTER
                 }))
+                .p((unit(4.).to_pixels(rem) - px(2.)).max(px(0.)))
+                .child(button)
         });
 
         // Occlude at the ancestor, before background capture can consume a
@@ -333,23 +408,26 @@ impl Render for PromptView {
                     .track_focus(&self.focus)
                     .role(accesskit::Role::Dialog)
                     .aria_label(self.message.clone())
-                    .w(unit(400.))
-                    .max_w(relative(0.95))
+                    .debug_selector(|| "prompt-frame".into())
+                    .w(width)
                     .max_h(height * 0.95)
                     .flex()
                     .flex_col()
-                    .gap(unit(12.).to_pixels(window.rem_size()).min(height * 0.04))
-                    .p(unit(16.).to_pixels(window.rem_size()).min(height * 0.05))
+                    .border_1()
+                    .border_color(rgb(palette::BORDER))
                     .rounded(unit(8.))
                     .bg(rgb(palette::DIALOG_BACKGROUND))
                     .text_color(rgb(palette::FOREGROUND))
                     .font_family(cx.theme().font_family.clone())
                     .blue_text(TextRole::Body)
+                    .font_weight(FontWeight::NORMAL)
                     .child(
                         div()
                             .id("prompt-message")
                             .debug_selector(|| "prompt-message".into())
                             .min_h_0()
+                            .px(inset + unit(4.).to_pixels(rem))
+                            .py(unit(18.).to_pixels(rem).min(height * 0.05))
                             .max_h(height * 0.42)
                             .overflow_scroll()
                             .track_scroll(&self.message_scroll)
@@ -357,6 +435,7 @@ impl Render for PromptView {
                                 div()
                                     .debug_selector(|| "prompt-title".into())
                                     .blue_text(TextRole::Title2)
+                                    .font_weight(FontWeight::BOLD)
                                     .child(crate::style::observed(
                                         "prompt-title",
                                         self.message.clone(),
@@ -365,7 +444,8 @@ impl Render for PromptView {
                             .children(self.detail.clone().map(|detail| {
                                 div()
                                     .debug_selector(|| "prompt-detail".into())
-                                    .mt(unit(6.))
+                                    .mt(unit(8.))
+                                    .text_color(rgb(palette::MUTED))
                                     .child(crate::style::observed("prompt-detail", detail))
                             })),
                     )
@@ -374,8 +454,14 @@ impl Render for PromptView {
                             .id("prompt-choices")
                             .debug_selector(|| "prompt-choices".into())
                             .flex()
-                            .flex_col()
-                            .gap(unit(6.))
+                            .when(stacked, |row| row.flex_col())
+                            .when(!stacked, |row| row.justify_end())
+                            .px(inset)
+                            .py(unit(10.).to_pixels(rem).min(height * 0.03))
+                            .rounded_b(unit(7.))
+                            .border_t_1()
+                            .border_color(rgb(palette::DIALOG_DIVIDER))
+                            .bg(rgb(palette::DIALOG_FOOTER))
                             .flex_none()
                             .max_h(height * 0.5)
                             .overflow_y_scroll()

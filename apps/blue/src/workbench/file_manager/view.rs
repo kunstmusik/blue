@@ -1,5 +1,6 @@
 use super::{FileManager, preferences::Edit, tree::Row};
 use crate::style::BlueButton;
+use crate::style::DialogButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_host::file_manager::{Kind, Root, RootKind, same_identity};
@@ -8,7 +9,7 @@ use gpui_kit::{
     component::{
         Disableable, Icon, WindowExt,
         button::{Button, ButtonVariants},
-        dialog::{DialogAction, DialogClose, DialogFooter},
+        dialog::{DialogAction, DialogClose},
         input::{Input, InputState},
         menu::ContextMenuExt,
     },
@@ -392,7 +393,7 @@ impl FileManager {
         let name = self.preferences.custom_label(&root).to_owned();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
         let location = root.entry.path.display().to_string();
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let owner = owner.clone();
             let root = root.clone();
             let name = input.clone();
@@ -421,14 +422,29 @@ impl FileManager {
                                 .child(location.clone()),
                         ),
                 )
+                .pb_0()
                 .footer(
-                    DialogFooter::new()
-                        .child(DialogClose::new().trigger(|button| button.blue_label("Cancel")))
+                    // Kit's action wrappers fill their parent. Limit the click targets
+                    // to the buttons even when the footer can wrap.
+                    crate::style::inset_dialog_footer()
                         .child(
-                            DialogAction::new().child(
-                                Button::new("file-manager-rename-confirm")
-                                    .primary()
-                                    .blue_label("OK"),
+                            div()
+                                .flex_none()
+                                .child(DialogClose::new().trigger(|button| {
+                                    button
+                                        .debug_selector(|| "file-manager-rename-cancel".into())
+                                        .dialog_cancel(cx)
+                                        .blue_label("Cancel")
+                                })),
+                        )
+                        .child(
+                            div().flex_none().child(
+                                DialogAction::new().child(
+                                    Button::new("file-manager-rename-confirm")
+                                        .debug_selector(|| "file-manager-rename-confirm".into())
+                                        .dialog_confirm(cx)
+                                        .blue_label("OK"),
+                                ),
                             ),
                         ),
                 )
@@ -446,5 +462,51 @@ impl FileManager {
                         .unwrap_or(true)
                 })
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FileManager, RootKind};
+    use gpui_kit::{
+        self as gpui, AppContext, Modifiers, TestAppContext, VisualTestContext, point, px, size,
+    };
+
+    #[gpui::test]
+    fn rename_footer_only_activates_inside_buttons(cx: &mut TestAppContext) {
+        crate::test_support::init(cx);
+        let home = tempfile::tempdir().unwrap();
+        let panel = cx.new(|cx| {
+            FileManager::with_paths(None, Some(home.path().to_owned()), |_, _, _, _| {}, cx)
+        });
+        let handle = cx.open_window(size(px(550.), px(360.)), |window, cx| {
+            gpui::component::Root::new(panel.clone(), window, cx)
+        });
+        let mut view = VisualTestContext::from_window(handle.into(), cx);
+        view.run_until_parked();
+        view.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                let home = panel
+                    .roots
+                    .iter()
+                    .find(|root| root.kind == RootKind::Home)
+                    .unwrap();
+                panel.rename_root(home.clone(), window, cx);
+            })
+        });
+        view.run_until_parked();
+        let cancel = view.debug_bounds("file-manager-rename-cancel").unwrap();
+        let ok = view.debug_bounds("file-manager-rename-confirm").unwrap();
+        let frame = view.debug_bounds("dialog-0").unwrap();
+        assert_eq!(cancel.center().y, ok.center().y);
+        assert!(cancel.right() < ok.left() && cancel.left() > frame.center().x);
+        for x in [frame.center().x, (cancel.right() + ok.left()) * 0.5] {
+            view.simulate_click(point(x, ok.center().y), Modifiers::default());
+            view.run_until_parked();
+            assert!(view.debug_bounds("dialog-0").is_some());
+        }
+        view.simulate_click(cancel.center(), Modifiers::default());
+        view.run_until_parked();
+        assert!(view.debug_bounds("dialog-0").is_none());
     }
 }

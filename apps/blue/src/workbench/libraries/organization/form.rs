@@ -1,12 +1,13 @@
 use super::{Libraries, Mutation, Target};
 use crate::style::BlueButton;
+use crate::style::DialogButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
     base::Disableable,
     component::{
         Sizable, Size, WindowExt as _,
-        button::{Button, ButtonVariants},
+        button::Button,
         dialog::DialogId,
         input::{Input, InputEvent, InputState},
     },
@@ -51,7 +52,7 @@ impl Render for PromptBody {
                     .is_some_and(|prompt| prompt.serial == self.serial)
             })
             .map_or_else(div, |view| {
-                view.read(cx).organization_prompt_body(&self.owner)
+                view.read(cx).organization_prompt_body(&self.owner, cx)
             })
     }
 }
@@ -211,6 +212,7 @@ impl Libraries {
             let cancel = owner.clone();
             let closed = owner.clone();
             crate::style::dialog(dialog)
+                .pb_0()
                 .title(title)
                 .centered()
                 .w(unit(416.)
@@ -345,7 +347,7 @@ impl Libraries {
         }
     }
 
-    fn organization_prompt_body(&self, owner: &WeakEntity<Libraries>) -> Div {
+    fn organization_prompt_body(&self, owner: &WeakEntity<Libraries>, cx: &App) -> Div {
         let Some(prompt) = &self.organization.dialog else {
             return div();
         };
@@ -415,19 +417,14 @@ impl Libraries {
                 )
             })
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(unit(8.))
-                    .mt(unit(4.))
+                crate::style::inset_dialog_footer()
                     .child(
                         div()
                             .debug_selector(|| "library-organization-cancel".into())
                             .child(
                                 Button::new("library-organization-cancel")
                                     .with_size(Size::Small)
-                                    .outline()
+                                    .when(!waiting, |button| button.dialog_cancel(cx))
                                     .disabled(waiting)
                                     .blue_label("Cancel")
                                     .on_click(move |_, window, cx| {
@@ -447,11 +444,13 @@ impl Libraries {
                             .child(
                                 Button::new("library-organization-apply")
                                     .with_size(Size::Small)
-                                    .when_else(
-                                        deleting,
-                                        |button| button.danger(),
-                                        |button| button.primary(),
-                                    )
+                                    .when(!waiting, |button| {
+                                        if deleting {
+                                            button.dialog_danger(cx)
+                                        } else {
+                                            button.dialog_confirm(cx)
+                                        }
+                                    })
                                     .disabled(waiting)
                                     .blue_label(confirm_title)
                                     .on_click(move |_, window, cx| {

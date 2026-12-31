@@ -183,10 +183,11 @@ fn dismissal_confirms_pending_buffers_and_keeps_edits_until_discarded(cx: &mut T
     view.run_until_parked();
     assert!(view.read(|cx| editor.read(cx).discard_prompt.is_some()));
     view.update(|window, _| {
-        probe.assert_dialog(
+        probe.assert_dialog_text(
             window,
             "Discard Unsaved Changes?",
             "Discard unsaved changes to the Code Repository?",
+            palette::MUTED,
         )
     });
     for _ in 0..10 {
@@ -195,8 +196,7 @@ fn dismissal_confirms_pending_buffers_and_keeps_edits_until_discarded(cx: &mut T
     view.simulate_resize(gpui::size(gpui::px(480.), gpui::px(720.)));
     view.run_until_parked();
     assert_eq!(view.read(crate::zoom::percent), 200);
-    use gpui::component::ActiveTheme;
-    let danger = view.read(|cx| cx.theme().button_danger_foreground);
+
     let keep = probe.assert_button_in_dialog(
         &mut view,
         "dialog-1",
@@ -209,7 +209,7 @@ fn dismissal_confirms_pending_buffers_and_keeps_edits_until_discarded(cx: &mut T
         "dialog-1",
         "code-repository-discard",
         "Discard Changes",
-        danger,
+        gpui::rgb(palette::DIALOG_LABEL).into(),
     );
     assert_eq!(keep.focused(), Some(true));
     assert_eq!(discard.focused(), Some(false));

@@ -1,7 +1,7 @@
 //! Explicit project repair. A dialog owns its scope, pending work and
 //! replacements. The worker can observe authorized media but cannot edit.
 use super::{Playback, Workbench, files};
-use crate::style::BlueButton;
+use crate::style::{BlueButton, DialogButton};
 use crate::style::{BlueTypography, TextRole};
 use crate::{
     audio_file_version::FileVersion,
@@ -13,10 +13,7 @@ use blue_data::project::{AudioRepairReplacement, ProjectOperation};
 use gpui_kit::{
     base::Disableable,
     component::{
-        Sizable, Size, WindowExt,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
-        dialog::DialogId,
-        scroll::ScrollableElement as _,
+        Sizable, Size, WindowExt, button::Button, dialog::DialogId, scroll::ScrollableElement as _,
     },
     prelude::FluentBuilder,
     *,
@@ -559,6 +556,7 @@ impl Repair {
 impl Render for Repair {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.scope.current(window, cx);
+        let disabled = self.busy || !current;
         let list_height = crate::window_frame::dialog_height(
             unit(300.)
                 .to_pixels(window.rem_size())
@@ -622,7 +620,7 @@ impl Render for Repair {
                                         "Browse to replace {}",
                                         row.original
                                     ))
-                                    .disabled(self.busy || !current)
+                                    .disabled(disabled)
                                     .on_click(cx.listener(move |repair, _, w, cx| {
                                         repair.browse(index, w, cx)
                                     })),
@@ -640,7 +638,7 @@ impl Render for Repair {
                                             "Clear replacement for {}",
                                             row.original
                                         ))
-                                        .disabled(self.busy || !current)
+                                        .disabled(disabled)
                                         .on_click(cx.listener(move |repair, _, _, cx| {
                                             repair.rows[index].choice = None;
                                             repair.message = None;
@@ -690,17 +688,10 @@ impl Render for Repair {
                 )
             })
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .border_t_1()
-                    .border_color(rgb(palette::DIALOG_DIVIDER))
-                    .px(unit(16.))
-                    .py(unit(12.))
-                    .gap(unit(8.))
+                crate::style::dialog_footer()
                     .child(
                         Button::new("missing-audio-close")
-                            .outline()
+                            .dialog_cancel(cx)
                             .debug_selector(|| "missing-audio-close".into())
                             .blue_label("Cancel")
                             .on_click(
@@ -709,16 +700,10 @@ impl Render for Repair {
                     )
                     .child(
                         Button::new("missing-audio-apply")
-                            .custom(
-                                ButtonCustomVariant::new(cx)
-                                    .foreground(rgb(palette::ON_PRIMARY).into())
-                                    .hover(rgb(palette::PRIMARY_HOVER).into())
-                                    .active(rgb(palette::PRIMARY_HOVER).into()),
-                            )
-                            .bg(rgb(palette::PRIMARY))
+                            .when(!disabled, |button| button.dialog_confirm(cx))
                             .debug_selector(|| "missing-audio-apply".into())
                             .blue_label("OK")
-                            .disabled(self.busy || !current)
+                            .disabled(disabled)
                             .on_click(
                                 cx.listener(|repair, _, window, cx| repair.apply(window, cx)),
                             ),

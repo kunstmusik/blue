@@ -1,5 +1,6 @@
 use super::*;
 use crate::style::BlueButton;
+use crate::style::DialogButton;
 use crate::style::{BlueTypography, TextRole};
 use blue_host::libraries::NodeKind;
 use gpui_kit::{
@@ -917,11 +918,12 @@ impl ShareDialog {
             ),
         };
         let weak = cx.weak_entity();
-        self.review_id = Some(window.open_dialog(cx, move |dialog, window, _| {
+        self.review_id = Some(window.open_dialog(cx, move |dialog, window, cx| {
             let escape = weak.clone();
             let cancel = weak.clone();
             let publish = weak.clone();
             crate::style::dialog(dialog)
+                .pb_0()
                 .title(title)
                 .centered()
                 .w(unit(440.).to_pixels(window.rem_size()))
@@ -950,23 +952,25 @@ impl ShareDialog {
                             )
                         })
                         .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .gap(unit(8.))
-                                .child(secondary("share-cancel-review", "Cancel").on_click(
-                                    move |_, window, cx| {
-                                        _ = cancel
-                                            .update(cx, |this, cx| this.close_review(window, cx));
-                                    },
-                                ))
+                            crate::style::inset_dialog_footer()
+                                .child(
+                                    Button::new("share-cancel-review")
+                                        .with_size(Size::Small)
+                                        .dialog_cancel(cx)
+                                        .blue_label("Cancel")
+                                        .on_click(move |_, window, cx| {
+                                            _ = cancel.update(cx, |this, cx| {
+                                                this.close_review(window, cx)
+                                            });
+                                        }),
+                                )
                                 .child(
                                     Button::new("share-confirm-write")
                                         .with_size(Size::Small)
                                         .when_else(
                                             destructive,
-                                            |button| button.danger(),
-                                            |button| button.primary(),
+                                            |button| button.dialog_danger(cx),
+                                            |button| button.dialog_confirm(cx),
                                         )
                                         .blue_label(confirm)
                                         .on_click(move |_, window, cx| {

@@ -11,6 +11,7 @@ mod view;
 pub(in crate::workbench) mod tests;
 
 use crate::style::BlueButton;
+use crate::style::DialogButton;
 use crate::{
     csound,
     style::{palette, unit},
@@ -20,7 +21,7 @@ use exchange::{Job, Work};
 use gpui_kit::{
     component::{
         WindowExt,
-        button::{Button, ButtonVariants},
+        button::Button,
         dialog::DialogId,
         input::{EditorState, TabSize, TextareaState},
     },
@@ -281,7 +282,7 @@ impl Editor {
             .capture
             .as_ref()
             .and_then(|capture| capture.destination(cx));
-        self.discard_prompt = Some(window.open_dialog(cx, move |dialog, window, _| {
+        self.discard_prompt = Some(window.open_dialog(cx, move |dialog, window, cx| {
             let owner = owner.clone();
             let prompt = prompt.clone();
             let text = text.clone();
@@ -322,28 +323,28 @@ impl Editor {
                     cancel(false, window, cx);
                     false
                 })
-                .child(crate::style::measured(if capturing {
-                    "Discard the unsaved changes to this snippet?"
-                } else {
-                    "Discard unsaved changes to the Code Repository?"
-                }))
+                .child(div().text_color(rgb(crate::style::palette::MUTED)).child(
+                    crate::style::measured(if capturing {
+                        "Discard the unsaved changes to this snippet?"
+                    } else {
+                        "Discard unsaved changes to the Code Repository?"
+                    }),
+                ))
+                .pb_0()
                 .footer(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .justify_end()
-                        .gap(unit(8.))
+                    crate::style::inset_dialog_footer()
                         .child(
                             Button::new("code-repository-keep-editing")
                                 .debug_selector(|| "code-repository-keep-editing".into())
                                 .track_focus(&focus)
+                                .dialog_cancel(cx)
                                 .blue_label("Keep Editing")
                                 .on_click(move |_, window, cx| keep(false, window, cx)),
                         )
                         .child(
                             Button::new("code-repository-discard")
                                 .debug_selector(|| "code-repository-discard".into())
-                                .danger()
+                                .dialog_danger(cx)
                                 .blue_label("Discard Changes")
                                 .on_click(move |_, window, cx| answer(true, window, cx)),
                         ),

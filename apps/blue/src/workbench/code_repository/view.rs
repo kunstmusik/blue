@@ -3,14 +3,14 @@ use super::{
     tree::{Action, can_move, parent_of},
     *,
 };
-use crate::style::BlueButton;
+use crate::style::{BlueButton, DialogButton, inset_dialog_footer};
 use crate::style::{BlueTypography, TextRole};
 use gpui_kit::{
     assets::IconName,
     base::Disableable,
     component::{
         Icon,
-        button::{Button, ButtonVariants},
+        button::Button,
         input::{Editor as CodeInput, Textarea},
         menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
     },
@@ -122,6 +122,7 @@ impl Render for Editor {
                         })),
                 )
             });
+        let publishing = self.publication_pending();
         let commands = div()
             .flex()
             .flex_wrap()
@@ -138,46 +139,42 @@ impl Render for Editor {
             .child(
                 Button::new("code-repository-cancel")
                     .blue_label("Cancel")
-                    .disabled(self.publication_pending())
+                    .when(!publishing, |button| button.dialog_cancel(cx))
+                    .disabled(publishing)
                     .on_click(cx.listener(|editor, _, window, cx| editor.dismiss(window, cx))),
             )
             .when_else(
                 choosing,
                 |bar| {
+                    let enabled = !self.pending && self.selected_snippet().is_some();
                     bar.child(
                         Button::new("code-repository-insert")
                             .debug_selector(|| "code-repository-insert".into())
-                            .primary()
+                            .when(enabled, |button| button.dialog_confirm(cx))
                             .blue_label("Insert")
-                            .disabled(self.pending || self.selected_snippet().is_none())
+                            .disabled(!enabled)
                             .on_click(cx.listener(|editor, _, window, cx| {
                                 editor.insert_snippet(window, cx)
                             })),
                     )
                 },
                 |bar| {
+                    let enabled = !self.pending
+                        && self.recovery.is_none()
+                        && !self.composing(cx)
+                        && self.changed(cx);
                     bar.child(
                         Button::new("code-repository-save")
                             .debug_selector(|| "code-repository-save".into())
                             .blue_label(if self.saving() { "Saving…" } else { "Save" })
-                            .primary()
-                            .disabled(
-                                self.pending
-                                    || self.recovery.is_some()
-                                    || self.composing(cx)
-                                    || !self.changed(cx),
-                            )
+                            .when(enabled, |button| button.dialog_confirm(cx))
+                            .disabled(!enabled)
                             .on_click(cx.listener(|editor, _, window, cx| editor.save(window, cx))),
                     )
                 },
             );
-        let footer = div()
-            .flex()
-            .flex_wrap()
-            .flex_none()
-            .items_center()
+        let footer = inset_dialog_footer()
             .justify_between()
-            .gap(unit(8.))
             .child(transfer)
             .child(commands);
         div()
@@ -189,10 +186,9 @@ impl Render for Editor {
             .flex_col()
             .min_h_0()
             .gap(unit(12.))
-            .p(unit(16.))
+            .px(unit(16.))
             .blue_text(TextRole::Body)
             .text_color(rgb(palette::EMPHASIS))
-            .pt_0()
             .when_some(self.recovery.as_ref(), |view, recovery| {
                 view.child(self.recovery_banner(recovery, cx))
             })

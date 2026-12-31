@@ -8,7 +8,13 @@ This document is the canonical design and architecture authority for confirmatio
 
 On Windows the first native button is Cancel and Escape maps to its cancellation ID. On Linux the in-window prompt selects Cancel. On macOS GPUI 0.3.0 assigns the last non-cancel choice after the first button as initial responder, so Apply or Save goes last. Preserve explicit Cancel roles.
 
-Project Revert uses Blue’s in-window prompt on every platform. Retain the warning and detail from Electron’s native confirmation. Electron defaults to Revert. Blue initially selects Cancel because placing Revert first risks an unintended default and placing it last can give it keyboard focus. Return and Space activate the selected button on release, Tab and Shift+Tab change selection and Escape cancels. Revert must remain an explicit choice. Other native questions keep their platform presentation.
+Project Revert uses Blue’s in-window prompt on every platform. The shorter question “Revert to last saved version?” names the action. “Unsaved changes to this project will be lost.” identifies what is at risk. Electron defaults to Revert. Blue initially selects Cancel because placing Revert first risks an unintended default and placing it last can give it keyboard focus. Return and Space activate the selected button on release, Tab and Shift+Tab change selection and Escape cancels. Revert must remain an explicit choice. The Code Repository uses the same protection for importing replacement XML and replacing a draft from the saved tree. Cancel or Keep Draft starts selected. Other native questions keep their platform presentation.
+
+### In-window actions
+
+Place the actions at the right of a darker footer. Keep Cancel and Keep Editing navy, use red for destructive changes and medium blue for ordinary confirmations, with white labels. In a permission request, emphasize the safe refusal. Keep choices such as two ways of pasting equally prominent. Set these roles at the caller. Never infer destructive actions from button text.
+
+The GPUI prompt shows focus with a separate blue ring. Changing focus leaves each action’s fill intact. Stack the choices when their measured widths exceed the available row, and reveal the focused choice when they scroll. Kit editor dialogs retain their own field and button focus handling.
 
 In Blue’s in-window prompts, Tab and Shift+Tab wrap inside the prompt. If you press Escape and then hold Shift, releasing Escape still cancels. Moving focus away or deactivating the window clears pending key presses. The [Linux decision probe](../scripts/performance/linux-packaged-input.py) checks these prompts with the full workbench behind them.
 

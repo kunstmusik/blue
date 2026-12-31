@@ -5,6 +5,7 @@ pub(super) mod manager;
 
 use super::{Binding, BsbSurface, PanelKey, Workbench};
 use crate::style::BlueButton;
+use crate::style::DialogButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::{
     style::{palette, unit},
@@ -14,10 +15,11 @@ use blue_data::project::{BsbEdit, BsbPresetEdit};
 use gpui_kit::{
     component::{
         Disableable, WindowExt,
-        button::{Button, ButtonVariants},
+        button::Button,
         dialog::DialogId,
         input::{Input, InputEvent, InputState},
     },
+    prelude::FluentBuilder,
     *,
 };
 use std::{
@@ -137,6 +139,7 @@ impl BsbSurface {
                         .title(if folder { "Add Folder" } else { "Add Preset" })
                         .centered()
                         .w(unit(420.).to_pixels(window.rem_size()))
+                        .pb_0()
                         .close_button(false)
                         .text_color(rgb(palette::BRIGHT))
                         .on_ok(move |_, window, cx| {
@@ -241,14 +244,11 @@ impl Render for NamePrompt {
                 ),
             )
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(unit(8.))
-                    .mt(unit(10.))
+                crate::style::inset_dialog_footer()
                     .child(
                         Button::new("bsb-preset-cancel")
                             .debug_selector(|| "bsb-preset-cancel".into())
+                            .dialog_cancel(cx)
                             .blue_label("Cancel")
                             .on_click(cx.listener(|prompt, _, window, cx| {
                                 prompt.finish(false, window, cx)
@@ -257,7 +257,7 @@ impl Render for NamePrompt {
                     .child(
                         Button::new("bsb-preset-ok")
                             .debug_selector(|| "bsb-preset-ok".into())
-                            .primary()
+                            .when(!disabled, |button| button.dialog_confirm(cx))
                             .blue_label("Add")
                             .disabled(disabled)
                             .on_click(

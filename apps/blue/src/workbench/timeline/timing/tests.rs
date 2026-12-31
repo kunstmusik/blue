@@ -305,9 +305,13 @@ fn populated_ruler_settings_distinguish_equal_formats_and_keep_the_draft_local(
         metrics.assert_label(heading, TextRole::Headline, rgb(palette::FOREGROUND).into());
     }
     metrics.assert_label("Enabled", TextRole::Body, rgb(palette::FOREGROUND).into());
-    let cancel =
-        metrics.assert_dialog_button(&mut view, "score-ruler-cancel", "Cancel", palette::BRIGHT);
-    let ok = metrics.assert_dialog_button(&mut view, "score-ruler-ok", "OK", palette::ON_PRIMARY);
+    let cancel = metrics.assert_dialog_button(
+        &mut view,
+        "score-ruler-cancel",
+        "Cancel",
+        palette::DIALOG_LABEL,
+    );
+    let ok = metrics.assert_dialog_button(&mut view, "score-ruler-ok", "OK", palette::DIALOG_LABEL);
     assert!(cancel.bounds().right() <= ok.bounds().left());
     let frame = view.debug_bounds("dialog-0").unwrap();
     view.update(|window, _| {
@@ -319,6 +323,19 @@ fn populated_ruler_settings_distinguish_equal_formats_and_keep_the_draft_local(
             .to_pixels(window.rem_size())
             .scale(scale);
         let quads = window.painted_quads();
+        for (button, fill) in [(&cancel, palette::BUTTON), (&ok, palette::DIALOG_PRIMARY)] {
+            let center = button.bounds().center().scale(scale);
+            assert!(
+                quads.iter().any(|q| q.bounds.contains(&center)
+                    && q.background.as_solid() == Some(rgb(fill).into()))
+            );
+        }
+        assert!(quads.iter().any(|q| {
+            q.background.as_solid() == Some(rgb(palette::DIALOG_FOOTER).into())
+                && q.bounds.contains(&ok.bounds().center().scale(scale))
+                && (q.bounds.left().0 - bounds.left().0).abs() <= 2. * scale
+                && (q.bounds.right().0 - bounds.right().0).abs() <= 2. * scale
+        }));
         let mut frame_quads = quads.iter().filter(|q| {
             (q.bounds.left().0 - bounds.left().0).abs() <= 0.51
                 && (q.bounds.right().0 - bounds.right().0).abs() <= 0.51

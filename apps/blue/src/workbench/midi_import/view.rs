@@ -1,12 +1,12 @@
 use super::dialog::{MidiImportDialog, PAGE_SIZE};
-use crate::style::BlueButton;
+use crate::style::{BlueButton, DialogButton, inset_dialog_footer};
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_host::midi_import::{MidiImportLayerGroup, NOTE_PLACEHOLDERS};
 use gpui_kit::{
     component::{
         ActiveTheme, Disableable, IconName, Sizable, Size,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
+        button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::Textarea,
         radio::Radio,
@@ -60,6 +60,7 @@ impl Render for MidiImportDialog {
             unit(150.),
             window,
         );
+        let can_import = !disabled && self.rows.iter().any(|row| row.selected);
         let import_label = if self.busy { "Importing…" } else { "Import" };
         let focus = self.focus().clone();
 
@@ -220,14 +221,10 @@ impl Render for MidiImportDialog {
             .child(heading)
             .child(settings)
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(unit(8.))
-                    .py(unit(16.))
+                inset_dialog_footer()
                     .child(
                         Button::new("midi-import-cancel")
-                            .outline()
+                            .dialog_cancel(cx)
                             .blue_label("Cancel")
                             .debug_selector(|| "midi-import-cancel".into())
                             .on_click(
@@ -236,16 +233,10 @@ impl Render for MidiImportDialog {
                     )
                     .child(
                         Button::new("midi-import-submit")
-                            .custom(
-                                ButtonCustomVariant::new(cx)
-                                    .foreground(rgb(palette::EMPHASIS).into())
-                                    .hover(rgb(palette::BUTTON_HOVER).into())
-                                    .active(rgb(palette::BUTTON_HOVER).into()),
-                            )
-                            .bg(rgb(palette::SELECTED_TAB))
+                            .when(can_import, |button| button.dialog_confirm(cx))
                             .debug_selector(|| "midi-import-submit".into())
                             .blue_label(import_label)
-                            .disabled(disabled || !self.rows.iter().any(|row| row.selected))
+                            .disabled(!can_import)
                             .on_click(
                                 cx.listener(|dialog, _, window, cx| dialog.submit(window, cx)),
                             ),

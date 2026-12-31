@@ -5,16 +5,13 @@ use super::{
     library_transfer::{self, Transfer},
     timeline::{ClipboardCommand, LibraryPaste, ScoreClipboardRequest},
 };
-use crate::style::BlueButton;
+use crate::style::{BlueButton, DialogButton, inset_dialog_footer};
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{AudioClipEdit, InstrumentClipboard, ProjectDocument, SelectionEdit};
 use blue_host::libraries::LibraryType;
 use gpui_kit::{
-    component::{
-        WindowExt,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
-    },
+    component::{WindowExt, button::Button},
     prelude::FluentBuilder,
     *,
 };
@@ -375,6 +372,7 @@ impl Workbench {
             crate::style::dialog(dialog)
                 .centered()
                 .w(width)
+                .pb_0()
                 .close_button(false)
                 .title(format!("Add {}", paste.value.name))
                 .on_ok(|_, _, _| false)
@@ -383,9 +381,9 @@ impl Workbench {
                     "Choose whether this SoundObject follows future edits to its project-library definition or becomes an independent project copy.",
                 ))
                 .footer(
-                    div().flex().flex_wrap().justify_end().gap(unit(8.))
+                    inset_dialog_footer()
                         .child(div().debug_selector(|| "score-library-paste-cancel".into()).child(
-                            Button::new("cancel").blue_label("Cancel").on_click(move |_, window, cx| {
+                            Button::new("cancel").dialog_cancel(cx).blue_label("Cancel").on_click(move |_, window, cx| {
                                 if let Some(id) = cancel.take() {
                                     window.close_dialog_by_id(id, cx);
                                 }
@@ -393,15 +391,13 @@ impl Workbench {
                         ))
                         .when(independent, |el| el.child(
                             div().debug_selector(|| "score-library-paste-independent".into()).child(
-                                Button::new("independent").blue_label("Copy Independent")
+                                Button::new("independent").dialog_confirm(cx).blue_label("Copy Independent")
                                     .on_click(move |_, window, cx| choose(false, window, cx)),
                             ),
                         ))
                         .when(linked, |el| el.child(
                             div().debug_selector(|| "score-library-paste-instance".into()).child(
-                                Button::new("instance").blue_label("Copy Instance")
-                                    .custom(ButtonCustomVariant::new(cx).foreground(rgb(palette::BACKGROUND).into()).hover(rgb(palette::BRIGHT).into()).active(rgb(palette::FOCUS).into()))
-                                    .bg(rgb(palette::FOCUS)).text_color(rgb(palette::BACKGROUND))
+                                Button::new("instance").dialog_confirm(cx).blue_label("Copy Instance")
                                     .on_click(move |_, window, cx| choose_linked(true, window, cx)),
                             ),
                         )),

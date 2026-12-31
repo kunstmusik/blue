@@ -1,5 +1,5 @@
 use super::{BsbEdit, BsbFont, BsbProperty, BsbSurface, Draft, Scope};
-use crate::style::BlueButton;
+use crate::style::{BlueButton, DialogButton, inset_dialog_footer};
 use crate::style::{BlueTypography, TextRole};
 use crate::{
     style::{palette, unit},
@@ -8,7 +8,7 @@ use crate::{
 use gpui_kit::{
     component::{
         IndexPath, Sizable, Size, WindowExt,
-        button::{Button, ButtonRounded, ButtonVariants},
+        button::{Button, ButtonRounded},
         dialog::DialogId,
         dock::DockArea,
         input::{InputEvent, InputState, NumberInput},
@@ -386,13 +386,7 @@ impl Render for Chooser {
                 ),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(unit(8.))
-                    .border_t_1()
-                    .border_color(rgb(palette::SURFACE_EDGE))
-                    .pt(unit(12.))
+                inset_dialog_footer()
                     .child(
                         div()
                             .min_w_0()
@@ -404,14 +398,19 @@ impl Render for Chooser {
                     )
                     .child(
                         footer_button("bsb-font-cancel", "Cancel")
+                            .dialog_cancel(cx)
                             .track_focus(&self.cancel_focus)
                             .on_click(
                                 cx.listener(|form, _, window, cx| form.finish(false, window, cx)),
                             ),
                     )
-                    .child(footer_button("bsb-font-ok", "OK").primary().on_click(
-                        cx.listener(|form, _, window, cx| form.finish(true, window, cx)),
-                    )),
+                    .child(
+                        footer_button("bsb-font-ok", "OK")
+                            .dialog_confirm(cx)
+                            .on_click(
+                                cx.listener(|form, _, window, cx| form.finish(true, window, cx)),
+                            ),
+                    ),
             )
     }
 }

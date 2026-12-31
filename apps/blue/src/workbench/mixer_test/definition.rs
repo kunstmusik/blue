@@ -28,8 +28,8 @@ fn check_short_dialog(view: &mut VisualTestContext, title: &str) {
     view.simulate_resize(short);
     view.run_until_parked();
     Probe::assert_named_dialog(view, title);
-    metrics.assert_dialog_button(view, CANCEL, "Cancel", palette::BRIGHT);
-    metrics.assert_dialog_button(view, OK, "OK", palette::ON_PRIMARY);
+    metrics.assert_dialog_button(view, CANCEL, "Cancel", palette::DIALOG_LABEL);
+    metrics.assert_dialog_button(view, OK, "OK", palette::DIALOG_LABEL);
     let dialog = view.debug_bounds("dialog-0").unwrap();
     let fields = view.debug_bounds(FIELDS).unwrap();
     assert!((fields.top() - dialog.top() - px(12. + 20. + 8.)).abs() <= px(2.));

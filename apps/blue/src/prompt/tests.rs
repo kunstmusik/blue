@@ -276,7 +276,7 @@ fn new_project_shortcut_is_blocked_only_during_prompt(cx: &mut TestAppContext) {
     assert_eq!(cx.read(|cx| cx.windows().len()), 2);
 }
 
-fn check_prompt_focus(view: &mut VisualTestContext, title: &str, label: &str) {
+pub(crate) fn check_prompt_focus(view: &mut VisualTestContext, title: &str, label: &str) {
     view.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
@@ -320,8 +320,17 @@ fn narrow_zoom_reveals_last_cancel_and_scrolls_detail(cx: &mut TestAppContext) {
     });
     view.run_until_parked();
     let text = gpui::rgb(palette::FOREGROUND).into();
-    probe.assert_label("prompt-title", TextRole::Title2, text);
-    probe.assert_label("prompt-detail", TextRole::Body, text);
+    probe.assert_weight(
+        "prompt-title",
+        TextRole::Title2,
+        gpui::FontWeight::BOLD,
+        text,
+    );
+    probe.assert_label(
+        "prompt-detail",
+        TextRole::Body,
+        gpui::rgb(palette::MUTED).into(),
+    );
     let visible = |view: &mut VisualTestContext, selector, label: &str| {
         check_prompt_focus(view, "Review files", label);
         let clip = view.debug_bounds("prompt-choices").unwrap();
@@ -336,6 +345,10 @@ fn narrow_zoom_reveals_last_cancel_and_scrolls_detail(cx: &mut TestAppContext) {
         );
     };
     visible(&mut view, "prompt-4", "Cancel");
+    assert!(
+        view.debug_bounds("prompt-4").unwrap().top()
+            > view.debug_bounds("prompt-3").unwrap().bottom()
+    );
     view.simulate_resize(size(px(400.), px(300.)));
     view.run_until_parked();
     visible(&mut view, "prompt-4", "Cancel");
@@ -384,8 +397,17 @@ fn rendered_error_and_recovery_choices_share_the_window_type_roles(cx: &mut Test
         let text = gpui::rgb(palette::FOREGROUND).into();
         let dialogs = crate::style::probe::named_nodes(view, gpui::Role::Dialog, title);
         assert_eq!(dialogs.len(), 1);
-        probe.assert_label("prompt-title", TextRole::Title2, text);
-        probe.assert_label("prompt-detail", TextRole::Body, text);
+        probe.assert_weight(
+            "prompt-title",
+            TextRole::Title2,
+            gpui::FontWeight::BOLD,
+            text,
+        );
+        probe.assert_label(
+            "prompt-detail",
+            TextRole::Body,
+            gpui::rgb(palette::MUTED).into(),
+        );
         press(view, "enter");
         view.run_until_parked();
         assert_eq!(answer.try_recv().unwrap(), Some(0));
@@ -538,7 +560,7 @@ fn revert_keeps_tab_navigation_inside_the_workbench_prompt(cx: &mut TestAppConte
             .detach();
     });
     view.run_until_parked();
-    let title = "Are you sure you want to revert to the last saved version of this project?";
+    let title = "Revert to last saved version?";
     check_prompt_focus(&mut view, title, "Cancel");
     view.simulate_event(gpui::KeyDownEvent {
         keystroke: gpui::Keystroke::parse("tab").unwrap(),
@@ -573,4 +595,97 @@ fn revert_keeps_tab_navigation_inside_the_workbench_prompt(cx: &mut TestAppConte
     view.run_until_parked();
     assert_eq!(answer.get(), Some(false));
     assert!(!view.update(|window, _| window.has_active_prompt()));
+}
+
+fn check_action_row(view: &mut VisualTestContext, fills: &[u32], selected: usize) {
+    use crate::style::palette;
+    let frame = view.debug_bounds("prompt-frame").unwrap();
+    let footer = view.debug_bounds("prompt-choices").unwrap();
+    assert_eq!(frame.size.width, px(360.));
+    assert_eq!(footer.left(), frame.left() + px(1.));
+    assert_eq!(footer.right(), frame.right() - px(1.));
+    assert_eq!(footer.bottom(), frame.bottom() - px(1.));
+    let mut right = footer.right() - px(22.);
+    for (index, fill) in fills.iter().enumerate().rev() {
+        let button = view
+            .debug_bounds(["prompt-0", "prompt-1", "prompt-2"][index])
+            .unwrap();
+        assert_eq!(button.size.height, px(32.));
+        assert!(
+            (button.right() - right).abs() <= px(1.),
+            "{button:?} expected right {right:?}"
+        );
+        right = button.left() - px(8.);
+        view.update(|window, _| {
+            let bounds = button.scale(window.scale_factor());
+            let quads = window.painted_quads();
+            let mut overlaps = quads.iter().filter(|q| q.bounds.contains(&bounds.center()));
+            assert!(
+                overlaps
+                    .clone()
+                    .any(|q| q.background.as_solid() == Some(gpui::rgb(*fill).into())),
+                "fill for button {index}"
+            );
+            let ring = overlaps.find(|q| q.border_color == gpui::rgb(palette::DIALOG_FOCUS).into());
+            assert_eq!(ring.is_some(), index == selected, "focus on button {index}");
+            if let Some(ring) = ring {
+                assert!(
+                    (bounds.left().0 - ring.bounds.left().0 - 4. * window.scale_factor()).abs()
+                        <= 1.
+                );
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn focus_moves_independently_of_action_emphasis(cx: &mut TestAppContext) {
+    use crate::style::{TextRole, palette, probe::Probe};
+    test_support::init(cx);
+    cx.update(super::install);
+    let view = cx.add_empty_window();
+    view.simulate_accessibility_activation();
+    view.update(|window, _| window.set_rem_size(px(16.)));
+    let probe = Probe::start();
+    let _answer = view.update(super::confirm_revert);
+    view.run_until_parked();
+    let title = "Revert to last saved version?";
+    let fills = [palette::BUTTON, palette::DIALOG_DANGER];
+    check_prompt_focus(view, title, "Cancel");
+    check_action_row(view, &fills, 0);
+    press(view, "tab");
+    check_prompt_focus(view, title, "Revert");
+    check_action_row(view, &fills, 1);
+    probe.assert_label(
+        "Revert",
+        TextRole::Body,
+        gpui::rgb(palette::DIALOG_LABEL).into(),
+    );
+    probe.assert_label(
+        "Cancel",
+        TextRole::Body,
+        gpui::rgb(palette::DIALOG_LABEL).into(),
+    );
+    press(view, "escape");
+    view.run_until_parked();
+    for question in [super::Pending::Apply, super::Pending::Save] {
+        let _answer = view.update(|window, cx| question.ask("Pending", "Details", window, cx));
+        view.run_until_parked();
+        check_action_row(
+            view,
+            &[
+                palette::BUTTON,
+                palette::DIALOG_DANGER,
+                palette::DIALOG_PRIMARY,
+            ],
+            0,
+        );
+        press(view, "escape");
+        view.run_until_parked();
+    }
+    // A generic prompt with identical labels must not inherit decision semantics.
+    let _answer = view.update(|w, cx| w.prompt(PromptLevel::Warning, "Other", None, &CHOICES, cx));
+    view.run_until_parked();
+    check_action_row(view, &[palette::BUTTON; 3], 0);
+    press(view, "escape");
 }

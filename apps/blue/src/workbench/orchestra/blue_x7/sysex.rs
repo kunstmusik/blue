@@ -1,7 +1,7 @@
 //! The picker holds the project prompt only while choosing and decoding.
 //! The review owns immutable bytes and rechecks its original frame and revision.
 use super::super::{Orchestra, menu::Scope};
-use crate::style::BlueButton;
+use crate::style::{BlueButton, DialogButton, inset_dialog_footer};
 use crate::style::{BlueTypography, TextRole};
 use crate::{
     style::{palette, unit},
@@ -9,11 +9,7 @@ use crate::{
 };
 use blue_data::project::{ArrangementEdit, BlueX7Edit, BlueX7SysexPreview, inspect_blue_x7_sysex};
 use gpui_kit::{
-    component::{
-        WindowExt as _,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
-        dialog::Confirm,
-    },
+    component::{WindowExt as _, button::Button, dialog::Confirm},
     *,
 };
 use std::{cell::Cell, fs, io::Read, path::Path, rc::Rc};
@@ -323,31 +319,22 @@ impl Review {
             let cancel = self.clone();
             let cancel_button = Button::new("cancel-sysex")
                 .debug_selector(|| "cancel-sysex".into())
-                .outline()
+                .dialog_cancel(cx)
                 .blue_label("Cancel")
                 .on_click(move |_, window, cx| {
                     if !cancel.done.replace(true) {
                         window.close_dialog(cx);
                     }
                 });
-            let mut actions = div()
-                .flex()
-                .justify_end()
-                .gap(unit(8.))
-                .child(cancel_button);
+            // Preserve the bank's one-row minimum and visible Cancel at 300% zoom.
+            let mut actions = inset_dialog_footer().py(unit(8.)).child(cancel_button);
             let (width, title, content) = match &self.preview {
                 BlueX7SysexPreview::Single { name } => {
                     let review = self.clone();
                     let source = source.clone();
-                    let variant = ButtonCustomVariant::new(cx)
-                        .foreground(rgb(palette::ON_PRIMARY).into())
-                        .hover(rgb(palette::PRIMARY_HOVER).into())
-                        .active(rgb(palette::FOCUS).into());
                     let import = Button::new("confirm-sysex")
                         .debug_selector(|| "confirm-sysex".into())
-                        .custom(variant)
-                        .bg(rgb(palette::PRIMARY))
-                        .text_color(rgb(palette::ON_PRIMARY))
+                        .dialog_confirm(cx)
                         .blue_label("Import Voice")
                         .on_click(move |_, window, cx| review.accept(&source, None, window, cx));
                     actions = actions.child(import);
@@ -415,6 +402,7 @@ impl Review {
             crate::style::dialog(dialog)
                 .centered()
                 .w(width)
+                .pb_0()
                 .title(title)
                 .close_button(crate::style::dialog_close_fits(title, width, window, cx))
                 .on_ok(|_, _, _| false)

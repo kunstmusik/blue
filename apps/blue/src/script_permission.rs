@@ -7,17 +7,15 @@ pub(crate) mod store;
 mod tests;
 
 use crate::style::BlueButton;
+use crate::style::DialogActionRole;
+use crate::style::DialogButton;
 #[cfg(any(test, all(feature = "visual-audit", target_os = "macos")))]
 pub(crate) use helper::TestRuntime;
 
 use crate::project::{Grant, ProjectEditor};
 use blue_data::project::{ClojureDependency, ProjectDocument, ScriptKind, ScriptNeeds};
 use gpui_kit::{
-    component::{
-        WindowExt as _,
-        button::{Button, ButtonVariants as _},
-        dialog::DialogId,
-    },
+    component::{WindowExt as _, button::Button, dialog::DialogId},
     *,
 };
 use std::{
@@ -553,11 +551,15 @@ fn ask(
     };
 
     let mut buttons = vec![
-        ("scripts-deny", "Don't Allow"),
-        ("scripts-once", "Allow Once"),
+        ("scripts-deny", "Don't Allow", DialogActionRole::Primary),
+        ("scripts-once", "Allow Once", DialogActionRole::Neutral),
     ];
     if saved {
-        buttons.push(("scripts-always", "Always Allow for This Project"));
+        buttons.push((
+            "scripts-always",
+            "Always Allow for This Project",
+            DialogActionRole::Neutral,
+        ));
     }
     open_dialog(
         project,
@@ -673,7 +675,7 @@ fn open_dialog(
     project: &Entity<ProjectEditor>,
     title: &'static str,
     lines: Vec<String>,
-    buttons: Vec<(&'static str, &'static str)>,
+    buttons: Vec<(&'static str, &'static str, DialogActionRole)>,
     window: &mut Window,
     cx: &mut App,
     chosen: impl FnOnce(usize, &Entity<ProjectEditor>, Rc<Cell<bool>>, &mut Window, &mut App) + 'static,
@@ -725,7 +727,7 @@ fn open_dialog(
 pub(crate) fn choice_dialog(
     title: &'static str,
     lines: Vec<String>,
-    buttons: Vec<(&'static str, &'static str)>,
+    buttons: Vec<(&'static str, &'static str, DialogActionRole)>,
     live: Rc<()>,
     window: &mut Window,
     cx: &mut App,
@@ -733,7 +735,7 @@ pub(crate) fn choice_dialog(
 ) -> DialogId {
     let focus: Rc<Vec<FocusHandle>> = Rc::new(buttons.iter().map(|_| cx.focus_handle()).collect());
     let first = focus[0].clone();
-    let id = window.open_dialog(cx, move |view, window, _| {
+    let id = window.open_dialog(cx, move |view, window, cx| {
         let _keeps_the_prompt_alive = &live;
         let (enter, escape, focused) = (answer.clone(), answer.clone(), focus.clone());
         crate::style::dialog(view)
@@ -768,28 +770,20 @@ pub(crate) fn choice_dialog(
                             .child(crate::style::observed("permission-message", line.clone()))
                     })),
             )
-            .footer(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_end()
-                    .gap(crate::style::unit(8.))
-                    .children(buttons.iter().zip(focus.iter()).enumerate().map(
-                        |(choice, (&(id, label), focus))| {
-                            let answer = answer.clone();
-                            let button = Button::new(id)
-                                .debug_selector(move || id.into())
-                                .blue_label(label)
-                                .track_focus(focus)
-                                .on_click(move |_, window, cx| answer(choice, window, cx));
-                            if choice == 0 {
-                                button.primary()
-                            } else {
-                                button
-                            }
-                        },
-                    )),
-            )
+            .pb_0()
+            .footer(crate::style::inset_dialog_footer().children(
+                buttons.iter().zip(focus.iter()).enumerate().map(
+                    |(choice, (&(id, label, role), focus))| {
+                        let answer = answer.clone();
+                        let button = Button::new(id)
+                            .debug_selector(move || id.into())
+                            .blue_label(label)
+                            .track_focus(focus)
+                            .on_click(move |_, window, cx| answer(choice, window, cx));
+                        button.dialog_action(role, cx)
+                    },
+                ),
+            ))
     });
     first.focus(window, cx);
     id
@@ -837,8 +831,12 @@ fn missing_runtime(
         "Scripts cannot run",
         vec![what.into()],
         vec![
-            ("scripts-cancel", "Cancel"),
-            ("scripts-settings", "Open Settings"),
+            ("scripts-cancel", "Cancel", DialogActionRole::Neutral),
+            (
+                "scripts-settings",
+                "Open Settings",
+                DialogActionRole::Primary,
+            ),
         ],
         window,
         cx,

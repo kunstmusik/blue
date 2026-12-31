@@ -1,6 +1,7 @@
 //! A Fit to Beats draft is owned by its dialog. It publishes only while its
 //! original Score frame, selection, document and revision still match.
 use super::*;
+use crate::style::DialogButton;
 use crate::style::{BlueButton, BlueTypography, TextRole};
 use blue_data::project::{AudioClipSpeedMode, EditError};
 use gpui_kit::component::{
@@ -159,6 +160,7 @@ impl FitTarget {
                 .title("Fit Audio Clip to Beats")
                 .centered()
                 .w(unit(360.).to_pixels(window.rem_size()))
+                .pb_0()
                 .close_button(false)
                 .on_ok(move |_, window, cx| {
                     let _ = confirm.update(cx, |draft, cx| draft.finish(true, window, cx));
@@ -222,6 +224,7 @@ impl FitDraft {
 
 impl Render for FitDraft {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let disabled = self.beats(cx).is_none();
         div()
             .flex()
             .flex_col()
@@ -236,14 +239,11 @@ impl Render for FitDraft {
             )
             .when_some(self.error.clone(), |dialog, error| dialog.child(error))
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(unit(8.))
-                    .mt(unit(10.))
+                crate::style::inset_dialog_footer()
                     .child(
                         Button::new("audio-fit-cancel")
                             .debug_selector(|| "audio-fit-cancel".into())
+                            .dialog_cancel(cx)
                             .blue_label("Cancel")
                             .on_click(
                                 cx.listener(|draft, _, window, cx| draft.finish(false, window, cx)),
@@ -251,9 +251,9 @@ impl Render for FitDraft {
                     )
                     .child(
                         Button::new("audio-fit-apply")
-                            .primary()
+                            .when(!disabled, |button| button.dialog_confirm(cx))
                             .blue_label("Fit")
-                            .disabled(self.beats(cx).is_none())
+                            .disabled(disabled)
                             .on_click(
                                 cx.listener(|draft, _, window, cx| draft.finish(true, window, cx)),
                             ),

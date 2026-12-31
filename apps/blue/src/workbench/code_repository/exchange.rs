@@ -230,14 +230,17 @@ impl Editor {
         let Some(ticket) = self.begin(Work::Picker, window, cx) else {
             return;
         };
-        let answer = window.prompt(
-            PromptLevel::Warning, "Replace the Unsaved Draft?",
-            Some("Use the latest saved tree and discard the unsaved repository changes in this editor."),
-            &["Keep Draft", "Use Saved Tree"], cx,
+        let answer = crate::prompt::confirm_replacement(
+            "Replace the Unsaved Draft?",
+            "Use the latest saved tree and discard the unsaved repository changes in this editor.",
+            "Keep Draft",
+            "Use Saved Tree",
+            window,
+            cx,
         );
         let answer = crate::file_dialog::panel_question(answer, window, cx);
         cx.spawn_in(window, async move |owner, cx| {
-            let latest = if matches!(answer.await, Ok(1)) {
+            let latest = if answer.await {
                 Some(cx.background_executor().spawn(async move { profile.load() }).await)
             } else { None };
             with_job(&owner, &ticket, cx, |editor, window, cx| {
@@ -322,16 +325,15 @@ impl Editor {
                 } else {
                     "Replace the saved repository with the selected XML?"
                 };
-                let answer = window.prompt(
-                    PromptLevel::Warning, "Import Code Repository XML?", Some(message),
-                    &["Cancel", "Import"], cx,
+                let answer = crate::prompt::confirm_replacement(
+                    "Import Code Repository XML?", message, "Cancel", "Import", window, cx,
                 );
                 Some((path, crate::file_dialog::panel_question(answer, window, cx)))
             }).flatten();
             let Some((path, answer)) = selected else { return };
             let answer = answer.await;
             let started = with_job(&owner, &ticket, cx, |editor, _, cx| {
-                if !matches!(answer, Ok(1)) {
+                if !answer {
                     editor.clear_job();
                     cx.notify();
                     return false;

@@ -2,6 +2,7 @@
 //! Nothing is saved. A permission belongs to one project and one server run.
 use super::{Services, active_target};
 use crate::script_permission::{choice_dialog, shown};
+use crate::style::DialogActionRole;
 use blue_host::mcp::{
     ChangeRequest, Failure,
     edit::{Action, Permission},
@@ -220,9 +221,13 @@ fn ask(request: ChangeRequest, cx: &mut App) {
             "Allow MCP Client?",
             lines,
             vec![
-                ("mcp-deny", "Don't Allow"),
-                ("mcp-once", "Allow Once"),
-                ("mcp-until-stop", "Allow Until MCP Stops"),
+                ("mcp-deny", "Don't Allow", DialogActionRole::Primary),
+                ("mcp-once", "Allow Once", DialogActionRole::Neutral),
+                (
+                    "mcp-until-stop",
+                    "Allow Until MCP Stops",
+                    DialogActionRole::Neutral,
+                ),
             ],
             live,
             window,

@@ -2,11 +2,12 @@
 //! until Apply validates the captured project, slot, and hosting frame.
 use super::*;
 use crate::style::BlueButton;
+use crate::style::DialogButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
     component::{
-        button::{Button, ButtonVariants},
+        button::Button,
         dialog::DialogId,
         input::{Editor, EditorState, Input, InputState, Textarea, TextareaState},
     },
@@ -139,6 +140,7 @@ impl Clips {
                 .w(unit(if wide { 650. } else { 410. })
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.93))
+                .pb_0()
                 .close_button(false)
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, _, cx| !cancel.read(cx).composing(cx))
@@ -331,12 +333,10 @@ impl Render for Form {
                 form.child(div().text_color(rgb(palette::DANGER)).child(message))
             })
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(unit(8.))
+                crate::style::inset_dialog_footer()
                     .child(
                         Button::new("clips-edit-cancel")
+                            .dialog_cancel(cx)
                             .blue_label("Cancel")
                             .on_click(cx.listener(|form, _, window, cx| {
                                 if !form.composing(cx) {
@@ -347,7 +347,7 @@ impl Render for Form {
                     .child(
                         Button::new("clips-edit-save")
                             .debug_selector(|| "clips-edit-save".into())
-                            .primary()
+                            .dialog_confirm(cx)
                             .blue_label("Save")
                             .on_click(cx.listener(|form, _, window, cx| form.apply(window, cx))),
                     ),

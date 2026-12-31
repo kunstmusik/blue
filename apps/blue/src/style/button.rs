@@ -1,11 +1,86 @@
 //! Kit sizes its internal row independently of the button's outer text style.
-use super::{BlueTypography, TextRole, unit};
+use super::{BlueTypography, TextRole, palette, unit};
 use gpui_kit::{
-    Div, ElementId, FontWeight, ParentElement, SharedString, Styled,
+    App, Div, ElementId, FontWeight, ParentElement, SharedString, Styled,
     assets::IconName,
-    component::{Icon, button::Button, checkbox::Checkbox},
-    div,
+    component::{
+        Icon,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
+        checkbox::Checkbox,
+    },
+    div, rgb,
 };
+
+/// Semantic emphasis is independent of focus, position and translated labels.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum DialogActionRole {
+    #[default]
+    Neutral,
+    Primary,
+    Danger,
+}
+
+impl DialogActionRole {
+    /// Fill, hover, outline for both GPUI prompts and Kit forms.
+    pub(crate) fn colors(self) -> (u32, u32, u32) {
+        use palette::*;
+        match self {
+            Self::Neutral => (BUTTON, BUTTON_HOVER, CONTROL_EDGE),
+            Self::Primary => (DIALOG_PRIMARY, DIALOG_PRIMARY_HOVER, DIALOG_PRIMARY_EDGE),
+            Self::Danger => (DIALOG_DANGER, DIALOG_DANGER_HOVER, DIALOG_DANGER_EDGE),
+        }
+    }
+}
+
+pub(crate) trait DialogButton: Sized {
+    fn dialog_action(self, role: DialogActionRole, cx: &App) -> Self;
+    fn dialog_cancel(self, cx: &App) -> Self {
+        self.dialog_action(DialogActionRole::Neutral, cx)
+    }
+    fn dialog_confirm(self, cx: &App) -> Self {
+        self.dialog_action(DialogActionRole::Primary, cx)
+    }
+    fn dialog_danger(self, cx: &App) -> Self {
+        self.dialog_action(DialogActionRole::Danger, cx)
+    }
+}
+
+impl DialogButton for Button {
+    fn dialog_action(self, role: DialogActionRole, cx: &App) -> Self {
+        let (fill, hover, edge) = role.colors();
+        self.custom(
+            ButtonCustomVariant::new(cx)
+                .color(rgb(edge).into())
+                .foreground(rgb(palette::DIALOG_LABEL).into())
+                .hover(rgb(hover).into())
+                .active(rgb(hover).into()),
+        )
+        .bg(rgb(fill))
+        .border_1()
+        .border_color(rgb(edge))
+    }
+}
+
+pub(crate) fn dialog_footer() -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap(unit(8.))
+        .px(unit(16.))
+        .py(unit(12.))
+        .border_t_1()
+        .border_color(rgb(palette::DIALOG_DIVIDER))
+        .rounded_b(unit(7.))
+        .bg(rgb(palette::DIALOG_FOOTER))
+}
+
+/// Offset Kit's default horizontal body padding. Custom content uses dialog_footer directly.
+pub(crate) fn inset_dialog_footer() -> Div {
+    dialog_footer().mx(unit(-16.))
+}
 
 /// A decorative child. The control owns its accessible name and input handlers.
 pub(crate) fn action_icon(name: IconName) -> Icon {

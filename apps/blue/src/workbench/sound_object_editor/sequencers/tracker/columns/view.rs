@@ -1,5 +1,5 @@
 use super::{configuration::summary, *};
-use crate::style::{BlueTypography, TextRole};
+use crate::style::{BlueTypography, DialogButton, TextRole, inset_dialog_footer};
 
 pub(super) fn input(
     id: &'static str,
@@ -192,6 +192,7 @@ impl TrackerColumns {
 impl Render for TrackerColumns {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let stale = !self.current(window, cx);
+        let busy = self.saving || self.configuration.is_some();
         let message = if stale {
             Some("The selected Tracker changed. Reopen Track Properties to apply an edit.")
         } else {
@@ -249,15 +250,12 @@ impl Render for TrackerColumns {
             )
             .children(message.map(error))
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .justify_end()
-                    .gap(unit(8.))
+                inset_dialog_footer()
                     .child(
                         button("tracker-column-cancel", "Cancel")
+                            .when(!busy, |button| button.dialog_cancel(cx))
                             .debug_selector(|| "tracker-column-cancel".into())
-                            .disabled(self.saving || self.configuration.is_some())
+                            .disabled(busy)
                             .on_click(cx.listener(|form, _, window, cx| {
                                 if !form.saving
                                     && form.configuration.is_none()
@@ -269,9 +267,9 @@ impl Render for TrackerColumns {
                     )
                     .child(
                         button("tracker-column-apply", "Save")
-                            .primary()
+                            .when(!stale && !busy, |button| button.dialog_confirm(cx))
                             .debug_selector(|| "tracker-column-apply".into())
-                            .disabled(stale || self.saving || self.configuration.is_some())
+                            .disabled(stale || busy)
                             .on_click(cx.listener(|form, _, window, cx| form.apply(window, cx))),
                     ),
             )

@@ -1,5 +1,6 @@
 use super::{Action, Libraries, Requested, Review, Stage, host::Recovery};
 use crate::style::BlueButton;
+use crate::style::DialogButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_host::libraries::ImportSource;
@@ -7,7 +8,7 @@ use gpui_kit::{
     base::Disableable,
     component::{
         Sizable, Size, WindowExt as _,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
+        button::{Button, ButtonVariants},
         dialog::DialogId,
     },
     prelude::FluentBuilder,
@@ -71,6 +72,7 @@ impl Libraries {
         let id = window.open_dialog(cx, move |dialog, window, _| {
             let closed = owner.clone();
             crate::style::dialog(dialog)
+                .pb_0()
                 .title(title)
                 .centered()
                 .w(unit(416.)
@@ -220,6 +222,7 @@ impl Libraries {
                 ("Replace Library", div().child(text), true)
             }
         };
+        let can_confirm = dialog.review.can_confirm();
         let cancel = owner.clone();
         let confirm = owner.clone();
         div()
@@ -244,16 +247,12 @@ impl Libraries {
                     .child(content),
             )
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(unit(8.))
-                    .flex_wrap()
+                crate::style::inset_dialog_footer()
                     .child(
                         Button::new("library-exchange-cancel")
                             .debug_selector(|| "library-exchange-cancel".into())
                             .with_size(Size::Small)
-                            .outline()
+                            .dialog_cancel(cx)
                             .blue_label("Cancel")
                             .on_click(move |_, window, cx| {
                                 _ = cancel.update(cx, |pane, cx| {
@@ -267,22 +266,14 @@ impl Libraries {
                         Button::new("library-exchange-confirm")
                             .debug_selector(|| "library-exchange-confirm".into())
                             .with_size(Size::Small)
-                            .when_else(
-                                destructive,
-                                |button| button.danger(),
-                                |button| {
-                                    button
-                                        .custom(
-                                            ButtonCustomVariant::new(cx)
-                                                .foreground(rgb(palette::BACKGROUND).into())
-                                                .hover(rgb(palette::BRIGHT).into())
-                                                .active(rgb(palette::FOCUS).into()),
-                                        )
-                                        .bg(rgb(palette::FOCUS))
-                                        .text_color(rgb(palette::BACKGROUND))
-                                },
-                            )
-                            .disabled(!dialog.review.can_confirm())
+                            .when(can_confirm, |button| {
+                                if destructive {
+                                    button.dialog_danger(cx)
+                                } else {
+                                    button.dialog_confirm(cx)
+                                }
+                            })
+                            .disabled(!can_confirm)
                             .blue_label(label)
                             .on_click(move |_, window, cx| {
                                 _ = confirm.update(cx, |pane, cx| {

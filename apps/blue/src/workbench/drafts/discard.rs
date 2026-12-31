@@ -1,11 +1,8 @@
 //! A confirmation belongs to one draft dialog, including a nested code editor.
+use crate::style::DialogButton;
 use crate::style::{BlueButton, unit};
 use gpui_kit::{
-    component::{
-        WindowExt,
-        button::{Button, ButtonVariants},
-        dialog::DialogId,
-    },
+    component::{WindowExt, button::Button, dialog::DialogId},
     *,
 };
 use std::{cell::Cell, rc::Rc};
@@ -39,7 +36,7 @@ impl DiscardPrompt {
         // Capture this question's identity separately from the mutable slot.
         let question = Rc::new(Cell::new(None));
         let prompt = question.clone();
-        let id = window.open_dialog(cx, move |dialog, window, _| {
+        let id = window.open_dialog(cx, move |dialog, window, cx| {
             let owner = owner.clone();
             let discard = discard.clone();
             let pending = pending.clone();
@@ -69,24 +66,26 @@ impl DiscardPrompt {
                     cancel(false, window, cx);
                     false
                 })
-                .child(crate::style::measured(message))
-                .footer(
+                .child(
                     div()
-                        .flex()
-                        .flex_wrap()
-                        .justify_end()
-                        .gap(unit(8.))
+                        .text_color(rgb(crate::style::palette::MUTED))
+                        .child(crate::style::measured(message)),
+                )
+                .pb_0()
+                .footer(
+                    crate::style::inset_dialog_footer()
                         .child(
                             Button::new("draft-keep-editing")
                                 .debug_selector(|| "draft-keep-editing".into())
                                 .track_focus(&focus)
+                                .dialog_cancel(cx)
                                 .blue_label("Keep Editing")
                                 .on_click(move |_, window, cx| keep(false, window, cx)),
                         )
                         .child(
                             Button::new("draft-discard")
                                 .debug_selector(|| "draft-discard".into())
-                                .danger()
+                                .dialog_danger(cx)
                                 .blue_label("Discard Changes")
                                 .on_click(move |_, window, cx| answer(true, window, cx)),
                         ),

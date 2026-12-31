@@ -24,10 +24,14 @@ DIRTY = "sine.blue *  —  Blue"
 WARNING = ('warning · P-PPQ · /blueData/timeContext[1]/ppq[1] = "960"\n'
            'Historical PPQ 960 is redundant with the fixed tick resolution. '
            'Canonical save safely omits this redundant field.')
-# Top edges of the buttons in the fixed screen geometry. Compare two points
-# on each border so a changed layout fails before sending any choice.
+# Earlier installed builds stack the choices vertically.
 EDGES = {"close": (424, 462, 500), "revert": (454, 492)}
 FOCUS, NORMAL = "99d5ff", "6498d4"
+# Right-aligned footer at 100% on the private display. Sample well inside
+# each choice to allow for the measured width of "Don't Save".
+FOOTER = {"close": (535, 627, 719), "revert": (635, 719)}
+FILLS = ("172b49", "b1333a", "2463b8")
+RING, BACKGROUND = "65adff", "0a101b"
 
 
 def screen():
@@ -45,6 +49,27 @@ def screen():
 def highlighted(color, kind, index):
     return all(color(x, y) == (FOCUS if row == index else NORMAL)
                for row, y in enumerate(EDGES[kind]) for x in (510, 734))
+
+
+def button_centers(color, kind, index):
+    """Require a single matching layout and a single expected focus."""
+    xs = FOOTER[kind]
+    if index not in range(len(xs)):
+        return None
+    matches = []
+    if highlighted(color, kind, index):
+        matches.append(tuple((600, y + 16) for y in EDGES[kind]))
+    # The file path can wrap. Locate the row by its two-unit focus ring
+    # around a 32-unit button with two units of clearance on each side.
+    for y in range(465, 521):
+        if color(xs[index], y - 20) != RING:
+            continue
+        if all(color(x, y - 10) == FILLS[i]
+               and all(color(x, y + dy) == (RING if i == index else BACKGROUND)
+                       for dy in (-20, -19, 18, 19))
+               for i, center in enumerate(xs) for x in (center - 16, center + 16)):
+            matches.append(tuple((x, y) for x in xs))
+    return matches[0] if len(matches) == 1 else None
 
 
 def click(x, y):
@@ -91,14 +116,17 @@ def decide(app, path, original, kind, actions, index):
         click(19, 65)
         wait(app, lambda: screen()(104, 320) == "1e1e3a", "File menu")
         click(43, 321)
-    wait(app, lambda: highlighted(screen(), kind, 0), f"{kind} Cancel focus")
+    wait(app, lambda: button_centers(screen(), kind, 0), f"{kind} Cancel focus")
     verify_file(path, original, False)
+    centers = button_centers(screen(), kind, 0)
+    require(centers is not None, f"{kind} lost Cancel focus")
     if actions == "click":
-        click(600, EDGES[kind][index] + 16)
+        click(*centers[index])
     else:
         for key in actions[:-1]:
             X("key", key)
-        wait(app, lambda: highlighted(screen(), kind, index), f"{kind} row {index}")
+        wait(app, lambda: button_centers(screen(), kind, index) == centers,
+             f"{kind} choice {index}")
         verify_file(path, original, False)
         if actions[-1] == "overlap":
             X("keydown", "Escape", "keydown", "Shift_L", "key", "Tab",

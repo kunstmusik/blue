@@ -1,4 +1,5 @@
 use super::*;
+use crate::style::DialogButton;
 use crate::style::{BlueTypography, TextRole};
 use gpui_kit::component::{
     highlighter::LanguageRegistry,
@@ -71,11 +72,11 @@ impl Draft {
                 .content({
                     let child = child.clone();
                     let owner = owner.clone();
-                    move |content, _, _| {
+                    move |content, _, cx| {
                         content
                             .min_h_0()
                             .p_0()
-                            .child(code_view(child.clone(), owner.clone()))
+                            .child(code_view(child.clone(), owner.clone(), cx))
                     }
                 })
         });
@@ -172,14 +173,20 @@ impl Draft {
     }
 }
 
-fn code_view(input: Entity<EditorState>, owner: WeakEntity<Draft>) -> Div {
+fn code_view(input: Entity<EditorState>, owner: WeakEntity<Draft>, cx: &App) -> Div {
     let id = input.entity_id();
     let actions = owner.clone();
     let action = move |element: &'static str, label: &'static str, accept| {
         let owner = actions.clone();
         view::dialog_button(element, label)
             .debug_selector(move || element.into())
-            .when(accept, |button| button.primary())
+            .map(|button| {
+                if accept {
+                    button.dialog_confirm(cx)
+                } else {
+                    button.dialog_cancel(cx)
+                }
+            })
             .on_click(move |_, window, cx| {
                 _ = owner.update(cx, |draft, cx| draft.finish_code(id, accept, window, cx));
             })
@@ -220,15 +227,7 @@ fn code_view(input: Entity<EditorState>, owner: WeakEntity<Draft>) -> Div {
                 ),
         )
         .child(
-            div()
-                .flex()
-                .flex_none()
-                .justify_end()
-                .gap(unit(8.))
-                .px(unit(16.))
-                .py(unit(12.))
-                .border_t_1()
-                .border_color(rgb(palette::BORDER))
+            crate::style::dialog_footer()
                 .child(action("processor-code-cancel", "Cancel", false))
                 .child(action("processor-code-save", "Save", true)),
         )

@@ -200,6 +200,7 @@ fn open(
         let confirm = dialog_view.downgrade();
         let cancel = confirm.clone();
         crate::style::dialog(dialog)
+            .pb_0()
             .title("Choose Font")
             .centered()
             .w(unit(420.).to_pixels(window.rem_size()))

@@ -15,6 +15,22 @@ probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
 
 
+def footer(kind, selected, center_y=490):
+    bounds = ([(495, 571), (579, 673), (681, 757)] if kind == "close"
+              else [(597, 673), (681, 757)])
+
+    def color(x, y):
+        for i, (left, right) in enumerate(bounds):
+            if left <= x < right:
+                if -16 <= y - center_y < 16:
+                    return ("172b49", "b1333a", "2463b8")[i]
+                if i in selected and y - center_y in (-20, -19, 18, 19):
+                    return "65adff"
+        return "0a101b"
+
+    return color
+
+
 class InputTests(unittest.TestCase):
     def test_focus_must_be_unique_and_on_the_expected_button(self):
         for kind, edges in probe.EDGES.items():
@@ -23,10 +39,52 @@ class InputTests(unittest.TestCase):
                     return probe.FOCUS if y == edge else probe.NORMAL
 
                 self.assertTrue(probe.highlighted(color, kind, row))
+                self.assertEqual(probe.button_centers(color, kind, row)[row], (600, edge + 16))
                 self.assertFalse(probe.highlighted(color, kind, (row + 1) % len(edges)))
                 self.assertFalse(probe.highlighted(lambda x, y: probe.FOCUS, kind, row))
                 self.assertFalse(probe.highlighted(
                     lambda x, y: color(x, y) if x == 510 else probe.NORMAL, kind, row))
+
+    def test_footer_requires_each_fill_and_exactly_one_expected_ring(self):
+        for kind, xs in [("close", (535, 627, 719)), ("revert", (635, 719))]:
+            for i, x in enumerate(xs):
+                y = 480 + i * 9
+                color = footer(kind, [i], y)
+                self.assertEqual(probe.button_centers(color, kind, i),
+                                 tuple((center, y) for center in xs))
+                other = (i + 1) % len(xs)
+                for invalid in (footer(kind, []), footer(kind, [other]),
+                                footer(kind, [i, other]),
+                                lambda a, b: "0a101b" if (a, b) == (x + 16, y + 19)
+                                else color(a, b),
+                                lambda a, b: "2463b8" if (a, b) == (xs[0] - 16, y - 10)
+                                else color(a, b)):
+                    self.assertIsNone(probe.button_centers(invalid, kind, i))
+
+    def test_simultaneous_old_and_new_layouts_are_ambiguous(self):
+        new = footer("close", [0])
+
+        def color(x, y):
+            if x in (510, 734) and y in (424, 462, 500):
+                return "99d5ff" if y == 424 else "6498d4"
+            return new(x, y)
+
+        self.assertIsNone(probe.button_centers(color, "close", 0))
+
+    def test_decisions_require_stable_layout_and_use_verified_click_coordinates(self):
+        with (tempfile.TemporaryDirectory() as root, patch.object(probe, "X") as keys,
+              patch.object(probe, "wait", lambda _, check, label: probe.require(check(), label)),
+              patch.object(probe, "screen") as screen, patch.object(probe, "click") as click):
+            path = Path(root) / "sine.blue"
+            path.write_bytes(b"original")
+            cancel = footer("close", [0])
+            screen.return_value = cancel
+            probe.decide(None, path, b"original", "close", "click", 1)
+            click.assert_called_once_with(627, 490)
+            screen.side_effect = [cancel, cancel, footer("close", [1], 500)]
+            with self.assertRaisesRegex(ValueError, "choice 1"):
+                probe.decide(None, path, b"original", "close", ("Tab", "Return"), 1)
+            keys.assert_called_with("key", "Tab")
 
     def test_clean_title_cannot_hide_a_marker_and_dirty_requires_one(self):
         app = SimpleNamespace(pid=123)

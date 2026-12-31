@@ -2,14 +2,11 @@
 //! item. A dialog response only applies to that exact editor and host.
 use super::{Item, Origin};
 use crate::style::BlueButton;
+use crate::style::DialogButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
-    component::{
-        WindowExt as _,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
-        dialog::DialogId,
-    },
+    component::{WindowExt as _, button::Button, dialog::DialogId},
     *,
 };
 
@@ -126,7 +123,7 @@ impl Item {
             let close = close.clone();
             let cancel = cancel.clone();
             let reload = reload.clone();
-            crate::style::dialog(dialog)
+            crate::style::dialog(dialog).pb_0()
                 .title("Library item changed")
                 .centered()
                 .w(unit(448.)
@@ -157,14 +154,10 @@ impl Item {
                                 ),
                         )
                         .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .gap(unit(8.))
-                                .child(
+                            crate::style::inset_dialog_footer().child(
                                     Button::new("library-item-conflict-cancel")
                                         .debug_selector(|| "library-item-conflict-cancel".into())
-                                        .outline()
+                                        .dialog_cancel(cx)
                                         .blue_label("Cancel")
                                         .on_click(move |_, window, cx| {
                                             let _ = cancel.update(cx, |item, cx| {
@@ -175,15 +168,7 @@ impl Item {
                                 .child(
                                     Button::new("library-item-conflict-reload")
                                         .debug_selector(|| "library-item-conflict-reload".into())
-                                        .custom(
-                                            ButtonCustomVariant::new(cx)
-                                                .foreground(rgb(palette::BACKGROUND).into())
-                                                .hover(rgb(palette::BRIGHT).into())
-                                                .active(rgb(palette::FOCUS).into()),
-                                        )
-                                        .bg(rgb(palette::FOCUS))
-                                        .text_color(rgb(palette::BACKGROUND))
-                                        .blue_label("Reload latest")
+                                        .dialog_danger(cx).blue_label("Reload latest")
                                         .on_click(move |_, window, cx| {
                                             let _ = reload.update(cx, |item, cx| {
                                                 item.respond_to_conflict(ticket, true, window, cx);

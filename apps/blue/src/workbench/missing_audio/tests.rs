@@ -147,13 +147,13 @@ fn populated_audio_repair_distinguishes_row_actions_and_cancels_staged_files(
             &mut view,
             "missing-audio-close",
             "Cancel",
-            palette::BRIGHT,
+            palette::DIALOG_LABEL,
         );
         let ok = metrics.assert_dialog_button(
             &mut view,
             "missing-audio-apply",
             "OK",
-            palette::ON_PRIMARY,
+            palette::DIALOG_LABEL,
         );
         assert!(list.bottom() <= cancel.bounds().top());
         assert!(cancel.bounds().right() <= ok.bounds().left());
@@ -169,7 +169,7 @@ fn populated_audio_repair_distinguishes_row_actions_and_cancels_staged_files(
             "dialog-1",
             "draft-keep-editing",
             "Keep Editing",
-            rgb(palette::BRIGHT).into(),
+            rgb(palette::DIALOG_LABEL).into(),
         );
         assert_eq!(keep.focused(), Some(true));
         keep.bounds()
@@ -189,24 +189,23 @@ fn populated_audio_repair_distinguishes_row_actions_and_cancels_staged_files(
     view.run_until_parked();
     assert_eq!(view.read(crate::zoom::percent), 200);
     {
-        use gpui::component::ActiveTheme;
         let metrics = probe::Probe::start();
         probe::Probe::assert_named_dialog(&mut view, "Discard Unsaved Changes?");
         view.update(|window, _| {
-            metrics.assert_dialog(
+            metrics.assert_dialog_text(
                 window,
                 "Discard Unsaved Changes?",
                 "Discard the selected audio replacements?",
+                palette::MUTED,
             )
         });
-        let danger = view.read(|cx| cx.theme().button_danger_foreground);
         let keep = assert_keep(&metrics, &mut view);
         let discard = metrics.assert_button_in_dialog(
             &mut view,
             "dialog-1",
             "draft-discard",
             "Discard Changes",
-            danger,
+            rgb(palette::DIALOG_LABEL).into(),
         );
         assert_eq!(discard.focused(), Some(false));
         assert!(keep.bottom() <= discard.bounds().top());

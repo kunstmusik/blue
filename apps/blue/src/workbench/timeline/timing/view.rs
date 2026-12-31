@@ -1,5 +1,5 @@
 use super::{MapEditor, Row, TimingMap};
-use crate::style::BlueButton;
+use crate::style::{BlueButton, DialogActionRole, DialogButton};
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use gpui_kit::{
@@ -76,19 +76,11 @@ impl Render for MapEditor {
                     .child(error.clone())
             }))
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
+                crate::style::dialog_footer()
                     .justify_between()
-                    .gap(unit(8.))
-                    .px(unit(16.))
-                    .py(unit(8.))
-                    .border_t_1()
-                    .border_color(rgba(palette::DIVIDER))
                     .child(
                         button("timing-map-add", "Add")
-                            .outline()
+                            .dialog_action(DialogActionRole::Neutral, cx)
                             .on_click(cx.listener(|form, _, window, cx| {
                                 form.add(window, cx);
                             })),
@@ -96,11 +88,13 @@ impl Render for MapEditor {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
+                            .justify_end()
                             .items_center()
                             .gap(unit(8.))
                             .child(
                                 button("timing-map-cancel", "Cancel")
-                                    .outline()
+                                    .dialog_cancel(cx)
                                     .track_focus(&self.cancel)
                                     .on_click(cx.listener(|form, _, window, cx| {
                                         form.dismiss(window, cx);
@@ -108,7 +102,7 @@ impl Render for MapEditor {
                             )
                             .child(
                                 button("timing-map-ok", "OK")
-                                    .primary()
+                                    .dialog_confirm(cx)
                                     .track_focus(&self.save)
                                     .on_click(
                                         cx.listener(|form, _, window, cx| form.confirm(window, cx)),

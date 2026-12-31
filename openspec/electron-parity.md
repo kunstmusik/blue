@@ -130,7 +130,7 @@ The [XML inventory](specs/project-xml/evidence.md#bundled-project-inventory) acc
 
 [Installed Linux package rollback](specs/rust-development/evidence.md#phase-375-installed-linux-rollback) separates package replacement from profile and migration checks.
 
-[Populated dialogs](specs/desktop-workbench/evidence.md#phase-374-populated-dialogs) have simulated bounds and accessible name checks for audio repair and ruler settings.
+[Populated dialogs](specs/desktop-workbench/evidence.md#phase-374-populated-dialogs) have simulated bounds and accessible name checks for audio repair and ruler settings. The [2× dialog review](../apps/blue/audit/dialogs.md#dialog-actions-at-2) pairs Ruler Configuration, tempo, meter and MIDI import with the historical renderer. Revert has GPUI-only captures. Native sheet comparisons remain open.
 
 [Sustained workloads](specs/rust-development/evidence.md#phase-376-sustained-desktop-workloads) track repeated edits separately from paced null playback and late render cancellation.
 

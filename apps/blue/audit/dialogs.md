@@ -21,7 +21,7 @@ Review the fifteen pairs and inspect the three separate `gpui-*/Revert.png` file
 
 The study uses dark appearance at 1200 × 768 and 100%, then 900 × 650 at 120% and 100%. The 120% reference uses 750 × 542 CSS pixels. At 2× this produces one extra physical row. The native viewport stays fixed. GPUI renders the full workbench. Chromium isolates Score without the surrounding docks and transport.
 
-## Inspection
+## Original 1× inspection
 
 The source baseline was `d9f773064b1ca45582061df9b72b97992e910e72` plus this study and concurrent desktop instrumentation. macOS 27.0.1 arm64 provided native offscreen 1× GPUI and simulated 1× Chromium. The Sine SHA-256 was `5aa4cb1bda9456faf10ad2fed085ed245d028b15e424cad378dad98fafe32f3f`.
 
@@ -39,9 +39,18 @@ After integrating the studies, GPUI reproduced the same manifest. The Chromium m
 
 **Revert.** GPUI wraps the warning over two lines and distinguishes the initial Cancel choice above Revert. No decision, active key delivery, sheet behavior or native screen reader output was tested.
 
+## Dialog actions at 2×
+
+Repeated on macOS 27.0.1 arm64 in dark mode at `0da3f6c34` with the local dialog changes. Native offscreen GPUI reported scale 2. The historical renderer used Chromium at scale 2. The Sine editor ran at 1200×768 at 100%, then 900×650 at both 120% and 100%. The comparison checked fixture, route, viewport, detail and image hashes on 15 pairs. The GPUI and Chromium capture manifest SHA-256 prefixes are `e7b54b1e867e194c` and `afeb8fc6afbad12c`.
+
+- **Ruler Configuration** shows Beats, secondary disabled and 24 fps. The title, section labels, focused selector and footer fit at both target widths without scrolling. The shorter Blue form edits display settings only. Electron includes ScoreObject and marker conversions. Blue uses a darker footer and white text on navy Cancel and blue OK.
+- **Tempo and meter** keep Add on the left and Cancel and OK together on the right. The 105 BPM and 9/8 drafts stay local. Cancel on the changed tempo map opens a second frame with Keep Editing and red Discard Changes. The editor remains visible behind it. Electron closes immediately.
+- **Revert** has three additional GPUI-only captures. The dark Cancel button has the initial blue focus ring. Revert stays red. The new question and consequence each fit on one line. The driver takes no destructive action.
+- **Permissions and MIDI** ran at 1200×900 and 900×768 at 100%. The two additional reports checked eight pairs plus eight GPUI-only captures, including permission requests and an invalid instrument ID. The permission footer emphasizes refusal and preserves the full grant labels. No script grant or external execution was required. Manifest prefixes in GPUI and Chromium order were `b317735e3ea04aff` and `8fa35f7ca237e771` for permissions, `0da8d7b5abc0532a` and `8733c59ba1403254` for MIDI.
+
 ## Remaining checks
 
-Repeat the ruler study on a native 2× display. Match pending edits and Revert on unlocked desktops in installed applications per the [decision guide](../../../docs/confirmation-dialogs.md). Check the remaining editor families, native picker placement, permission and export titles, extreme zoom, platform fonts, physical input and assistive technology independently. The Kit observations and screenshots here do not establish those properties.
+Match pending edits and Revert on unlocked desktops in installed applications per the [decision guide](../../../docs/confirmation-dialogs.md). Check the remaining editor families, native picker placement, permission and export titles, extreme zoom, platform fonts, physical input and assistive technology independently. The Kit observations and screenshots here do not establish those properties.
 
 ## Keyboard line focus
 

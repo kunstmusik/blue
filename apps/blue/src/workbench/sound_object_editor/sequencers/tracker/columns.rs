@@ -139,6 +139,7 @@ impl SoundObjectEditor {
             let cancel = child.clone();
             let rem = window.rem_size();
             crate::style::dialog(dialog)
+                .pb_0()
                 .title("Track Properties")
                 .centered()
                 .w(unit(760.)

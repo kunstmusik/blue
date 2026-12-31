@@ -2,7 +2,10 @@
 //! Authored score colors are computed separately by the score bar renderer.
 mod button;
 pub(crate) mod popup;
-pub(crate) use button::{BlueButton, action_icon, compact_action, control_text};
+pub(crate) use button::{
+    BlueButton, DialogActionRole, DialogButton, action_icon, compact_action, control_text,
+    dialog_footer, inset_dialog_footer,
+};
 #[cfg(test)]
 mod contrast;
 #[cfg(test)]
@@ -168,6 +171,15 @@ pub(crate) mod palette {
     ];
     pub(crate) const AUTOMATION_LOCAL: u32 = 0x4ade80;
     pub(crate) const AUTOMATION_ELSEWHERE: u32 = 0xfb923c;
+    pub(crate) const DIALOG_FOOTER: u32 = 0x0a101b;
+    pub(crate) const DIALOG_FOCUS: u32 = 0x65adff;
+    pub(crate) const DIALOG_PRIMARY: u32 = 0x2463b8;
+    pub(crate) const DIALOG_PRIMARY_HOVER: u32 = 0x296ec8;
+    pub(crate) const DIALOG_DANGER: u32 = 0xb1333a;
+    pub(crate) const DIALOG_DANGER_HOVER: u32 = 0xc33942;
+    pub(crate) const DIALOG_PRIMARY_EDGE: u32 = 0x4687d8;
+    pub(crate) const DIALOG_DANGER_EDGE: u32 = 0xe0585e;
+    pub(crate) const DIALOG_LABEL: u32 = BRIGHT;
     pub(crate) const DIALOG_SCRIM: u32 = 0x000000;
     pub(crate) const DIALOG_BACKGROUND: u32 = 0x0d1524;
     pub(crate) const DIALOG_DIVIDER: u32 = 0x1d2c45;

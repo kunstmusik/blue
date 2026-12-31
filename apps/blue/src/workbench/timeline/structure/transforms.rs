@@ -3,11 +3,12 @@
 mod objective;
 
 use super::*;
+use crate::style::DialogButton;
 use crate::style::{BlueButton, BlueTypography, TextRole};
 use blue_data::project::{SelectionEdit, SelectionTransform};
 use gpui_kit::component::{
     WindowExt,
-    button::{Button, ButtonVariants},
+    button::Button,
     dialog::DialogId,
     input::{Input, InputEvent, InputState},
 };
@@ -655,6 +656,7 @@ impl ShiftDraft {
                 .w(unit(320.)
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.92))
+                .pb_0()
                 .close_button(false)
                 .on_ok(move |_, window, cx| {
                     _ = confirm.update(cx, |form, cx| form.finish(true, window, cx));
@@ -756,12 +758,10 @@ impl Render for ShiftDraft {
                 )
             })
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(unit(8.))
+                crate::style::inset_dialog_footer()
                     .child(
                         Button::new("score-shift-cancel")
+                            .dialog_cancel(cx)
                             .blue_label("Cancel")
                             .debug_selector(|| "score-shift-cancel".into())
                             .on_click(
@@ -770,7 +770,7 @@ impl Render for ShiftDraft {
                     )
                     .child(
                         Button::new("score-shift-ok")
-                            .primary()
+                            .dialog_confirm(cx)
                             .blue_label("OK")
                             .debug_selector(|| "score-shift-ok".into())
                             .on_click(

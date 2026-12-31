@@ -1,7 +1,7 @@
 //! The dialog fields own transient input buffers. Only the dialog owner can
 //! turn an accepted definition and the staged widget changes into a command.
 use super::Draft;
-use crate::style::BlueButton;
+use crate::style::{BlueButton, DialogButton};
 use crate::style::{BlueTypography, TextRole};
 use crate::workbench::code_repository;
 use crate::{
@@ -589,17 +589,7 @@ impl Fields {
 
     fn footer(&self, window: &Window, cx: &Context<Self>) -> Div {
         let radius = unit(8.).to_pixels(window.rem_size());
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_end()
-            .gap(unit(8.))
-            .px(unit(16.))
-            .py(unit(12.))
-            .border_t_1()
-            .border_color(rgb(palette::SURFACE_EDGE))
-            .bg(rgb(palette::SIDEBAR))
+        crate::style::dialog_footer()
             .children(self.error.as_ref().map(|message| {
                 div()
                     .debug_selector(|| "effect-definition-error".into())
@@ -610,13 +600,14 @@ impl Fields {
             }))
             .child(
                 footer_button("effect-definition-cancel", "Cancel", radius)
+                    .dialog_cancel(cx)
                     .track_focus(&self.cancel_focus)
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::protect_preedit))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Cancel))),
             )
             .child(
                 footer_button("effect-definition-ok", "OK", radius)
-                    .primary()
+                    .dialog_confirm(cx)
                     .track_focus(&self.ok_focus)
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::protect_preedit))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Accept))),

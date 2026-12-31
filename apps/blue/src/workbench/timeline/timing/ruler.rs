@@ -1,6 +1,6 @@
 //! One local draft for both project rulers. No object or marker conversions.
 use super::*;
-use crate::style::BlueButton;
+use crate::style::{BlueButton, DialogButton};
 use crate::{
     settings::SmpteFormatChoice,
     style::{BlueTypography, TextRole},
@@ -112,6 +112,7 @@ impl Timeline {
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.94))
                 .title("Ruler Configuration")
+                .pb_0()
                 .close_button(false)
                 .on_ok(move |_, window, cx| {
                     let _ = key.update(cx, |form, cx| {
@@ -343,22 +344,16 @@ impl Render for Ruler {
                     .children(self.error.clone()),
             )
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(unit(8.))
-                    .pt(unit(8.))
-                    .border_t_1()
-                    .border_color(rgba(palette::DIVIDER))
+                crate::style::inset_dialog_footer()
                     .child(
                         view::button("score-ruler-cancel", "Cancel")
-                            .outline()
+                            .dialog_cancel(cx)
                             .track_focus(&self.cancel)
                             .on_click(cx.listener(|form, _, window, cx| form.close(window, cx))),
                     )
                     .child(
                         view::button("score-ruler-ok", "OK")
-                            .primary()
+                            .dialog_confirm(cx)
                             .track_focus(&self.save)
                             .on_click(cx.listener(|form, _, window, cx| form.apply(window, cx))),
                     ),

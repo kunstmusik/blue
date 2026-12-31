@@ -302,3 +302,26 @@ fn preset_focus_ring_is_separated_from_every_idle_and_hovered_swatch() {
         }
     }
 }
+
+#[test]
+fn dialog_actions_and_focus_contrast() {
+    use super::DialogActionRole::*;
+    for role in [Neutral, Primary, Danger] {
+        let (fill, hover, edge) = role.colors();
+        for surface in [fill, hover] {
+            check("dialog action", rgb(p::DIALOG_LABEL), rgb(surface), TEXT);
+        }
+        check(
+            "dialog outline",
+            rgb(edge),
+            rgb(p::DIALOG_FOOTER),
+            INDICATOR,
+        );
+    }
+    check(
+        "dialog focus ring",
+        rgb(p::DIALOG_FOCUS),
+        rgb(p::DIALOG_FOOTER),
+        INDICATOR,
+    );
+}

@@ -1,6 +1,6 @@
 mod inspector;
 use super::*;
-use crate::style::{BlueButton, action_icon, compact_action};
+use crate::style::{BlueButton, DialogButton, action_icon, compact_action, dialog_footer};
 use crate::style::{BlueTypography, TextRole};
 use gpui_kit::assets::IconName as ActionIcon;
 use gpui_kit::component::input::{Input, InputEvent};
@@ -51,7 +51,12 @@ pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -
 }
 
 pub(super) fn dialog_button(id: &'static str, label: &'static str) -> Button {
-    button(id, label).h(unit(30.)).px(unit(12.))
+    Button::new(id)
+        .compact()
+        .h(unit(30.))
+        .px(unit(12.))
+        .py_0()
+        .blue_label(label)
 }
 
 // These triggers are half-way down a centered dialog. A taller Kit
@@ -330,25 +335,17 @@ impl Render for Draft {
                     })),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_end()
-                    .gap(unit(8.))
-                    .px(unit(16.))
-                    .py(unit(12.))
-                    .border_t_1()
-                    .border_color(rgb(palette::BORDER))
+                dialog_footer()
                     .child(
                         dialog_button("processors-cancel", "Cancel")
+                            .dialog_cancel(cx)
                             .track_focus(&self.cancel_focus)
                             .debug_selector(|| "processors-cancel".into())
                             .on_click(cx.listener(|form, _, window, cx| form.cancel(window, cx))),
                     )
                     .child(
                         dialog_button("processors-save", "Save")
-                            .primary()
+                            .when(self.preset.is_none(), |button| button.dialog_confirm(cx))
                             .disabled(self.preset.is_some())
                             .track_focus(&self.save_focus)
                             .debug_selector(|| "processors-save".into())

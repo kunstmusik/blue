@@ -161,19 +161,28 @@ impl super::probe::Probe {
         [deny, once, remember]: [&'static str; 3],
         scope: &str,
     ) {
-        use super::palette::{BRIGHT, ON_PRIMARY};
-        for (id, label, color) in [
-            (deny, "Don't Allow", ON_PRIMARY),
-            (once, "Allow Once", BRIGHT),
-            (remember, scope, BRIGHT),
+        for (id, label) in [
+            (deny, "Don't Allow"),
+            (once, "Allow Once"),
+            (remember, scope),
         ] {
-            let button = self.assert_dialog_button(view, id, label, color);
+            let button = self.assert_dialog_button(view, id, label, super::palette::DIALOG_LABEL);
             assert_eq!(button.focused(), Some(id == deny), "{id}");
             assert_ne!(button.disabled(), Some(true), "{id}");
         }
     }
 
     pub(crate) fn assert_dialog(&self, window: &gpui_kit::Window, title: &str, message: &str) {
+        self.assert_dialog_text(window, title, message, super::palette::FOREGROUND);
+    }
+
+    pub(crate) fn assert_dialog_text(
+        &self,
+        window: &gpui_kit::Window,
+        title: &str,
+        message: &str,
+        color: u32,
+    ) {
         use gpui_kit::{Role, base::test_support::snapshots, rgb};
         assert!(
             snapshots(window)
@@ -181,11 +190,7 @@ impl super::probe::Probe {
                 .any(|node| node.role() == Some(Role::Dialog) && node.label() == Some(title)),
             "missing accessible dialog title {title}"
         );
-        self.assert_label(
-            message,
-            TextRole::Body,
-            rgb(super::palette::FOREGROUND).into(),
-        );
+        self.assert_label(message, TextRole::Body, rgb(color).into());
     }
 }
 

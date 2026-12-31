@@ -1,8 +1,9 @@
 //! The group spacer owns this modal even when there is no row to edit.
 //! The original document, group and Score frame must survive until Apply.
 use super::*;
+use crate::style::DialogButton;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants},
+    button::Button,
     dialog::DialogId,
     input::{Input, InputEvent, InputState},
 };
@@ -87,6 +88,7 @@ impl StepLength {
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.92))
                 .title("Set Step Length")
+                .pb_0()
                 .close_button(false)
                 .on_ok(move |_, w, cx| {
                     let _ = ok.update(cx, |s, cx| {
@@ -209,12 +211,10 @@ impl Render for StepLength {
                     .child("Enter a whole number from 1 to 2,147,483,647."),
             )
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(unit(8.))
+                crate::style::inset_dialog_footer()
                     .child(
                         Button::new("pattern-step-cancel")
+                            .dialog_cancel(cx)
                             .blue_label("Cancel")
                             .track_focus(&self.cancel)
                             .debug_selector(|| "pattern-step-cancel".into())
@@ -222,7 +222,7 @@ impl Render for StepLength {
                     )
                     .child(
                         Button::new("pattern-step-apply")
-                            .primary()
+                            .when(!invalid, |button| button.dialog_confirm(cx))
                             .blue_label("Apply")
                             .disabled(invalid)
                             .debug_selector(|| "pattern-step-apply".into())

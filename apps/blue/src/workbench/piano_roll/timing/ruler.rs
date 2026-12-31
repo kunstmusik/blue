@@ -1,6 +1,6 @@
 //! A local ruler draft shares the window's modal focus and never writes on blur.
 use super::*;
-use crate::style::BlueButton;
+use crate::style::{BlueButton, DialogButton, inset_dialog_footer};
 use crate::style::{BlueTypography, TextRole};
 use gpui_kit::{
     base::Disableable,
@@ -89,6 +89,7 @@ impl PianoRollEditor {
             let cancel = editor.clone();
             let close = editor.clone();
             crate::style::dialog(dialog)
+                .pb_0()
                 .title(TITLE)
                 .centered()
                 .w(unit(384.).to_pixels(window.rem_size()))
@@ -300,45 +301,25 @@ impl RulerForm {
         let apply = self.editor.clone();
         let cancel = self.editor.clone();
         let form_id = cx.entity_id();
-        div()
-            .flex()
-            .flex_none()
-            .justify_end()
-            .gap(unit(8.))
-            .pt(unit(8.))
-            .border_t_1()
-            .border_color(rgba(palette::DIVIDER))
+        inset_dialog_footer()
             .child(
-                div()
-                    .debug_selector(|| "piano-roll-ruler-cancel".into())
-                    .rounded(unit(4.))
-                    .border_1()
-                    .border_color(rgba(palette::DIVIDER))
-                    .bg(rgb(palette::ACTIVE_LINE))
-                    .child(
-                        footer_button("piano-roll-ruler-cancel", "Cancel")
-                            .track_focus(&self.cancel_focus)
-                            .on_click(move |_, window, cx| {
-                                let _ = cancel.update(cx, |editor, cx| {
-                                    editor.finish_ruler(form_id, RulerExit::Cancel, window, cx)
-                                });
-                            }),
-                    ),
+                footer_button("piano-roll-ruler-cancel", "Cancel")
+                    .dialog_cancel(cx)
+                    .track_focus(&self.cancel_focus)
+                    .on_click(move |_, window, cx| {
+                        let _ = cancel.update(cx, |editor, cx| {
+                            editor.finish_ruler(form_id, RulerExit::Cancel, window, cx)
+                        });
+                    }),
             )
             .child(
-                div()
-                    .debug_selector(|| "piano-roll-ruler-ok".into())
-                    .rounded(unit(4.))
-                    .bg(rgba(palette::SELECTION))
-                    .child(
-                        footer_button("piano-roll-ruler-ok", "OK")
-                            .primary()
-                            .on_click(move |_, window, cx| {
-                                let _ = apply.update(cx, |editor, cx| {
-                                    editor.finish_ruler(form_id, RulerExit::Apply, window, cx)
-                                });
-                            }),
-                    ),
+                footer_button("piano-roll-ruler-ok", "OK")
+                    .dialog_confirm(cx)
+                    .on_click(move |_, window, cx| {
+                        let _ = apply.update(cx, |editor, cx| {
+                            editor.finish_ruler(form_id, RulerExit::Apply, window, cx)
+                        });
+                    }),
             )
             .when(!self.current_for_display(cx), |el| el.opacity(0.5))
     }
@@ -479,15 +460,10 @@ fn format_row(control: Div) -> Div {
 
 fn footer_button(id: &'static str, label: &'static str) -> Button {
     Button::new(id)
-        .ghost()
+        .debug_selector(move || id.into())
         .compact()
         .h(unit(26.))
         .px(unit(12.))
         .py_0()
-        .child(
-            div()
-                .blue_text(TextRole::Body)
-                .font_weight(FontWeight::NORMAL)
-                .child(label),
-        )
+        .blue_label(label)
 }

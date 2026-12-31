@@ -1,5 +1,6 @@
 use super::{Binding, Clipboard, Command, Manager, Prompt, tree};
 use crate::style::BlueButton;
+use crate::style::DialogButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{BsbEdit, BsbPresetEdit};
@@ -121,16 +122,7 @@ impl Manager {
     }
 
     fn footer(&self, cx: &Context<Self>) -> Div {
-        let footer = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_end()
-            .gap(unit(8.))
-            .px(unit(16.))
-            .py(unit(12.))
-            .border_t_1()
-            .border_color(rgba(palette::DIVIDER));
+        let footer = crate::style::dialog_footer().flex_none();
         let (label, action) = match &self.prompt {
             Some(Prompt::Rename { .. }) => ("Rename selected entry".to_owned(), "Rename"),
             Some(Prompt::Delete { label, cut, .. }) => {
@@ -140,6 +132,7 @@ impl Manager {
             None => {
                 return footer.child(
                     button("bsb-presets-manager-close", "Close")
+                        .dialog_cancel(cx)
                         .track_focus(&self.confirm_focus)
                         .on_click(cx.listener(|manager, _, window, cx| manager.close(window, cx))),
                 );
@@ -150,6 +143,7 @@ impl Manager {
             .child(div().min_w_0().flex_1().truncate().child(label))
             .child(
                 button("bsb-preset-cancel", "Cancel")
+                    .dialog_cancel(cx)
                     .track_focus(&self.cancel_focus)
                     .on_click(cx.listener(|manager, _, window, cx| {
                         manager.cancel_prompt(window, cx);
@@ -159,8 +153,8 @@ impl Manager {
                 button("bsb-preset-confirm", action)
                     .track_focus(&self.confirm_focus)
                     .map(|button| match self.prompt {
-                        Some(Prompt::Delete { .. }) => button.danger(),
-                        _ => button.primary(),
+                        Some(Prompt::Delete { .. }) => button.dialog_danger(cx),
+                        _ => button.dialog_confirm(cx),
                     })
                     .on_click(cx.listener(move |manager, _, window, cx| {
                         if manager.valid(&binding, window, cx) {

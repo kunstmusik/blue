@@ -3,6 +3,7 @@
 //! confirmation publishes through project history.
 use super::*;
 use crate::style::BlueButton;
+use crate::style::DialogButton;
 use crate::style::{BlueTypography, TextRole};
 use crate::style::{palette, unit};
 use blue_data::project::{
@@ -12,7 +13,7 @@ use blue_data::project::{
 use blue_host::libraries::LibraryType;
 use gpui_kit::component::{
     Disableable,
-    button::{Button, ButtonCustomVariant, ButtonVariants},
+    button::Button,
     dialog::DialogId,
     input::{Input, InputState},
 };
@@ -469,6 +470,7 @@ fn show(
         let closing = child.clone();
         let child = child.clone();
         crate::style::dialog(dialog)
+            .pb_0()
             .title(title)
             .centered()
             .w(unit(448.)
@@ -766,15 +768,13 @@ impl Render for Form {
                     .child(message.clone())
             })))
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(unit(6.))
+                crate::style::inset_dialog_footer()
+                    .mt(unit(8.))
                     .child(
                         Button::new("clips-transfer-cancel")
                             .debug_selector(|| "clips-transfer-cancel".into())
                             .compact()
-                            .ghost()
+                            .dialog_cancel(cx)
                             .blue_label("Cancel")
                             .on_click(cx.listener(|form, _, window, cx| {
                                 if !form.composing(cx) {
@@ -786,17 +786,7 @@ impl Render for Form {
                         Button::new("clips-transfer-apply")
                             .debug_selector(|| "clips-transfer-apply".into())
                             .compact()
-                            .custom(
-                                ButtonCustomVariant::new(cx)
-                                    .foreground(rgb(palette::ON_PRIMARY).into())
-                                    .hover(rgb(palette::PRIMARY_HOVER).into())
-                                    .active(rgb(palette::FOCUS).into()),
-                            )
-                            .when(!disabled, |button| {
-                                button
-                                    .bg(rgb(palette::PRIMARY))
-                                    .text_color(rgb(palette::ON_PRIMARY))
-                            })
+                            .when(!disabled, |button| button.dialog_confirm(cx))
                             .disabled(disabled)
                             .blue_label("Place in Score")
                             .on_click(cx.listener(Self::apply_click)),

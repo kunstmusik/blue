@@ -1,6 +1,7 @@
 //! A column configuration edits a detached value in the Track Properties draft.
 use super::{view::input, *};
 use crate::style::BlueButton;
+use crate::style::DialogButton;
 use crate::style::{BlueTypography, TextRole};
 use blue_data::project::MidiInputScale;
 use gpui_kit::component::checkbox::Checkbox;
@@ -103,6 +104,7 @@ impl ColumnConfiguration {
                     px(0.),
                     window,
                 ))
+                .pb_0()
                 .close_button(false)
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, _, cx| {
@@ -422,6 +424,7 @@ impl ColumnConfiguration {
 impl Render for ColumnConfiguration {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let stale = !self.current(window, cx);
+        let disabled = stale || self.scale_pick.is_some();
         div()
             .debug_selector(|| "tracker-column-configuration".into())
             .flex()
@@ -453,13 +456,10 @@ impl Render for ColumnConfiguration {
                 .map(view::error),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .justify_end()
-                    .gap(unit(8.))
+                crate::style::inset_dialog_footer()
                     .child(
                         button("tracker-column-config-cancel", "Cancel")
+                            .dialog_cancel(cx)
                             .debug_selector(|| "tracker-column-config-cancel".into())
                             .on_click(
                                 cx.listener(|form, _, window, cx| form.close(None, window, cx)),
@@ -467,9 +467,9 @@ impl Render for ColumnConfiguration {
                     )
                     .child(
                         button("tracker-column-config-save", "Save")
-                            .primary()
+                            .when(!disabled, |button| button.dialog_confirm(cx))
                             .debug_selector(|| "tracker-column-config-save".into())
-                            .disabled(stale || self.scale_pick.is_some())
+                            .disabled(disabled)
                             .on_click(cx.listener(|form, _, window, cx| form.save(window, cx))),
                     ),
             )

@@ -1,9 +1,10 @@
 use super::{BlueLive, BlueLiveEdit, Scope, palette, unit};
+use crate::style::DialogButton;
 use crate::style::{BlueButton, BlueTypography, TextRole};
 use gpui_kit::{
     component::{
         WindowExt,
-        button::{Button, ButtonVariants},
+        button::Button,
         dialog::DialogId,
         input::{Textarea, TextareaState},
     },
@@ -58,6 +59,7 @@ impl BlueLive {
                     .to_pixels(window.rem_size())
                     .min(window.viewport_size().width * 0.92))
                 .title("Rename Live SoundObject")
+                .pb_0()
                 .close_button(false)
                 .on_ok(move |_, window, cx| {
                     let _ = confirm.update(cx, |form, cx| form.confirm(window, cx));
@@ -155,20 +157,17 @@ impl Render for Rename {
                 view.child(div().text_color(rgb(palette::WARNING)).child(error))
             })
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(unit(8.))
+                crate::style::inset_dialog_footer()
                     .child(
                         Button::new("blue-live-rename-cancel")
-                            .outline()
+                            .dialog_cancel(cx)
                             .blue_label("Cancel")
                             .on_click(cx.listener(|form, _, window, cx| form.dismiss(window, cx))),
                     )
                     .child(
                         Button::new("blue-live-rename-confirm")
                             .debug_selector(|| "blue-live-rename-confirm".into())
-                            .primary()
+                            .dialog_confirm(cx)
                             .blue_label("Rename")
                             .on_click(cx.listener(|form, _, window, cx| form.confirm(window, cx))),
                     ),

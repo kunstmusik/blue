@@ -33,6 +33,7 @@ fn retry_reopens_legacy_migration_without_touching_source(cx: &mut TestAppContex
 #[gpui::test]
 fn import_confirm_and_conflict_reload_keep_the_editor_draft(cx: &mut TestAppContext) {
     let (dir, _, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    view.simulate_accessibility_activation();
     let profile = Profile::at(dir.path(), &dir.path().join("codeRepository.xml")).unwrap();
     let saved = stored_snippet(&profile);
     let input = dir.path().join("import.xml");
@@ -60,7 +61,8 @@ fn import_confirm_and_conflict_reload_keep_the_editor_draft(cx: &mut TestAppCont
     click(&mut view, "code-repository-import");
     cx.simulate_path_prompt_response(|_| Some(vec![input.clone()]));
     view.run_until_parked();
-    cx.simulate_prompt_answer("Cancel");
+    crate::prompt::check_prompt_focus(&mut view, "Import Code Repository XML?", "Cancel");
+    test_support::press_key(&mut view, "enter");
     view.run_until_parked();
     assert_eq!(profile.load().unwrap(), saved);
 
@@ -70,7 +72,8 @@ fn import_confirm_and_conflict_reload_keep_the_editor_draft(cx: &mut TestAppCont
     let mut external = saved.root.clone();
     external.find_mut("frequency").unwrap().content = Content::Snippet("concurrent saved".into());
     let newer = profile.save(&saved, &external).unwrap();
-    cx.simulate_prompt_answer("Import");
+    test_support::press_key(&mut view, "tab");
+    test_support::press_key(&mut view, "enter");
     view.run_until_parked();
     assert_eq!(profile.load().unwrap(), newer);
     cx.read(|cx| {
@@ -92,14 +95,16 @@ fn import_confirm_and_conflict_reload_keep_the_editor_draft(cx: &mut TestAppCont
         );
     });
     click(&mut view, "code-repository-use-saved");
-    cx.simulate_prompt_answer("Keep Draft");
+    crate::prompt::check_prompt_focus(&mut view, "Replace the Unsaved Draft?", "Keep Draft");
+    test_support::press_key(&mut view, "space");
     view.run_until_parked();
     assert!(cx.read(|cx| editor.read(cx).changed(cx)));
 
     click(&mut view, "code-repository-use-saved");
     external.find_mut("frequency").unwrap().content = Content::Snippet("latest".into());
     let newer = profile.save(&newer, &external).unwrap();
-    cx.simulate_prompt_answer("Use Saved Tree");
+    test_support::press_key(&mut view, "tab");
+    test_support::press_key(&mut view, "enter");
     view.run_until_parked();
     cx.read(|cx| {
         let session = editor.read(cx);
@@ -111,7 +116,8 @@ fn import_confirm_and_conflict_reload_keep_the_editor_draft(cx: &mut TestAppCont
         );
     });
     click(&mut view, "code-repository-use-saved");
-    cx.simulate_prompt_answer("Use Saved Tree");
+    test_support::press_key(&mut view, "tab");
+    test_support::press_key(&mut view, "enter");
     view.run_until_parked();
     cx.read(|cx| {
         let session = editor.read(cx);
@@ -122,7 +128,8 @@ fn import_confirm_and_conflict_reload_keep_the_editor_draft(cx: &mut TestAppCont
     click(&mut view, "code-repository-import");
     cx.simulate_path_prompt_response(|_| Some(vec![input]));
     view.run_until_parked();
-    cx.simulate_prompt_answer("Import");
+    test_support::press_key(&mut view, "tab");
+    test_support::press_key(&mut view, "enter");
     view.run_until_parked();
     let imported = profile.load().unwrap();
     assert_eq!(imported.revision, newer.revision + 1);
