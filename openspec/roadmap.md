@@ -1114,6 +1114,10 @@ Assess one recorded installed candidate across platforms. Reconcile the parity i
 
 [Linux X11 checks](specs/desktop-workbench/evidence.md#phase-405-linux-decision-prompts-and-output) exposed a focus escape and verified the fix in the unmodified Debian payload. Keep physical input and native prompts separate.
 
+### Phase 406 — Wake offline renders on Cancel
+
+[Worker wake and progress delivery](specs/rust-development/evidence.md#phase-406-offline-render-cancellation-timing) passed all three 64-frame series on Apple silicon. Keep installed desktop and cross-platform measurements separate.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.

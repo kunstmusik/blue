@@ -1,5 +1,5 @@
 // Each reader is the sole consumer of its stream. Check cancellation even when
-// output never stops, and avoid a blocking read when a descendant holds it open.
+// output never stops, and bound reads when a descendant holds a writer open.
 use gpui_kit::SharedString;
 use std::{
     collections::VecDeque,
@@ -380,7 +380,12 @@ pub(super) fn capture(mut pipe: impl Read, log: Log) {
     }
 }
 
-pub(super) struct Output<T>(T, Arc<AtomicBool>);
+pub(super) struct Output<T> {
+    pipe: T,
+    cancel: Arc<AtomicBool>,
+    #[cfg(unix)]
+    timed_read: bool,
+}
 
 #[cfg(unix)]
 pub(super) fn spawn(command: &mut Command) -> io::Result<(Child, Stream, Stream)> {
@@ -449,7 +454,26 @@ fn available(pipe: &impl std::os::windows::io::AsRawHandle) -> io::Result<usize>
 
 impl<T> Output<T> {
     pub(super) fn new(pipe: T, cancel: &Arc<AtomicBool>) -> Self {
-        Self(pipe, cancel.clone())
+        Self {
+            pipe,
+            cancel: cancel.clone(),
+            #[cfg(unix)]
+            timed_read: false,
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Output<Stream> {
+    // Fast offline renders can finish during one polling interval. Wait directly
+    // for stdout, with a finite fallback if shutdown cannot interrupt the read.
+    pub(super) fn wait_for_progress(&mut self) -> io::Result<Stream> {
+        let interrupt = self.pipe.try_clone()?;
+        self.pipe
+            .set_read_timeout(Some(Duration::from_millis(50)))?;
+        self.pipe.set_nonblocking(false)?;
+        self.timed_read = true;
+        Ok(interrupt)
     }
 }
 
@@ -460,14 +484,24 @@ use std::os::windows::io::AsRawHandle as PipeHandle;
 
 impl<T: Read + PipeHandle> Read for Output<T> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        while !self.1.load(Ordering::Acquire) {
+        while !self.cancel.load(Ordering::Acquire) {
             #[cfg(windows)]
-            let size = available(&self.0)?.min(buf.len());
+            let size = available(&self.pipe)?.min(buf.len());
             #[cfg(unix)]
             let size = buf.len();
             if size != 0 {
-                match self.0.read(&mut buf[..size]) {
+                match self.pipe.read(&mut buf[..size]) {
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    #[cfg(unix)]
+                    Err(e)
+                        if self.timed_read
+                            && matches!(
+                                e.kind(),
+                                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                            ) =>
+                    {
+                        continue;
+                    }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
                     result => return result,
                 }

@@ -5,6 +5,10 @@ use super::{
     TestAppContext, Workers, cancel_before_publication, capture, click, directory_entries, drive,
     fs, gpui, render, saved_study, verify_audio, wait_for_render_worker, wait_until,
 };
+use crate::workbench::offline::Job;
+use gpui_kit::{
+    InputEvent as _, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, VisualTestContext,
+};
 use std::{
     io::{self, Write},
     path::Path,
@@ -279,10 +283,17 @@ fn desktop_exchange_cancel_stacked_64(cx: &mut TestAppContext) {
     disk_trials(cx, DiskTrial::Stacked)
 }
 
+#[gpui::test]
+#[ignore = "opt-in desktop timing with BLUE_ENGINE_PATH and Csound 7; prelocated Cancel at 64 frames"]
+fn desktop_exchange_cancel_prelocated_64(cx: &mut TestAppContext) {
+    disk_trials(cx, DiskTrial::Prelocated)
+}
+
 enum DiskTrial {
     Publication,
     OneFrame,
     Original,
+    Prelocated,
     Stacked,
 }
 
@@ -321,7 +332,9 @@ fn disk_trials(cx: &mut TestAppContext, trial: DiskTrial) {
     let path = temp.path().join("study.blue");
     assert_eq!(super::STUDY.matches(BLOCK).count(), 1);
     let study = match trial {
-        DiskTrial::Publication | DiskTrial::Original => super::STUDY.to_owned(),
+        DiskTrial::Publication | DiskTrial::Original | DiskTrial::Prelocated => {
+            super::STUDY.to_owned()
+        }
         DiskTrial::OneFrame => super::STUDY.replace(BLOCK, SINGLE),
         DiskTrial::Stacked => stacked_study(),
     };
@@ -350,9 +363,16 @@ fn disk_trials(cx: &mut TestAppContext, trial: DiskTrial) {
         };
         eprintln!("exchange-start,{phase},{pair},disk");
         let cancellation = if progress {
-            let (times, late) = cancel_at_progress(cx, &mut view, &output, origin, phase, pair);
+            let (times, late) = cancel_at_progress(
+                cx,
+                &mut view,
+                &output,
+                origin,
+                phase,
+                pair,
+                matches!(trial, DiskTrial::Prelocated),
+            );
             if late {
-                eprintln!("exchange-missed,{phase},{pair},end-observed");
                 missed.push(pair);
             }
             times
@@ -391,6 +411,7 @@ fn disk_trials(cx: &mut TestAppContext, trial: DiskTrial) {
             DiskTrial::Publication => "disk",
             DiskTrial::OneFrame => "progress",
             DiskTrial::Original => "original64",
+            DiskTrial::Prelocated => "prelocated64",
             DiskTrial::Stacked => "stacked64",
         };
         eprintln!(
@@ -401,7 +422,76 @@ fn disk_trials(cx: &mut TestAppContext, trial: DiskTrial) {
     // missed. A failed safety or PCM assertion still stops immediately.
     assert!(
         missed.is_empty(),
-        "end observed by Cancel in pairs {missed:?}"
+        "missed cancellation window in pairs {missed:?}"
+    );
+}
+
+fn locate_cancel(view: &mut VisualTestContext) -> Point<Pixels> {
+    let position = view
+        .debug_bounds("offline-dismiss")
+        .expect("rendered Cancel")
+        .center();
+    view.simulate_mouse_move(position, None, gpui::Modifiers::default());
+    position
+}
+
+// Deliver both events to the rendered window before draining the test
+// executor. This measures an immediate click, without a human dwell time.
+fn dispatch_cancel(view: &mut VisualTestContext, position: Point<Pixels>, job: &Job) -> Instant {
+    view.update(|window, cx| {
+        window.dispatch_event(
+            MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert!(
+            job.cancel_requested.get().is_none(),
+            "Cancel before release"
+        );
+        let release = Instant::now();
+        window.dispatch_event(
+            MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        release
+    })
+}
+
+#[gpui::test]
+fn prelocated_cancel_uses_the_rendered_button_on_release(cx: &mut TestAppContext) {
+    // Exercise the same export status and Job without an engine, even if
+    // the test fails and drops the worker's startup hold.
+    let (dir, _, mut view) = crate::test_support::open_score(cx, crate::test_support::SINE, true);
+    let output = dir.path().join("unused.csd");
+    let start = cx.update(crate::workbench::offline::hold_next_job);
+    view.dispatch_action(crate::ExportGeneratedCsd);
+    view.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(output.clone()));
+    view.run_until_parked();
+    let job = cx.read(|cx| cx.global::<Workers>().active[0].job.clone());
+    let position = locate_cancel(&mut view);
+    assert!(!job.cancellation().cancelled());
+    dispatch_cancel(&mut view, position, &job);
+    assert!(job.cancellation().cancelled());
+    start.send(()).unwrap();
+    wait_for_render_worker(cx, &mut view);
+    assert!(!output.exists());
+    assert_eq!(
+        cx.read(|cx| cx.global::<Workers>().failed.clone())
+            .as_deref(),
+        Some("Cancelled")
     );
 }
 
@@ -409,11 +499,12 @@ fn disk_trials(cx: &mut TestAppContext, trial: DiskTrial) {
 // progress delivery or publication. A late cancellation fails the trial.
 fn cancel_at_progress(
     cx: &mut TestAppContext,
-    view: &mut super::VisualTestContext,
+    view: &mut VisualTestContext,
     output: &Path,
     origin: Instant,
     phase: &str,
     pair: usize,
+    prelocated: bool,
 ) -> ([Instant; 5], bool) {
     let directory = output.parent().unwrap();
     assert!(directory_entries(directory).is_empty());
@@ -428,6 +519,7 @@ fn cancel_at_progress(
         worker.job.clone()
     });
     job.log.lock().unwrap().progress_reports = Some(send);
+    let position = prelocated.then(|| locate_cancel(view));
     release.send(()).unwrap();
     // The authored duration is four seconds. Read the raw progress pipe,
     // since the worker's coalesced 15 ms poll may miss the entire render.
@@ -447,13 +539,18 @@ fn cancel_at_progress(
         .write_all(b"sentinel")
         .unwrap();
     let click_entry = Instant::now();
-    click(view, "offline-dismiss");
+    let release_dispatch = if let Some(position) = position {
+        Some(dispatch_cancel(view, position, &job))
+    } else {
+        click(view, "offline-dismiss");
+        None
+    };
     let click_return = Instant::now();
     let requested = *job
         .cancel_requested
         .get()
         .expect("Cancel was not dispatched");
-    assert!((click_entry..=click_return).contains(&requested));
+    assert!((release_dispatch.unwrap_or(click_entry)..=click_return).contains(&requested));
     assert!(job.cancellation().cancelled());
     wait_for_render_worker(cx, view);
     let cleanup = Instant::now();
@@ -473,6 +570,44 @@ fn cancel_at_progress(
         requested.duration_since(origin).as_micros(),
         cleanup.duration_since(origin).as_micros()
     );
+    // A natural exit can race the request. Keep its missing observation
+    // distinct from a timestamp of zero and retain the actual clock order.
+    let exit = job
+        .cancellation()
+        .child_exit()
+        .expect("no child retirement");
+    let optional_micros = |time: Option<Instant>| {
+        time.map(|at| at.duration_since(origin).as_micros().to_string())
+            .unwrap_or_default()
+    };
+    eprintln!(
+        "exchange-retirement,{phase},{pair},{},{},{},{}",
+        optional_micros(release_dispatch),
+        optional_micros(exit.observed_at),
+        exit.reaped_at.duration_since(origin).as_micros(),
+        exit.kill_requested,
+    );
+    assert!(exit.reaped_at <= cleanup);
+    assert!(exit.observed_at.is_none_or(|at| at <= cleanup));
+    // The worker can wake before Job::cancel records its timestamp, or
+    // observe cancellation while draining an already reaped child. Use
+    // click entry when the exact release dispatch boundary is unavailable.
+    let end_observed = through_request >= 4_000_000;
+    let already_reaped = exit.reaped_at < release_dispatch.unwrap_or(click_entry);
+    if end_observed {
+        eprintln!("exchange-missed,{phase},{pair},end-observed");
+    }
+    if already_reaped {
+        let reason = if release_dispatch.is_some() {
+            "reaped-before-release"
+        } else {
+            "reaped-before-click"
+        };
+        eprintln!("exchange-missed,{phase},{pair},{reason}");
+    }
+    if exit.observed_at.is_none() {
+        eprintln!("exchange-diagnostic,{phase},{pair},worker-did-not-observe");
+    }
     click(view, "offline-dismiss");
     assert_eq!(
         cx.update(|cx| cx.global_mut::<Workers>().failed.take())
@@ -484,6 +619,6 @@ fn cancel_at_progress(
     assert!(directory_entries(directory).is_empty());
     (
         [command, trigger, requested, click_return, cleanup],
-        through_request >= 4_000_000,
+        end_observed || already_reaped,
     )
 }

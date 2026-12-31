@@ -191,6 +191,10 @@ struct Process {
     meters: Option<MeterPass>,
     meter_reader: Option<thread::JoinHandle<()>>,
     exited: Option<Instant>,
+    #[cfg(test)]
+    offline_exit: Option<Arc<offline::ExitProbe>>,
+    #[cfg(unix)]
+    progress_interrupt: Option<std::os::unix::net::UnixStream>,
 }
 
 impl Process {
@@ -202,6 +206,17 @@ impl Process {
     }
 
     fn spawn(command: &mut Command, log: Log, meters: Option<MeterPass>) -> io::Result<Self> {
+        Self::spawn_with_progress(command, log, meters, false)
+    }
+
+    fn spawn_with_progress(
+        command: &mut Command,
+        log: Log,
+        meters: Option<MeterPass>,
+        offline: bool,
+    ) -> io::Result<Self> {
+        #[cfg(windows)]
+        let _ = offline; // Windows keeps its nonblocking pipe availability check.
         command.env_remove(meter::REQUEST_ENV).stdin(Stdio::null());
         let meter_pipe = meters.as_ref().and_then(|pass| {
             let (pipe, writer) = output::meter_pipe().ok()?;
@@ -223,6 +238,10 @@ impl Process {
             meters,
             meter_reader: None,
             exited: None,
+            #[cfg(test)]
+            offline_exit: None,
+            #[cfg(unix)]
+            progress_interrupt: None,
         };
         #[cfg(test)]
         {
@@ -235,6 +254,15 @@ impl Process {
                 .spawn(move || capture(pipe, log))?,
         );
         let pipe = output::Output::new(stdout, &run.cancel);
+        #[cfg(unix)]
+        let pipe = if offline {
+            let mut pipe = pipe;
+            // Process already owns the child and readers on any setup error.
+            run.progress_interrupt = Some(pipe.wait_for_progress()?);
+            pipe
+        } else {
+            pipe
+        };
         let progress = run.progress.clone();
         run.readers.push(
             thread::Builder::new()
@@ -255,13 +283,28 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
+        #[cfg(unix)]
+        if let Some(stream) = self.progress_interrupt.take() {
+            let _ = stream.shutdown(std::net::Shutdown::Read);
+        }
         for reader in self.readers.drain(..).chain(self.meter_reader.take()) {
             reader.thread().unpark();
             let _ = reader.join();
         }
-        if !matches!(self.child.try_wait(), Ok(Some(_))) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            #[cfg(test)]
+            if let Some(probe) = &self.offline_exit {
+                probe.reaped(false);
+            }
+            return;
+        }
+        let _ = self.child.kill();
+        let _wait = self.child.wait();
+        #[cfg(test)]
+        if _wait.is_ok()
+            && let Some(probe) = &self.offline_exit
+        {
+            probe.reaped(true);
         }
     }
 }

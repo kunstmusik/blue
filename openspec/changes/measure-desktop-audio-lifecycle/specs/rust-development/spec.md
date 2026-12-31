@@ -13,3 +13,8 @@ Blue SHALL report comparable playback and rendering boundaries.
 
 - **WHEN** a cancellation sample is recorded
 - **THEN** it includes destination integrity, cleanup and replay eligibility
+
+#### Scenario: Fast offline render
+
+- **WHEN** measuring a progress-triggered desktop cancellation
+- **THEN** report missed windows separately from successful cleanup and distinguish dispatch, worker observation and child retirement

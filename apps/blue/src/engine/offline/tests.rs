@@ -16,6 +16,27 @@ fn offline_cancellation_and_publication_are_exclusive() {
     assert!(publishing.begin_publication().is_ok());
     assert!(!publishing.request());
     assert!(!publishing.compilation().load(Ordering::Acquire));
+    assert_eq!(
+        publishing.polling.try_lock().unwrap().try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    );
+}
+
+#[test]
+fn offline_cancel_queues_one_wake_only_for_its_job() {
+    let current = Cancellation::default();
+    let next = Cancellation::default();
+    let polling = current.polling.try_lock().unwrap();
+    current.check().unwrap();
+    assert!(current.request());
+    assert!(!current.request());
+    assert_eq!(polling.try_recv(), Ok(()));
+    assert_eq!(polling.try_recv(), Err(mpsc::TryRecvError::Empty));
+    assert_eq!(
+        next.polling.try_lock().unwrap().try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    );
+    assert!(current.child_exit().is_none());
 }
 
 #[test]
@@ -88,18 +109,46 @@ fn offline_rejects_truncated_and_empty_wave() {
 
 #[cfg(unix)]
 #[test]
+fn offline_progress_shutdown_releases_reader_with_an_open_writer() {
+    use crate::engine::{Progress, output::Output};
+    use std::{net::Shutdown, os::unix::net::UnixStream, thread};
+
+    let (reader, mut writer) = UnixStream::pair().unwrap();
+    reader.set_nonblocking(true).unwrap();
+    let cancel = Arc::default();
+    let mut pipe = Output::new(reader, &cancel);
+    let interrupt = pipe.wait_for_progress().unwrap();
+    assert!(interrupt.read_timeout().unwrap().is_some());
+    let (reports, observed) = mpsc::channel();
+    let progress = Progress(Arc::default(), Some(reports));
+    let worker = thread::spawn(move || progress.read(pipe));
+    writer.write_all(b"BLUE_PROGRESS 250000\n").unwrap();
+    assert_eq!(
+        observed.recv_timeout(Duration::from_secs(3)).unwrap().1,
+        250000
+    );
+    // Keep both the writer and the cancellation flag unchanged. Only shutdown
+    // can release the reader and disconnect its observer here.
+    interrupt.shutdown(Shutdown::Read).unwrap();
+    assert_eq!(
+        observed.recv_timeout(Duration::from_secs(3)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    worker.join().unwrap();
+    drop(writer);
+}
+
+#[cfg(unix)]
+#[test]
 fn offline_running_child_reports_progress_and_exits_on_cancel() {
-    use std::sync::mpsc;
+    use std::thread;
     let cancellation = Arc::new(Cancellation::default());
     let token = cancellation.clone();
     let log = Log::default();
     let (progress, observed) = mpsc::sync_channel(1);
     let worker = thread::spawn(move || {
         let mut child = Command::new("/bin/sh");
-        child.args([
-            "-c",
-            "printf 'BLUE_PROGRESS 250000\\n'; while true; do :; done",
-        ]);
+        child.args(["-c", "printf 'BLUE_PROGRESS 250000\\n'; exec /bin/sleep 30"]);
         perform(&mut child, &token, log, &mut |seconds| {
             let _ = progress.try_send(seconds);
         })
@@ -111,6 +160,69 @@ fn offline_running_child_reports_progress_and_exits_on_cancel() {
         worker.join().unwrap().unwrap_err().kind(),
         io::ErrorKind::Interrupted
     );
+    let exit = cancellation.child_exit().unwrap();
+    assert!(exit.kill_requested);
+    assert!(exit.observed_at.unwrap() <= exit.reaped_at);
+}
+
+#[cfg(unix)]
+#[test]
+fn offline_cancel_during_progress_wakes_the_next_wait() {
+    let token = Cancellation::default();
+    let mut child = Command::new("/bin/sh");
+    child.args(["-c", "printf 'BLUE_PROGRESS 250000\\n'; exec /bin/sleep 30"]);
+    let error = perform(&mut child, &token, Log::default(), &mut |_| {
+        assert!(token.request());
+    })
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    // A polling sleep would leave this notification queued after returning.
+    assert_eq!(
+        token.polling.try_lock().unwrap().try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    );
+}
+
+#[test]
+fn offline_receipt_keeps_cancellation_observed_during_reader_drain() {
+    let token = Cancellation::default();
+    let probe = token.start_probe().unwrap();
+    probe.reaped(false);
+    let first = token.child_exit().unwrap();
+    assert!(first.observed_at.is_none());
+
+    assert!(token.request());
+    probe.observed_cancel();
+    probe.reaped(false); // Process drop observes the same exit.
+    let exit = token.child_exit().unwrap();
+    assert_eq!(exit.reaped_at, first.reaped_at);
+    assert!(!exit.kill_requested);
+    assert!(exit.observed_at.unwrap() >= exit.reaped_at);
+}
+
+#[test]
+fn offline_later_stage_cannot_change_the_first_child_receipt() {
+    let token = Cancellation::default();
+    token.start_probe().unwrap().reaped(false);
+    assert!(token.start_probe().is_none());
+    assert!(token.request());
+    assert!(token.child_exit().unwrap().observed_at.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn offline_natural_exit_releases_the_worker_for_another_stage() {
+    let token = Cancellation::default();
+    for _ in 0..2 {
+        let mut child = Command::new("/bin/sh");
+        child.args(["-c", "exit 0"]);
+        perform(&mut child, &token, Log::default(), &mut |_| {}).unwrap();
+    }
+    let exit = token.child_exit().unwrap();
+    assert!(!exit.kill_requested);
+    assert!(exit.observed_at.is_none());
+    assert!(token.request());
+    assert_eq!(token.child_exit().unwrap().reaped_at, exit.reaped_at);
 }
 
 #[cfg(unix)]

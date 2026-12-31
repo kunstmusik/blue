@@ -7,12 +7,14 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU8, Ordering},
+        mpsc,
     },
-    thread,
     time::Duration,
 };
+#[cfg(test)]
+use std::{sync::OnceLock, time::Instant};
 use tempfile::{Builder, TempDir, TempPath};
 
 pub(crate) mod command;
@@ -31,10 +33,55 @@ const PUBLISHING: u8 = 2;
 
 /// Cancellation and publication have a single winner, including when
 /// cancellation races a successful engine exit.
-#[derive(Default)]
 pub(crate) struct Cancellation {
     state: AtomicU8,
     compilation: Arc<AtomicBool>,
+    wake: mpsc::SyncSender<()>,
+    // Only the worker takes this guard. Freeze reuses the job for sequential stages.
+    polling: Mutex<mpsc::Receiver<()>>,
+    #[cfg(test)]
+    first_child: OnceLock<Arc<ExitProbe>>,
+}
+
+impl Default for Cancellation {
+    fn default() -> Self {
+        let (wake, polling) = mpsc::sync_channel(1);
+        Self {
+            state: AtomicU8::new(WORKING),
+            compilation: Arc::default(),
+            wake,
+            polling: Mutex::new(polling),
+            #[cfg(test)]
+            first_child: OnceLock::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ChildExit {
+    pub(crate) reaped_at: Instant,
+    pub(crate) kill_requested: bool,
+    pub(crate) observed_at: Option<Instant>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct ExitProbe {
+    reaped: OnceLock<(Instant, bool)>,
+    observed_at: OnceLock<Instant>,
+}
+
+#[cfg(test)]
+impl ExitProbe {
+    pub(super) fn reaped(&self, kill_requested: bool) {
+        self.reaped.get_or_init(|| (Instant::now(), kill_requested));
+    }
+
+    fn observed_cancel(&self) {
+        // The child may already have exited while its readers are still draining.
+        self.observed_at.get_or_init(Instant::now);
+    }
 }
 
 impl Cancellation {
@@ -47,7 +94,28 @@ impl Cancellation {
             return false;
         }
         self.compilation.store(true, Ordering::Release);
+        // Only the winning request sends. Buffer it even between the check and wait.
+        let _ = self.wake.try_send(());
         true
+    }
+
+    #[cfg(test)]
+    fn start_probe(&self) -> Option<Arc<ExitProbe>> {
+        let probe = Arc::new(ExitProbe::default());
+        self.first_child.set(probe.clone()).ok()?;
+        Some(probe)
+    }
+
+    /// First child only. A kill request does not prove the signal ended the process.
+    #[cfg(test)]
+    pub(crate) fn child_exit(&self) -> Option<ChildExit> {
+        let probe = self.first_child.get()?;
+        let &(reaped_at, kill_requested) = probe.reaped.get()?;
+        Some(ChildExit {
+            reaped_at,
+            kill_requested,
+            observed_at: probe.observed_at.get().copied(),
+        })
     }
 
     pub(crate) fn compilation(&self) -> Arc<AtomicBool> {
@@ -686,13 +754,35 @@ fn perform(
     progress: &mut impl FnMut(f64),
 ) -> io::Result<()> {
     cancellation.check()?;
-    let mut run = Process::spawn(command, log, None)?;
+    let polling = cancellation
+        .polling
+        .try_lock()
+        .map_err(|_| io::Error::other("Offline render worker unavailable"))?;
+    let mut run = Process::spawn_with_progress(command, log, None, true)?;
+    #[cfg(test)]
+    {
+        run.offline_exit = cancellation.start_probe();
+    }
     loop {
-        cancellation.check()?;
+        let check = cancellation.check();
+        #[cfg(test)]
+        if check.is_err()
+            && let Some(probe) = &run.offline_exit
+        {
+            probe.observed_cancel();
+        }
+        check?;
         if let Some(seconds) = run.progress.seconds() {
             progress(seconds);
         }
-        if let Some(exit) = run.child.try_wait()?
+        let status = run.child.try_wait()?;
+        #[cfg(test)]
+        if status.is_some()
+            && let Some(probe) = &run.offline_exit
+        {
+            probe.reaped(false);
+        }
+        if let Some(exit) = status
             && !run.draining()
         {
             return if exit.success() {
@@ -701,7 +791,8 @@ fn perform(
                 Err(io::Error::other(format!("Csound failed ({exit}).")))
             };
         }
-        thread::sleep(Duration::from_millis(15));
+        // Keep normal progress and exit polling at the same cadence.
+        let _ = polling.recv_timeout(Duration::from_millis(15));
     }
 }
 
