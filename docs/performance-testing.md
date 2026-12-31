@@ -426,7 +426,7 @@ syzygyr and tapePiece projects. Download the raw logs for the selected run and
 check for incomplete results before comparing samples. No timing threshold runs
 on a hosted machine.
 
-On `codex/rust-gpui`, select `windows_render_cancellation` to run only the
+On `develop`, select `windows_render_cancellation` to run only the
 [five offline cancellation trials](../scripts/performance/render-cancellation.py)
 on Windows Server 2022. This overrides both other switches. Check that the
 job ran and inspect the `render-cancellation-windows` artifact even on failure.

@@ -2,9 +2,9 @@
 
 Use [current capabilities](specs/) for behavior, [active changes](changes/) for scope and [delivery](delivery.md) for the workflow. Review this page when a capability lands or priorities change. Keep detailed plans in their changes and verification in capability evidence. The sequence below is provisional and never authorizes edits or commits by itself.
 
-**Current direction.** [Blue for Rust/GPUI](../apps/blue/README.md) is the main desktop app. The Electron beta is retired as the development target. Keep it available for compatibility checks, beta maintenance and the existing tag workflow. See the [current assessment](specs/rust-development/migration-readiness.md#phase-395-candidate-assessment) and [remaining work](#remaining-automation).
+**Current direction.** [Blue for Rust/GPUI](../apps/blue/README.md) is the main desktop app. The Electron beta is retired as the development target. Keep it available for compatibility checks and earlier beta maintenance. See the [Rust beta release sequence](#phase-410--integrate-the-rust-desktop), the [earlier assessment](specs/rust-development/migration-readiness.md#phase-395-candidate-assessment) and [remaining work](#remaining-automation).
 
-**Migration goal.** A composer can open an existing Electron composition in Rust, continue editing, save, reopen in either application and produce equivalent audio without losing authored data. Release promotion and physical archival require separate decisions.
+**Migration goal.** A composer can open an existing Electron composition in Rust, continue editing, save, reopen in either application and produce equivalent audio without losing authored data. Stable promotion and Electron archival require separate decisions.
 
 See [Phases 161–165](#next-acceptance-checks), [parity tracking and CI](#parity-tracking-and-ci-by-phase-165), [provisional Phases 166–180](#provisional-phases-166180) and [parallel platform work](#parallel-platform-work).
 
@@ -1134,13 +1134,33 @@ Carry the disposable exFAT test onto trusted develop pushes. Retain the existing
 
 Open a draft from `codex/rust-gpui` into `develop`. Check the merge revision, all three reference workspaces, browser correctness, applicable docs and npm tooling, packages and platform jobs. Resolve failures and stop for owner review. Keep the PR in draft.
 
-### Phase 410 — Approved integration only (integration 399)
+### Phase 410 — Integrate the Rust desktop
 
-After separate approval, use a regular merge commit. Verify develop CI, installers, exFAT and default-branch macOS recovery delivery before removing temporary branch triggers and allowlists. Consider required checks separately.
+The owner approved the regular merge of #825 and the [beta.8 sequence](changes/release-rust-desktop-beta/tasks.md). Verify develop checks, installers, Windows exFAT and the macOS recovery listener. Retire temporary branch rules while preserving push and PR coverage.
 
-### Phase 411 — Separate release decisions (integration 400)
+### Phase 411 — Package Blue 3.0.0-beta.8
 
-Decide tagged Rust releases, production migration and rollback, physical audio and MIDI, native accessibility and Electron archival separately. No promotion follows from the draft.
+Use the desktop Cargo version. Give the four beta installers distinct identities, preserve test builds and review shipped notices and sources.
+
+### Phase 412 — Transition tagged beta releases
+
+Replace Electron beta publication with verified Rust packages. Rehearse without publication. Protect the release environment, immutable tags, manifest, checksums and separate npm channel.
+
+### Phase 413 — Upgrade and rollback
+
+Exercise disposable project, settings, media and library exchange, interrupted operations and restoration. Record any platform limits.
+
+### Phase 414 — Desktop acceptance
+
+Qualify the integrated candidate with desktop, installed package and audio checks. Separate simulated coverage from native hardware and accessibility.
+
+### Phase 415 — Tester documentation
+
+Publish upgrade, installation, rollback and support guidance with the beta changelog and known limitations. Distinguish historical Electron instructions.
+
+### Phase 416 — Publish beta.8
+
+Rehearse on the exact revision, push the annotated v3.0.0-beta.8 tag after checks pass, verify the public prerelease, all six assets and documentation. Stable promotion and Electron archival remain separate decisions.
 
 ### Platform checks
 

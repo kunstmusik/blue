@@ -1,7 +1,7 @@
 name: PR
 on:
   pull_request:
-    branches: [develop, main, codex/rust-gpui]
+    branches: [develop, main]
 
 permissions:
   contents: read

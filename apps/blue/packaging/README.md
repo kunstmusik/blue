@@ -1,6 +1,6 @@
 # Testing the Rust desktop
 
-Choose a [Develop run](https://github.com/kunstmusik/blue/actions/workflows/develop.yml?query=branch%3Acodex%2Frust-gpui) or a PR run for the revision you want. Sign in to GitHub and download a file under Artifacts. The [package workflow](../../../.github/workflows/desktop-packages.yml) uploads individual files for 14 days. A green installer job verifies the payload for that target. Check the other jobs separately.
+Choose a [Develop run](https://github.com/kunstmusik/blue/actions/workflows/develop.yml?query=branch%3Adevelop) or a PR run for the revision you want. Sign in to GitHub and download a file under Artifacts. The [package workflow](../../../.github/workflows/desktop-packages.yml) uploads individual files for 14 days. A green installer job verifies the payload for that target. Check the other jobs separately.
 
 The installer job runs four checks in fresh temporary profiles. The delivered
 app must start in probe mode, locate its metadata and resources, save and

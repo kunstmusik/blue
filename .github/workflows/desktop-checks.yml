@@ -380,7 +380,7 @@ jobs:
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify WAV publication on a disposable Windows exFAT image
-        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && github.repository == 'kunstmusik/blue' && github.event_name == 'push' && (github.ref == 'refs/heads/codex/rust-gpui' || github.ref == 'refs/heads/develop')
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && github.repository == 'kunstmusik/blue' && github.event_name == 'push' && github.ref == 'refs/heads/develop'
         timeout-minutes: 5
         shell: pwsh
         run: ../../scripts/test-windows-exfat.ps1

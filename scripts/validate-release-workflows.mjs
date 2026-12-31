@@ -148,7 +148,7 @@ requireSubstring(
 // Parse these as YAML so a commented step, another job or a second upload's
 // settings cannot accidentally satisfy a missing requirement.
 const loopbackAction = './.github/actions/verify-rust-loopback';
-const branches = ['develop', 'main', 'codex/rust-gpui'];
+const branches = ['develop', 'main'];
 const triggers = {
   pr: { pull_request: { branches } },
   develop: { push: { branches }, workflow_dispatch: null },
@@ -163,7 +163,7 @@ const triggers = {
 const linux = "runner.os == 'Linux'";
 const windows = "runner.os == 'Windows'";
 
-const exfatRefs = ["'refs/heads/codex/rust-gpui'", "'refs/heads/develop'"];
+const exfatRef = "'refs/heads/develop'";
 
 // Require the preflight before any commands that could touch a disk.
 export function hasWindowsExfatPreflight(source) {
@@ -172,9 +172,9 @@ export function hasWindowsExfatPreflight(source) {
     "$ErrorActionPreference = 'Stop'",
     "if ($args.Count -or !$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or",
     "    $env:GITHUB_EVENT_NAME -cne 'push' -or",
-    `    $env:GITHUB_REF -cnotin @(${exfatRefs.join(', ')}) -or`,
+    `    $env:GITHUB_REF -cne ${exfatRef} -or`,
     "    $env:GITHUB_REPOSITORY -cne 'kunstmusik/blue' -or $env:BLUE_TEST_EXPORT_DIR) {",
-    "    throw 'Expected a clean hosted Windows push on codex/rust-gpui or develop.'",
+    "    throw 'Expected a clean hosted Windows push on develop.'",
     '}',
     '',
   ].join('\n');
@@ -633,7 +633,7 @@ export function checkDesktopWorkflow(name, workflow) {
     const hostedPush =
       windows +
       " && runner.environment == 'github-hosted' && github.repository == 'kunstmusik/blue' && github.event_name == 'push'" +
-      ` && (${exfatRefs.map((ref) => 'github.ref == ' + ref).join(' || ')})`;
+      ` && github.ref == ${exfatRef}`;
     check(
       'WINDOWS_EXFAT',
       exfatSteps.length === 1 &&

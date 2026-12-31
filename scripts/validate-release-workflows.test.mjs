@@ -348,10 +348,9 @@ test('the disposable exFAT image is exclusive to warmed, hosted Windows branch p
     { if: condition.replace("'push'", "'pull_request'") },
     { if: condition.replace("'github-hosted'", "'self-hosted'") },
     { if: condition.replace("'kunstmusik/blue'", "'fork/blue'") },
-    { if: condition.replace(" || github.ref == 'refs/heads/develop'", '') },
-    { if: condition.replace("github.ref == 'refs/heads/codex/rust-gpui' || ", '') },
-    { if: condition.replace(')', " || github.ref == 'refs/heads/main')") },
-    { if: condition.replace(/[()]/g, '') },
+    { if: condition.replace(" && github.ref == 'refs/heads/develop'", '') },
+    { if: condition.replace('refs/heads/develop', 'refs/heads/main') },
+    { if: condition + " || github.ref == 'refs/heads/codex/rust-gpui'" },
     { 'continue-on-error': true },
     { 'timeout-minutes': undefined },
     { run: '../../scripts/test-windows-exfat.ps1 E:' },
@@ -369,14 +368,13 @@ test('the disposable exFAT image is exclusive to warmed, hosted Windows branch p
   });
 });
 
-test('the PowerShell preflight independently restricts the disposable image to both trusted pushes', () => {
+test('the PowerShell preflight independently restricts the disposable image to trusted develop pushes', () => {
   const source = readFileSync(new URL('./test-windows-exfat.ps1', import.meta.url), 'utf8');
   assert.ok(hasWindowsExfatPreflight(source));
   for (const [from, to] of [
-    ["'refs/heads/codex/rust-gpui', ", ''],
-    [", 'refs/heads/develop'", ''],
-    ["'refs/heads/develop'", "'refs/heads/develop', 'refs/heads/main'"],
-    ['-cnotin', '-notin'],
+    ['refs/heads/develop', 'refs/heads/codex/rust-gpui'],
+    ['refs/heads/develop', 'refs/heads/main'],
+    ['-cne', '-ne'],
     ["'push'", "'pull_request'"],
     ["'github-hosted'", "'self-hosted'"],
     ["'kunstmusik/blue'", "'fork/blue'"],

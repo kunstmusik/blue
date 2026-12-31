@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       windows_render_cancellation:
-        description: Run only the offline render cancellation study on codex/rust-gpui (Windows)
+        description: Run only the offline render cancellation study on develop (Windows)
         type: boolean
         default: false
       windows_score_comparison:
@@ -127,7 +127,7 @@ jobs:
           retention-days: 14
 
   windows-render-cancellation:
-    if: inputs.windows_render_cancellation && github.repository == 'kunstmusik/blue' && github.ref == 'refs/heads/codex/rust-gpui'
+    if: inputs.windows_render_cancellation && github.repository == 'kunstmusik/blue' && github.ref == 'refs/heads/develop'
     name: Measure offline render cancellation on Windows
     runs-on: windows-2022
     timeout-minutes: 110

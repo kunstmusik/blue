@@ -26,7 +26,7 @@ The GitHub `release` Environment is still used as the tagged-release publisher b
 ## Release Channels
 
 [Pull requests](../.github/workflows/pr.yml) and [pushes](../.github/workflows/develop.yml)
-on `develop`, `main` and `codex/rust-gpui` independently start
+on `develop` and `main` independently start
 [Rust desktop checks](../.github/workflows/desktop-checks.yml),
 [test installers](../.github/workflows/desktop-packages.yml) and
 [silent native audio tests](../.github/workflows/audio-clip-correctness.yml).
@@ -142,7 +142,7 @@ The PR and develop workflows must not reference the `release` Environment. Pull 
 
 ## Develop Actions Artifact Procedure
 
-1. Choose a run for the intended commit on `develop`, `main` or `codex/rust-gpui`.
+1. Choose a run for the intended commit on `develop` or `main`.
    Check the desktop verification and installer jobs separately.
 2. Follow the [Rust test installer instructions](../apps/blue/packaging/README.md)
    for the matching platform. The filenames include the desktop crate version

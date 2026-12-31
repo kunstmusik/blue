@@ -6,7 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { macosSummary } from './macos-runner-metrics.mjs';
 
 const repo = 'kunstmusik/blue';
-const branches = new Set(['develop', 'main', 'codex/rust-gpui']);
+const branches = new Set(['develop', 'main']);
 const targets = new Map([
   ['checks / gpui', 'macos-26'],
   ['checks / Reference workspace (macos-26)', 'macos-26'],

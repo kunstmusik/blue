@@ -14,7 +14,7 @@ const run = {
   repository: { full_name: 'kunstmusik/blue' },
   path: '.github/workflows/develop.yml',
   event: 'push',
-  head_branch: 'codex/rust-gpui',
+  head_branch: 'develop',
 };
 const job = {
   id: 123,

@@ -1,7 +1,7 @@
 name: Develop
 on:
   push:
-    branches: [develop, main, codex/rust-gpui]
+    branches: [develop, main]
   workflow_dispatch:
 
 permissions:

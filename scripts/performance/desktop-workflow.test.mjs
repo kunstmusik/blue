@@ -59,7 +59,7 @@ test('Windows render cancellation runs only the fixed study against the verified
   const render = workflow.jobs['windows-render-cancellation'];
   assert.equal(
     render.if,
-    "inputs.windows_render_cancellation && github.repository == 'kunstmusik/blue' && github.ref == 'refs/heads/codex/rust-gpui'",
+    "inputs.windows_render_cancellation && github.repository == 'kunstmusik/blue' && github.ref == 'refs/heads/develop'",
   );
   assert.equal(render['runs-on'], 'windows-2022');
   assert.equal(render['timeout-minutes'], 110);

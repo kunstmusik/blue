@@ -4,9 +4,9 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($args.Count -or !$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:GITHUB_EVENT_NAME -cne 'push' -or
-    $env:GITHUB_REF -cnotin @('refs/heads/codex/rust-gpui', 'refs/heads/develop') -or
+    $env:GITHUB_REF -cne 'refs/heads/develop' -or
     $env:GITHUB_REPOSITORY -cne 'kunstmusik/blue' -or $env:BLUE_TEST_EXPORT_DIR) {
-    throw 'Expected a clean hosted Windows push on codex/rust-gpui or develop.'
+    throw 'Expected a clean hosted Windows push on develop.'
 }
 
 $user = [Security.Principal.WindowsIdentity]::GetCurrent()

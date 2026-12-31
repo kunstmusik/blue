@@ -1434,3 +1434,16 @@ Use the draft PR for the final head, tested merge revision and artifact links. R
 The [first draft run](https://github.com/kunstmusik/blue/actions/runs/52893374446) on test merge `e33ef1466` passed all 18 jobs, including three reference workspaces. [Chromium](https://github.com/kunstmusik/blue/actions/runs/52893374402) passed 340 tests with four skipped. [Docs validation](https://github.com/kunstmusik/blue/actions/runs/52893374429) and [npm consumer checks](https://github.com/kunstmusik/blue/actions/runs/52893374401) passed without deployment or publication. The merge tree matched `63fcbcbc1`. The separate [Mac branch job](https://github.com/kunstmusik/blue/actions/runs/52893352407/job/163774513497) missed a state notification after a successful destroy reply. The log does not establish when its state subscription became ready.
 
 The owner test now waits for a matching READY event on a disposable engine and checks one exact terminal sequence after the final destroy. Independent review prompted serial setup outside asynchronous polling and exclusion of previously buffered notifications. On Apple silicon, all 86 cases across the seven Project Audio suites passed with Csound 7 and the local release engine from `9132966a6` (unchanged native engine source). Two temporary probes suppressed the first ready notification and verified recovery, then suppressed the terminal notification and verified failure. Host test types, the main build and lint passed. No production code changed. Use the [draft PR](https://github.com/kunstmusik/blue/pull/825) for the updated head and merge checks.
+
+## Phase 410 — Rust integration on develop
+
+[PR 825](https://github.com/kunstmusik/blue/pull/825) merged as `6d34291a09fe981a0cc9a0e74a1c68e799773731`.
+[Develop](https://github.com/kunstmusik/blue/actions/runs/52913186602) passed all 18 jobs,
+including disposable Windows exFAT, installed engine checks, stock Csound,
+Apple silicon, and Linux compatibility. The four unexpired tester artifacts
+were DMG 18308173932, EXE 18308888733, DEB 18309054039 and AppImage
+18309656395. [Pages](https://github.com/kunstmusik/blue/actions/runs/52913186607)
+and [browser correctness](https://github.com/kunstmusik/blue/actions/runs/52913186558)
+also passed. The default branch delivered [the listener event](https://github.com/kunstmusik/blue/actions/runs/52918123126).
+The isolated transition tree passed 131 workflow contracts and 49 tests.
+Push and PR verification continue on develop after removing the temporary branch rules.
