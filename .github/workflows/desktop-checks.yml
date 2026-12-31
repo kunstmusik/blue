@@ -30,6 +30,9 @@ jobs:
         run: |
           node scripts/validate-release-workflows.mjs
           node --test scripts/validate-release-workflows.test.mjs
+          node --test scripts/desktop-release.test.mjs scripts/release-artifact-manifest.test.mjs
+          node --test scripts/verify-desktop-beta.test.mjs
+          bash apps/blue/packaging/test-identities.sh
       - name: Test the desktop typography report
         run: python3 -B -m unittest discover -s apps/blue/audit
       - name: Test Linux package drivers with simulated inputs

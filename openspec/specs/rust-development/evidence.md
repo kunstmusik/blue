@@ -1484,3 +1484,13 @@ The isolated Apple silicon installed-profile test with tester `306b5e0dd934` and
 a locally staged beta yielded zoom and library counts (110, 6), (120, 6), (120, 7)
 and restored (110, 6). This exercises WAL recovery and settings with disposable
 data. The historical serializer test does not launch the full Electron UI.
+
+## Phase 414 — Candidate qualification tooling
+
+The independent verifier checks six local files, manifest, sizes, hashes and
+the expected commit. Public verification additionally checks the published
+prerelease, annotated tag and GitHub asset records. Eleven verifier tests
+passed on Node 22, including negative cases. The combined release, manifest,
+verifier and workflow suite passed 51 tests. The CLI also accepted a complete
+synthetic directory. See Phase 416 for candidate-specific results. Audio
+devices, MIDI hardware and screen readers require separate checks.
