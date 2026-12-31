@@ -13,6 +13,18 @@ Use the [Rust guide](../rust/README.md#verification-and-local-measurements) for 
 
 Record revision, hardware, power and display settings, toolchains, workload, warmup, raw observations, failures and acceptance criteria with [development evidence](../openspec/specs/rust-development/evidence.md) or the affected capability. Do not infer current speed from a historical measurement or a passing test.
 
+### Installed Linux first edit
+
+Use a disposable Linux session with Xvfb, xdotool and software Vulkan. Inspect the populated `sine.blue` framebuffer at 1200×900 and 100% zoom before timing. Record its CRC32 and marker pixel count using the [workload probe](../scripts/performance/linux-packaged-workload.py) before and after Ctrl+M, then confirm Undo and Redo return the same respective frames. The [beta.8 values](../openspec/specs/rust-development/evidence.md#phase-425-installed-first-edit) apply only to that calibrated environment. The driver expects zero and 44 marker pixels.
+
+```sh
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+python3 -I scripts/performance/linux-packaged-first-edit.py /opt/blue-beta/Blue \
+  --blocks 4 --clean-crc32 2915074429 --marked-crc32 2413311760 >first.jsonl
+```
+
+Keep every row, including cache preparation and failed launches. Compare the same input timing across cache conditions and total launch-to-marker time across all four conditions. A dirty window title can precede the sampled frame. Measure physical display latency separately.
+
 ## Electron and TypeScript measurements
 
 Normal application and data tests verify behavior independently of host speed. Tests that

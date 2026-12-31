@@ -30,6 +30,7 @@ See the [measurement protocol and current results](../../specs/rust-development/
 
 - [x] 1.14 Record installed Linux cache pairs, sustained saves and three serial GPUI editor probes with model checks outside timing. See [Phase 392](../../specs/rust-development/evidence.md#phase-392-installed-and-simulated-workload-results).
 - [x] 1.15 Repeat the [installed Linux workload with beta.8](../../specs/rust-development/evidence.md#phase-422-installed-beta-workload), retaining all cache pairs and three sustained sessions. Keep native display and paired application qualification separate.
+- [x] 1.16 Separate first title, populated Score, marker, Undo and Redo observations in the [installed first-edit driver](../../../scripts/performance/linux-packaged-first-edit.py). Verify cache isolation, current frame and title checks, saved timing and cleanup with Linux driver test discovery. Record the [measurement protocol](../../specs/rust-development/evidence.md#phase-425-installed-first-edit).
 
 ## Delivery
 

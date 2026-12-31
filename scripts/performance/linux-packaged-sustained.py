@@ -38,10 +38,7 @@ def edit_cycles(step, clean, dirty):
         marked = ET.parse("sine.blue").getroot()
         WORKLOAD["verify_save"](marked)
         if baseline is None:
-            phrase = marked.find("score/soundObject/soundLayer/soundObject")
-            if (float(phrase.findtext("startTime[@type='BEATS']/csoundBeats", "nan")) != 0
-                    or float(phrase.findtext("subjectiveDuration[@type='BEATS']/csoundBeats", "nan")) != 2):
-                raise ValueError("original Sine Phrase timing changed on first Save")
+            WORKLOAD["verify_phrase_timing"](marked)
             baseline = score_snapshot(marked)
         elif score_snapshot(marked) != baseline:
             raise ValueError("Score changed after a marked Save")

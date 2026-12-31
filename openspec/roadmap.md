@@ -1200,7 +1200,7 @@ The [manual](../docs/manual/README.md) covers Rust setup, the first project, aud
 
 ### Phase 425 — Installed first edit
 
-Extend [installed composition measurements](changes/measure-desktop-composition-workloads/tasks.md) on the published Linux beta. Separate the first window title from the first rendered Score and subsequent edits. Control private cache state and input timing, verify the saved project, and report native graphics access separately.
+Extend [installed composition measurements](changes/measure-desktop-composition-workloads/tasks.md) on the published Linux beta. Separate the first window title from the first rendered Score and subsequent edits. Control private cache state and input timing, verify the saved project, and report native graphics access separately. Follow the [balanced four-block protocol](specs/rust-development/evidence.md#phase-425-installed-first-edit).
 
 ### Platform checks
 

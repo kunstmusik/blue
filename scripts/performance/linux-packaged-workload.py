@@ -98,6 +98,13 @@ def verify_save(project):
         raise ValueError("original Sine Phrase did not survive Save")
 
 
+def verify_phrase_timing(project):
+    phrase = project.find("score/soundObject/soundLayer/soundObject")
+    if (float(phrase.findtext("startTime[@type='BEATS']/csoundBeats", "nan")) != 0
+            or float(phrase.findtext("subjectiveDuration[@type='BEATS']/csoundBeats", "nan")) != 2):
+        raise ValueError("original Sine Phrase timing changed on first Save")
+
+
 def executable(launcher):
     packages = ("blue-test", "blue-beta")
     if launcher.name == "AppRun":
@@ -154,7 +161,8 @@ def observe(pid, elapsed):
     return [start, elapsed(), main, total, crc, flags]
 
 
-def measure(app, origin, row, binary, after_marker="undo", probe=False, *, edit_sequence=None):
+def measure(app, origin, row, binary, after_marker="undo", probe=False, *,
+            edit_sequence=None, frame_checks=None, expected_sha256=None):
     samples = row["rss"] = []
     events = row["events_us"] = {}
 
@@ -177,13 +185,27 @@ def measure(app, origin, row, binary, after_marker="undo", probe=False, *, edit_
         return xdotool("search", "--onlyvisible", "--pid", str(app.pid), search=True).split()
 
     def wait_title(expected):
+        # Keep the first title time even if the corresponding pixels arrive later.
+        stage = row["stage"]
+        check = (frame_checks or {}).get(stage)
+        previous = None
         deadline = time.monotonic() + 20
         while True:
             if app.poll() is not None:
                 raise RuntimeError(f"Blue exited early with {app.returncode}")
             sample()
+            stable = False
             if probe and row["stage"] != "retained":
-                row["observations"].append(observe(app.pid, elapsed))
+                reading = observe(app.pid, elapsed)
+                row["observations"].append(reading)
+                if check and check(*reading[4:]):
+                    if previous and previous[5] == reading[5]:
+                        stable = True
+                        events.setdefault(stage + "_first", previous[1])
+                        events.setdefault(stage + "_confirmed", reading[1])
+                    previous = reading
+                else:
+                    previous = None
             ids = windows()
             try:
                 titles = [(wid, xdotool("getwindowname", wid)) for wid in ids]
@@ -193,8 +215,15 @@ def measure(app, origin, row, binary, after_marker="undo", probe=False, *, edit_
                     raise
                 titles = []
             if len(titles) == 1 and titles[0][1] == expected:
-                return titles[0][0]
+                if not check:
+                    return titles[0][0]
+                events.setdefault(stage, elapsed())
+                if stable:
+                    events[stage + "_ready"] = elapsed()
+                    return titles[0][0]
             if time.monotonic() >= deadline:
+                if check and not stable:
+                    raise TimeoutError(f"missing stable {stage} framebuffer, saw titles {titles!r}")
                 raise TimeoutError(f"expected {expected!r}, saw {titles!r}")
             time.sleep(0.01)
 
@@ -203,7 +232,7 @@ def measure(app, origin, row, binary, after_marker="undo", probe=False, *, edit_
         events[name + "_key"] = elapsed()
         xdotool("key", key)
         window = wait_title(expected)
-        events[name] = elapsed()
+        events.setdefault(name, elapsed())
         sample(name)
         return window
 
@@ -216,6 +245,9 @@ def measure(app, origin, row, binary, after_marker="undo", probe=False, *, edit_
         raise RuntimeError("AppRun did not exec the expected Blue binary")
     sample("open")
     xdotool("windowfocus", "--sync", window)
+    if frame_checks and "settled" in frame_checks:
+        row["stage"] = "settled"
+        wait_title(clean)
     if edit_sequence is not None:
         edit_sequence(step, clean, dirty)
     else:
@@ -224,7 +256,16 @@ def measure(app, origin, row, binary, after_marker="undo", probe=False, *, edit_
             step("undo", "ctrl+z", clean)
             step("redo", "ctrl+shift+z", dirty)
         step("save", "ctrl+s", clean)
-        verify_save(ET.parse("sine.blue").getroot())
+        project = ET.parse("sine.blue").getroot()
+        verify_save(project)
+        if frame_checks:
+            verify_phrase_timing(project)
+    if expected_sha256 is not None:
+        row["stage"] = "identity"
+        with Path(f"/proc/{app.pid}/exe").open("rb") as stream:
+            row["running_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+        if row["running_sha256"] != expected_sha256:
+            raise ValueError("running image differs from the original candidate")
     window = step("close", "ctrl+shift+w", "Blue")
     row["stage"] = "retained"
     while elapsed() - events["close"] < 5_000_000:
@@ -244,7 +285,8 @@ def measure(app, origin, row, binary, after_marker="undo", probe=False, *, edit_
     row["stage"] = "complete"
 
 
-def trial(launcher, after_marker="undo", *, edit_sequence=None):
+def trial(launcher, after_marker="undo", *, edit_sequence=None, frame_checks=None,
+          expected_sha256=None):
     row = {"stage": "launch", "status": "failed"}
     try:
         origin = time.monotonic_ns()
@@ -252,7 +294,8 @@ def trial(launcher, after_marker="undo", *, edit_sequence=None):
                                stdout=sys.stderr, stdin=subprocess.DEVNULL)
         try:
             measure(app, origin, row, executable(Path(launcher)), after_marker,
-                    probe="MESA_SHADER_CACHE_DIR" in os.environ, edit_sequence=edit_sequence)
+                    probe="MESA_SHADER_CACHE_DIR" in os.environ, edit_sequence=edit_sequence,
+                    frame_checks=frame_checks, expected_sha256=expected_sha256)
             row["status"] = "ok"
         finally:
             if app.poll() is None:
@@ -314,7 +357,8 @@ def wait_for_group(group):
     return members
 
 
-def run(launcher, fixture, *, script=Path(__file__).resolve(), cache=None, after_marker="undo"):
+def run(launcher, fixture, *, script=Path(__file__).resolve(), cache=None, after_marker="undo",
+        preserve_cache=None):
     root = Path(tempfile.mkdtemp(prefix="blue-workload-")).resolve()
     row = None
     safe_to_remove = True
@@ -374,6 +418,8 @@ def run(launcher, fixture, *, script=Path(__file__).resolve(), cache=None, after
     finally:
         try:
             if not safe_to_remove:
+                if preserve_cache is not None:
+                    preserve_cache()
                 raise RuntimeError("private process group retirement was not confirmed")
             remove_profile(root)
         except Exception as error:
@@ -399,6 +445,17 @@ def check_interrupt():
         raise SystemExit(128 + interrupted)
 
 
+def cache_counts(cache):
+    # Count Mesa's multi-file cache entries separately from its preallocated
+    # index. Other storage layouts cannot prove priming.
+    sizes = {p.relative_to(cache).as_posix(): p.stat().st_size
+             for p in cache.rglob("*") if p.is_file() and not p.is_symlink()}
+    entries = [size for name, size in sizes.items() if size and
+               re.fullmatch(r"mesa_shader_cache/[0-9a-f]{2}/[0-9a-f]{38}", name)]
+    return dict(cache_files=len(sizes), cache_bytes=sum(sizes.values()),
+                shader_files=len(entries), shader_bytes=sum(entries))
+
+
 def trials(launcher, fixture, after_marker, paired):
     def attempt(cache=None):
         check_interrupt()
@@ -414,16 +471,9 @@ def trials(launcher, fixture, after_marker, paired):
         cache = Path(directory).resolve()
         for condition in ("empty", "reused"):
             row = attempt(cache)
-            # Count Mesa's multi-file cache entries separately from its
-            # preallocated index. Other storage layouts cannot prove priming.
-            sizes = {p.relative_to(cache).as_posix(): p.stat().st_size
-                     for p in cache.rglob("*") if p.is_file() and not p.is_symlink()}
-            entries = [size for name, size in sizes.items() if size and
-                       re.fullmatch(r"mesa_shader_cache/[0-9a-f]{2}/[0-9a-f]{38}", name)]
-            row.update(mesa_cache=condition, cache_files_after=len(sizes),
-                       cache_bytes_after=sum(sizes.values()), shader_files_after=len(entries),
-                       shader_bytes_after=sum(entries))
-            if row["status"] == "ok" and not entries:
+            counts = cache_counts(cache)
+            row.update(mesa_cache=condition, **{k + "_after": v for k, v in counts.items()})
+            if row["status"] == "ok" and not counts["shader_files"]:
                 row.update(status="failed", stage="cache", error="no recognized Mesa shader payloads")
             yield row
             if row["status"] != "ok":
