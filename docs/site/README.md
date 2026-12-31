@@ -1,6 +1,6 @@
 # Blue documentation site
 
-The GitHub Pages project site at <https://kunstmusik.github.io/blue/> hosts the Blue 3 desktop manual, Blue CLI guide, Blue Data API reference, and Blue MCP setup guide. The [product site](https://blue.kunstmusik.com/) owns downloads, tutorials, and community links. The published desktop editions describe their tagged Electron betas. For Blue's current Rust desktop, use the [GPUI guide](../../apps/blue/README.md) and [OpenSpec contracts](../../openspec/specs/).
+The GitHub Pages project site at <https://kunstmusik.github.io/blue/> hosts the Blue 3 desktop manual, Blue CLI guide, Blue Data API reference, and Blue MCP setup guide. The [product site](https://blue.kunstmusik.com/) owns downloads, tutorials, and community links. Desktop editions through beta.7 describe Electron. The beta.8 installation guide covers Rust. For Blue's current Rust desktop, use the [GPUI guide](../../apps/blue/README.md) and [OpenSpec contracts](../../openspec/specs/).
 
 | Section       | Source owner                                                                                                             | Renderer                            |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------- |
@@ -36,8 +36,7 @@ independently of those rows.
 2. Append the row. Include the version and channel in its display label.
 3. To recommend it, set `recommended.desktop` to the new key.
 4. After the Pages deployment, open the Installation guide link from the
-   GitHub release. The release workflow uses the complete tag, including
-   the leading `v`, in `https://kunstmusik.github.io/blue/manual/<tag>/installation.html`.
+   GitHub release. The release links directly to the tagged installation guide. Verify the corresponding Pages edition using the complete tag, including the leading `v`, in `https://kunstmusik.github.io/blue/manual/<tag>/installation.html`.
    Confirm the page shows the tagged source revision before announcing the release.
 
 ### Add a tooling edition

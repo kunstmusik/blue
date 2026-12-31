@@ -1,6 +1,6 @@
 # Working on Blue 3
 
-Blue’s main app is the [Rust/GPUI desktop](apps/blue/README.md). Start new product work there. The retired Electron desktop remains available for beta maintenance, compatibility checks and visual reference. Preserve tagged release tooling until a separate release decision. Consult [the constitution](openspec/constitution.md), [maintainer guides](docs/README.md) and local AGENTS.md files first.
+Blue’s main app is the [Rust/GPUI desktop](apps/blue/README.md). Start new product work there. The retired Electron desktop remains available for beta maintenance, compatibility checks and visual reference. Use the [release guide](docs/release-guide.md) for Rust beta tags. Keep npm distribution and stable promotion separate. Consult [the constitution](openspec/constitution.md), [maintainer guides](docs/README.md) and local AGENTS.md files first.
 
 ## Start a session
 

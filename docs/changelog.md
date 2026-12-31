@@ -46,11 +46,4 @@ predate the first Blue 3 beta.
 
 ## Publishing on GitHub
 
-The tagged workflow currently publishes installation and runtime instructions,
-asset verification details, and GitHub-generated notes. After it succeeds,
-edit the GitHub release body to add the matching `CHANGELOG.md` section above
-the installation instructions. Keep the installation, runtime, and checksum
-information. Use the comparison link from the version entry if the generated
-link uses a different baseline. For stable releases, include the full section
-so the release page also serves users upgrading from the previous stable
-version.
+The Rust beta workflow links the tagged changelog and installation guide from the release. Keep the dated section and its comparison link in the candidate commit. Check the published notes, source revision, download names and checksum links after publication.

@@ -1,7 +1,6 @@
 # Blue 3 manual
 
-This manual describes the Blue 3 Electron betas. The Rust desktop packages
-also include it. For the current controls, project recovery, audio setup and
+Installation covers the Rust desktop from beta.8. Earlier chapters and screenshots still describe Electron in places. For the current controls, project recovery, audio setup and
 permissions, use the [Rust desktop guide](../../apps/blue/README.md).
 
 Build the book from the repository root.

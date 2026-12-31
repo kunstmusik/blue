@@ -9,10 +9,11 @@ playback and audio rendering.
 Blue's main desktop app is written in **Rust with GPUI**. Start with the
 [desktop guide](apps/blue/README.md) for the current controls and workflows.
 The Electron desktop is retired as the primary app. Its source remains available
-for beta support, comparisons and the existing release process.
+for earlier beta support and comparisons.
 
 ## Try Blue
 
+- **Install Blue Beta.** See the [beta.8 downloads, backup and rollback guide](docs/beta-installation.md) before using a project or library from an earlier version.
 - **Test the Rust desktop.** Follow the [test installer guide](apps/blue/packaging/README.md)
   to download a build for a specific commit from GitHub Actions. Choose the DMG
   for Apple silicon, EXE for Windows x64, or AppImage or DEB for Linux x64.
@@ -20,7 +21,7 @@ for beta support, comparisons and the existing release process.
   and back up projects, media and the shared user library before testing.
 - **Find a published version.** Check [GitHub Releases](https://github.com/kunstmusik/blue/releases)
   and the [changelog](CHANGELOG.md) for the app and requirements in each release.
-  The [Blue 3 manual](docs/manual/index.qmd) describes the Electron betas.
+  The [Blue 3 manual](docs/manual/index.qmd) includes some instructions from the Electron betas.
   The Rust desktop has its own [platform verification record](openspec/specs/rust-development/platforms.md).
 
 You can open, edit and save projects without Csound. For playback and rendering,

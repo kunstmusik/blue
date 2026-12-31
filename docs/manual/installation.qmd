@@ -1,63 +1,36 @@
 # Installation
 
-Download published Blue 3 packages from the
-[GitHub Releases page](https://github.com/kunstmusik/blue/releases) or
-[blue.kunstmusik.com](https://blue.kunstmusik.com/). Older Java Blue 2 packages
-remain in the release archive. For bleeding-edge development builds, download
-an artifact from the
-[Develop workflow artifacts](https://github.com/kunstmusik/blue/actions/workflows/develop.yml)
-for your platform.
+Blue 3.0.0-beta.8 is the first Rust/GPUI desktop beta. Download the package for
+your system from the [beta.8 release](https://github.com/kunstmusik/blue/releases/tag/v3.0.0-beta.8).
+Compare its SHA-256 digest to the matching entry in `checksums-sha256.txt`.
+The [installation and rollback guide](https://github.com/kunstmusik/blue/blob/v3.0.0-beta.8/docs/beta-installation.md)
+covers backup locations and known limitations.
 
-Blue 3 provides a macOS Apple Silicon (`arm64`) DMG, a Windows `x64` installer,
-and Linux `x64` AppImage and Deb packages.
+**Before you start**, close all Blue versions and back up your Blue profile,
+projects and referenced media. Blue Beta uses the same user library as Electron.
+Test on a copy. Earlier versions can reject newer project data, including
+AudioClip timing. Keep beta.7 and your original files for rollback.
 
-- **macOS (Apple Silicon / arm64):** Open the DMG and copy `Blue.app` to
-  `/Applications`, then clear the download quarantine attribute before first
-  launch (see [macOS first launch](#macos-first-launch) below). On a Mac
-  without a secondary mouse button, use Control-click for the right-click
-  actions in this manual.
-- **Windows:** The installer is currently unsigned. SmartScreen may show
-  *"Windows protected your PC."* Click **More info → Run anyway** to run the
-  installer, then launch Blue from the Start menu.
-- **Linux:** Install the Deb package on a compatible Debian-based system, or
-  make the AppImage executable (`chmod +x`) and launch it. The AppImage
-  supports extract-and-run if FUSE is unavailable.
+## macOS on Apple silicon {#macos-first-launch}
 
-## macOS (Apple Silicon / arm64) first launch {#macos-first-launch}
+Open the DMG and drag **Blue Beta.app** to Applications. Launch that copy.
+This build targets macOS 15 or later and has an ad hoc signature without
+notarization. If macOS blocks the download, check that you have the expected
+release and digest. Follow [Apple’s guidance on opening apps](https://support.apple.com/en-us/102445).
+On a Mac with a single mouse button, use Control-click for context menus.
 
-Blue 3 macOS packages are currently distributed unsigned and unnotarized. Because
-of this, modern macOS versions on Apple Silicon report *"Blue is damaged and
-can't be opened"* when launching a downloaded copy and do **not** add an **Open
-Anyway** option under **System Settings → Privacy & Security**. This does not
-mean the download is corrupted.
+## Windows x64
 
-1. **(Optional) Verify the download checksum:** Compare the DMG against
-   `checksums-sha256.txt` from the GitHub release before installing:
+Run the EXE, then choose **Blue Beta 3.0.0-beta.8** from Start. The installer
+is unsigned and Windows may warn you. It installs for your account. Use
+Installed apps to remove this beta.
 
-   ```sh
-   shasum -a 256 blue-macos-arm64-<version>.dmg
-   ```
+## Linux x64
 
-2. **Install Blue:** Open the DMG and drag `Blue.app` to `/Applications`.
-3. **Remove the quarantine attribute before launching:** Open Terminal and run:
-
-   ```sh
-   xattr -r -s -d com.apple.quarantine /Applications/Blue.app
-   ```
-
-   The `-s` flag ensures nested framework symlinks inside the Electron bundle are
-   handled properly. You only need to run this once per installed or updated
-   version.
-4. **Launch Blue** from `/Applications`.
-
-If you already tried opening Blue before removing quarantine and saw the
-*"damaged"* alert:
-
-1. Click **Cancel** (do not click **Move to Trash**).
-2. Ensure no earlier `Blue` process is still running (quit it from Activity
-   Monitor or run `pkill -x Blue`).
-3. Run the `xattr -r -s -d com.apple.quarantine /Applications/Blue.app` command
-   above, then reopen Blue.
+On Debian-compatible systems, run
+`sudo apt install ./blue-linux-x64-3.0.0-beta.8.deb` from the download folder.
+For the portable AppImage, make the file executable and launch it.
+If FUSE is unavailable, use the extraction option in the installation guide.
 
 ## Csound and Java requirements
 
@@ -69,8 +42,7 @@ installation, `csound --version` in a terminal should report Csound 7.
 Engine features report an error until Csound is available.
 
 The basic Blue 3 desktop workflow does not use the Java Blue launcher or its
-`blue64.exe` scripts. Some Java-backed project features still require a Java
-runtime; Blue preserves that project data if the runtime is unavailable.
+`blue64.exe` scripts. Some Java-backed project features still require Java 17 or newer. Blue preserves that project data if the runtime is unavailable.
 
 After launching Blue, choose **File → Open Example Project…** to explore a
 bundled example, or choose **File → New Project** to start an empty project.

@@ -1494,3 +1494,12 @@ passed on Node 22, including negative cases. The combined release, manifest,
 verifier and workflow suite passed 51 tests. The CLI also accepted a complete
 synthetic directory. See Phase 416 for candidate-specific results. Audio
 devices, MIDI hardware and screen readers require separate checks.
+
+## Phase 415 — Beta tester instructions
+
+The [beta instructions](../../../docs/beta-installation.md), manual, changelog
+and release guide distinguish the Rust beta from earlier Electron installers
+and document backup, downgrade, known limitations and support. Workspace
+tests, lint and 51 governance tests passed. Independent review verified
+corrections to the manual, release guide and CI coverage. Pages deployment
+and edition pinning are checked separately after publication.

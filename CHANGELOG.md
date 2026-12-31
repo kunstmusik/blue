@@ -70,6 +70,20 @@ before switching, especially if it uses scripts or external commands.
 - The Electron beta added keyboard navigation to the JMask parameter visibility menu in docked and floating editors.
 - The Electron beta fixed External score generator working directories and failure diagnostics for **Test** and playback.
 
+## [3.0.0-beta.8] - 2026-12-31
+
+This is the first public Rust/GPUI desktop beta. Keep beta.7 available and back up your projects, media and shared user library before opening a copy. Beta.7 rejects newer AudioClip timing data. See the [installation and rollback guide](https://github.com/kunstmusik/blue/blob/v3.0.0-beta.8/docs/beta-installation.md).
+
+### Changed
+
+- Blue Beta runs as a native desktop app on Apple silicon, Windows x64 and Linux x64. It includes Blue Engine and uses Csound 7 for audio.
+- Docking, editor panels, the Score and the Mixer now use the Rust desktop. Please retest your arrangements, live Mixer edits, playback, MIDI input and renders.
+- The desktop shares user libraries with Electron and keeps separate application settings. Check your audio and MIDI preferences before playing.
+
+### Known limitations
+
+- Device handling and accessibility need broader testing. Very short renders can finish before cancellation takes effect. Some bundled manual chapters still show Electron controls.
+
 ## [3.0.0-beta.7] - 2026-12-02
 
 Highlights since `3.0.0-beta.6`.
@@ -113,5 +127,6 @@ Highlights since `3.0.0-beta.5`.
 - Fixed Csound 7 library detection on Windows and stopped playback from creating an unnecessary media folder.
 - Fixed several command-line compilation issues for projects that use Java, external score generators, Scala tuning files, or audio file layout information.
 
+[3.0.0-beta.8]: https://github.com/kunstmusik/blue/compare/v3.0.0-beta.7...v3.0.0-beta.8
 [3.0.0-beta.7]: https://github.com/kunstmusik/blue/compare/v3.0.0-beta.6...v3.0.0-beta.7
 [3.0.0-beta.6]: https://github.com/kunstmusik/blue/compare/v3.0.0-beta.5...v3.0.0-beta.6

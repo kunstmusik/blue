@@ -21,21 +21,20 @@ with [planned work](../openspec/roadmap.md).
 | Playback and live edits                      | [Blue Engine](blue-engine.md#gpui-project-playback) and [native build](../native/blue-engine/README.md#building)                                 |
 | Performance and platform support             | [Performance testing](performance-testing.md) and [platform checks](../openspec/specs/rust-development/platforms.md)                             |
 | Test installers, dependencies and assets     | [Packaging checks](../apps/blue/packaging/README.md) and [bundle review](../LICENSING.md#rust-dependency-and-bundle-review)                      |
-| Release notes and documentation              | [Changelog](changelog.md), [manual](manual/README.md) and [hosted editions](site/README.md)                                                      |
+| Release notes and documentation              | [Beta delivery](release-guide.md), [changelog](changelog.md), [manual](manual/README.md) and [hosted editions](site/README.md)                   |
 
 ## Electron beta support and reference tools
 
-Use Electron for historical comparisons, beta fixes and existing tagged release
-tooling. The [comparison inventory](../openspec/electron-parity.md) records
+Use Electron for historical comparisons and earlier beta support. The [comparison inventory](../openspec/electron-parity.md) records
 differences and outstanding checks. Live TypeScript comparisons remain part of
 Rust verification.
 
-| When changing                                 | Read                                                                                                                                          |
-| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Electron builds, tests and package boundaries | [Package guidance](../packages/AGENTS.md) and [local setup](release-guide.md#local-prerequisites)                                             |
-| Confirmation, popups and trees                | [Confirmation dialogs](confirmation-dialogs.md), [popout conventions](popout-popup-conventions.md) and [drag and drop](tree-drag-and-drop.md) |
-| Audio previews and generation                 | [Waveforms](waveform-data-handling.md), [BlueX7](blue-x7-modern-renderer.md) and [shared playback](blue-engine.md#electron-shared-playback)   |
-| Electron beta and npm distribution            | [Tagged releases](release-guide.md), [npm releases](npm-release-guide.md) and [dependency inventory](dependency-license-inventory.md)         |
+| When changing                                 | Read                                                                                                                                                   |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Electron builds, tests and package boundaries | [Package guidance](../packages/AGENTS.md) and [local setup](release-guide.md#local-prerequisites)                                                      |
+| Confirmation, popups and trees                | [Confirmation dialogs](confirmation-dialogs.md), [popout conventions](popout-popup-conventions.md) and [drag and drop](tree-drag-and-drop.md)          |
+| Audio previews and generation                 | [Waveforms](waveform-data-handling.md), [BlueX7](blue-x7-modern-renderer.md) and [shared playback](blue-engine.md#electron-shared-playback)            |
+| Electron maintenance and npm distribution     | [Local builds](release-guide.md#local-prerequisites), [npm releases](npm-release-guide.md) and [dependency inventory](dependency-license-inventory.md) |
 
 ## Maintaining these guides
 
