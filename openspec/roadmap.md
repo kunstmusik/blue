@@ -1118,6 +1118,30 @@ Assess one recorded installed candidate across platforms. Reconcile the parity i
 
 [Worker wake and progress delivery](specs/rust-development/evidence.md#phase-406-offline-render-cancellation-timing) passed all three 64-frame series on Apple silicon. Keep installed desktop and cross-platform measurements separate.
 
+### Desktop integration sequence
+
+The side review used 396–400 before phases 396–406 landed. The following entries preserve both the earlier results and the requested integration order. [Integration evidence](specs/rust-development/evidence.md#phase-407-desktop-integration-candidate) is separate from Phase 395 release readiness.
+
+### Phase 407 — Qualify the branch (integration 396)
+
+Verify the base, candidate SHA, hosted checks, four tester downloads, stock Csound, Windows smoke tests and installed transport. Record failures and recovery separately.
+
+### Phase 408 — Prepare the workflow transition (integration 397)
+
+Carry the disposable exFAT test onto trusted develop pushes. Retain the existing branch, PR and installer coverage. Validate the workflow and PowerShell guards together and verify the updated push.
+
+### Phase 409 — Draft integration PR (integration 398)
+
+Open a draft from `codex/rust-gpui` into `develop`. Check the merge revision, all three reference workspaces, browser correctness, applicable docs and npm tooling, packages and platform jobs. Resolve failures and stop for owner review. Keep the PR in draft.
+
+### Phase 410 — Approved integration only (integration 399)
+
+After separate approval, use a regular merge commit. Verify develop CI, installers, exFAT and default-branch macOS recovery delivery before removing temporary branch triggers and allowlists. Consider required checks separately.
+
+### Phase 411 — Separate release decisions (integration 400)
+
+Decide tagged Rust releases, production migration and rollback, physical audio and MIDI, native accessibility and Electron archival separately. No promotion follows from the draft.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.
