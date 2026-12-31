@@ -158,10 +158,12 @@ The [workflow tests](../../../scripts/validate-release-workflows.test.mjs) check
 
 ## Windows offline progress
 
-The [Phase 417 reader](evidence.md#phase-417-windows-progress-and-linux-cancellation) changes only the Windows offline stdout wait. Repeat the five manual series on the Windows build and check shutdown with a writer left open. Distinguish reported progress before a click from progress during simulated delivery. Linux and macOS keep their interruptible stream.
+The [Phase 417 reader](evidence.md#phase-417-windows-progress-and-linux-cancellation) changes only the Windows offline stdout wait. The [Windows repeat](evidence.md#phase-417-hosted-windows-results) verified shutdown with a writer left open. All measured misses occurred during simulated dispatch. Keep installed keyboard and pointer timing separate. Linux and macOS keep their interruptible stream.
 
 ## Phase 419 Concurrent engine owners
 
 The shared action requires all three named cases, including the new concurrent playback check. Two independent launches use the same project, pass and control IDs. Their gains start at −9 and −21 dB. A subsequent −15 dB write to the first must leave the second at −21 dB. After the first stops, the survivor returns to −9 dB and the first capture must remain byte-identical. Both channels must match the expected ratios within 1% in the PCM and advancing Master meter readings. A second write while both run prevents a later initialization from masking a change to the wrong owner.
 
-All three passed on Apple silicon with Csound 7.1, libzmq and paced null output. Focused Clippy, 39 workflow tests and 102 contract checks passed. The installed Windows job still needs to run the third case and check for surviving processes. The earlier Windows runs above covered two cases. Physical drivers, device loss, desktop interaction and unrelated-client checks remain separate.
+All three passed on Apple silicon with Csound 7.1, libzmq and paced null output. Focused Clippy, 39 workflow tests and 102 contract checks passed.
+
+The [Windows installer job](https://github.com/kunstmusik/blue/actions/runs/53016171761/job/164157797663) confirmed all three cases in 4.28 seconds with zero ignored. Both the engine and DLL came from the installed `Blue Test/3.0.0-beta.8-f0a48a4cfe59` directory. The final process check and the separate installed DLL credential and launch rotation test passed. Physical drivers, device loss, desktop interaction and unrelated-client checks remain separate.

@@ -1168,15 +1168,15 @@ These phases qualify the desktop on develop. Publication, signing, stable migrat
 
 ### Phase 417 — Offline render cancellation
 
-[Linux cancellation](specs/rust-development/evidence.md#phase-417-windows-progress-and-linux-cancellation) protected the competing file and verified retry audio in all 230 attempts. The original click missed 19/20 measured debug windows and 2/20 with optimized application code. The Windows reader change still needs [native tests and the five timed series](changes/improve-windows-render-progress/tasks.md).
+[Linux cancellation](specs/rust-development/evidence.md#phase-417-windows-progress-and-linux-cancellation) protected the competing file and verified retry audio in all 230 attempts. The original click missed 19/20 measured debug windows and 2/20 with optimized application code. The [Windows reader tests passed](specs/rust-development/evidence.md#phase-417-hosted-windows-results). The original series missed all 20 measured windows during simulated dispatch. All 20 prelocated clicks succeeded. Keep matched-progress qualification open.
 
 ### Phase 418 — Windows upgrade and rollback
 
-The [installer rehearsal](specs/rust-development/evidence.md#phase-418-windows-installer-rehearsal) checks verified installers, settings, Libraries journal replay, media and independent backup restore. Local harness tests passed. Run all four launches on a disposable hosted Windows machine.
+The [installer rehearsal](specs/rust-development/evidence.md#phase-418-windows-installer-rehearsal) checks verified installers, settings, Libraries journal replay, media and independent backup restore. All four hosted Windows launches passed on the public beta and the Develop build at `f0a48a4cf`. All four used abrupt termination.
 
 ### Phase 419 — Windows engine transport
 
-[Concurrent owners](specs/rust-development/platforms.md#phase-419-concurrent-engine-owners) maintained independent playback, meters and Stop behavior on Apple silicon. Verify all three named cases with the installed Windows engine and DLL. Keep physical drivers and device loss separate.
+[Concurrent owners](specs/rust-development/platforms.md#phase-419-concurrent-engine-owners) maintained independent playback, meters and Stop behavior on Apple silicon. All three named cases and process cleanup passed with the installed Windows engine and DLL. Keep physical drivers and device loss separate.
 
 ### Phase 420 — Real projects and measured sound
 

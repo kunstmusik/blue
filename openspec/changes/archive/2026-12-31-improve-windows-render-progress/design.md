@@ -1,6 +1,6 @@
 ## Scope and ownership
 
-In the [Windows study](../../specs/rust-development/evidence.md#phase-407-desktop-integration-candidate) both click paths sometimes observed the end before dispatch. Change only the empty-read wait on the GPUI offline child's stdout. Process retains the same cancellation flag, joins and bounded drain. The reader checks cancellation before every read and still checks pipe availability before consuming bytes. Keep progress parsing, diagnostic streams, meter output, worker cancellation, sentinel, destination publication and retry unchanged.
+In the [Windows study](../../../specs/rust-development/evidence.md#phase-407-desktop-integration-candidate) both click paths sometimes observed the end before dispatch. Change only the empty-read wait on the GPUI offline child's stdout. Process retains the same cancellation flag, joins and bounded drain. The reader checks cancellation before every read and still checks pipe availability before consuming bytes. Keep progress parsing, diagnostic streams, meter output, worker cancellation, sentinel, destination publication and retry unchanged.
 
 Use a 500 microsecond standard library sleep on Windows. It costs more wakeups on a quiet pipe and cannot be unparked early. Scheduler delays can exceed the request. A blocking read alone risks hanging when a descendant keeps a writer open. Retaining a writer to signal shutdown would also suppress EOF. Reusing the existing adapter avoids new handle ownership, OS bindings or async runtimes. macOS and Linux keep the interruptible Unix stream with a timeout.
 
