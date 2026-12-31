@@ -427,13 +427,28 @@ check for incomplete results before comparing samples. No timing threshold runs
 on a hosted machine.
 
 On `develop`, select `windows_render_cancellation` to run only the
-[five offline cancellation trials](../scripts/performance/render-cancellation.py)
+[offline cancellation trials](../scripts/performance/render-cancellation.py)
 on Windows Server 2022. This overrides both other switches. Check that the
 job ran and inspect the `render-cancellation-windows` artifact even on failure.
 Each trial uses its own temporary profile, simulated GPUI input and real engine.
 The original click helper can miss the end of short renders. Check reported
 progress, worker observation, child reaping and retry audio separately.
 See the [measurement boundaries](../openspec/specs/rust-development/phase406-audio.md).
+
+After the five original series, five more use the 64-frame project and locate
+Cancel on the rendered frame after the trigger. The names `both`, `before`,
+`between` and `neither` specify when the simulated executor runs until idle
+before release. The two possible waits occur before button lookup and between
+mouse down and mouse up. All four dispatch each event in a separate GPUI
+update. Compare `neither` with `batched`, which keeps both waits off and sends
+both events in one update. Use `batched` for immediate simulated cancellation
+with a live button lookup. The original helper remains a separate control.
+Read `exchange-dispatch` as lookup start/end, down
+start/end and up start/end in microseconds from the same origin as the other
+rows. The request must happen during release. A missed window still fails the
+study, even if the destination and retry checks pass. This measures test
+dispatch with no human dwell time.
+
 Run `python -B scripts/performance/test_render_cancellation.py` to test the
 observation checks without an engine.
 

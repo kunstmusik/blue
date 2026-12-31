@@ -1,11 +1,14 @@
 //! Opt-in Phase 215b measurement. The native server streams paced null
 //! blocks during playback. Time the first buffered observation, then
 //! verify the complete capture independently after the generation fence.
+mod dispatch;
+
 use super::{
     TestAppContext, Workers, cancel_before_publication, capture, click, directory_entries, drive,
     fs, gpui, render, saved_study, verify_audio, wait_for_render_worker, wait_until,
 };
 use crate::workbench::offline::Job;
+use dispatch::Delivery;
 use gpui_kit::{
     InputEvent as _, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, VisualTestContext,
 };
@@ -293,6 +296,7 @@ enum DiskTrial {
     Publication,
     OneFrame,
     Original,
+    Dispatch(Delivery),
     Prelocated,
     Stacked,
 }
@@ -332,9 +336,10 @@ fn disk_trials(cx: &mut TestAppContext, trial: DiskTrial) {
     let path = temp.path().join("study.blue");
     assert_eq!(super::STUDY.matches(BLOCK).count(), 1);
     let study = match trial {
-        DiskTrial::Publication | DiskTrial::Original | DiskTrial::Prelocated => {
-            super::STUDY.to_owned()
-        }
+        DiskTrial::Publication
+        | DiskTrial::Original
+        | DiskTrial::Prelocated
+        | DiskTrial::Dispatch(_) => super::STUDY.to_owned(),
         DiskTrial::OneFrame => super::STUDY.replace(BLOCK, SINGLE),
         DiskTrial::Stacked => stacked_study(),
     };
@@ -363,15 +368,8 @@ fn disk_trials(cx: &mut TestAppContext, trial: DiskTrial) {
         };
         eprintln!("exchange-start,{phase},{pair},disk");
         let cancellation = if progress {
-            let (times, late) = cancel_at_progress(
-                cx,
-                &mut view,
-                &output,
-                origin,
-                phase,
-                pair,
-                matches!(trial, DiskTrial::Prelocated),
-            );
+            let (times, late) =
+                cancel_at_progress(cx, &mut view, &output, origin, phase, pair, &trial);
             if late {
                 missed.push(pair);
             }
@@ -411,6 +409,7 @@ fn disk_trials(cx: &mut TestAppContext, trial: DiskTrial) {
             DiskTrial::Publication => "disk",
             DiskTrial::OneFrame => "progress",
             DiskTrial::Original => "original64",
+            DiskTrial::Dispatch(delivery) => delivery.kind(),
             DiskTrial::Prelocated => "prelocated64",
             DiskTrial::Stacked => "stacked64",
         };
@@ -470,6 +469,14 @@ fn dispatch_cancel(view: &mut VisualTestContext, position: Point<Pixels>, job: &
 
 #[gpui::test]
 fn prelocated_cancel_uses_the_rendered_button_on_release(cx: &mut TestAppContext) {
+    check_cancel(cx, |view, job| {
+        let position = locate_cancel(view);
+        assert!(!job.cancellation().cancelled());
+        dispatch_cancel(view, position, job);
+    });
+}
+
+fn check_cancel(cx: &mut TestAppContext, gesture: impl FnOnce(&mut VisualTestContext, &Job)) {
     // Exercise the same export status and Job without an engine, even if
     // the test fails and drops the worker's startup hold.
     let (dir, _, mut view) = crate::test_support::open_score(cx, crate::test_support::SINE, true);
@@ -481,9 +488,7 @@ fn prelocated_cancel_uses_the_rendered_button_on_release(cx: &mut TestAppContext
     cx.simulate_new_path_selection(|_| Some(output.clone()));
     view.run_until_parked();
     let job = cx.read(|cx| cx.global::<Workers>().active[0].job.clone());
-    let position = locate_cancel(&mut view);
-    assert!(!job.cancellation().cancelled());
-    dispatch_cancel(&mut view, position, &job);
+    gesture(&mut view, &job);
     assert!(job.cancellation().cancelled());
     start.send(()).unwrap();
     wait_for_render_worker(cx, &mut view);
@@ -504,7 +509,7 @@ fn cancel_at_progress(
     origin: Instant,
     phase: &str,
     pair: usize,
-    prelocated: bool,
+    trial: &DiskTrial,
 ) -> ([Instant; 5], bool) {
     let directory = output.parent().unwrap();
     assert!(directory_entries(directory).is_empty());
@@ -519,7 +524,7 @@ fn cancel_at_progress(
         worker.job.clone()
     });
     job.log.lock().unwrap().progress_reports = Some(send);
-    let position = prelocated.then(|| locate_cancel(view));
+    let position = matches!(trial, DiskTrial::Prelocated).then(|| locate_cancel(view));
     release.send(()).unwrap();
     // The authored duration is four seconds. Read the raw progress pipe,
     // since the worker's coalesced 15 ms poll may miss the entire render.
@@ -539,7 +544,13 @@ fn cancel_at_progress(
         .write_all(b"sentinel")
         .unwrap();
     let click_entry = Instant::now();
-    let release_dispatch = if let Some(position) = position {
+    let mut dispatch = None;
+    let release_dispatch = if let DiskTrial::Dispatch(delivery) = trial {
+        let stages = delivery.click(view, &job);
+        let release = stages.up_start;
+        dispatch = Some(stages);
+        Some(release)
+    } else if let Some(position) = position {
         Some(dispatch_cancel(view, position, &job))
     } else {
         click(view, "offline-dismiss");
@@ -554,6 +565,9 @@ fn cancel_at_progress(
     assert!(job.cancellation().cancelled());
     wait_for_render_worker(cx, view);
     let cleanup = Instant::now();
+    if let Some(stages) = dispatch {
+        stages.report(origin, phase, pair);
+    }
     let (mut before_click, mut through_request) = (reported, reported);
     for (at, micros) in reports.try_iter() {
         if at <= click_entry {

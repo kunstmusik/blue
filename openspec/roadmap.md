@@ -1194,6 +1194,14 @@ The [installer rehearsal](specs/rust-development/evidence.md#phase-418-windows-i
 
 The [manual](../docs/manual/README.md) covers Rust setup, the first project, audio, MIDI and rendering. The [stabilization review](specs/rust-development/migration-readiness.md#phase-423-stabilization-review) lists remaining Windows, platform and performance checks. Keep the Apple silicon acquisition issue separate from installer execution. No release changes.
 
+### Phase 424 — Simulated Cancel dispatch
+
+[The Cancel study](specs/rust-development/evidence.md#phase-424-simulated-cancel-dispatch) isolated the cost of completing a GPUI update between the two simulated events. With live lookup and no explicit waits, combining the events reduced median request time on Apple silicon from 3991 to 66 µs. Preserve the original five series, separate controls, integrity checks and installed input qualification.
+
+### Phase 425 — Installed first edit
+
+Extend [installed composition measurements](changes/measure-desktop-composition-workloads/tasks.md) on the published Linux beta. Separate the first window title from the first rendered Score and subsequent edits. Control private cache state and input timing, verify the saved project, and report native graphics access separately.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.

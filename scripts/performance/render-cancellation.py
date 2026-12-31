@@ -1,4 +1,4 @@
-"""Run the five opt-in desktop cancellation trials with a provisioned engine."""
+"""Run the opt-in desktop cancellation trials with a provisioned engine."""
 
 import hashlib
 import json
@@ -10,15 +10,22 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "apps/blue"
-PREFIX = "workbench::offline::tests::authoring::exchange::lifecycle::desktop_exchange_cancel_"
+PREFIX = "workbench::offline::tests::authoring::exchange::lifecycle::"
+DISPATCH = {f"{case}_64": f"{case}64" for case in ("both", "before", "between", "neither", "batched")}
 TRIALS = {
     "original_64": "original64",
     "prelocated_64": "prelocated64",
     "stacked_64": "stacked64",
     "and_render": "disk",
     "at_progress": "progress",
+    **DISPATCH,
 }
 PAIRS = [("warmup" if i < 3 else "measured", str(i)) for i in range(23)]
+
+
+def test_name(name):
+    module = "dispatch::" if name in DISPATCH else ""
+    return f"{PREFIX}{module}desktop_exchange_cancel_{name}"
 
 
 def build():
@@ -31,7 +38,7 @@ def build():
 
 
 def validate(name, result, samples):
-    if f"test {PREFIX}{name} ... ok" not in result.splitlines():
+    if f"test {test_name(name)} ... ok" not in result.splitlines():
         raise ValueError("Missing exact passing test")
     kind = TRIALS[name]
     records = [line.split(",") for line in samples.splitlines() if line.startswith("exchange-")]
@@ -47,6 +54,10 @@ def validate(name, result, samples):
         return [row[3:] for row in series]
 
     trials = rows(kind, 15)
+    if name in DISPATCH:
+        dispatches = rows("dispatch", 9)
+    elif any(row[0] == "exchange-dispatch" for row in records):
+        raise ValueError("Unexpected dispatch observations")
     if kind != "disk":
         thresholds = rows("threshold", 10)
         retirements = rows("retirement", 7)
@@ -64,10 +75,15 @@ def validate(name, result, samples):
         release, observed, reaped, kill = retirements[i]
         if ((start, sent, done) != (trigger, request, cleanup)
                 or not 200000 <= audio <= before <= through < 4000000
-                or bool(release) != (kind == "prelocated64")
+                or bool(release) != (kind == "prelocated64" or name in DISPATCH)
                 or kill not in ("true", "false")):
             raise ValueError(f"Invalid cancellation window at pair {i}")
         dispatch = int(release) if release else click
+        if name in DISPATCH:
+            lookup, located, down, pressed, up, released_event = map(int, dispatches[i])
+            if (up != dispatch or not click <= lookup <= located <= down <= pressed
+                    <= up <= request <= released_event <= returned):
+                raise ValueError(f"Invalid dispatch timestamps at pair {i}")
         # The worker may see cancellation before Job records the request or after reap.
         if (not trigger <= click <= dispatch <= request
                 or not dispatch <= int(reaped) <= cleanup
@@ -90,7 +106,7 @@ def run(binary, out, name):
         samples = out / f"{name}.log"
         with results.open("wb") as stdout, samples.open("wb") as stderr:
             trial = subprocess.run(
-                [binary, "--ignored", "--exact", "--nocapture", "--test-threads=1", PREFIX + name],
+                [binary, "--ignored", "--exact", "--nocapture", "--test-threads=1", test_name(name)],
                 cwd=APP, env=env, stdout=stdout, stderr=stderr, timeout=300)
         output = results.read_text(encoding="utf-8", errors="replace")
         log = samples.read_text(encoding="utf-8", errors="replace")
