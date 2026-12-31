@@ -1,47 +1,33 @@
 # Blue Release Guide
 
-This guide defines the maintainer procedure and security boundary for Blue desktop packages.
+## Release Channels
 
-For standalone npm packages (`@kunstmusik/blue-data` and `@kunstmusik/blue-cli`) and the tagged `blue-projects` agent skill, see the [npm tooling release guide](npm-release-guide.md). Desktop `v*.*.*` releases and npm/skill `npm-v*` releases are independent, with separate versions, tags, GitHub Environments (`release` vs. `npm-release`), and release workflows.
+The [tagged desktop workflow](../.github/workflows/release.yml) publishes Rust desktop betas starting with Blue 3.0.0-beta.8. Version authority is [apps/blue/Cargo.toml](../apps/blue/Cargo.toml). See [installer identities](../apps/blue/packaging/README.md) and [installation and rollback](beta-installation.md). Keep the Electron package version at its own historical release. The workflow accepts only matching `v3.0.0-beta.N` tags with an Apple beta build number of 1–255. Stable releases, other series and the [npm and skill release](npm-release-guide.md) are separate.
 
-Blue's packaged release supports macOS arm64, Windows x64, and Linux x64. It
-ships Blue, its Java helper, and a revision-matched Blue Engine sidecar. Csound
-7 remains an optional runtime installation required for playback/rendering,
-and users need a Java runtime for Java-backed features. Blue can start,
-open/edit/save projects, and report Csound diagnostics without Csound.
+[Develop](../.github/workflows/develop.yml) and [PR](../.github/workflows/pr.yml) still run desktop checks, commit-specific tester packages and silent native audio checks on develop and main. An artifact can survive a later failure. Check all jobs on the same revision. Only the tagged release publisher has permission to create releases.
 
 ## Signing Policy
 
-Contributor builds, CI package checks, develop-branch artifacts, prereleases, and stable releases are unsigned. They must not require Apple Developer ID credentials, notarization credentials, Azure Trusted Signing values, or GitHub OIDC signing permissions.
+macOS uses an ad hoc signature without notarization. Windows and Linux packages are unsigned. No signing secrets are required. The `release` environment scopes the final publisher. Keep test and rehearsal runs read-only.
 
-The GitHub `release` Environment is still used as the tagged-release publisher boundary and future signing-credential scope. Because Blue currently has one maintainer, it does not require a second-person reviewer: pushing the immutable version tag is the maintainer's explicit publication decision. Signing and notarization are future work because the project does not currently fund the required signing programs and keys. `pnpm release:preflight` remains as an advisory future-readiness check and is not part of the current tagged-release gate.
+## Tagged Release Procedure
 
-## Release Channels
-
-| Channel            | Trigger                              | Signing  | Publication                                                |
-| ------------------ | ------------------------------------ | -------- | ---------------------------------------------------------- |
-| PR verification    | Pull requests to `develop` or `main` | Unsigned | Versioned GitHub Actions artifacts only; no GitHub Release |
-| Develop build      | Pushes to `develop`                  | Unsigned | Versioned GitHub Actions artifacts only; no GitHub Release |
-| Prerelease release | Immutable `vX.Y.Z-<prerelease>` tag  | Unsigned | One public GitHub prerelease after complete verification   |
-| Stable release     | Immutable `vX.Y.Z` tag               | Unsigned | One public GitHub Release after complete verification      |
-
-Do not create a tagged release from an untagged commit, a branch name, or a tag whose version does not match `packages/blue-app/package.json`.
-
-### Implemented commands
-
-| Workflow        | Implemented commands                                                                                                                                                                             |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| PR verification | Package input checks, tests, lint, target packaging, and packaged-app smoke checks; directly uploads `blue-{os}-{cputype}-{version}-pr{number}.{ext}` Actions artifacts                          |
-| Develop build   | The same package checks on pushes to `develop`; directly uploads `blue-{os}-{cputype}-{version}-{short-sha}.{ext}` Actions artifacts and creates no GitHub Release                               |
-| Tagged release  | Tag/version validation, unsigned native-package staging, verified manifest consolidation, draft creation, and final `gh release edit --draft=false` from the `release` Environment publisher job |
+1. Update the Cargo version, lockfile, reviewed inventory, installation guide and [dated changelog](changelog.md). Keep the package identities for previous releases intact. Run `pnpm rust:licenses`, check [distribution materials](../LICENSING.md#rust-dependency-and-bundle-review), and verify all platforms against the [qualification record](../openspec/specs/rust-development/platforms.md).
+2. Run `pnpm verify:release-workflows`, `node --test scripts/desktop-release.test.mjs scripts/validate-release-workflows.test.mjs scripts/verify-desktop-beta.test.mjs`, `bash apps/blue/packaging/test-identities.sh`, `pnpm test`, `pnpm lint` and `pnpm spec:check`. Exercise `node scripts/performance/beta-rollback.mjs` with the beta.7 source revision available. Keep rollback, hardware and installed results separate.
+3. Push the reviewed candidate to develop. Confirm all checks and four tester packages. Run `gh workflow run release.yml --ref develop`. Confirm the rehearsal has the same source SHA. It must build all four beta packages, verify the installed payloads, Windows engine and Linux compatibility, and skip publication. Download and unpack the release-candidate artifact into an empty folder. Run `node scripts/verify-desktop-beta.mjs local DIRECTORY FULL_COMMIT_SHA`. Inspect installer identities and test on disposable profiles.
+4. With explicit publication approval, fetch tags, check that the tag and release are unused and create an annotated tag on the exact rehearsed commit. For example, `git tag -a v3.0.0-beta.8 FULL_COMMIT_SHA -m "Blue 3.0.0-beta.8"`. Push just that tag with `git push origin refs/tags/v3.0.0-beta.8`. A push triggers publication. Never force or reuse a tag.
+5. Check the tagged build independently. It builds from the same commit, verifies the full package set and creates a draft. The publisher checks the annotated tag, draft and every remote size and digest before making the prerelease public. Download the six public files into a fresh folder and run `node scripts/verify-desktop-beta.mjs public DIRECTORY FULL_COMMIT_SHA`. Compare the tag, release, checksums and installation links. A rebuilt package may have a new digest.
+6. [Register the desktop edition](site/README.md#add-a-desktop-edition) with its exact SHA after publication. Verify the deployed installation page. Keep earlier editions and the separate npm release intact.
 
 ## Local Prerequisites
+
+The following commands cover historical Electron maintenance through beta.7. Use the [native packaging guide](../apps/blue/packaging/README.md) for current builds.
 
 Install the following before any local package build:
 
 - A Node.js version supported by the [workspace toolchain](../README.md#prerequisites)
   and the pnpm version pinned in the root `package.json` `packageManager` field.
-- Java 17+ and Maven 3+ so the Java helper can produce `blue-java.jar` and `pythonLib`.
+- Java 17+ and Maven 3+ for the independent helper. Run `mvn -f packages/blue-java/pom.xml clean verify` to build and verify `packages/blue-java/target/distribution`. Electron package commands run `pnpm --filter @blue/app java:stage` before preflight. For a manual `verify:package-inputs` run, stage the same distribution first.
 - Quarto to render the bundled user manual.
 - The platform tools required by `electron-builder` for the current host operating system.
 - For playback testing, a Java runtime and Csound 7. Blue Engine is built from this checkout and bundled.
@@ -59,7 +45,8 @@ pnpm test
 pnpm lint
 ```
 
-The implemented host-platform package and smoke commands are:
+For an interactive comparison run `pnpm --filter @blue/app dev` after the build.
+Use the following commands to check the unpacked Electron application.
 
 ```bash
 pnpm --filter @blue/app rebuild:native
@@ -78,7 +65,7 @@ pnpm --filter @blue/app release:metadata
 pnpm verify:package-inputs
 ```
 
-`release:metadata` defaults to the `development` channel. PR and develop jobs explicitly use that channel, while tagged-release package jobs derive `BLUE_RELEASE_CHANNEL` from the version: a hyphenated version uses `prerelease`, and a plain `X.Y.Z` version uses `stable`. The generated, ignored `packages/blue-app/release-metadata.json` records the application version, build time, full source revision, channel, release version, name, and notes. `electron-builder` embeds it in the ASAR for the About Blue window.
+Local Electron packaging defaults to the `development` channel. Historical tagged Electron jobs derived `BLUE_RELEASE_CHANNEL` from the version. A hyphenated version uses `prerelease`, and a plain `X.Y.Z` version uses `stable`. Rust test installers use their Cargo version and commit ID independently. The generated, ignored `packages/blue-app/release-metadata.json` records the application version, build time, full source revision, channel, release version, name, and notes. `electron-builder` embeds it in the ASAR for the About Blue window.
 
 `verify:package-inputs` runs from the repository root and validates that metadata, including its version, timestamp, full revision, required release fields, and expected channel. It also checks that the Java helper JAR, Python library, built Electron entries (including shared runtime modules), externalized workspace packages, pinned Electron version, ZeroMQ native binary, Vite externals contract, and exactly one revision/protocol/target/hash-matched Blue Engine are present before packaging. Every `package:*` script invokes it automatically after generating metadata.
 
@@ -90,28 +77,20 @@ pnpm verify:package-inputs
 
 ### Diagnosing missing prerequisites
 
-| Symptom                                                                                                     | Likely cause                                                                                                        | Corrective action                                                                                                                                         |
-| ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `verify:package-inputs` reports `[FAIL] Java helper JAR` or `Java helper Python library`                    | `@blue/java-runtime` has not been built                                                                             | `pnpm --filter @blue/java-runtime build`, then re-run `verify:package-inputs`.                                                                            |
-| `verify:package-inputs` reports `[FAIL] Externalized workspace package @blue/data` or `@blue/engine-client` | Workspace packages have not been built                                                                              | `pnpm --filter @blue/data build` and `pnpm --filter @blue/engine-client build` if present, then re-run.                                                   |
-| `verify:package-inputs` reports a missing Electron main, preload, renderer, or shared runtime output        | `packages/blue-app` build has not completed                                                                         | `pnpm --filter @blue/app build`, then re-run.                                                                                                             |
-| `verify:package-inputs` reports an Electron pin mismatch                                                    | The app manifest and the [package-input verifier](../scripts/verify-package-inputs.mjs) disagree on the runtime pin | Align the manifest, verifier, installed Electron, and native addon rebuild before packaging.                                                              |
-| `verify:package-inputs` reports `[FAIL] Native ZeroMQ .node binary`                                         | `zeromq` has not been rebuilt for Electron                                                                          | `pnpm --filter @blue/app rebuild:native`, then re-run.                                                                                                    |
-| `verify:packaged-app` reports `[FAIL] Java helper JAR not found` from inside the packaged app               | electron-builder did not copy `assets/java/*` to installed `resources/assets/java`                                  | Inspect the unpacked application's `Resources/assets/java` directory; rebuild after confirming the assets exist in `packages/blue-app/assets/java`.       |
-| The packaged application launches but an engine operation reports Csound unavailable                        | Csound 7 is not installed or cannot be loaded                                                                       | Install Csound 7, then use Realtime Render settings to retry the compatibility probe. Blue Engine itself is bundled and must not be installed separately. |
-| A local package unexpectedly attempts signing                                                               | The unsigned builder configuration was changed or signing variables were exported in the shell                      | Restore `mac.identity: null` in `packages/blue-app/electron-builder.yml` and clear signing variables for the unsigned default path.                       |
+| Symptom                                                                                                     | Likely cause                                                                                                        | Corrective action                                                                                                                                          |
+| ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `verify:package-inputs` reports `JAVA_STAGE_MISMATCH`                                                       | The staged Java helper is missing or differs from the Maven distribution                                            | Run `mvn -f packages/blue-java/pom.xml clean verify` and `pnpm --filter @blue/app java:stage` before retrying.                                             |
+| `verify:package-inputs` reports `[FAIL] Externalized workspace package @blue/data` or `@blue/engine-client` | Workspace packages have not been built                                                                              | `pnpm --filter @blue/data build` and `pnpm --filter @blue/engine-client build` if present, then re-run.                                                    |
+| `verify:package-inputs` reports a missing Electron main, preload, renderer, or shared runtime output        | `packages/blue-app` build has not completed                                                                         | `pnpm --filter @blue/app build`, then re-run.                                                                                                              |
+| `verify:package-inputs` reports an Electron pin mismatch                                                    | The app manifest and the [package-input verifier](../scripts/verify-package-inputs.mjs) disagree on the runtime pin | Align the manifest, verifier, installed Electron, and native addon rebuild before packaging.                                                               |
+| `verify:package-inputs` reports `[FAIL] Native ZeroMQ .node binary`                                         | `zeromq` has not been rebuilt for Electron                                                                          | `pnpm --filter @blue/app rebuild:native`, then re-run.                                                                                                     |
+| `verify:packaged-app` reports `[FAIL] Java helper JAR not found` from inside the packaged app               | electron-builder did not copy `dist/java/*` to installed `resources/assets/java`                                    | Inspect the unpacked application's `Resources/assets/java` directory; rebuild after checking `packages/blue-app/dist/java` against the Maven distribution. |
+| The packaged application launches but an engine operation reports Csound unavailable                        | Csound 7 is not installed or cannot be loaded                                                                       | Install Csound 7, then use Realtime Render settings to retry the compatibility probe. Blue Engine itself is bundled and must not be installed separately.  |
+| A local package unexpectedly attempts signing                                                               | The unsigned builder configuration was changed or signing variables were exported in the shell                      | Restore `mac.identity: null` in `packages/blue-app/electron-builder.yml` and clear signing variables for the unsigned default path.                        |
 
 ## Publication credentials
 
-The active release workflows publish unsigned packages. Use
-`pnpm release:preflight -- --scope publish --advisory` to check local publishing
-readiness without printing credential values. Platform signing configuration is
-documented in the [release feature quickstart](../specs/062-app-release-builds/quickstart.md).
-
-| Variable       | Purpose                                                                                 | Exact expected format                                                                                                                                      | Storage and scope                                                                                                                                                                                                                                 | Consuming workflow or command                                                                                                                                                              |
-| -------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `GITHUB_TOKEN` | Check for an existing release and publish the verified tagged release                   | Opaque job token generated by GitHub Actions; no project-defined value or fixed textual shape                                                              | Generated automatically for each Actions job; never add it as a repository or Environment secret. The validation job receives `contents: read`; only the `publish-release` job in the protected `release` Environment receives `contents: write`. | Current `.github/workflows/release.yml` `validate-version` and `publish-release` jobs                                                                                                      |
-| `GH_TOKEN`     | Authenticate optional local duplicate-release checks or local `gh` publication commands | Non-empty opaque token accepted by GitHub CLI; permissions must match the local operation (`contents: read` for checks, `contents: write` for publication) | Maintainer's local shell environment or GitHub CLI credential store only; never commit it and do not add it to PR or develop workflows                                                                                                            | Current advisory `pnpm release:preflight -- --scope publish`; optional local `gh` commands only. GitHub Actions maps its generated `GITHUB_TOKEN` to `GH_TOKEN` for the publisher command. |
+Use the job-scoped GitHub token for releases. Never add user tokens to repository files or package jobs. The public download verifier reads public metadata without authentication.
 
 ## GitHub Configuration
 
@@ -123,90 +102,28 @@ Configure it under **Repository Settings → Environments → release**:
 2. Under **Deployment branches and tags**, select **Selected branches and tags**, add a **Tag** rule for `v*.*.*`, and do not add a branch rule. This admits both `vX.Y.Z` and hyphenated prerelease tags such as `v3.0.0-beta.1`.
 3. Do not add current signing secrets. Scope any future signing values to the protected release Environment.
 
-With no required reviewer, pushing a matching version tag is the deliberate release action. The three unsigned package jobs must succeed before `publish-release` receives `contents: write`; that job then verifies the complete checksummed asset set, stages a draft, marks it as a prerelease when the tag has a suffix, and publishes it. If Blue gains another active maintainer, add a required reviewer and enable **Prevent self-review** as an optional policy hardening step.
+The environment can narrow deployment to tags. The workflow independently restricts publication to new annotated Rust beta tags that match Cargo. Only the publisher receives write access, after the three platforms, AppImage compatibility and asset verification succeed. Its draft must match all six expected files before publication as a prerelease.
 
-`GITHUB_TOKEN` is injected by GitHub Actions. Do not create, store, or substitute a personal access token for normal artifact publication. PR, develop, and tagged-release package jobs receive `contents: read`; only the tagged-release publisher job receives `contents: write`.
+GitHub Actions supplies the job token. Keep credentials out of application builds and fork validation.
 
 The PR and develop workflows must not reference the `release` Environment. Pull requests from forks and Dependabot must remain able to run secret-free validation.
 
 ## Develop Actions Artifact Procedure
 
-1. Push the intended source revision to `develop`.
-2. Wait for the macOS arm64, Windows x64, and Linux x64 jobs in `.github/workflows/develop.yml`.
-3. Confirm the Actions artifacts use these exact forms:
-   - `blue-macos-arm64-{version}-{short-sha}.dmg`
-   - `blue-windows-x64-{version}-{short-sha}.exe`
-   - `blue-linux-x64-{version}-{short-sha}.AppImage`
-   - `blue-linux-x64-{version}-{short-sha}.deb`
-4. Download at least one artifact on its matching platform and run the packaged-app smoke validation:
-   ```bash
-   pnpm --filter @blue/app verify:packaged-app -- --package-dir <unpacked-dir>
-   ```
-5. Confirm the workflow created no GitHub Release and used no production credentials.
+1. Choose a run for the intended commit on `develop` or `main`.
+   Check the desktop verification and installer jobs separately.
+2. Follow the [Rust test installer instructions](../apps/blue/packaging/README.md)
+   for the matching platform. The filenames include the desktop crate version
+   and abbreviated revision. PR builds also include the PR number.
+3. Check the packaged probes, resources and notices. Record interactive
+   testing and physical audio results separately. The Electron smoke commands
+   above apply only to a separate Electron build.
 
-Develop artifacts are retained by GitHub Actions for 30 days. They are not release assets and are never promoted in place; every prerelease or stable tag always triggers a fresh build.
+Test installers expire after 14 days. Every tagged release builds fresh packages.
 
 ## Blue 3.0.0 desktop acceptance
 
-Before creating the immutable stable tag, run the same local preflight used
-by the tagged workflow. To check the outstanding sign-offs before the version bump, run
-`node packages/blue-app/scripts/verify-release-version.mjs --tag v3.0.0 --app-version 3.0.0 --allow-no-gh-token`.
-Record the results of the physical audio, native desktop, and candidate
-verification in the [desktop audio qualification checklist](desktop-audio-qualification.md).
-Each named row needs one checked sign-off with an evidence link. Maintainers
-must review the linked traces and measurements before checking a row. Prerelease
-builds stay available for collecting evidence. Runtime eligibility depends on
-the negotiated engine capabilities and the active session.
-
-Also run the existing manual acceptance checks on the same candidate revision
-on macOS arm64, Windows x64, and Linux x64. Record the package hash and results.
-
-- [ ] Launch the extracted package offline. Follow the installed manual and
-      opcode links, open a legacy project, run a Python generator and a Java-backed
-      example, test physical MIDI input and output, save a copy and reopen it.
-      Exercise native paths and missing-runtime diagnostics. See the
-      [manual acceptance steps](../specs/114-integrate-blue-manual/quickstart.md).
-- [ ] Check [mixer latency](../specs/111-mixer-mute-solo/quickstart.md) with
-      physical loopback, 100 warmed transitions on timeline and Blue Live, the
-      32-source/64-Send and over-256-route projects, and settling within 100 ms.
-      Run the [native mixer checks](../specs/118-mixer-optimization/quickstart.md)
-      on Windows and Linux and preserve results for the representative projects.
-
-## Tagged Release Procedure
-
-This procedure covers both prereleases and stable releases. Beta and release-candidate builds use the same verified packaging pipeline; the prerelease identifier communicates the maturity:
-
-- Use versions such as `3.0.0-beta.1`, `3.0.0-beta.2`, and `3.0.0-beta.3` while collecting broader beta feedback.
-- Use `3.0.0-rc.1`, `3.0.0-rc.2`, and so on when the candidate is intended to become the final release unless a release-blocking defect is found.
-- Publish the final stable release as `3.0.0`, without a prerelease suffix.
-
-Every hyphenated version is published as a GitHub prerelease. Release tags use a SemVer core plus dot-separated prerelease identifiers; build metadata after a `+` is intentionally not used for publication tags. There is no special CI branch for beta versus RC, and a published tag is immutable: move to the next identifier instead of reusing a tag.
-
-1. Update `@blue/app` to the intended version and add its changelog entry following [Maintaining the changelog](changelog.md). For example, set `packages/blue-app/package.json` to `3.0.0-beta.1` and add the matching dated entry.
-2. Run the clean local validation commands, including an unsigned host package and packaged-app smoke check.
-3. Confirm the candidate commit has passed the cross-platform develop workflow and any required pull-request checks.
-4. Locally verify the tag/version agreement before pushing:
-   ```bash
-   pnpm --filter @blue/app verify:release-version -- \
-       --tag vX.Y.Z[-prerelease] --app-version X.Y.Z[-prerelease] \
-       --repository <owner/repo> --allow-no-gh-token
-   ```
-5. Create an annotated, immutable `vX.Y.Z[-prerelease]` tag matching the app version and push it. For the example above:
-   ```bash
-   git tag -a v3.0.0-beta.1 -m "Blue 3.0.0-beta.1"
-   git push origin v3.0.0-beta.1
-   ```
-6. Wait for all target package jobs to report success:
-   - **macOS**: produces an unsigned arm64 DMG.
-   - **Windows**: produces an unsigned NSIS installer for x64.
-   - **Linux**: produces checksummed AppImage and Debian packages.
-7. No approval prompt is expected for the current single-maintainer policy; after all package jobs succeed, confirm that the `publish-release` job starts automatically in the `release` Environment.
-8. The final publisher downloads and validates exactly `blue-macos-arm64-X.Y.Z[-prerelease].dmg`, `blue-windows-x64-X.Y.Z[-prerelease].exe`, `blue-linux-x64-X.Y.Z[-prerelease].AppImage`, and `blue-linux-x64-X.Y.Z[-prerelease].deb`.
-9. The publisher requires verified checksums, matching version/source metadata, and no missing, duplicate, or unexpected package. It then creates a draft GitHub Release with the native-package filenames, `checksums-sha256.txt`, and `release-manifest.json`. A hyphenated version is marked as a prerelease; a plain `X.Y.Z` version is published as stable.
-10. Once the release is public, [register the desktop manual](site/README.md#add-a-desktop-edition) on `develop` with the published tag and its full commit SHA. The release notes link directly to `https://kunstmusik.github.io/blue/manual/<tag>/installation.html`. This page becomes available after Documentation Pages deploys the catalog update. Verify the link and source revision before updating the product site. Deploy the product site with the same release version and check its Installation Guide link too.
-11. Add the matching [changelog entry](changelog.md#publishing-on-github) to the GitHub release body. Inspect the published release from a clean machine for each supported platform before announcing it. Because local and CI builds do not carry `com.apple.quarantine`, verify the downloaded (quarantined) macOS DMG flow matches the documented macOS first-launch instructions. If testing finds a defect, fix it and publish a new tag such as `v3.0.0-beta.2` or `v3.0.0-rc.2`; do not overwrite `v3.0.0-beta.1`. After the final candidate is accepted, publish a fresh stable tag `v3.0.0`.
-
-The final publisher is the only workflow job allowed to create or publish a tagged GitHub Release. It validates the exact expected artifact manifest, stages the release as a draft with all native packages, checksums, and manifest metadata attached, then publishes it. No individual platform job may publish a release asset by itself.
+Review [installed recovery](../scripts/performance/README-installed-profile-rollback.md) and [candidate evidence](../openspec/specs/rust-development/migration-readiness.md). Stop for data loss, failed recovery, unintended execution, unresolved distribution issues or significant unexplained audio differences. Identify untested hardware in the notes.
 
 ## Failure Recovery
 
@@ -229,8 +146,6 @@ The final publisher is the only workflow job allowed to create or publish a tagg
 
 This release system does not add automatic in-app updates, bundle Csound,
 bundle a Java runtime, ship Windows arm64, or add extra Linux package formats.
-Blue Engine is bundled. Signed release credentials remain a release-policy
-concern; the nested engine signing hook and engine-only entitlement are ready
-for a configured macOS identity.
+Blue Engine is bundled. The Rust workflow has no production signing or notarization configuration.
 
 Desktop `v*.*.*` releases and standalone npm/skill `npm-v*` releases (`@kunstmusik/blue-data`, `@kunstmusik/blue-cli`, and `skills/blue-projects`) are also independent; npm publication uses separate versions, `npm-v*` tags, the `npm-release` Environment, and the [npm tooling release guide](npm-release-guide.md).

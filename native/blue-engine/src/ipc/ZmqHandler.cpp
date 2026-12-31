@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <string>
 #include <string_view>
@@ -25,10 +26,6 @@
 namespace blue {
 
 namespace {
-
-std::string tcpEndpointForPort(int port) {
-    return "tcp://127.0.0.1:" + std::to_string(port);
-}
 
 bool parseNamePayload(const std::string& payload, std::string& name) {
     const size_t terminator = payload.find('\0');
@@ -76,6 +73,13 @@ void appendUint64LE(std::string& output, uint64_t value) {
     }
 }
 
+void appendFloatLE(std::string& output, float value) {
+    static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    appendUint32LE(output, bits);
+}
+
 void appendDoubleLE(std::string& output, double value) {
     uint64_t bits = 0;
     std::memcpy(&bits, &value, sizeof(bits));
@@ -107,6 +111,7 @@ void writeDoubleLE(char* dst, double value) {
 
 // Documented protocol maximums for batch channel commands (batch-channels-v1).
 constexpr uint16_t BATCH_MAX_CHANNELS = 256;
+constexpr uint16_t QUALIFIED_MAX_CHANNELS = 4096;
 constexpr uint16_t BATCH_MAX_NAME_BYTES = 63;  // fits the 64-byte shm field
 
 struct BatchChannelEntry {
@@ -120,17 +125,19 @@ struct BatchChannelEntry {
 // are rejected so entry order never becomes meaning-bearing. Returns false
 // with a diagnostic instead of applying any write.
 bool parseBatchChannelPayload(
-    const std::string& payload,
+    std::string_view payload,
     bool withValues,
     std::vector<BatchChannelEntry>& entries,
-    std::string& errorMessage) {
+    std::string& errorMessage,
+    size_t minimum = 1,
+    size_t maximum = BATCH_MAX_CHANNELS) {
     if (payload.size() < 2) {
         errorMessage = "BATCH payload truncated before count";
         return false;
     }
     const size_t count = static_cast<size_t>(static_cast<unsigned char>(payload[0]))
         | (static_cast<size_t>(static_cast<unsigned char>(payload[1])) << 8);
-    if (count == 0 || count > BATCH_MAX_CHANNELS) {
+    if (count < minimum || count > maximum) {
         errorMessage = "BATCH channel count out of bounds";
         return false;
     }
@@ -159,7 +166,7 @@ bool parseBatchChannelPayload(
         }
         const size_t nameOffset = offset;
         BatchChannelEntry entry;
-        entry.name.assign(payload, offset, nameLength);
+        entry.name = payload.substr(offset, nameLength);
         offset += nameLength;
         if (entry.name.find('\0') != std::string::npos) {
             errorMessage = "BATCH channel name contains NUL";
@@ -265,6 +272,16 @@ Response responseForAutomationPrepareError(AutomationPrepareError status) {
         std::string("[") + automationPrepareErrorName(status) + "] automation definition rejected");
 }
 
+std::vector<std::pair<std::string, double>> takeChannelValues(
+    std::vector<BatchChannelEntry>& entries) {
+    std::vector<std::pair<std::string, double>> values;
+    values.reserve(entries.size());
+    for (auto& entry : entries) {
+        values.emplace_back(std::move(entry.name), entry.value);
+    }
+    return values;
+}
+
 CsoundEngine::ChannelWriteResult setBatchChannels(CsoundEngine& engine, const std::string& payload,
                                                  bool requirePerforming = false) {
     std::vector<BatchChannelEntry> entries;
@@ -272,12 +289,7 @@ CsoundEngine::ChannelWriteResult setBatchChannels(CsoundEngine& engine, const st
     if (!parseBatchChannelPayload(payload, true, entries, errorMessage)) {
         return {CsoundEngine::ChannelWriteStatus::Rejected, {}, std::move(errorMessage)};
     }
-    std::vector<std::pair<std::string, double>> channelValues;
-    channelValues.reserve(entries.size());
-    for (auto& entry : entries) {
-        channelValues.emplace_back(std::move(entry.name), entry.value);
-    }
-    return engine.writeChannels(std::move(channelValues), requirePerforming);
+    return engine.writeChannels(takeChannelValues(entries), requirePerforming);
 }
 
 }  // namespace
@@ -294,22 +306,25 @@ ZmqHandler::ZmqHandler(CsoundEngine& engine, SharedMemory& shm, std::string laun
 
 ZmqHandler::~ZmqHandler() {
     engine_.setStateChangeCallback(nullptr);
+    if (curve_) zmq_ctx_shutdown(context_);
     if (controlSocket_) {
         zmq_close(controlSocket_);
     }
     if (pubSocket_) {
         zmq_close(pubSocket_);
     }
+    curve_.reset();
     if (context_) {
         zmq_ctx_destroy(context_);
     }
 }
 
-bool ZmqHandler::bind(int port, int pubPort) {
-    return bind(tcpEndpointForPort(port), tcpEndpointForPort(pubPort));
-}
-
-bool ZmqHandler::bind(const std::string& controlEndpoint, const std::string& pubEndpoint) {
+bool ZmqHandler::bind(const std::string& controlEndpoint, const std::string& pubEndpoint,
+                      const CurveCredentials* credentials) {
+    if (!context_ || controlSocket_ || pubSocket_) return false;
+    const bool local = !credentials && controlEndpoint.rfind("inproc://", 0) == 0 &&
+                       pubEndpoint.rfind("inproc://", 0) == 0;
+    if (!local && !validServerEndpoints(controlEndpoint, pubEndpoint, credentials != nullptr)) return false;
     controlSocket_ = zmq_socket(context_, ZMQ_REP);
     if (!controlSocket_) {
         std::fprintf(stderr, "Failed to create ZMQ control socket\n");
@@ -325,6 +340,14 @@ bool ZmqHandler::bind(const std::string& controlEndpoint, const std::string& pub
     const int linger = 0;
     zmq_setsockopt(controlSocket_, ZMQ_LINGER, &linger, sizeof(linger));
     zmq_setsockopt(pubSocket_, ZMQ_LINGER, &linger, sizeof(linger));
+
+    if (credentials) {
+        curve_ = std::make_unique<CurveServer>();
+        if (!curve_->configure(context_, controlSocket_, pubSocket_, *credentials)) {
+            std::fprintf(stderr, "Failed to initialize TCP authentication\n");
+            return false;
+        }
+    }
 
     if (zmq_bind(controlSocket_, controlEndpoint.c_str()) != 0) {
         const int error = zmq_errno();
@@ -352,11 +375,10 @@ bool ZmqHandler::processOne() {
         return false;
     }
 
-    zmq_pollitem_t item;
-    item.socket = controlSocket_;
-    item.fd = 0;
-    item.events = ZMQ_POLLIN;
-    item.revents = 0;
+    zmq_pollitem_t items[] = {
+        {controlSocket_, 0, ZMQ_POLLIN, 0},
+        {curve_ ? curve_->socket() : nullptr, 0, ZMQ_POLLIN, 0},
+    };
 
     // ZeroMQ sockets are thread-affine. A bounded poll keeps requestShutdown
     // safe from signal and owner-monitor threads without sending on an
@@ -382,7 +404,7 @@ bool ZmqHandler::processOne() {
         }
     }
 
-    int rc = zmq_poll(&item, 1, pollTimeout);
+    int rc = zmq_poll(items, curve_ ? 2 : 1, pollTimeout);
     if (rc == -1) {
         if (zmq_errno() == EINTR) {
             publishPendingStateSnapshots();
@@ -392,7 +414,13 @@ bool ZmqHandler::processOne() {
         return false;
     }
 
-    if (!(item.revents & ZMQ_POLLIN)) {
+    // Service one handshake per poll without starving commands, owner exit
+    // or meters. Never continue listening after an authentication fault.
+    if (curve_ && (items[1].revents & ZMQ_POLLIN) && !curve_->answer()) {
+        std::fprintf(stderr, "TCP authentication service failed\n");
+        return false;
+    }
+    if (!(items[0].revents & ZMQ_POLLIN)) {
         publishPendingStateSnapshots();
         publishMetersIfDue();
         return !shutdownRequested_.load(std::memory_order_relaxed);
@@ -435,6 +463,13 @@ bool ZmqHandler::processOne() {
         }
     };
 
+    const auto resetGateWrites = [this](bool live) {
+        gateWriterLive_ = live;
+        gateWriteId_ = 0;
+        gateWrites_ = {};
+        gateWriteCursor_ = 0;
+    };
+
     Response resp;
 
     if (!parsed) {
@@ -459,15 +494,77 @@ bool ZmqHandler::processOne() {
                 }
                 if (req.command != Command::START ? engine_.create() : engine_.start()) {
                     gateWriter_ = req.payload;
-                    gateWriterLive_ = req.command == Command::START;
-                    gateWriteId_ = 0;
-                    gateWrites_ = {};
-                    gateWriteCursor_ = 0;
+                    qualifiedStartupOwner_ = req.command == Command::CREATE_OWNED_ENGINE;
+                    resetGateWrites(req.command == Command::START);
                     resp = Response::ok();
                 } else {
                     resp = Response::error(engine_.getLastError());
                 }
                 break;
+
+            case Command::START_QUALIFIED: {
+                const size_t writerBytes = 16;
+                if (req.payload.size() < writerBytes) {
+                    resp = Response::error("Qualified startup is missing its writer identity");
+                    break;
+                }
+                std::vector<BatchChannelEntry> entries;
+                std::string error;
+                const auto seeds = std::string_view(req.payload).substr(writerBytes);
+                if (!parseBatchChannelPayload(seeds, true, entries, error, 0, QUALIFIED_MAX_CHANNELS)) {
+                    resp = Response::error(error);
+                    break;
+                }
+                if (!qualifiedStartupOwner_ || gateWriter_.size() != writerBytes ||
+                    req.payload.compare(0, writerBytes, gateWriter_) != 0) {
+                    resp = Response::error("Qualified startup writer does not own this engine");
+                    break;
+                }
+                qualifiedStartupOwner_ = false;
+                const auto values = takeChannelValues(entries);
+                if (engine_.start(&values)) {
+                    resetGateWrites(true);
+                    resp = Response::ok();
+                } else {
+                    resp = Response::error(engine_.getLastError());
+                }
+                break;
+            }
+
+            case Command::PREPARE_METER_WINDOWS:
+                if (!qualifiedStartupOwner_) {
+                    resp = Response::error("Meter windows require an owned ordinary engine");
+                } else if (engine_.prepareMeterWindows(req.payload)) {
+                    resp = Response::ok();
+                } else {
+                    resp = Response::error(engine_.getLastError());
+                }
+                break;
+
+            case Command::READ_METER_WINDOWS: {
+                if (req.payload.size() != 16) {
+                    resp = Response::error("Invalid meter window read request");
+                    break;
+                }
+                const auto passId = readUint64LE(req.payload.data());
+                const auto ack = readUint64LE(req.payload.data() + 8);
+                auto frame = engine_.readMeterWindows(passId, ack);
+                if (!frame) {
+                    resp = Response::error("Meter window pass or acknowledgement does not match");
+                    break;
+                }
+                std::string bytes;
+                bytes.reserve(16 + frame->lanes.size() * 3 * sizeof(float));
+                appendUint64LE(bytes, passId);
+                appendUint64LE(bytes, frame->sequence);
+                for (const auto &lane : frame->lanes) {
+                    appendFloatLE(bytes, lane.rms);
+                    appendFloatLE(bytes, lane.peak);
+                    appendFloatLE(bytes, lane.maxPeak);
+                }
+                resp = Response::ok(std::move(bytes));
+                break;
+            }
 
             case Command::COMPILE_ORC: {
                 CsoundEngine::ChannelWriteReceipt retired;
@@ -482,7 +579,7 @@ bool ZmqHandler::processOne() {
             }
 
             case Command::READ_SCORE:
-                if (engine_.readScore(req.payload)) {
+                if (engine_.readScore(req.payload, qualifiedStartupOwner_)) {
                     resp = Response::ok();
                 } else {
                     resp = Response::error(engine_.getLastError());
@@ -498,12 +595,14 @@ bool ZmqHandler::processOne() {
                 break;
 
             case Command::STOP:
+                qualifiedStartupOwner_ = false;
                 gateWriter_.clear();
                 engine_.stop();
                 resp = Response::ok();
                 break;
 
             case Command::DESTROY_ENGINE:
+                qualifiedStartupOwner_ = false;
                 gateWriter_.clear();
                 engine_.destroy();
                 resp = Response::ok();
@@ -1160,7 +1259,15 @@ std::string ZmqHandler::serializeStateSnapshot(const EngineStateSnapshot &snapsh
     json += "\"sampleRate\":" + std::to_string(snapshot.sampleRate) + ",";
     json += "\"ksmps\":" + std::to_string(snapshot.ksmps) + ",";
     json += "\"sequence\":" + std::to_string(snapshot.sequence) + ",";
-    json += "\"lastError\":\"" + escapeJsonString(snapshot.lastError) + "\"";
+    json += "\"passId\":" + std::to_string(snapshot.passId) + ",";
+    json += "\"csoundErrors\":";
+    json += snapshot.csoundErrors ? std::to_string(*snapshot.csoundErrors) : "null";
+    if (snapshot.stopReason == EngineStopReason::FAILED) {
+        json += snapshot.failureReason == EngineFailureReason::CSOUND_ERRORS
+                    ? ",\"failureReason\":\"csound-errors\""
+                    : ",\"failureReason\":\"other\"";
+    }
+    json += ",\"lastError\":\"" + escapeJsonString(snapshot.lastError) + "\"";
     json += "}";
     return json;
 }

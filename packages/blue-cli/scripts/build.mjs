@@ -1,8 +1,8 @@
 import fs from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { runJavaMaven } from '../../blue-java/scripts/maven.mjs';
 
 const rootDir = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const outFile = path.join(rootDir, 'dist', 'blue-cli.cjs');
@@ -37,37 +37,10 @@ await build({
 fs.chmodSync(outFile, 0o755);
 
 const javaRoot = path.resolve(rootDir, '../blue-java');
-execFileSync(process.platform === 'win32' ? 'mvn.cmd' : 'mvn', ['-q', '-DskipTests', 'package'], {
-  cwd: javaRoot,
-  stdio: 'inherit',
-  shell: process.platform === 'win32',
-});
-const runtimeRoot = path.join(rootDir, 'dist/java');
-fs.mkdirSync(runtimeRoot, { recursive: true });
-fs.copyFileSync(
-  path.join(javaRoot, 'target/blue-java.jar'),
-  path.join(runtimeRoot, 'blue-java.jar'),
-);
-fs.cpSync(
-  path.join(javaRoot, 'src/main/resources/jython/pythonLib'),
-  path.join(runtimeRoot, 'pythonLib'),
-  { recursive: true },
-);
-fs.cpSync(path.resolve(rootDir, '../../LICENSES'), path.join(runtimeRoot, 'licenses'), {
+runJavaMaven(['-q', '-DskipTests=false', '-Dmaven.test.skip=false', 'verify']);
+fs.cpSync(path.join(javaRoot, 'target/distribution'), path.join(rootDir, 'dist/java'), {
   recursive: true,
 });
-fs.cpSync(path.join(javaRoot, 'src/main/java'), path.join(runtimeRoot, 'source/java'), {
-  recursive: true,
-});
-fs.copyFileSync(path.join(javaRoot, 'pom.xml'), path.join(runtimeRoot, 'source/pom.xml'));
-const notices = fs
-  .readFileSync(path.resolve(rootDir, '../blue-app/assets/java/THIRD_PARTY_NOTICES.md'), 'utf8')
-  .replaceAll('../../licenses/', 'licenses/')
-  .replace(
-    "Full Java dependency license texts are in the installed application's `Resources/licenses/` directory.",
-    'Full Java dependency license texts are in the adjacent licenses directory. Blue helper Java source and Maven dependency coordinates are in source/.',
-  );
-fs.writeFileSync(path.join(runtimeRoot, 'THIRD_PARTY_NOTICES.md'), notices);
 
 const attributionRoot = path.join(rootDir, 'dist/attribution');
 fs.mkdirSync(attributionRoot, { recursive: true });

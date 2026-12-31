@@ -1,3 +1,4 @@
+#include "automation/AutomationManager.h"
 #include "engine/MixerRevisionPublication.h"
 #include "protocol/MixerRevisionProtocol.h"
 
@@ -14,6 +15,140 @@ void require(bool condition, const char *message) {
   if (!condition) {
     std::cerr << message << '\n';
     std::exit(1);
+  }
+}
+
+// Publish only between performed blocks. Predict the first eligible frame
+// from this driver rather than from the receipt or the output correction.
+void testFirstEligibleStereoMove() {
+  MixerStartup startup;
+  startup.chains = {{0, 1, 2}};
+  startup.stereo[0] = startup.stereo[2] = true;
+  startup.coldBank = true;
+  auto mixer = std::make_unique<MixerRevisionPublication>(31, std::move(startup));
+  unsigned compilations = 0;
+  require(mixer->start(48000, {}, {}, [&](auto, const auto &, auto &, auto &) {
+    ++compilations;
+    return MixerOutcome::Failed;
+  }) && mixer->bind(), "could not bind the stereo move study");
+  const auto block = [&](uint64_t frame, const MixerChains &expected, bool correction) {
+    mixer->beginBlock(frame);
+    mixer->prepareControls();
+    require(mixer->smoothTopology() == correction, "missing or repeated move correction");
+    require(mixer->count(0) == 3, "lost or duplicated a processor");
+    for (unsigned i = 0; i < 3; ++i)
+      require(mixer->entry(0, i).slot == expected[0][i], "wrong order on the eligible block");
+    mixer->markMixerComplete();
+    return mixer->completeBlock(true);
+  };
+
+  const MixerChains original{{0, 1, 2}}, moved{{1, 0, 2}};
+  block(0, original, false);
+  for (uint64_t id = 1; id <= 3; ++id) {
+    const MixerRevisionFence fence{"delay", 31, id, id - 1, id + 1};
+    const auto &order = id % 2 ? moved : original;
+    const uint64_t frame = (id * 3 - 1) * 64;
+    require(mixer->prepare({fence, order}).outcome == MixerOutcome::Prepared, "prepare move");
+    block(frame - 64, id % 2 ? original : moved, false);
+    require(mixer->publish(fence).outcome == MixerOutcome::Pending, "publish move");
+    require(block(frame, order, true) == id, "move missed the first eligible block");
+    const auto receipt = mixer->inspect(fence);
+    require(receipt.outcome == MixerOutcome::Applied && receipt.sampleFrame == frame &&
+            receipt.audibleRevision == id, "incorrect move receipt");
+    block(frame + 64, order, false);
+  }
+  const auto status = mixer->status();
+  require(compilations == 0 && status.activeOwners == 3 && status.released == 0 &&
+          status.highWater == 3, "a pure move replaced or retired a processor");
+}
+
+// A later placement can replace the active plan while the knob backlog
+// still contains older values. Only the superseded port should be silenced.
+void testQueuedPreviewAcrossAdoptions(bool complete) {
+  MixerStartup startup;
+  startup.chains = {{0, 1}};
+  startup.controls[0] = {"gain", "other"};
+  startup.strings[0] = {"label"};
+  auto mixer = std::make_unique<MixerRevisionPublication>(32, std::move(startup));
+  double gain = 0.75, other = 1;
+  char buffer[128] = "start";
+  char *data = buffer;
+  const size_t capacity = sizeof(buffer);
+  require(mixer->start(48000, [&](const auto &name) { return name == "gain" ? &gain : &other; },
+                       [&](const auto &) { return MixerStringChannel{&data, &capacity}; }) &&
+          mixer->bind(), "could not bind the preview fixture");
+  uint64_t frame = 0;
+  const auto block = [&](bool visited = true) {
+    mixer->beginBlock(frame);
+    mixer->prepareControls();
+    if (visited)
+      mixer->markMixerComplete();
+    frame += 64;
+    return mixer->completeBlock(true);
+  };
+  block();
+  const auto enqueue = [&](uint64_t request, const char *port, double value, const char *text = nullptr) {
+    const MixerRevisionFence fence{"preview", 32, request, 0, request};
+    require(mixer->writeControl({fence, 0, port, text != nullptr, text ? text : "", value}).outcome ==
+                MixerOutcome::Pending, "could not queue preview");
+  };
+  if (!complete) {
+    enqueue(1, "gain", 0.25);
+    block();
+    require(gain == 0.25, "the preview did not sound before cancellation");
+    enqueue(2, "gain", 0.75);
+    const MixerRevisionFence decline{"preview", 32, 3, 0, 3};
+    require(mixer->prepare({decline, {{1, 0}}}).outcome == MixerOutcome::Prepared &&
+            mixer->writeControl({decline, 0, "gain", false, "", 0.5}).outcome == MixerOutcome::Prepared &&
+            mixer->publish(decline).outcome == MixerOutcome::Pending, "could not stage the declined gain");
+    block(false);
+    require(mixer->inspect(decline).outcome == MixerOutcome::Unsupported && gain == 0.25,
+            "the declined gain did not roll back");
+    block();
+    require(gain == 0.75, "failed adoption consumed a queued cancellation");
+    return;
+  }
+  enqueue(1, "other", 0.625);
+  enqueue(2, "gain", 0.125);
+  enqueue(3, "label", 0, "older");
+  enqueue(4, "gain", 0.375);
+  const MixerRevisionFence change{"preview", 32, 5, 0, 5};
+  require(mixer->prepare({change, {{1, 0}}}).outcome == MixerOutcome::Prepared &&
+          mixer->writeControl({change, 0, "gain", false, "", 0.5}).outcome == MixerOutcome::Prepared &&
+          mixer->writeControl({change, 0, "label", true, "current"}).outcome == MixerOutcome::Prepared &&
+          mixer->publish(change).outcome == MixerOutcome::Pending, "could not stage gain and label");
+  block();
+  require(other == 0.625, "an unrelated queued control was dropped");
+  require(mixer->inspect(change).outcome == MixerOutcome::Applied && gain == 0.5 &&
+          std::string(data) == "current", "prepared values were not applied");
+  const MixerRevisionFence move{"preview", 32, 6, 1, 6};
+  require(mixer->prepare({move, {{0, 1}}}).outcome == MixerOutcome::Prepared &&
+          mixer->publish(move).outcome == MixerOutcome::Pending, "could not move the confirmed effect");
+  for (int i = 0; i < 3; ++i) {
+    block();
+    require(gain == 0.5 && std::string(data) == "current",
+            "an obsolete queued preview overwrote the confirmed value after a move");
+  }
+  const MixerRevisionFence next{"preview", 32, 7, 2, 7};
+  require(mixer->writeControl({next, 0, "gain", false, "", 0.25}).outcome == MixerOutcome::Pending,
+          "could not queue the new preview");
+  block();
+  require(gain == 0.25, "a current preview was dropped after a move");
+
+  // A gate can open on the first block, before the queued cancellation
+  // drains. Stage its baseline even though the authored scalar is unchanged.
+  for (uint64_t request = 8; request <= 10; ++request) {
+    const MixerRevisionFence drag{"preview", 32, request, 2, request};
+    require(mixer->writeControl({drag, 0, "gain", false, "", request == 10 ? 0.5 : 0.9}).outcome ==
+                MixerOutcome::Pending, "could not queue the gesture and its cancellation");
+  }
+  const MixerRevisionFence restore{"preview", 32, 11, 2, 11};
+  require(mixer->prepare({restore, {{0, 1}}}).outcome == MixerOutcome::Prepared &&
+          mixer->writeControl({restore, 0, "gain", false, "", 0.5}).outcome == MixerOutcome::Prepared &&
+          mixer->publish(restore).outcome == MixerOutcome::Pending, "could not stage the restoration");
+  for (int i = 0; i < 3; ++i) {
+    block();
+    require(gain == 0.5, "the first audible block exposed a cancelled preview");
   }
 }
 
@@ -556,6 +691,204 @@ void testRoutingBlockAndControlFences() {
           "unperformed routing adoption left candidate state or a successful receipt");
 }
 
+void testStartupSendAutomation() {
+  constexpr uint16_t pre = MixerSendOffset, post = MixerSendOffset + 1;
+  constexpr auto name = "blue_route_send_1025_1";
+  MixerStartup startup;
+  startup.chains.resize(MixerMaxSites);
+  startup.chains[0] = {pre};
+  startup.chains[1] = {post};
+  {
+    auto legacy = std::make_unique<MixerRevisionPublication>(91, startup);
+    require(!legacy->hasColdControls() && !legacy->findColdControl(name),
+            "a non-routing chain acquired a Send automation port");
+  }
+  startup.routeChannels = 2;
+  startup.routes.strips = {{0, MixerRouteRole::Source, 1, 1}, {1, MixerRouteRole::Master, MixerNoDestination, 1}};
+  // Reverse declaration order to exercise both token lookup and the sorted port index.
+  startup.routes.sends = {{post, 1, 1, true, 0.375, 1}, {pre, 1, 1, true, 0.125, 1}};
+  auto mixer = std::make_unique<MixerRevisionPublication>(92, startup);
+  require(mixer->bindRouteAudio(2, 64) && mixer->start(48000, {}) && mixer->bind(),
+          "could not bind the startup Send mixer");
+  auto *initial = mixer->findColdControl(name);
+  auto *sibling = mixer->findColdControl("blue_route_send_1024_1");
+  require(mixer->hasColdControls() && initial && sibling && initial != sibling &&
+          !mixer->findColdControl("blue_route_send_1025_2") && !mixer->findColdControl("blue_route_level_0_1"),
+          "startup Send ports did not match the initial owners");
+  auto store = std::make_shared<AutomationStore>();
+  AutomationManager manager(store, {}, [&](const auto &channel) { return mixer->findColdControl(channel); },
+                            [&] { return mixer->bindingEpoch(); });
+  const auto write = [&](uint64_t base, uint64_t incarnation, uint64_t sequence, double value) {
+    return mixer->writeRoutingControl({{"mix", 92, 1, base, 1}, post, incarnation, sequence,
+                                       MixerRouteControl::Send, value}).outcome;
+  };
+  require(write(0, 1, 1, 0.25) == MixerOutcome::Unsupported, "manual write bypassed Mixer readiness");
+  require(store->createAutomations({
+      {name, AutomationCurve::LINEAR, {{0, 0.625}, {1, 0.875}}, true, "-1"},
+  }) == AutomationPrepareError::Ok, "could not stage the startup curve");
+  const auto perform = [&](double beat, double expected) {
+    manager.processAtProjectBeat(beat);
+    mixer->prepareControls();
+    mixer->routeBegin();
+    require(mixer->routeSend(pre).amount == 0.125, "a Post curve changed the manual Pre Send");
+    require(mixer->routeSend(post).amount == expected, "incorrect startup Post Send amount");
+    mixer->markMixerComplete();
+    return mixer->completeBlock(true);
+  };
+  mixer->beginBlock(0);
+  perform(0, 0.625);
+  mixer->beginBlock(64);
+  // A manual restore may already be queued when the envelope completes.
+  require(write(0, 1, 1, 0.25) == MixerOutcome::Pending, "first manual restore was refused");
+  perform(1, 0.875);
+  mixer->beginBlock(128);
+  require(mixer->routeSend(post).amount == 0.25, "the queued restore did not reach its owner");
+  perform(1, 0.875);
+
+  MixerRoutingCandidate route{1, {{"mix", 92, 1, 0, 10}, startup.chains}, startup.routes};
+  route.graph.sends.front().destination = 0;
+  require(mixer->prepareRouting(route, "bad target").outcome == MixerOutcome::Unsupported &&
+          mixer->findColdControl(name) == initial, "invalid revision replaced the startup port");
+  mixer->beginBlock(192);
+  perform(1, 0.875);
+  const auto publish = [&](const char *payload) {
+    require(mixer->prepareRouting(route, payload).outcome == MixerOutcome::Prepared &&
+            mixer->publish(route.mixer.fence).outcome == MixerOutcome::Pending,
+            "could not publish the startup Send successor");
+  };
+  route.mixer.fence = {"mix", 92, 2, 0, 11};
+  route.graph = startup.routes;
+  route.graph.sends.front().amount = 0.5;
+  publish("retain");
+  require(mixer->findColdControl(name) == initial, "pending revision exposed a successor port");
+  mixer->beginBlock(256);
+  require(mixer->findColdControl(name) && mixer->findColdControl(name) != initial,
+          "successor reused the prior plan's Send storage");
+  require(perform(1, 0.875) == 2, "the retained Send revision was not applied");
+  require(store->deleteAutomation(name) && write(1, 1, 2, 0.5) == MixerOutcome::Pending,
+          "could not hand the startup Send back to its manual owner");
+  mixer->beginBlock(320);
+  perform(1, 0.5);
+
+  // Leave a definition installed through retirement. Reusing the numeric
+  // token must not bind that definition or revive a queued manual write.
+  require(store->createAutomations({
+      {name, AutomationCurve::LINEAR, {{0, 0.75}}, true, "-1"},
+  }) == AutomationPrepareError::Ok, "could not reassign the startup Send");
+  mixer->beginBlock(384);
+  perform(0, 0.75);
+  route.mixer.fence = {"mix", 92, 3, 1, 12};
+  route.mixer.chains[1].clear();
+  route.graph.sends.erase(route.graph.sends.begin());
+  publish("retire");
+  require(write(1, 1, 3, 0.25) == MixerOutcome::Pending, "could not queue old-owner write");
+  mixer->beginBlock(448);
+  require(!mixer->findColdControl(name) && perform(0, 0) == 3, "retired Send remained bound");
+  route.mixer.fence = {"mix", 92, 4, 2, 13};
+  route.mixer.chains = startup.chains;
+  route.graph = startup.routes;
+  route.graph.sends.front().incarnation = 2;
+  publish("replace");
+  mixer->beginBlock(512);
+  require(!mixer->findColdControl(name) && mixer->findColdControl("blue_route_send_1025_2") &&
+          perform(0, 0.375) == 4, "new Send inherited an obsolete curve or manual value");
+  require(write(3, 1, 4, 0.875) == MixerOutcome::Unsupported &&
+          write(3, 2, 1, 0.625) == MixerOutcome::Pending, "Send incarnation did not fence the old writer");
+  mixer->beginBlock(576);
+  perform(0, 0.625);
+}
+
+void testRoutingAutomationHandoff() {
+  MixerStartup startup;
+  startup.routeChannels = 2;
+  startup.chains.resize(MixerMaxSites);
+  startup.routes.strips = {{0, MixerRouteRole::Source, 1, 1}, {1, MixerRouteRole::Master, MixerNoDestination, 1}};
+  auto mixer = std::make_unique<MixerRevisionPublication>(92, startup);
+  require(mixer->bindRouteAudio(2, 64) && mixer->start(48000, {}) && mixer->bind(),
+          "could not bind the automation handoff mixer");
+  auto store = std::make_shared<AutomationStore>();
+  AutomationManager manager(store, {}, [&](const auto &name) { return mixer->findColdControl(name); },
+                            [&] { return mixer->bindingEpoch(); });
+  const auto perform = [&](int64_t frame) {
+    manager.process(frame, 48000);
+    mixer->prepareControls();
+    mixer->routeBegin();
+    mixer->markMixerComplete();
+    mixer->completeBlock(true);
+  };
+  mixer->beginBlock(0);
+  perform(0);
+  MixerRoutingCandidate route{1, {{"mix", 92, 1, 0, 10}, startup.chains}, startup.routes};
+  route.graph.strips.push_back({2, MixerRouteRole::Return, 1, 1});
+  route.graph.sends.push_back({MixerSendOffset, 2, 1, true, 0.45, 1});
+  route.mixer.chains[1] = {MixerSendOffset};
+  require(mixer->prepareRouting(route, "add").outcome == MixerOutcome::Prepared &&
+          mixer->publish(route.mixer.fence).outcome == MixerOutcome::Pending, "could not add the Send");
+  mixer->beginBlock(64);
+  perform(64);
+
+  const MixerRevisionFence fence{"mix", 92, 2, 1, 11};
+  const auto write = [&](uint16_t token, MixerRouteControl kind, double value, uint64_t sequence) {
+    require(mixer->writeRoutingControl({fence, token, 1, sequence, kind, value}).outcome ==
+            MixerOutcome::Pending, "routing write refused");
+  };
+  const auto fixed = [&](uint64_t sequence) {
+    write(MixerSendOffset, MixerRouteControl::Send, 0.25, sequence);
+    write(2, MixerRouteControl::Level, -3, sequence);
+    write(2, MixerRouteControl::Pan, -0.5, sequence);
+  };
+  const auto values = [&](double send, double level, double pan) {
+    return mixer->routeSend(MixerSendOffset).amount == send &&
+           mixer->routeControls(2).levelDb == level && mixer->routeControls(2).pan == pan;
+  };
+  const auto epoch = mixer->bindingEpoch();
+  fixed(1);
+  mixer->beginBlock(128);
+  require(mixer->bindingEpoch() == epoch, "preview of empty lanes invalidated bindings");
+
+  // The previous manual owner queues its restore after the block has drained
+  // writes. Automation is then installed before this same block evaluates it.
+  fixed(2);
+  require(store->createAutomations({
+      {"blue_route_send_1024_1", AutomationCurve::LINEAR, {{0, 0.625}}, true, "-1"},
+      {"blue_route_level_2_1", AutomationCurve::LINEAR, {{0, -6}}, true, "-1"},
+      {"blue_route_pan_2_1", AutomationCurve::LINEAR, {{0, 0.75}}, true, "-1"},
+  }) == AutomationPrepareError::Ok, "could not install held automation");
+  perform(128);
+  require(values(0.625, -6, 0.75), "automation did not take ownership");
+  mixer->beginBlock(192);
+  require(values(0.25, -3, -0.5), "queued writes did not clear the automation lanes");
+  perform(192);
+  require(values(0.625, -6, 0.75) && mixer->bindingEpoch() == epoch + 1,
+          "completed automation lost to a queued restore or rebound more than once");
+
+  write(MixerSendOffset, MixerRouteControl::SendGate, 0, 1);
+  write(2, MixerRouteControl::Gate, 0, 1);
+  mixer->beginBlock(256);
+  perform(256);
+  require(values(0.625, -6, 0.75) && mixer->bindingEpoch() == epoch + 1,
+          "gates disturbed automation bindings");
+
+  require(store->deleteAutomation("blue_route_send_1024_1") &&
+          store->deleteAutomation("blue_route_level_2_1") &&
+          store->deleteAutomation("blue_route_pan_2_1"), "could not release automation");
+  // A quick Undo can assign a second definition before the release drains.
+  mixer->beginBlock(320);
+  fixed(3);
+  require(store->createAutomations({
+      {"blue_route_send_1024_1", AutomationCurve::LINEAR, {{0, 0.25}, {0.001, 0.875}}, true, "-1"},
+  }) == AutomationPrepareError::Ok, "could not reassign the released Send");
+  perform(320);
+  mixer->beginBlock(384);
+  perform(384);
+  require(values(0.875, -3, -0.5), "an earlier release displaced the reassigned Send");
+  require(store->deleteAutomation("blue_route_send_1024_1"), "could not release the reassigned Send");
+  fixed(4);
+  mixer->beginBlock(448);
+  perform(448);
+  require(values(0.25, -3, -0.5), "deleted automation reclaimed fixed controls");
+}
+
 void testRoutingDependencySchedule() {
   MixerChains chains(MixerMaxSites);
   MixerRouteGraph graph;
@@ -679,7 +1012,12 @@ int main() {
   testWire();
   testRoutingDependencySchedule();
   testRoutingBlockAndControlFences();
+  testStartupSendAutomation();
+  testRoutingAutomationHandoff();
   testRoutingReturnRemoval();
+  testFirstEligibleStereoMove();
+  testQueuedPreviewAcrossAdoptions(false);
+  testQueuedPreviewAcrossAdoptions(true);
   testFencesAndFade();
   testBypassedColdStorageAndFreshUndo();
   testOccupiedColdRacks();

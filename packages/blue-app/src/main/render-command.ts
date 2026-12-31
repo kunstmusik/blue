@@ -1,9 +1,9 @@
-import { unlink, writeFile } from 'fs/promises';
+import { open } from 'fs/promises';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-const tempCsdSnapshots = new Set<string>();
+const tempCsdSnapshots = new Map<string, fs.BigIntStats>();
 
 function quoteCommandPart(part: string): string {
   if (!part) {
@@ -36,8 +36,18 @@ export async function writeTempCsdSnapshot(
       }
 
       const tempPath = path.join(directory, tempName);
-      await writeFile(tempPath, csdText, 'utf-8');
-      tempCsdSnapshots.add(tempPath);
+      const handle = await open(tempPath, 'wx');
+      try {
+        try {
+          await handle.writeFile(csdText, 'utf-8');
+        } finally {
+          // Bind even a partial write to the opened file, never to a later
+          // occupant of the same path.
+          tempCsdSnapshots.set(tempPath, await handle.stat({ bigint: true }));
+        }
+      } finally {
+        await handle.close();
+      }
       return tempPath;
     } catch {
       continue;
@@ -47,19 +57,28 @@ export async function writeTempCsdSnapshot(
   return null;
 }
 
-export async function cleanupTempCsdSnapshots(): Promise<void> {
-  const snapshotPaths = Array.from(tempCsdSnapshots);
-  tempCsdSnapshots.clear();
+export async function cleanupTempCsdSnapshot(snapshotPath: string): Promise<void> {
+  const created = tempCsdSnapshots.get(snapshotPath);
+  if (!created) return;
+  tempCsdSnapshots.delete(snapshotPath);
+  try {
+    const current = fs.lstatSync(snapshotPath, { bigint: true });
+    if (
+      current.isFile() &&
+      current.dev === created.dev &&
+      current.ino === created.ino &&
+      current.size === created.size &&
+      current.mtimeNs === created.mtimeNs &&
+      current.ctimeNs === created.ctimeNs
+    )
+      fs.unlinkSync(snapshotPath);
+  } catch {
+    // Leave unverifiable or inaccessible files untouched.
+  }
+}
 
-  await Promise.all(
-    snapshotPaths.map(async (snapshotPath) => {
-      try {
-        await unlink(snapshotPath);
-      } catch {
-        // Ignore cleanup failures for temp snapshots.
-      }
-    }),
-  );
+export async function cleanupTempCsdSnapshots(): Promise<void> {
+  await Promise.all(Array.from(tempCsdSnapshots.keys()).map(cleanupTempCsdSnapshot));
 }
 
 export function buildRenderCommandString(

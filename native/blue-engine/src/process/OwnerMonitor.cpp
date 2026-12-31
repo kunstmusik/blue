@@ -167,7 +167,8 @@ OwnerMonitor::~OwnerMonitor() {
 }
 
 bool OwnerMonitor::start(int64_t ownerPid, OwnerLostCallback callback,
-                         bool requireParentProcess) {
+                         Mode mode) {
+  const bool requireParentProcess = mode != Mode::NonParentForTest;
   if (ownerPid <= 0 || !callback) {
     return false;
   }
@@ -187,6 +188,17 @@ bool OwnerMonitor::start(int64_t ownerPid, OwnerLostCallback callback,
   if (!processHandle) {
     return false;
   }
+  if (mode == Mode::OneShot) {
+    // Toolhelp records a PID, which may already have been recycled. The
+    // retained handle must refer to a process that predates this child.
+    FILETIME parent{}, child{}, exit{}, kernel{}, user{};
+    if (!GetProcessTimes(processHandle, &parent, &exit, &kernel, &user) ||
+        !GetProcessTimes(GetCurrentProcess(), &child, &exit, &kernel, &user) ||
+        CompareFileTime(&parent, &child) >= 0) {
+      CloseHandle(processHandle);
+      return false;
+    }
+  }
   ownerProcessHandle_ = processHandle;
 #else
   const auto identity = readProcessIdentity(ownerPid);
@@ -195,7 +207,9 @@ bool OwnerMonitor::start(int64_t ownerPid, OwnerLostCallback callback,
   }
   ownerIdentityToken_ = *identity;
 #if defined(__linux__)
-  if (requireParentProcess && !armParentDeathSignal(ownerPid)) {
+  // PDEATHSIG follows the spawning thread. A one-shot worker can retire
+  // while the desktop still owns the run. Watch the process itself instead.
+  if (mode == Mode::Server && !armParentDeathSignal(ownerPid)) {
     ownerIdentityToken_.clear();
     return false;
   }
@@ -210,6 +224,12 @@ bool OwnerMonitor::start(int64_t ownerPid, OwnerLostCallback callback,
 #endif
 #endif
 
+  // Cover loss between parent validation and acquisition of the watch.
+  if (mode == Mode::OneShot && !isDirectParent(ownerPid)) {
+    stop();
+    return false;
+  }
+  mode_ = mode;
   ownerPid_ = ownerPid;
   callback_ = std::move(callback);
   stopRequested_ = false;
@@ -273,7 +293,8 @@ void OwnerMonitor::watchLoop() {
     }
 #else
     const auto identity = readProcessIdentity(ownerPid_);
-    ownerAlive = identity && *identity == ownerIdentityToken_;
+    ownerAlive = identity && *identity == ownerIdentityToken_ &&
+                 (mode_ != Mode::OneShot || isDirectParent(ownerPid_));
 #endif
 
     if (!ownerAlive) {

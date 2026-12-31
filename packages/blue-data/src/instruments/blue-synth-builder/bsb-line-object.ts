@@ -2,10 +2,6 @@ import { readLineXml } from '../../automation/line-xml';
 import { isValidBsbColor } from './bsb-color';
 import { XmlLoadContext } from '../../serialization/xml-load';
 import { readBoolean } from '../../utilities/xml';
-/**
- * BSBLineObject — line/drawing element.
- * Does not contribute replacement values — visual only.
- */
 import { Element } from '../../serialization/xml-reader';
 import { BSBWidget } from './bsb-widget';
 import { BSBCompilationUnit } from './bsb-compilation-unit';
@@ -178,6 +174,8 @@ export function parseBsbLineFromXml(
   lineElem: Element,
   fallbackName: string,
   context = new XmlLoadContext(lineElem),
+  xMax = 1,
+  relativeXValues = true,
 ): Line {
   const color = lineElem.getAttribute('color');
   if (color !== null && !isValidBsbColor(color))
@@ -191,7 +189,30 @@ export function parseBsbLineFromXml(
   const candidate = lineElem.clone();
   candidate.removeAttribute('color');
   context.anchor(candidate, lineElem);
-  const line = readLineXml(candidate, context);
+  const line = readLineXml(candidate, context, [], 'bsb');
+  let descending: number | undefined;
+  let previousX = 0;
+  for (const [index, point] of line.points.entries()) {
+    const x = point.x * xMax;
+    if (!Number.isFinite(x) || (relativeXValues && !Number.isFinite(x - previousX)))
+      throw context.at(lineElem).error({
+        code: 'value',
+        message: 'Scaled Line coordinate or relative segment is not finite.',
+        recovery: 'Use coordinates and an xMax that produce finite segment values.',
+      });
+    if (index > 0 && point.x < line.points[index - 1].x) descending ??= point.x;
+    previousX = x;
+  }
+  if (descending !== undefined)
+    context.at(lineElem).diagnostic({
+      code: 'BSB-LINE-ORDER',
+      severity: 'warning',
+      member: 'linePoint',
+      value: String(descending),
+      message: 'The envelope moves backwards in x. Blue retained the Java point order.',
+      recovery:
+        'Review the descending segment before playback. Older Electron builds may reject this envelope.',
+    });
   return {
     ...line,
     min: line.min!,
@@ -347,7 +368,9 @@ export class BSBLineObject extends BSBWidget {
       const lineElems = linesElem.getElements('line');
       while (lineElems.hasMoreElements()) {
         const lineElem = lineElems.next();
-        this.lines.push(parseBsbLineFromXml(lineElem, '', context));
+        this.lines.push(
+          parseBsbLineFromXml(lineElem, '', context, this.xMax, this.relativeXValues),
+        );
       }
     }
   }

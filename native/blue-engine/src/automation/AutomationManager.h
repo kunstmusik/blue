@@ -77,8 +77,9 @@ public:
     }
 #endif
 
-private:
     static constexpr size_t kMaxActiveAutomations = 256;
+
+private:
 
     struct ActiveAutomation {
         uint32_t id = 0;

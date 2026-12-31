@@ -1,0 +1,29 @@
+<mixer enabled="true">  <channels>    <channel>      <name>1</name>
+      <outChannel>Master</outChannel>
+      <level>-6</level>
+      <muted>false</muted>
+      <solo>false</solo>
+      <effectsChain bin="pre"/>
+      <effectsChain bin="post">        <send>          <sendChannel>Master</sendChannel>
+          <level>0.25</level>
+          <enabled>true</enabled>
+          <parameter name="Send Amount" curve="LINEAR" enabled="false">            <resolution>-1</resolution>
+            <resolutionScale>1</resolutionScale>
+            <highPrecision>false</highPrecision>
+            <points>              <point time="0" value="0.25"/>
+              <point time="2" value="0.75"/>
+            </points>
+          </parameter>
+        </send>
+      </effectsChain>
+      <parameter name="Volume" curve="LINEAR" enabled="false">        <resolution>-1</resolution>
+        <resolutionScale>1</resolutionScale>
+        <highPrecision>false</highPrecision>
+        <points>          <point time="0" value="-6"/>
+          <point time="2" value="-3"/>
+        </points>
+      </parameter>
+    </channel>
+  </channels>
+  <subChannels/>
+</mixer>

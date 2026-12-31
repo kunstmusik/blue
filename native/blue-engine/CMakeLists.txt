@@ -55,6 +55,7 @@ endif()
 # beyond the headers; the feature-owned arena keeps audio-path use allocation
 # free after control-thread preparation.
 find_package(Boost CONFIG REQUIRED)
+find_package(Threads REQUIRED)
 
 # Match the separate operations in Java-linear automation and Csound mixer
 # ramps by disabling contraction and reassociation in their translation units.
@@ -138,6 +139,14 @@ set(BLUE_COMMAND_CODEC_SOURCES
     ${CMAKE_SOURCE_DIR}/src/protocol/OrchestraRevisionProtocol.cpp
 )
 
+set(BLUE_CSOUND_RUNTIME_SERVICE_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/csound/CsoundRuntimeServices.cpp
+    ${CMAKE_SOURCE_DIR}/src/csound/OneShotMeters.cpp
+)
+
+add_library(blue-curve STATIC src/ipc/CurveServer.cpp)
+target_link_libraries(blue-curve PUBLIC libzmq-static)
+
 # Main executable
 add_executable(blue-engine
     src/main.cpp
@@ -148,7 +157,7 @@ add_executable(blue-engine
     src/ipc/SharedMemory.cpp
     src/csound/CsoundLoader.cpp
     $<TARGET_OBJECTS:blue-score-host>
-    src/csound/CsoundRuntimeServices.cpp
+    ${BLUE_CSOUND_RUNTIME_SERVICE_SOURCES}
     src/csound/ConfinedRender.cpp
     src/automation/AutomationStore.cpp
     src/automation/AutomationManager.cpp
@@ -176,7 +185,7 @@ target_include_directories(blue-engine PRIVATE
     ${CMAKE_SOURCE_DIR}/src
 )
 
-target_link_libraries(blue-engine PRIVATE blue-audio-scheduling libzmq-static Boost::boost)
+target_link_libraries(blue-engine PRIVATE blue-audio-scheduling blue-curve Boost::boost Threads::Threads)
 if(WIN32)
     target_link_libraries(blue-engine PRIVATE advapi32)
     if(blue_csound_major)

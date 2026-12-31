@@ -21,7 +21,7 @@ describe('EngineSession lifecycle and ordering', () => {
     const child = new FakeChildProcess(200);
     const spawn = vi.fn(() => child as never);
     const session = new EngineSession(
-      { kind, enginePath: 'blue-engine' },
+      { kind, enginePath: 'blue-engine', transport: 'ipc' },
       { spawn, registerManifest: async () => 'test', removeManifest: async () => {} },
     );
     await session.spawn();
@@ -78,7 +78,146 @@ describe('EngineSession lifecycle and ordering', () => {
       'tcp://127.0.0.1:5200',
       '--shm',
       session.shmName,
+      '--curve-stdin-v1',
     ]);
+  });
+
+  it('delivers fresh private TCP credentials then EOF for realtime and Blue Live', async () => {
+    const registry = new FakeProcessRegistry();
+    const keys = new Set<string>();
+    for (const kind of ['realtime', 'blue-live'] as const) {
+      const child = new FakeChildProcess();
+      const clock = new ControllableClock();
+      const clearTimeout = vi.spyOn(clock, 'clearTimeout');
+      let bootstrap = '';
+      child.stdin.on('data', (chunk: Buffer) => {
+        bootstrap += chunk.toString('latin1');
+      });
+      const spawn = vi.fn(() => child as never);
+      const session = new EngineSession(
+        { kind, enginePath: 'blue-engine', transport: 'tcp' },
+        {
+          spawn,
+          clock,
+          createClient: (options) => {
+            expect(clearTimeout).toHaveBeenCalledTimes(1);
+            expect(options.curve).toBeDefined();
+            expect(JSON.stringify(options.curve)).toBe('{}');
+            return new FakeEngineClient(options) as never;
+          },
+          registerManifest: (record) => registry.registerEngineProcess(record),
+          removeManifest: (file) => registry.removeEngineProcessRecord(file),
+        },
+      );
+      await session.spawn();
+      expect(await session.awaitReady()).toEqual({ status: 'ready' });
+      expect(spawn).toHaveBeenCalledWith(
+        'blue-engine',
+        expect.arrayContaining(['--curve-stdin-v1']),
+        expect.objectContaining({ stdio: ['pipe', 'pipe', 'pipe'] }),
+      );
+      expect(child.stdin.writableFinished).toBe(true);
+      expect(/^[!-~]{80}$/.test(bootstrap)).toBe(true);
+      const recorded = JSON.stringify([
+        spawn.mock.calls,
+        [...registry.getAllRecords().values()],
+        session.getDiagnostics(),
+      ]);
+      for (const key of [bootstrap.slice(0, 40), bootstrap.slice(40)]) {
+        expect(recorded.includes(key)).toBe(false);
+        keys.add(key);
+      }
+      await session.shutdown();
+    }
+    expect(keys.size).toBe(4);
+  });
+
+  it('reports an incompatible older engine without falling back to plaintext', async () => {
+    const child = new FakeChildProcess();
+    const createClient = vi.fn();
+    const session = new EngineSession(
+      { kind: 'blue-live', enginePath: 'blue-engine', transport: 'tcp' },
+      {
+        spawn: () => child as never,
+        createClient,
+        registerManifest: async () => 'test',
+        removeManifest: async () => {},
+      },
+    );
+    await session.spawn();
+    child.emitStderr('Unknown option: --curve-stdin-v1');
+    child.emitExit(64);
+    expect(await session.awaitReady()).toMatchObject({
+      status: 'failed',
+      errorMessage: expect.stringContaining('Update Blue Engine'),
+    });
+    expect(createClient).not.toHaveBeenCalled();
+    expect(await session.shutdown()).toMatchObject({ status: 'exited', exitCode: 64 });
+  });
+
+  it('reaps a TCP child on bootstrap pipe failure without creating a client or exposing a native error', async () => {
+    const child = new FakeChildProcess();
+    child.stdin.destroy();
+    const createClient = vi.fn();
+    const registry = new FakeProcessRegistry();
+    const session = new EngineSession(
+      { kind: 'realtime', enginePath: 'blue-engine', transport: 'tcp' },
+      {
+        spawn: () => child as never,
+        createClient,
+        registerManifest: (record) => registry.registerEngineProcess(record),
+        removeManifest: (file) => registry.removeEngineProcessRecord(file),
+      },
+    );
+    await session.spawn();
+    expect(await session.awaitReady()).toMatchObject({
+      status: 'failed',
+      errorMessage: expect.stringContaining('CURVE'),
+    });
+    expect(createClient).not.toHaveBeenCalled();
+    expect(child.killed).toBe(true);
+    expect(registry.getAllRecords().size).toBe(0);
+  });
+
+  it('times out a stalled TCP bootstrap and ignores late stdin completion', async () => {
+    const child = new FakeChildProcess();
+    let finish!: () => void;
+    child.stdin._final = (callback) => {
+      finish = callback;
+    };
+    const clock = new ControllableClock();
+    const createClient = vi.fn();
+    const registry = new FakeProcessRegistry();
+    const session = new EngineSession(
+      { kind: 'realtime', enginePath: 'blue-engine', transport: 'tcp' },
+      {
+        spawn: () => child as never,
+        clock,
+        createClient,
+        registerManifest: (record) => registry.registerEngineProcess(record),
+        removeManifest: (file) => registry.removeEngineProcessRecord(file),
+      },
+    );
+
+    await session.spawn();
+    const ready = session.awaitReady();
+    await clock.advanceBy(7999);
+    expect(child.killed).toBe(false);
+    expect(child.stdin.writableFinished).toBe(false);
+    expect(createClient).not.toHaveBeenCalled();
+    await clock.advanceBy(1);
+    await expect(ready).resolves.toMatchObject({
+      status: 'failed',
+      failureCategory: 'readiness-timeout',
+      errorMessage: expect.stringContaining('CURVE'),
+    });
+    expect(child.killSignalsReceived).toEqual(['SIGTERM']);
+    expect(registry.getAllRecords().size).toBe(0);
+
+    finish();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(child.stdin.writableFinished).toBe(true);
+    expect(createClient).not.toHaveBeenCalled();
   });
 
   it('fences out older sessions so delayed exit does not mutate active replacement', async () => {

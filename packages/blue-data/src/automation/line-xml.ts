@@ -15,6 +15,7 @@ export function readLineXml(
   data: Element,
   context = new XmlLoadContext(data),
   extraAttributes: readonly string[] = [],
+  owner: 'ordered' | 'bsb' = 'ordered',
 ): LineData {
   checkShape(
     data,
@@ -110,8 +111,10 @@ export function readLineXml(
         });
       }
   }
+  // Java BSB envelopes use explicit version 2 point order for signed segment lengths.
+  const traversal = owner === 'bsb' && version === 2 && !oldPoints;
   for (let i = 0; i < points.length; i++) {
-    if (i > 0 && points[i].x < points[i - 1].x)
+    if (!traversal && i > 0 && points[i].x < points[i - 1].x)
       throw at.error({
         code: 'conflict',
         message: 'Line points are not ordered by x.',

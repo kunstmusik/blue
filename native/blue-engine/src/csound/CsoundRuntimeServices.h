@@ -35,7 +35,18 @@ struct CsoundIoReport {
   std::vector<std::string> diagnostics;
 };
 
+struct CsoundOpcodeInfo {
+  std::string name;
+  std::string outputs;
+  std::string inputs;
+  bool deprecated = false;
+};
+
 using CsoundMessageCallback = std::function<void(const std::string &)>;
+
+using CsoundProgressCallback = void (*)(uint64_t microseconds);
+
+class OneShotMeters;
 
 class CsoundRuntimeServices {
 public:
@@ -45,6 +56,11 @@ public:
                       CsoundIoReport &report,
                       std::string &error);
 
+  // Copies the library's opcode list. Fails rather than returning an empty list.
+  static bool queryOpcodes(csound::CSOUND *csound,
+                           std::vector<CsoundOpcodeInfo> &opcodes,
+                           std::string &error);
+
   static int runUtility(csound::CSOUND *csound,
                         const std::string &utilityName,
                         const std::vector<std::string> &arguments,
@@ -52,10 +68,14 @@ public:
 
   static int runPerformance(csound::CSOUND *csound,
                             const std::vector<std::string> &arguments,
-                            const CsoundMessageCallback &onMessage);
+                            const CsoundMessageCallback &onMessage,
+                            CsoundProgressCallback progress = nullptr,
+                            OneShotMeters *meters = nullptr);
 
   static int performCompiled(csound::CSOUND *csound, int compileResult,
-                             const CsoundMessageCallback &onMessage);
+                             const CsoundMessageCallback &onMessage,
+                            CsoundProgressCallback progress = nullptr,
+                            OneShotMeters *meters = nullptr);
 
   static void drainMessages(csound::CSOUND *csound,
                             const CsoundMessageCallback &onMessage);

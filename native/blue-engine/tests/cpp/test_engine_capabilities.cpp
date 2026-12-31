@@ -37,6 +37,8 @@ int main() {
   assert(json.find(blue::BLUE_ENGINE_RUNTIME_SCORE_CLIPS_FEATURE) != std::string::npos);
   assert(json.find(blue::BLUE_ENGINE_RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE) != std::string::npos);
   assert(json.find(blue::BLUE_ENGINE_RUNTIME_SCORE_SHARED_FEATURE) != std::string::npos);
+  assert(json.find(blue::BLUE_ENGINE_RUNTIME_SCORE_SHARED_PENDING_FENCE_FEATURE) != std::string::npos);
+  assert(json.find(blue::BLUE_ENGINE_RUNTIME_SCORE_SHARED_LAUNCHER_AUTOMATION_FEATURE) != std::string::npos);
   assert(json.find(blue::BLUE_ENGINE_RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE) != std::string::npos);
   static_assert(static_cast<uint8_t>(blue::Command::RUNTIME_SCORE_CLIPS_STATUS) == 0x34);
   static_assert(static_cast<uint8_t>(blue::Command::RUNTIME_SCORE_CLIPS_FEEDBACK) == 0x35);
@@ -61,11 +63,20 @@ int main() {
   static_assert(static_cast<uint8_t>(blue::Command::MIXER_ROUTING_CONTROL) == 0x4c);
   for (const auto *feature : {blue::BLUE_ENGINE_LIVE_ORCHESTRA_FEATURE,
                               blue::BLUE_ENGINE_LIVE_ORCHESTRA_STRUCTURAL_FEATURE,
-                              blue::BLUE_ENGINE_LIVE_MIXER_ROUTING_FEATURE}) {
+                              blue::BLUE_ENGINE_LIVE_MIXER_ROUTING_FEATURE,
+                              blue::BLUE_ENGINE_LIVE_MIXER_ROUTE_AUTOMATION_FEATURE,
+                              blue::BLUE_ENGINE_LIVE_MIXER_ROUTE_AUTOMATION_HANDOFF_FEATURE,
+                              blue::BLUE_ENGINE_LIVE_MIXER_STARTUP_SEND_AUTOMATION_FEATURE}) {
     if ((json.find(feature) != std::string::npos) != blue::liveMixerHostBuilt()) {
       std::cerr << feature << " capability did not match the built mixer host\n";
       return 1;
     }
+  }
+
+  if (blue::CsoundLoader::isLoaded() ||
+      json.find(blue::BLUE_ENGINE_QUALIFIED_LIVE_MIXER_START_FEATURE) != std::string::npos) {
+    std::cerr << "Qualified live mixer startup requires a compatible loaded Csound runtime\n";
+    return 1;
   }
 
   blue::CsoundLoadReport loadReport;
@@ -77,6 +88,29 @@ int main() {
   loadReport.scoreHostStatus = blue::RuntimeScoreHostStatus::AVAILABLE;
   probeJson = blue::csoundProbeJson(loadReport);
   assert(probeJson.find("\"runtimeScoreHost\":\"available\"") != std::string::npos);
+  // Opcode listing: capability follows the loaded functions, and the ordinary
+  // report never carries a list.
+  assert(json.find("\"csound-opcodes-v1\"") == std::string::npos);
+  assert(probeJson.find("opcodes") == std::string::npos);
+  blue::CsoundLoader::csoundNewOpcodeList =
+      [](blue::csound::CSOUND *, blue::csound::OpcodeListEntry **) -> int32_t { return 0; };
+  assert(blue::engineCapabilitiesJson().find("csound-opcodes-v1") == std::string::npos);
+  blue::CsoundLoader::csoundDisposeOpcodeList =
+      [](blue::csound::CSOUND *, blue::csound::OpcodeListEntry *) {};
+  assert(blue::engineCapabilitiesJson().find("\"csound-opcodes-v1\"") != std::string::npos);
+  blue::CsoundLoader::csoundNewOpcodeList = nullptr;
+  blue::CsoundLoader::csoundDisposeOpcodeList = nullptr;
+  const std::vector<blue::CsoundOpcodeInfo> opcodes = {
+      {"a\"b", "\xc3\xa9\n", "\xff\xed\xa0\x80", true}};
+  const std::string opcodeJson = blue::csoundProbeJson(loadReport, &opcodes);
+  assert(opcodeJson.find(
+             "\"opcodes\":[{\"name\":\"a\\\"b\",\"outputs\":\"\xc3\xa9\\n\","
+             "\"inputs\":\"\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd\","
+             "\"deprecated\":true}]}") != std::string::npos);
+  const std::string failedJson = blue::csoundProbeJson(loadReport, &opcodes, "no list");
+  assert(failedJson.find("\"opcodesError\":\"no list\"}") != std::string::npos);
+  assert(failedJson.find("\"opcodes\":") == std::string::npos);
+
   blue::CsoundIoReport ioReport;
   ioReport.audioModules.push_back({"module\"name", "audio"});
   ioReport.audioOutputs.push_back({"audio", "output", "module\"name",

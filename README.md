@@ -6,230 +6,115 @@ through a mixer, and use automation and code to shape a composition. Blue
 saves projects as `.blue` XML and generates Csound documents (`.csd`) for
 playback and audio rendering.
 
-This repository contains the Blue 3 Electron desktop application, its
-TypeScript project model, command-line compiler, Java helper, and native
-Blue Engine. It continues the original Java/NetBeans Blue application;
-the Java source is preserved on the
-[`legacy/blue-2.x`](https://github.com/kunstmusik/blue/tree/legacy/blue-2.x)
-branch.
+Blue's main desktop app is written in **Rust with GPUI**. Start with the
+[desktop guide](apps/blue/README.md) for the current controls and workflows.
+The Electron desktop is retired as the primary app. Its source remains available
+for earlier beta support and comparisons.
+
+## Try Blue
+
+- **Install Blue Beta.** See the [beta.8 downloads, backup and rollback guide](docs/beta-installation.md) before using a project or library from an earlier version.
+- **Test the Rust desktop.** Follow the [test installer guide](apps/blue/packaging/README.md)
+  to download a build for a specific commit from GitHub Actions. Choose the DMG
+  for Apple silicon, EXE for Windows x64, or AppImage or DEB for Linux x64.
+  These builds are unsigned or ad hoc signed. Keep your existing installation
+  and back up projects, media and the shared user library before testing.
+- **Find a published version.** Check [GitHub Releases](https://github.com/kunstmusik/blue/releases)
+  and the [changelog](CHANGELOG.md) for the app and requirements in each release.
+  The [Blue 3 manual](docs/manual/index.qmd) includes some instructions from the Electron betas.
+  The Rust desktop has its own [platform verification record](openspec/specs/rust-development/platforms.md).
+
+You can open, edit and save projects without Csound. For playback and rendering,
+install double-precision **Csound 7** with its plugins. The test installers
+include Blue Engine. Java-backed scripts such as Jython and Clojure require
+Java 17 or later. The installed Rust app runs without Node.js.
 
 ## Working with Blue
 
-- **Compose with SoundObjects:** combine written Csound scores, piano-roll
-  notes, patterns, audio files, and generated events. Nest phrases in
-  PolyObjects and reuse material through the SoundObject Library.
-- **Build instruments and effects:** edit orchestra code, use BlueSynthBuilder
-  interfaces, and organize instruments, UDOs, and project-wide Csound text.
-- **Mix and automate:** route instruments through mixer channels and effects,
-  and automate instrument and mixer parameters.
-- **Generate and render:** create CSD files, play projects through Blue Engine,
-  render audio to disk, or use Blue Live for performance.
+1. Choose **New Project** on Welcome or **File → Open Example Project** to
+   explore an editable example. To continue an existing composition, [open a
+   copy](apps/blue/README.md#work-with-projects) and keep its relative media paths intact.
+2. [Add an instrument](apps/blue/README.md#create-and-exchange-instruments),
+   [arrange phrases](apps/blue/README.md#arrange-several-phrases), edit
+   [Piano Roll notes](apps/blue/README.md#edit-piano-roll-notes) or
+   [paint a pattern](apps/blue/README.md#paint-a-patternobject).
+3. [Mix the project](apps/blue/README.md#work-with-mixer-inserts-and-channel-gates),
+   press **Play** to listen, then use **Render to Disk** to export audio.
+   Only play trusted files. Review [audio setup](apps/blue/README.md#play-audio)
+   and [script permissions](apps/blue/README.md#allow-project-scripts) first.
 
-The [Blue 3 manual](docs/manual/index.qmd) covers installation, a first
-project, editors, settings, and keyboard shortcuts. After launching Blue,
-choose **File → Open Example Project…** to explore a bundled composition.
-
-### Downloads and runtime requirements
-
-Find published packages on the
-[Releases page](https://github.com/kunstmusik/blue/releases) and see the
-[changelog](CHANGELOG.md) for what's changed.
-Development builds are available as artifacts from the
-[Develop workflow](https://github.com/kunstmusik/blue/actions/workflows/develop.yml).
-The release targets are macOS arm64, Windows x64, and Linux x64, with DMG,
-Windows installer, AppImage, and Deb packages. macOS and Windows packages are
-currently unsigned; macOS users should follow the first-launch quarantine
-instructions in the [installation guide](docs/manual/installation.qmd) and
-release notes before opening Blue.
-
-Blue includes its own Blue Engine executable. Install **Csound 7** separately
-for playback and rendering. Opening, editing, and saving projects does not
-require Csound. Java-backed features, including Clojure and Jython execution,
-require a Java runtime. See the [installation guide](docs/manual/installation.qmd)
-for platform details.
-
-### Node packages and agent skill
-
-Blue's project library and headless compiler are published on npm for Node.js 22+:
-
-- **Data library (`@kunstmusik/blue-data`)**: inspect, edit, migrate, and
-  serialize `.blue` projects in Node (ESM and CommonJS with TypeScript
-  declarations) or browser bundlers. See the
-  [data package guide](packages/blue-data/README.md).
-- **Command-line compiler (`@kunstmusik/blue-cli`)**: compile `.blue` projects
-  to disk, realtime, or Blue Live `.csd` files (`npx @kunstmusik/blue-cli@next compile -p project.blue -o project.csd`). See the [CLI guide](packages/blue-cli/README.md).
-- **Agent skill (`blue-projects`)**: work with the active desktop project through
-  Blue MCP or use the Node tools on saved files. Install the skill into an
-  agent workspace with:
-
-  ```bash
-  npx skills add kunstmusik/blue --skill blue-projects
-  ```
-
-  See [the skill definition](skills/blue-projects/SKILL.md) and the
-  [npm tooling release guide](docs/npm-release-guide.md) for maintainer release
-  procedures.
+When moving a piece between versions, save under a new name, reopen it and
+check media, automation and the rendered sound before replacing your original.
+[Project loading](openspec/specs/project-xml/evidence.md#bundled-project-inventory),
+[editing](openspec/specs/project-editing/spec.md) and
+[rendering](openspec/specs/csd-generation/evidence.md#coverage-and-boundaries)
+have separate compatibility checks. See also [recovering unsaved work](apps/blue/README.md#recover-unsaved-work).
 
 ## Build from source
 
-Run workspace commands from the repository root with pnpm. `pnpm install` supplies
-the locked [Vite+](https://viteplus.dev/) version locally. The workspace scripts use it to run Vite builds,
-Vitest tests, Oxlint, and Oxfmt, so a global `vp` install is optional.
-
 ### Prerequisites
 
-| Tool               | Requirement                                                          |
-| ------------------ | -------------------------------------------------------------------- |
-| Node.js            | 22.18+ on Node 22, 24.11+ on Node 24, or 26+. CI uses Node 22.       |
-| pnpm               | Use the version pinned in the root `package.json` (`packageManager`) |
-| Java and Maven     | JDK 17+ and Maven 3+ for the Java helper                             |
-| Native build tools | CMake 3.21+ and a C/C++ toolchain                                    |
-| Quarto             | Required to build the manual and application packages                |
-| Csound 7           | Required for desktop staging, playback, rendering, and audio tests   |
+Install rustup and the [native desktop build tools](apps/blue/README.md#run). On macOS use Xcode with
+Metal support. For Linux packages see the [desktop CI setup](.github/workflows/desktop-checks.yml).
+The desktop and [portable Rust and WASM workspace](rust/README.md#standalone-builds)
+use separate pinned toolchains.
 
-To build desktop Score and Clips playback, install the Csound 7 plugin headers
-before configuring Blue Engine. See the [native build and probe checks](native/blue-engine/README.md#building)
-and [playback architecture](docs/blue-engine.md).
+For workspace scripts use Node.js 22.20+ on Node 22, 24.11+ on Node 24, or
+26+, and the pnpm version pinned in [package.json](package.json). Rust CI
+uses Node 24. Follow the [workspace setup](rust/README.md#run-from-the-repository-root)
+for the filtered install, Chromium and WASM tools.
 
-The native build bootstraps the repository's pinned vcpkg revision. The first
-build needs network access to download native and Java dependencies. On
-macOS, install Xcode or the Xcode Command Line Tools for the native toolchain.
+### Run the Rust app
 
-### Start the desktop app
+From the repository root, launch Welcome with Cargo. Running from the app
+directory selects its [pinned toolchain](apps/blue/rust-toolchain.toml).
 
-```bash
-git clone https://github.com/kunstmusik/blue.git
-cd blue
-pnpm install --frozen-lockfile
-pnpm build
-pnpm --filter @blue/app dev
+```sh
+cd apps/blue
+cargo run --locked
 ```
 
-`pnpm build` builds the workspace packages, including Blue Engine and the Java
-helper. The `dev` command launches the Electron app with development reloads
-and uses the engine built from this checkout.
+Alternatively, run these commands from the repository root with pnpm.
+The second opens a small project read-only. Use `--edit-project` with a
+disposable copy for editing from the command line.
 
-To build the bundled manual and launch the compiled app:
-
-```bash
-pnpm build:manual
-pnpm --filter @blue/app start
+```sh
+pnpm rust:ui
+pnpm rust:ui rust/fixtures/sine.blue
 ```
 
-### Package the app
+For audio from a source build, [build Blue Engine](native/blue-engine/README.md#building)
+with the Csound 7 SDK and configure the [ZeroMQ client and engine paths](apps/blue/README.md#play-audio).
+See [how project playback works](docs/blue-engine.md#gpui-project-playback).
 
-After building, create and verify an unsigned unpacked application:
+## Command-line tools and integrations
 
-```bash
-pnpm --filter @blue/app rebuild:native
-pnpm --filter @blue/app package:dir
-pnpm --filter @blue/app verify:packaged-app
-```
-
-Use `pnpm app:package` to produce the current platform's installer. Packaging
-builds the manual, stages Blue Engine, generates release metadata, and validates
-package inputs. See the [release guide](docs/release-guide.md) for release
-channels, platform packaging, verification, and publication procedures.
-
-## Repository layout
-
-| Location                                                  | Purpose                                                                             |
-| --------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `packages/blue-app` (`@blue/app`)                         | Electron main process, preload contracts, and React desktop UI                      |
-| `packages/blue-data` (`@blue/data`)                       | Platform-neutral project models, XML loading/saving, migrations, and CSD generation |
-| `packages/blue-engine-client` (`@blue/engine-client`)     | Node.js client and versioned protocol for Blue Engine                               |
-| `packages/blue-java` (`@blue/java-runtime`)               | Java helper for project-scoped Clojure and Jython execution                         |
-| `packages/blue-cli` (`blue-cli` / `@kunstmusik/blue-cli`) | Command-line compilation of `.blue` projects into `.csd` files                      |
-| `skills/blue-projects`                                    | Installable agent skill and walkthroughs for Blue `.blue` projects                  |
-| `native/blue-engine` (`@blue/engine-native`)              | C++ Csound sidecar, native builds, and engine tests                                 |
-| `docs/manual`                                             | Quarto source for the bundled user manual                                           |
-| `docs`                                                    | Architecture conventions, release procedures, and contributor references            |
-| `examples`                                                | Example compositions and supporting resources                                       |
-| `specs`                                                   | Feature specifications, plans, research, and implementation tasks                   |
-| `.specify`                                                | Spec Kit templates and project constitution                                         |
-
-See the [data package guide](packages/blue-data/README.md),
-[CLI guide](packages/blue-cli/README.md),
-[Java runtime guide](packages/blue-java/README.md), and
-[engine guide](native/blue-engine/README.md) for component details.
-
-## Architecture and compatibility
-
-`BlueData` owns the canonical in-memory project, and `.blue` XML is the
-canonical project format. The portable `@blue/data` package handles models,
-serialization, migrations, and CSD generation without Node.js, DOM, or
-Electron APIs. Electron main owns filesystem access, processes, Java, and
-engine integration; the renderer communicates through typed preload and
-IPC contracts. User-visible project edits go through the document bridge
-and project history for undo/redo.
-
-Blue Engine runs as a separate process, loads Csound at runtime, and
-communicates with the application through ZeroMQ. The application bundles
-the engine built from the same source revision.
-
-Java Blue is the behavioral reference for supported legacy projects and
-resources. Compatibility work uses explicit serialization contracts and
-documented migrations, with diagnostics for unexpected input. Java Blue is
-not required to read Blue 3 extensions. See the
-[project constitution](.specify/memory/constitution.md) for the governing
-compatibility and ownership rules, and
-[repository history](REPOSITORY_HISTORY.md) for the Java/TypeScript
-repository transition.
+- Generate a disk CSD without opening a window with `Blue --compile piece.blue --output piece.csd`.
+  Choose an unused output path. See [project commands](apps/blue/README.md#work-with-projects).
+- For Node.js, use the [Blue CLI](packages/blue-cli/README.md) to compile
+  disk, realtime and Blue Live CSDs or the [Blue Data package](packages/blue-data/README.md)
+  to inspect and edit saved projects.
+- For agent access, review [local control permissions](apps/blue/README.md#local-control-services)
+  and the [blue-projects skill](skills/blue-projects/SKILL.md).
 
 ## Contributing
 
-Read [AGENTS.md](AGENTS.md), the
-[project constitution](.specify/memory/constitution.md), and
-[licensing guidance](LICENSING.md) before making changes. Features use a
-specification → plan → tasks → implementation workflow under `specs/`.
-Use the [maintainer documentation index](docs/README.md) to find current
-architecture, renderer, testing, and release guidance.
-For behavior, rendering, or serialization changes, consult the Java reference
-and add focused regression coverage. Larger module changes follow the
-[modularization guide](docs/modularization.md).
+Read [AGENTS.md](AGENTS.md), the [constitution](openspec/constitution.md)
+and [licensing guidance](LICENSING.md). The [maintainer index](docs/README.md)
+links to ownership, testing and release guides. Follow [OpenSpec delivery](openspec/delivery.md)
+for material changes. Check [current requirements](openspec/specs/),
+[active changes](openspec/changes/) and the [roadmap](openspec/roadmap.md).
 
-Start validation with the affected package, then run workspace checks for
-changes that span packages or shared behavior:
-
-```bash
-# Focused package tests
-pnpm --filter @blue/data test
-pnpm --filter @blue/app test
-
-# Application build checks
-pnpm --filter @blue/app build:main
-pnpm --filter @blue/app typecheck:renderer
-
-# Workspace checks
-pnpm test
-pnpm lint
-git diff --check
-```
-
-`pnpm test` runs the package suites in dependency order and then runs the
-repository script tests. Use `pnpm --filter @blue/app test:browser` for browser
-correctness. The full `pnpm build` also type-checks the app's main and preload
-tests without emitting them and produces the Electron bundles.
-
-`pnpm lint` runs Oxlint, the renderer typography audit, the native and Java lint
-checks, and Oxfmt's format check. Use `pnpm format:check` for a format-only check
-or `pnpm format` to apply formatting. For direct tool access, run `pnpm exec vp`
-from the root or `pnpm --filter <package> exec vp` in the relevant package
-context.
-
-The [developer guide](docs/manual/developer.qmd) has additional build and
-extension guidance.
-
-Application correctness tests run automatically in CI, including browser coverage.
-Speed measurements use separate opt-in `test:performance`,
-`test:performance:browser`, and `test:performance:engine` commands in `@blue/app`.
-Use controlled desktop hardware for performance acceptance; manual hosted CI is
-available for diagnosis. `@blue/data` also provides `test:performance` for its model
-workloads. See [performance testing](docs/performance-testing.md)
-for setup, evidence interpretation, and the data package's opt-in measurements.
-Run `pnpm test:performance` at the root to execute each package's same-named
-script serially (currently data and app Node measurements). Browser and engine
-measurements use their dedicated package commands.
+- **Native development.** The [offline Rust launcher](rust/README.md#offline-native-launcher) selects the pinned compiler for each project and uses cached dependencies.
+- **Desktop.** Start in [apps/blue](apps/blue/README.md#checks).
+  Run `pnpm rust:ui:test` for headless tests and `pnpm rust:ui:verify` for full desktop checks.
+- **Data and hosts.** [Rust](rust/README.md) owns the portable project model,
+  XML and CSD generation, WASM bindings and native host adapters. Run
+  `pnpm rust:verify` and, for shared libraries, `pnpm rust:libraries:test`.
+- **Compatibility.** Use the [Electron and TypeScript reference](packages/AGENTS.md)
+  for comparisons and the [Electron build guide](docs/release-guide.md#local-prerequisites)
+  for beta support. See [repository history](REPOSITORY_HISTORY.md) for
+  [Java Blue](https://github.com/kunstmusik/blue/tree/legacy/blue-2.x) and the earlier transition.
 
 ## License
 

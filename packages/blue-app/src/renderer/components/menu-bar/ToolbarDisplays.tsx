@@ -138,8 +138,13 @@ const PlayheadDisplayCard = memo(
     ]);
 
     return (
-      <ToolbarDisplayCard ref={ref} title="Playhead" className="w-48 min-[1360px]:w-59" {...props}>
-        <div className="toolbar-display-values toolbar-display-values--playhead grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-2 min-[1360px]:grid-cols-2 min-[1360px]:gap-x-5">
+      <ToolbarDisplayCard
+        ref={ref}
+        title="Playhead"
+        className="min-w-48 w-max min-[1360px]:min-w-59"
+        {...props}
+      >
+        <div className="toolbar-display-values toolbar-display-values--playhead grid-cols-[minmax(max-content,2fr)_minmax(max-content,3fr)] gap-x-2 min-[1360px]:grid-cols-[repeat(2,minmax(max-content,1fr))] min-[1360px]:gap-x-5">
           <div
             className="toolbar-display-main toolbar-display-main--playhead"
             title={playhead.primaryText}
@@ -201,7 +206,7 @@ const SelectionDisplayCard = memo(
         <ToolbarDisplayCard
           ref={ref}
           title="Selection"
-          className="w-48 min-[1360px]:w-64"
+          className="min-w-64 w-max min-[1360px]:min-w-68"
           {...props}
         >
           <div className="toolbar-display-values toolbar-display-values--selection gap-2 min-[1360px]:gap-4">

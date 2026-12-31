@@ -1,6 +1,7 @@
 #include "csound/ConfinedRender.h"
 #include "csound/CsoundLoader.h"
 #include "csound/CsoundRuntimeServices.h"
+#include "csound/OneShotMeters.h"
 #include "engine/CsoundEngine.h"
 #include "ipc/SharedMemory.h"
 #include "ipc/ZmqHandler.h"
@@ -13,14 +14,18 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <iostream>
+#include <optional>
 #include <string>
 #include <vector>
 
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#include <windows.h>
 #else
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -38,6 +43,42 @@ enum class OneShotMode {
   ALLOCATE_CONFINED_STAGING,
   CLEANUP_CONFINED_RENDER,
 };
+
+// One-shot stdout belongs to the caller. Drop a report if its pipe is full.
+void writeProgress(uint64_t micros) {
+  char line[64];
+  const int length = std::snprintf(line, sizeof(line), "BLUE_PROGRESS %llu\n",
+                                   static_cast<unsigned long long>(micros));
+#ifdef _WIN32
+  DWORD written;
+  WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), line, length, &written, nullptr);
+#else
+  const auto written = write(STDOUT_FILENO, line, length);
+  (void)written;
+#endif
+}
+
+blue::CsoundProgressCallback progressOutput() {
+  const char *enabled = std::getenv("BLUE_ENGINE_REPORT_PROGRESS");
+  if (!enabled || std::strcmp(enabled, "1") != 0) return nullptr;
+  const auto discard = [](uint64_t) {};
+#ifdef _WIN32
+  HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+  DWORD mode = PIPE_NOWAIT;
+  if (GetFileType(output) == FILE_TYPE_PIPE &&
+      !SetNamedPipeHandleState(output, &mode, nullptr, nullptr)) return discard;
+#else
+  struct stat status{};
+  if (fstat(STDOUT_FILENO, &status) != 0) return discard;
+  if (S_ISFIFO(status.st_mode) || S_ISSOCK(status.st_mode)) {
+    const int flags = fcntl(STDOUT_FILENO, F_GETFL);
+    if (flags < 0 || fcntl(STDOUT_FILENO, F_SETFL, flags | O_NONBLOCK) < 0)
+      return discard;
+    std::signal(SIGPIPE, SIG_IGN);
+  }
+#endif
+  return writeProgress;
+}
 
 bool isAbsolutePath(const std::string &value) {
   return !value.empty() && std::filesystem::path(value).is_absolute();
@@ -100,9 +141,40 @@ int runOneShot(OneShotMode mode, const std::string &csoundLibraryPath,
                const std::string &utilityName,
                const std::string &audioModule,
                const std::string &midiModule,
-               const std::vector<std::string> &arguments) {
+               const std::vector<std::string> &arguments,
+               bool listOpcodes = false) {
+  auto meters = mode == OneShotMode::RUN_CSOUND
+                    ? blue::OneShotMeters::prepare(std::getenv("BLUE_ENGINE_METER_REQUEST"))
+                    : nullptr;
   blue::CsoundLoader::unload();
   const bool loaded = blue::CsoundLoader::load(csoundLibraryPath);
+
+  if (mode == OneShotMode::PROBE && listOpcodes) {
+    std::vector<blue::CsoundOpcodeInfo> opcodes;
+    std::string error;
+    std::string json;
+    bool queryOk = false;
+    {
+      StdoutSilencer silence;
+      if (!loaded || !blue::CsoundLoader::initialize()) {
+        error = blue::CsoundLoader::getReport().message;
+      } else if (auto *csound =
+                     blue::CsoundLoader::csoundCreate(nullptr, nullptr)) {
+        blue::CsoundLoader::csoundCreateMessageBuffer(csound, 0);
+        queryOk = blue::CsoundRuntimeServices::queryOpcodes(csound, opcodes, error);
+        blue::CsoundLoader::csoundReset(csound);
+        blue::CsoundLoader::csoundDestroyMessageBuffer(csound);
+        blue::CsoundLoader::csoundDestroy(csound);
+      } else {
+        error = "Failed to create Csound instance";
+      }
+      // Capabilities read the loaded functions, so build the report first.
+      json = blue::csoundProbeJson(blue::CsoundLoader::getReport(), &opcodes, error);
+      blue::CsoundLoader::unload();
+    }
+    std::printf("%s\n", json.c_str());
+    return queryOk ? 0 : (loaded ? 65 : 2);
+  }
 
   if (mode == OneShotMode::PROBE) {
     std::printf("%s\n",
@@ -170,7 +242,8 @@ int runOneShot(OneShotMode mode, const std::string &csoundLibraryPath,
                    ? blue::CsoundRuntimeServices::runUtility(
                          csound, utilityName, arguments, onMessage)
                    : blue::CsoundRuntimeServices::runPerformance(
-                         csound, arguments, onMessage);
+                         csound, arguments, onMessage, progressOutput(), meters.get());
+  meters.reset();
   blue::CsoundLoader::csoundReset(csound);
   blue::CsoundLoader::csoundDestroyMessageBuffer(csound);
   blue::CsoundLoader::csoundDestroy(csound);
@@ -189,19 +262,21 @@ void signalHandler(int sig) {
 void printUsage(const char *progname) {
   std::printf("Usage: %s [options]\n", progname);
   std::printf("Options:\n");
+  std::printf("  --curve-stdin-v1  Required for TCP. Read 40 Z85 server secret bytes and 40 Z85 client public bytes, then EOF.\n");
   std::printf("  --port <port>   ZMQ port to listen on (default: 5555)\n");
   std::printf("  --pub-port <port>  ZMQ PUB port for engine state events (default: port + 1)\n");
-  std::printf("  --control-endpoint <endpoint>  ZMQ control endpoint (overrides --port)\n");
-  std::printf("  --pub-endpoint <endpoint>  ZMQ PUB endpoint (overrides --pub-port)\n");
+  std::printf("  --control-endpoint <endpoint>  ZMQ control endpoint (instead of --port)\n");
+  std::printf("  --pub-endpoint <endpoint>  ZMQ PUB endpoint (instead of --pub-port)\n");
   std::printf("  --shm <name>    Shared memory name (default: blue-engine)\n");
   std::printf("  --disable-channel-mirroring  Disable shared-memory channel mirroring\n");
   std::printf("  --disable-shared-memory  Disable shared-memory subsystem entirely\n");
   std::printf("  --disable-thread-priority-elevation  Disable perform-thread priority elevation\n");
   std::printf("  --owner-pid <pid>  Owner process PID to monitor for lifetime\n");
   std::printf("  --probe-csound --json  Print one compatibility report and exit\n");
+  std::printf("  --opcodes       Add the Csound opcode list to --probe-csound\n");
   std::printf("  --list-io --json  List Csound modules and selected devices\n");
   std::printf("  --run-utility <name> -- [args...]  Run a Csound utility\n");
-  std::printf("  --run-csound -- [args...]  Run an offline Csound performance\n");
+  std::printf("  --run-csound [--csound-owner-pid <pid>] -- [args...]  Run a Csound performance\n");
   std::printf("  --run-confined-render --root-dir <abs> --root-dev <u64> --root-ino <u64> --wav-dev <u64> --wav-ino <u64> -- [args...]  Run a descriptor-bound offline Csound performance\n");
   std::printf("  --publish-confined-render --root-dir <abs> --root-dev <u64> --root-ino <u64> --output-name <wav> --wav-dev <u64> --wav-ino <u64>  Publish an inherited WAV descriptor with no-replace semantics\n");
   std::printf("  --cleanup-confined-render [--root-dir <abs> --root-dev <u64> --root-ino <u64>] [--output-name <wav>] [--wav-dev <u64> --wav-ino <u64>]  Clean up an ownership-verified staging artifact or directory\n");
@@ -213,17 +288,22 @@ void printUsage(const char *progname) {
 
 int main(int argc, char *argv[]) {
   int port = 5555;
-  int pubPort = 5556;
+  int pubPort = 0;
+  bool hasPort = false;
+  bool hasPubPort = false;
+  bool curve = false;
   std::string shmName = "blue-engine";
   std::string controlEndpoint;
   std::string pubEndpoint;
   int64_t ownerPid = 0;
+  bool csoundOwner = false;
   bool channelMirroringEnabled = true;
   bool sharedMemoryEnabled = true;
   const auto *disablePriority = std::getenv("BLUE_ENGINE_DISABLE_THREAD_PRIORITY_ELEVATION");
   bool threadPriorityElevationEnabled = !disablePriority || std::strcmp(disablePriority, "1") != 0;
   OneShotMode oneShotMode = OneShotMode::NONE;
   bool jsonOutput = false;
+  bool listOpcodes = false;
   std::string csoundLibraryPath;
   std::string utilityName;
   std::string audioModule;
@@ -247,6 +327,11 @@ int main(int argc, char *argv[]) {
     return true;
   };
 
+  const auto invalidTransport = [] {
+    std::fprintf(stderr, "Invalid or repeated server transport option.\n");
+    return 64;
+  };
+
   // Parse arguments
   for (int i = 1; i < argc; i++) {
     if (std::strcmp(argv[i], "--") == 0) {
@@ -258,23 +343,32 @@ int main(int argc, char *argv[]) {
       continue;
     }
     if (std::strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
-      port = std::atoi(argv[++i]);
-      pubPort = port + 1;
+      if (hasPort || !blue::parsePort(argv[++i], port)) return invalidTransport();
+      hasPort = true;
     } else if (std::strcmp(argv[i], "--pub-port") == 0 && i + 1 < argc) {
-      pubPort = std::atoi(argv[++i]);
+      if (hasPubPort || !blue::parsePort(argv[++i], pubPort)) return invalidTransport();
+      hasPubPort = true;
     } else if (std::strcmp(argv[i], "--control-endpoint") == 0 && i + 1 < argc) {
+      if (!controlEndpoint.empty() || !*argv[i + 1]) return invalidTransport();
       controlEndpoint = argv[++i];
     } else if (std::strcmp(argv[i], "--pub-endpoint") == 0 && i + 1 < argc) {
+      if (!pubEndpoint.empty() || !*argv[i + 1]) return invalidTransport();
       pubEndpoint = argv[++i];
+    } else if (std::strcmp(argv[i], "--curve-stdin-v1") == 0) {
+      if (curve) return invalidTransport();
+      curve = true;
     } else if (std::strcmp(argv[i], "--shm") == 0 && i + 1 < argc) {
       shmName = argv[++i];
-    } else if (std::strcmp(argv[i], "--owner-pid") == 0 && i + 1 < argc) {
-      char *endptr = nullptr;
-      ownerPid = std::strtoll(argv[++i], &endptr, 10);
-      if (ownerPid <= 0 || *endptr != '\0') {
-        std::fprintf(stderr, "Invalid --owner-pid value\n");
+    } else if ((std::strcmp(argv[i], "--owner-pid") == 0 ||
+                std::strcmp(argv[i], "--csound-owner-pid") == 0) && i + 1 < argc) {
+      const auto *option = argv[i];
+      csoundOwner = std::strcmp(option, "--csound-owner-pid") == 0;
+      uint64_t pid = 0;
+      if (ownerPid || !parseUnsigned64(argv[++i], pid) || !pid || pid > UINT32_MAX) {
+        std::fprintf(stderr, "Invalid or repeated %s value\n", option);
         return 64;
       }
+      ownerPid = static_cast<int64_t>(pid);
     } else if (std::strcmp(argv[i], "--disable-channel-mirroring") == 0) {
       channelMirroringEnabled = false;
     } else if (std::strcmp(argv[i], "--disable-shared-memory") == 0) {
@@ -283,6 +377,8 @@ int main(int argc, char *argv[]) {
       threadPriorityElevationEnabled = false;
     } else if (std::strcmp(argv[i], "--probe-csound") == 0) {
       oneShotMode = OneShotMode::PROBE;
+    } else if (std::strcmp(argv[i], "--opcodes") == 0) {
+      listOpcodes = true;
     } else if (std::strcmp(argv[i], "--list-io") == 0) {
       oneShotMode = OneShotMode::LIST_IO;
     } else if (std::strcmp(argv[i], "--run-utility") == 0 && i + 1 < argc) {
@@ -346,6 +442,22 @@ int main(int argc, char *argv[]) {
     }
   }
 
+  const bool explicitEndpoints = !controlEndpoint.empty() || !pubEndpoint.empty();
+  if (oneShotMode != OneShotMode::NONE && (curve || hasPort || hasPubPort || explicitEndpoints)) {
+    std::fprintf(stderr, "Server transport options cannot be used in one-shot modes.\n");
+    return 64;
+  }
+
+  if (csoundOwner && oneShotMode != OneShotMode::RUN_CSOUND) {
+    std::fprintf(stderr, "--csound-owner-pid requires --run-csound\n");
+    return 64;
+  }
+
+  if (listOpcodes && oneShotMode != OneShotMode::PROBE) {
+    std::fprintf(stderr, "--opcodes requires --probe-csound\n");
+    return 64;
+  }
+
   if (oneShotMode == OneShotMode::PROBE || oneShotMode == OneShotMode::LIST_IO) {
     if (!jsonOutput || (!csoundLibraryPath.empty() &&
                         !isAbsolutePath(csoundLibraryPath))) {
@@ -370,7 +482,7 @@ int main(int argc, char *argv[]) {
       return 64;
     }
     return runOneShot(oneShotMode, csoundLibraryPath, utilityName, audioModule,
-                      midiModule, oneShotArguments);
+                      midiModule, oneShotArguments, listOpcodes);
   }
 
   if (oneShotMode == OneShotMode::RUN_UTILITY ||
@@ -391,6 +503,14 @@ int main(int argc, char *argv[]) {
          utilityName.find('\\') != std::string::npos)) {
       std::fprintf(stderr, "--run-utility name is invalid\n");
       return 64;
+    }
+    // No server loop can retire a blocked one-shot. Exit only this process
+    // on owner loss, without entering Csound or touching files on the watcher.
+    blue::OwnerMonitor owner;
+    if (oneShotMode == OneShotMode::RUN_CSOUND && ownerPid &&
+        !owner.start(ownerPid, [] { std::_Exit(1); }, blue::OwnerMonitor::Mode::OneShot)) {
+      std::fprintf(stderr, "Cannot monitor the direct Csound owner\n");
+      return 1;
     }
     return runOneShot(oneShotMode, csoundLibraryPath, utilityName, audioModule,
                       midiModule, oneShotArguments);
@@ -461,10 +581,35 @@ int main(int argc, char *argv[]) {
     return 64;
   }
 
-  if (controlEndpoint.empty() != pubEndpoint.empty()) {
-    std::fprintf(stderr, "Both --control-endpoint and --pub-endpoint must be provided together.\n");
-    printUsage(argv[0]);
-    return 1;
+  if (!explicitEndpoints) {
+    controlEndpoint = "tcp://127.0.0.1:" + std::to_string(port);
+    pubEndpoint = "tcp://127.0.0.1:" + std::to_string(hasPubPort ? pubPort : port + 1);
+  }
+  if ((explicitEndpoints && (hasPort || hasPubPort)) ||
+      !blue::validServerEndpoints(controlEndpoint, pubEndpoint, curve)) {
+    std::fprintf(stderr, "Use paired IPC endpoints or loopback TCP with --curve-stdin-v1.\n");
+    return 64;
+  }
+
+  std::optional<blue::CurveCredentials> credentials;
+  if (curve) {
+    // A leaked copy of the pipe writer must not strand the child on owner
+    // exit. No engine, shared memory or sockets exist during this read.
+    blue::OwnerMonitor bootstrapOwner;
+    if (ownerPid > 0 && !bootstrapOwner.start(ownerPid, [] { std::_Exit(1); })) {
+      std::fprintf(stderr, "Failed to monitor owner during TCP authentication.\n");
+      return 1;
+    }
+#ifdef _WIN32
+    if (_setmode(_fileno(stdin), _O_BINARY) == -1) {
+      std::fprintf(stderr, "Cannot open TCP authentication input in binary mode.\n");
+      return 64;
+    }
+#endif
+    if (!blue::readCurveCredentials(std::cin, credentials.emplace()) || std::ferror(stdin)) {
+      std::fprintf(stderr, "Invalid TCP authentication input.\n");
+      return 64;
+    }
   }
 
   // Load Csound library
@@ -518,9 +663,8 @@ int main(int argc, char *argv[]) {
                 static_cast<long long>(ownerPid));
   }
 
-  // Bind to port
-  const auto bound = controlEndpoint.empty() ? handler.bind(port, pubPort)
-                                            : handler.bind(controlEndpoint, pubEndpoint);
+  const auto bound = handler.bind(controlEndpoint, pubEndpoint, credentials ? &*credentials : nullptr);
+  credentials.reset();
   if (!bound) {
     // Let EngineSession distinguish contention even if exit arrives before stderr.
     return handler.bindAddressInUse() ? 73 : 1;
@@ -534,6 +678,10 @@ int main(int argc, char *argv[]) {
   }
 
   ownerMonitor.stop();
+  if (!handler.isShutdownRequested()) {
+    std::fprintf(stderr, "blue-engine server loop failed.\n");
+    return 1;
+  }
 
   std::printf("blue-engine shutdown complete.\n");
   return 0;

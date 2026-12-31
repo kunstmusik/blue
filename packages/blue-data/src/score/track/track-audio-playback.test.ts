@@ -433,6 +433,7 @@ describe('track-audio-playback with panning context (T013, T017, T020)', () => {
 
     expect(notes).toHaveLength(1);
     const text = getInstrumentText(compileData, notes.getNote(0).getPField(1)!);
+    expect(text).not.toContain('aBlueClipMask');
     expect(text).toContain('a_upmix = a0 / sqrt(2)');
     expect(text).toContain(Mixer.getChannelVar(2, 0));
     expect(text).toContain(Mixer.getChannelVar(2, 1));
@@ -466,6 +467,43 @@ describe('track-audio-playback with panning context (T013, T017, T020)', () => {
     expect(text).toContain('a_mono = (a0 + a1) * 0.5');
     expect(text).toContain(Mixer.getChannelVar(3, 0));
     expect(text).not.toContain(Mixer.getChannelVar(3, 1));
+  });
+
+  it.each([1, 2] as const)('bounds each %i-channel Original stream independently', (channels) => {
+    const context = new TimeContext();
+    context.getTempoMap().setEnabled(false);
+    const compileData = new CompileData();
+    const filePath = '/audio/take.wav';
+    compileData.setAudioLayoutManifest(
+      createAudioLayoutManifest({
+        [filePath]: { filePath, channels, sampleRate: 48000, duration: 2, status: 'verified' },
+      }),
+    );
+    const first = makeClip(filePath);
+    first.setAudioDuration(2);
+    first.editTiming(context, { kind: 'excerpt', startSeconds: 0.25, endSeconds: 0.75 });
+    const next = AudioClip.copyFrom(first);
+    next.setStartTime(TimePosition.beats(0.5));
+    const notes = generateTrackAudioPlaybackNotes(
+      'track',
+      [first, next],
+      context,
+      compileData,
+      0.125,
+      -1,
+    );
+    expect(notes).toHaveLength(2);
+    const entry = notes.getNote(0);
+    const adjacent = notes.getNote(1);
+    expect(entry.getPField(1)).toBe(adjacent.getPField(1));
+    expect([5, 6, 7].map((p) => entry.getPField(p))).toEqual(['0.25', '0.125', '0.5']);
+    expect(adjacent.getPField(6)).toBe('0');
+    const text = getInstrumentText(compileData, entry.getPField(1)!);
+    expect(text).toContain('diskin2 "/audio/take.wav", 1, p5 + p6, 0');
+    expect(text).toContain('iBlueClipEntry = floor(p6 * sr + 0.5)');
+    expect(text).toContain('aBlueClipMask cmp aBlueClipPosition, "<", floor(p7 * sr + 0.5)');
+    expect(text).toContain('aBlueClipLeft *= aBlueClipMask');
+    expect(text.includes('aBlueClipRight *= aBlueClipMask')).toBe(channels === 2);
   });
 
   it('generates repitch and audio processing instruments for bounded AudioClips', () => {
@@ -505,6 +543,7 @@ describe('track-audio-playback with panning context (T013, T017, T020)', () => {
     const notes = generateTrackAudioPlaybackNotes('track-1', [clip], context, compileData, 0, -1);
     expect(notes).toHaveLength(1);
     const text = getInstrumentText(compileData, notes.getNote(0).getPField(1)!);
+    expect(text).not.toContain('aBlueClipMask');
     expect(text).toContain('BlueAudioClipRepitchRead');
     expect(text).toContain('aBlueClipOutL = aBlueClipRight * (aBlueClipFade * -');
     expect(text).toContain('aBlueClipOutR = aBlueClipLeft * (aBlueClipFade * -');

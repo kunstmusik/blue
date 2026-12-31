@@ -93,8 +93,12 @@ export class CodeRepositoryRepository {
   /** Load the full tree and revision as the canonical snapshot. */
   getSnapshot(): CodeRepositorySnapshotData {
     this.assertOpen();
+    // The tree and its optimistic-lock token must come from the same SQLite snapshot.
     const rows = this.prepareStatement(
-      'SELECT * FROM code_repository_nodes ORDER BY parent_id IS NULL DESC, sort_order, id',
+      `SELECT nodes.*, state.content_revision, state.initialized
+       FROM code_repository_nodes AS nodes
+       LEFT JOIN code_repository_state AS state ON state.singleton_id = 1
+       ORDER BY nodes.parent_id IS NULL DESC, nodes.sort_order, nodes.id`,
     ).all() as Record<string, unknown>[];
     const nodes = new Map<string, CodeRepositoryNode>();
     const childrenByParent = new Map<string | null, CodeRepositoryNode[]>();
@@ -123,8 +127,8 @@ export class CodeRepositoryRepository {
     }
     return {
       root,
-      contentRevision: this.getContentRevision(),
-      initialized: this.isInitialized(),
+      contentRevision: Number(rows[0]?.content_revision ?? 0),
+      initialized: Boolean(rows[0]?.initialized),
     };
   }
 

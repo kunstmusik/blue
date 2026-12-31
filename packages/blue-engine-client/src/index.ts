@@ -1,3 +1,4 @@
+export { EngineCurve } from './engine-curve';
 export { EngineClient, SharedTransactionTransportError } from './engine-client';
 export type {
   RuntimeScoreMutationReply,

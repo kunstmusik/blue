@@ -153,8 +153,22 @@ async function copyToLongSource(): Promise<string> {
   return sourcePath;
 }
 
-beforeEach(async () => {
-  directory = await mkdtemp(join(tmpdir(), 'blue-audio-clip-preparation-test-'));
+function useTemporaryRoot(root: string) {
+  vi.stubEnv('TMPDIR', root);
+  vi.stubEnv('TEMP', root);
+  vi.stubEnv('TMP', root);
+}
+
+beforeEach(async ({ onTestFinished }) => {
+  // ClipStretchPreparation scans tmpdir() for abandoned jobs on first use.
+  // Keep the scan and all workers inside this case's disposable directory.
+  const root = await mkdtemp(join(tmpdir(), 'bcs-'));
+  onTestFinished(async () => {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  });
+  directory = root;
+  useTemporaryRoot(directory);
   const fileName = process.platform === 'win32' ? 'Töm $1 Room.wav' : 'Töm "$1" Room.wav';
   request = {
     sourcePath: join(directory, fileName),
@@ -180,7 +194,6 @@ afterEach(async () => {
   blockedRemovals.clear();
   for (const lease of held.splice(0)) lease.release();
   await Promise.all(coordinators.splice(0).map((coordinator) => coordinator.dispose()));
-  await rm(directory, { recursive: true, force: true });
 });
 
 it('retries preparation after the temporary directory scan fails', async () => {
@@ -191,7 +204,9 @@ it('retries preparation after the temporary directory scan fails', async () => {
   const coordinator = setup(worker);
   staging.failScan = true;
   await expect(coordinator.prepare(request)).rejects.toThrow(/temporary directory is unavailable/i);
-  held.push(await coordinator.prepare(request));
+  const lease = await coordinator.prepare(request);
+  held.push(lease);
+  expect(dirname(dirname(lease.path))).toBe(directory);
   expect(worker).toHaveBeenCalledOnce();
 });
 
@@ -709,12 +724,12 @@ it.skipIf(!requiresAudio && !nativeProbe?.ok).each([32, 64] as const)(
     const privateRoot = join(directory, 'Private 部屋');
     await mkdir(privateRoot);
     const coordinator = setup((operation, hooks) => runtime.executeCsound(operation, hooks));
-    vi.stubEnv('TMPDIR', privateRoot);
-    vi.stubEnv('TEMP', privateRoot);
-    vi.stubEnv('TMP', privateRoot);
-    const lease = await coordinator
-      .prepare({ ...request, targetBpm: 92, outputPrecision: bits === 64 ? 'float64' : 'float32' })
-      .finally(() => vi.unstubAllEnvs());
+    useTemporaryRoot(privateRoot);
+    const lease = await coordinator.prepare({
+      ...request,
+      targetBpm: 92,
+      outputPrecision: bits === 64 ? 'float64' : 'float32',
+    });
     held.push(lease);
     expect(dirname(dirname(lease.path))).toBe(privateRoot);
     const metadata = await readAudioFileMetadataHeader(lease.path, true);

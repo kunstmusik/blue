@@ -1,9 +1,6 @@
 /**
  * CSDSoundObject — a SoundObject containing an embedded CSD file.
- * Mirrors the Java CSDSoundObject class.
- *
- * Phase 8: Data preservation (load/save XML). CSD generation extracts
- * orchestra/score sections from the embedded CSD.
+ * The reader and writer retain the embedded text without executing it.
  */
 import { AbstractSoundObject } from './abstract-sound-object';
 import { NoteList } from './note-list';
@@ -35,12 +32,12 @@ export class CSDSoundObject extends AbstractSoundObject {
     _startTime: number,
     _endTime: number,
   ): NoteList {
-    // For Phase 8: return empty. Full CSD extraction in Phase 9.
+    // Embedded CSD contributes no events in this reader.
     return new NoteList();
   }
 
   override saveAsXML(_objRefMap?: ObjRefSaveMap): Element {
-    const elem = getBasicXML(this, 'CSDSoundObject');
+    const elem = getBasicXML(this, 'CSDSoundObject', this.getTimeBehavior());
     elem.addElement('csdText').setText(this._csdText);
     return elem;
   }

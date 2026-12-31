@@ -246,6 +246,28 @@ bool decodeSharedRequest(const std::string& name, const std::string& bytes) {
             if (name == "ready") assert(control.kind == RuntimeScoreSharedKind::READY && control.trackKeys.empty());
             else assert(control.kind == RuntimeScoreSharedKind::CANCEL && control.trackKeys == std::vector<uint32_t>{7});
         }
+        if (name == "stop-clip" || name == "prepared-return") {
+            assert(!control.expectedPending && (control.changes.empty() || !control.changes[0].expectedPending));
+            auto guarded = request.payload;
+            if (name == "prepared-return") guarded.at(42) |= 4; // grid follows five u64s and kind
+            const std::string id("\x15\0\0\0\0\0\0\0", 8);
+            assert(parseRuntimeScoreSharedControl(guarded + id, control));
+            assert((name == "stop-clip" ? control.expectedPending : control.changes[0].expectedPending) == 21);
+            assert(!parseRuntimeScoreSharedControl(guarded + id.substr(0, 7), control));
+            assert(!parseRuntimeScoreSharedControl(guarded + id + "x", control));
+            assert(!parseRuntimeScoreSharedControl(guarded + std::string(8, '\0'), control));
+            assert(!parseRuntimeScoreSharedControl(guarded + std::string(8, '\xff'), control));
+            assert(!parseRuntimeScoreSharedControl(guarded + request.payload.substr(16, 8), control));
+        }
+        if (name == "capture-crossing") {
+            auto guarded = request.payload;
+            guarded.at(42) |= 4;
+            guarded.append(8, '\0');
+            assert(!parseRuntimeScoreSharedControl(guarded, control));
+            guarded.append("\x15\0\0\0\0\0\0\0", 8);
+            assert(parseRuntimeScoreSharedControl(guarded, control));
+            assert(control.changes[0].expectedPending == 0 && control.changes[1].expectedPending == 21);
+        }
         return true;
     }
     case Command::RUNTIME_SCORE_SHARED_READ: {

@@ -463,7 +463,10 @@ bool parseRuntimeScoreCandidateBody(const std::string& payload, RuntimeScoreCand
     if (!parseAutomationBatch(payload, reader, candidate.automations)) return false;
     if (reader.remaining() > 0) {
         const auto flags = reader.byte();
-        if (!flags || (flags & ~127u) || ((flags & (32u | 64u)) && !(flags & 16u)) ||
+        candidate.launcherAutomation = (flags & 128u) != 0;
+        if (candidate.launcherAutomation && (!shared || !(flags & 64u) || (flags & 4u) ||
+            candidate.automations.size() != 1 || !candidate.automations.front().enabled)) return false;
+        if (!flags || ((flags & (32u | 64u)) && !(flags & 16u)) ||
             (flags & 3u) == 3u || (flags & 9u) == 9u) return false;
         if (flags & 1) {
             if (reader.remaining() < 16) return false;
@@ -919,6 +922,7 @@ bool parseSharedTransactionStage(const std::string& payload, SharedTransactionSt
         const auto length = reader.u32();
         if (length > reader.remaining() ||
             !parseRuntimeScoreSharedCandidate(payload.substr(reader.offset, length), stage.score)) return false;
+        if (stage.score.score.launcherAutomation) return false;
         reader.offset += length;
         const auto& score = stage.score.score;
         if (score.owner != stage.header.owner) return false;
@@ -1092,7 +1096,7 @@ bool parseRuntimeScoreSharedControl(const std::string& payload, RuntimeScoreShar
         if (reader.remaining() < 4) return false;
         control.grid = static_cast<RuntimeScoreSharedGrid>(reader.byte());
         const auto flags = reader.byte();
-        if (control.grid > RuntimeScoreSharedGrid::SIXTEENTH || flags > 3) return false;
+        if (control.grid > RuntimeScoreSharedGrid::SIXTEENTH || flags > 7) return false;
         control.prepared = (flags & 2) != 0;
         if (flags & 1) {
             if (reader.remaining() < 18) return false;
@@ -1100,7 +1104,7 @@ bool parseRuntimeScoreSharedControl(const std::string& payload, RuntimeScoreShar
             if (!isBeat(control.crossing->beat)) return false;
         }
         const auto count = reader.u16();
-        if (count == 0 || count > RUNTIME_SCORE_MAX_CLIPS || reader.remaining() != count * 14u) return false;
+        if (count == 0 || count > RUNTIME_SCORE_MAX_CLIPS || reader.remaining() != count * ((flags & 4) ? 22u : 14u)) return false;
         std::unordered_set<uint32_t> keys;
         control.changes.reserve(count);
         for (uint16_t i = 0; i < count; ++i) {
@@ -1115,6 +1119,15 @@ bool parseRuntimeScoreSharedControl(const std::string& payload, RuntimeScoreShar
             }
             control.changes.push_back(change);
         }
+        if (flags & 4) {
+            bool guarded = false;
+            for (auto &change : control.changes) {
+                change.expectedPending = reader.u64();
+                if (change.expectedPending >= control.commandId) return false;
+                guarded |= change.expectedPending != 0;
+            }
+            if (!guarded) return false;
+        }
         break;
     }
     case RuntimeScoreSharedKind::STOP_ALL_CLIPS:
@@ -1123,10 +1136,14 @@ bool parseRuntimeScoreSharedControl(const std::string& payload, RuntimeScoreShar
         if (control.grid > RuntimeScoreSharedGrid::SIXTEENTH) return false;
         break;
     case RuntimeScoreSharedKind::STOP_CLIP:
-        if (reader.remaining() != 12) return false;
+        if (reader.remaining() != 12 && reader.remaining() != 20) return false;
         control.expectedTrackKey = reader.u32();
         control.expectedClipInstance = reader.u64();
         if (!control.expectedTrackKey || !control.expectedClipInstance) return false;
+        if (reader.remaining()) {
+            control.expectedPending = reader.u64();
+            if (!control.expectedPending || control.expectedPending >= control.commandId) return false;
+        }
         break;
     case RuntimeScoreSharedKind::READY:
     case RuntimeScoreSharedKind::CANCEL:

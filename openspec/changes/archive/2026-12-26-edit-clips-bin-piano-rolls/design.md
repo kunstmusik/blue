@@ -1,0 +1,25 @@
+## Context
+
+Source review at 9ced51005. Confirm the integrated Phase 253a APIs before changing them. The provisional PianoRollBinding and PianoRollChange carry source_row through publication. A missing Pattern row cannot identify a placed roll once this new route exists.
+
+## Electron UI reference
+
+packages/blue-app/src/renderer/components/workbench/panels/ClipsPanel.tsx:858–860 selects the clip ID and editorTarget and reveals Score Object Editor on Edit. Lines 1043 and 1271 clear moved targets. The shared packages/blue-app/src/renderer/components/workbench/panels/score-object/editors/PianoRollEditor.tsx:143–156 keys updates by editor target. Its registry only proves component availability. Confirm the destination is reachable in the running reference. Check packages/blue-app/src/renderer/styles/index.css.
+
+Baseline captures at 26c9ac1d3. On macOS with a 2× display in dark mode, used isolated Electron profiles with the Blue-owned clip fixture at 1200×768 (100%) and 900×650 (120%). Window → Editors → Clips exposed six bins. Double-clicking the second Music phrase and pressing Enter over the first revealed the respective roll. Enter in the empty Music scene opened a new one. In the pre-change offscreen Rust run, neither Enter nor a menu choice opened a Piano Roll grid. Preserve the distinct Edit clip… metadata action and add a specific Edit Piano Roll command. See the desktop evidence for the matched post-change comparison.
+
+## Decisions
+
+1. At rust/crates/blue-data/src/project/clips/editing.rs, validate document, revision, ClipsSlot (scene, group and Track IDs), expected clip ID and direct PianoRoll payload. Use locate and clip_at. Require Item::Sound with direct Piano content. Reject empty and Stop cells, audio, Instance wrappers, nested rolls, Score placements and mismatched slot/ID pairs. Fresh copies get distinct note keys. Audit transfer inverses for move, cut, scene removal, Track removal and Score handoff. Preserve clip ID on move while retiring old slot commands. Do not infer ownership from the selected scene or the serialized ID alone.
+2. Share projection, note validation and gesture semantics from score/piano/editing.rs. Begin with add, move, resize and delete in local beats, preserving tuning, templates and custom fields. Retain applicable shared controls only when owner-qualified. Reject unsupported operations before publication. Use a typed owner-specific request through operation.rs and the existing native and WASM editing boundary. Keep strict named fields and private inverse replay. Apply domain validation before changing notes, keys or history. Preserve existing change routing for this owner and test retained history accounting.
+3. Replace binary placed/source dispatch with an exhaustive owner on both binding and change. Keep old APIs strict. Scope note identities to the owner outside XML and retain them across undo and redo, including structural removal and restoration. Reject recycled IDs and foreign note keys. Ensure history budget checks include captured identities. Reuse compact inverses rather than copying the project. Capture the target at projection and carry it through all edits including blur, paste, settings and frame-local draft settlement. Never infer the owner from the current selection.
+4. In apps/blue-gpui/src/workbench/clips.rs::activate and clips/view.rs, reuse the editor and route its intent to the captured owner. Offer Edit Piano Roll beside Edit clip for eligible cells and reveal the existing Score Object Editor on roll activation. Keep metadata independently reachable. Preserve empty-cell creation, GenericScore text, PatternObject metadata, scene and Track commands. Settle any open form before switching and consume note Delete before bin Clear. Opening must never launch, queue a scene or audition.
+5. Retain scroll, selection and zoom only for the same surviving owner. Derive snapshots on explicit transitions. On Escape, frame loss, geometry invalidation or removal, release pointer capture and cancel previews. Validate input, focus, frame, target and generation on completion, including switch away and back. Preserve blocked text and IME obligations. A detached callback cannot write to a successor.
+
+## Risks and rollback
+
+The highest risk is a delayed edit reaching a valid but different roll. Keep duplicate names, reused coordinates and competing edits in ordinary tests. Roll back the UI entry and additive API together before release if ownership fails. No serialized identity or migration is needed.
+
+## Constitution and license review
+
+Original Rust and tests within GPL-3.0-or-later. Electron supplies behavior and visual references. Use Blue-owned synthetic data and preserve applicable notices. No new code imports, assets, dependencies, native services, Node requirements, build or packaging changes. Keep portable logic host-neutral, authored XML canonical, history with its owner and execution opt-in. Recheck actual provenance and constitution before implementation and delivery.

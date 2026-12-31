@@ -1,5 +1,20 @@
 # Application performance testing
 
+## Rust and GPUI measurements
+
+Use the [Rust guide](../rust/README.md#verification-and-local-measurements) for setup. Keep deterministic workloads in ordinary CI. Run these measurements only when requested on a controlled machine.
+
+| Command from the repository root                     | Measured work                                                                                                                                     |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm rust:benchmark`                                | Development iteration, isolated build and edit scenarios. Keep logs under `rust/target/`.                                                         |
+| `pnpm --dir rust/parity run measure`                 | WASM startup and timing after building the bindings.                                                                                              |
+| `pnpm rust:measure-js`                               | JS load, save, generation, copies and disposal after `pnpm rust:verify`.                                                                          |
+| [Desktop zoom probes](../apps/blue/README.md#checks) | Use the `zoom-probe` feature. Restart persistence, keyboard and display interaction, and activation-to-visible latency require separate evidence. |
+
+Record revision, hardware, power and display settings, toolchains, workload, warmup, raw observations, failures and acceptance criteria with [development evidence](../openspec/specs/rust-development/evidence.md) or the affected capability. Do not infer current speed from a historical measurement or a passing test.
+
+## Electron and TypeScript measurements
+
 Normal application and data tests verify behavior independently of host speed. Tests that
 enforce elapsed-time, frame-rate, or delivery-rate budgets carry Vitest's native
 `performance` tag. Normal Node and browser configurations filter that tag out;
@@ -403,8 +418,46 @@ The data package's default configuration also excludes its tagged speed cases,
 including when invoked by root `pnpm test`.
 
 `.github/workflows/performance.yml` supports **manual dispatch only**. Use it for
-targeted cross-platform investigation when useful. It collects serial app Node/data/browser
-measurements on Windows, macOS, and Linux, plus real-engine measurements on Linux
+targeted cross-platform investigation. The default collects [six Rust desktop
+probes](../openspec/specs/rust-development/evidence.md#phase-337-workload-and-audio-diagnostics)
+on Windows, macOS and Linux. These use debug builds and simulated windows.
+Each target performs three warmups and records 20 samples per operation on dense,
+syzygyr and tapePiece projects. Download the raw logs for the selected run and
+check for incomplete results before comparing samples. No timing threshold runs
+on a hosted machine.
+
+On `develop`, select `windows_render_cancellation` to run only the
+[five offline cancellation trials](../scripts/performance/render-cancellation.py)
+on Windows Server 2022. This overrides both other switches. Check that the
+job ran and inspect the `render-cancellation-windows` artifact even on failure.
+Each trial uses its own temporary profile, simulated GPUI input and real engine.
+The original click helper can miss the end of short renders. Check reported
+progress, worker observation, child reaping and retry audio separately.
+See the [measurement boundaries](../openspec/specs/rust-development/phase406-audio.md).
+Run `python -B scripts/performance/test_render_cancellation.py` to test the
+observation checks without an engine.
+
+Select `windows_score_comparison` to replace the debug matrix with a single
+Windows Server 2022 job. It builds two pinned revisions with the release profile,
+then runs the same three Generated CSD cases in before, after, after, before order.
+Keep `include_reference` off for this comparison alone. The [driver](../scripts/performance/score-comparison.py)
+records toolchain and executable identities, per-process logs and a paired
+`results.csv` in the Score comparison artifact. Check the job result before
+using the artifact. A failed run may have partial logs. Compare the same panel,
+study and action within each pair. Times are in microseconds and include
+simulated frame work in the total. See the [Score study](../openspec/specs/rust-development/evidence.md#phase-358e-optimized-score-comparison)
+for the pinned inputs and limitations.
+
+The Windows job also passes `--panel-order` to compare range edits with
+Generated CSD visible, with and without preceding Score edits. Use only disposable
+pinned checkouts for this mode. It temporarily instruments the identical ignored
+Rust test in each checkout before building. Both conditions start by opening
+Score. Compare `direct-N` and `score-first-N` for each of four blocks, and
+`tapePiece-1` with its full-suite counterpart. Build and panel order reverse
+on alternate blocks. Each folder contains fresh-process logs and its own CSV.
+
+Select `include_reference` to also collect serial Electron Node, TypeScript data
+and Chromium measurements on all three platforms, plus real-engine measurements on Linux
 with stock Csound 7.0.0. The runtime-only CI install follows the SDK-free build, so
 the job collects five core cases and records `excluded-unavailable-host`. The workflow
 uploads observations and job summaries. Node failure does not suppress browser observations.

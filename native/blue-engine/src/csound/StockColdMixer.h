@@ -12,6 +12,7 @@ struct StockMixerMacros;
 // Resolve only values provable for this already configured orchestra.
 std::shared_ptr<const StockMixerMacros> readStockMixerMacros(csound::CSOUND *cs, std::string_view orchestra);
 
+bool stockColdBankAvailable() noexcept;
 MixerRevisionPublication::PrepareCold openStockColdBank(
     csound::CSOUND *cs, MixerRevisionPublication *publication = nullptr,
     std::shared_ptr<const StockMixerMacros> macros = {}, LiveSourceCompiler compile = {});

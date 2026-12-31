@@ -20,6 +20,10 @@ enum class Command : uint8_t {
     GET_CAPABILITIES = 0x09,
     // payload: gate writer (16 bytes) followed by the launch name
     CREATE_OWNED_ENGINE = 0x0a,
+    // The owned creation's writer nonce (16 bytes) and a counted channel/value list.
+    START_QUALIFIED = 0x0b,
+    PREPARE_METER_WINDOWS = 0x0c,
+    READ_METER_WINDOWS = 0x0d,
 
     // Channel commands (native Csound control channels mirrored to shared memory)
     SET_CHANNEL     = 0x10,  // payload: name\0 + double value (8 bytes)

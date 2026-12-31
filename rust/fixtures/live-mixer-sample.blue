@@ -1,0 +1,70 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Mixer sample study</title>
+    <sampleRate>48000</sampleRate><ksmps>64</ksmps><channels>2</channels><useZeroDbFS>true</useZeroDbFS><zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>48000</diskSampleRate><diskKsmps>1</diskKsmps><diskChannels>2</diskChannels><diskUseZeroDbFS>true</diskUseZeroDbFS><diskZeroDbFS>1</diskZeroDbFS>
+  </projectProperties>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+        <name>Sine</name>
+        <instrumentText>aTone poscil 0.16, 440
+blueMixerOut aTone, aTone</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <mixer panningEnabled="false">
+    <enabled>true</enabled>
+    <extraRenderTime>0</extraRenderTime>
+    <channelList list="channels">
+      <channel><name>1</name><outChannel>Master</outChannel><level>0</level><muted>false</muted><solo>false</solo>
+        <effectsChain bin="pre"/><effectsChain bin="post"/>
+      </channel>
+    </channelList>
+    <channelList list="subChannels">
+      <channel><name>Bus</name><outChannel>Master</outChannel><level>0</level><muted>false</muted><solo>false</solo>
+        <effectsChain bin="pre"/><effectsChain bin="post"/>
+      </channel>
+    </channelList>
+    <channel>
+      <name>Master</name><outChannel>Master</outChannel><level>0</level><muted>false</muted><solo>false</solo>
+      <effectsChain bin="pre">
+        <effect>
+          <style>CLASSIC</style>
+          <name>Sample reader</name>
+          <enabled>true</enabled>
+          <numIns>2</numIns><numOuts>2</numOuts>
+          <code>aSample diskin2 &lt;samplePath&gt;, 1, 0, 1
+aout1 = ain1 * 0.8 + aSample * 0.1
+aout2 = ain2</code>
+          <comments>Control fixture only. No recording or grant is included.</comments>
+          <graphicInterface editEnabled="false">
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBFileSelector" uniqueId="selector">
+                <objectName>samplePath</objectName><x>96</x><y>36</y>
+                <fileName>present.wav</fileName><textFieldWidth>120</textFieldWidth>
+                <stringChannelEnabled>true</stringChannelEnabled>
+              </bsbObject>
+            </bsbObject>
+          </graphicInterface>
+          <parameterList/>
+        </effect>
+      </effectsChain>
+      <effectsChain bin="post"/>
+    </channel>
+  </mixer>
+  <score>
+    <soundObject type="blue.soundObject.PolyObject">
+      <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+      <subjectiveDuration type="BEATS"><csoundBeats>1</csoundBeats></subjectiveDuration>
+      <name>Score</name><timeBehavior>2</timeBehavior>
+      <soundLayer name="Layer 1">
+        <soundObject type="blue.soundObject.GenericScore">
+          <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+          <subjectiveDuration type="BEATS"><csoundBeats>1</csoundBeats></subjectiveDuration>
+          <name>Tone</name><score>i1 0 0.5</score>
+        </soundObject>
+      </soundLayer>
+    </soundObject>
+  </score>
+</blueData>

@@ -5,7 +5,12 @@ title: "Blue 3 Manual"
 Blue is a music composition environment for Csound. Blue 3 provides a score
 timeline, instrument editing, a mixer, and project rendering in a desktop app.
 
-This manual covers the current Blue 3 application. Start with
+The installation instructions cover the Rust desktop from beta.8. Some
+chapters still describe the older Electron interface. See the
+[Rust desktop guide](https://github.com/kunstmusik/blue/blob/v3.0.0-beta.8/apps/blue/README.md)
+for current commands, permissions and audio setup.
+
+Start with
 [Installation](installation.qmd) and a [First project](first-project.qmd) that
 builds and renders a short sound. Then use [Score](score.qmd),
 [Orchestra](orchestra.qmd), [Mixer](mixer.qmd), and

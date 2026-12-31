@@ -1,30 +1,11 @@
-# Tag-triggered release workflow.
-#
-# Triggered by an immutable `vX.Y.Z` or `vX.Y.Z-<prerelease>` tag
-# that must match packages/blue-app/package.json. Validates version agreement,
-# then packages each native target as an unsigned build. Signing and
-# notarization are intentionally reserved for a future release policy; the
-# current workflow does not require or consume Apple or Azure signing
-# credentials.
-#
-# A final promoter job downloads all expected native package artifacts,
-# validates the consolidated manifest, creates a draft release, attaches the
-# packages and checksums, and publishes one public GitHub Release only when the
-# complete asset set is verified.
-#
-# Security contract:
-#   - Package jobs use read-only repository access and no production signing
-#     credentials.
-#   - The protected `release` Environment gates only final publication.
-#   - The promoter job is the only job that receives `contents: write`.
-#   - No platform job publishes a release. Only the promoter does, and only
-#     after the manifest validates the complete asset set.
+# Only a matching Rust beta tag can publish. Manual runs on develop rehearse
+# the same checks, packages and candidate assembly with read-only permissions.
 name: Tagged Release
-
 on:
   push:
     tags:
       - 'v*.*.*'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -35,360 +16,79 @@ concurrency:
 
 jobs:
   validate-version:
-    name: validate-version
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     outputs:
       app-version: ${{ steps.version.outputs.app-version }}
-      release-channel: ${{ steps.version.outputs.release-channel }}
-      is-prerelease: ${{ steps.version.outputs.is-prerelease }}
-      tag: ${{ steps.version.outputs.tag }}
+      tag-object: ${{ steps.version.outputs.tag-object }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Bootstrap workspace
-        uses: ./.github/actions/setup-blue-build
-        with:
-          build-java-runtime: 'false'
-          build-workspace: 'false'
-          rebuild-native: 'false'
-
-      - name: Validate tag/version agreement and duplicate publication
+      - uses: actions/checkout@v5
+        with: &source
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with: &node
+          node-version: 22
+          package-manager-cache: false
+      - run: node --test scripts/desktop-release.test.mjs
+      - name: Validate Cargo version, source, tag and duplicate publication
         id: version
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          pnpm --filter @blue/app verify:release-version -- \
-            --repository ${{ github.repository }}
-          APP_VERSION=$(node -e "console.log(require('./packages/blue-app/package.json').version)")
-          if [[ "$APP_VERSION" == *-* ]]; then
-            RELEASE_CHANNEL=prerelease
-            IS_PRERELEASE=true
-          else
-            RELEASE_CHANNEL=stable
-            IS_PRERELEASE=false
-          fi
-          {
-            echo "app-version=${APP_VERSION}"
-            echo "release-channel=${RELEASE_CHANNEL}"
-            echo "is-prerelease=${IS_PRERELEASE}"
-            echo "tag=${GITHUB_REF_NAME}"
-          } >> "$GITHUB_OUTPUT"
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/desktop-release.mjs validate
 
-  package-macos:
-    name: package (macos-${{ matrix.arch }})
+  package:
     needs: validate-version
-    runs-on: ${{ matrix.runner }}
-    env:
-      BLUE_RELEASE_CHANNEL: ${{ needs.validate-version.outputs.release-channel }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-15
-            package-script: package:macos-arm64
+    uses: ./.github/workflows/desktop-packages.yml
+    with:
+      release-version: ${{ needs.validate-version.outputs.app-version }}
+
+  verify-assets:
+    needs: [validate-version, package]
+    runs-on: ubuntu-24.04
+    outputs:
+      candidate-id: ${{ steps.candidate.outputs.artifact-id }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Bootstrap workspace
-        uses: ./.github/actions/setup-blue-build
+      - uses: actions/checkout@v5
+        with: *source
+      - uses: actions/setup-node@v5
+        with: *node
+      - uses: actions/download-artifact@v8
         with:
-          require-runtime-score-host: 'true'
-
-      - name: Verify revision-matched native artifact
-        run: |
-          pnpm verify:native-workspace
-          pnpm --filter @blue/engine-native verify
-          pnpm --filter @blue/engine-client test
-
-      - name: Build unsigned macOS package
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: |
-          pnpm --filter @blue/app ${{ matrix.package-script }}
-
-      - name: Verify packaged app (smoke)
-        run: |
-          pnpm --filter @blue/app verify:packaged-app -- --no-playwright
-
-      - name: Stage release macOS package
-        env:
-          APP_VERSION: ${{ needs.validate-version.outputs.app-version }}
-        run: |
-          source="packages/blue-app/release/Blue-${APP_VERSION}-arm64.dmg"
-          asset="packages/blue-app/release/blue-macos-arm64-${APP_VERSION}.dmg"
-          test -f "$source"
-          cp "$source" "$asset"
-
-      - name: Upload macOS package
+          pattern: blue-*
+          merge-multiple: true
+          skip-decompress: true
+          path: consolidated
+      - name: Generate and verify native package manifest, checksums and release notes
+        run: node scripts/desktop-release.mjs prepare
+      - name: Retain the exact verified candidate
+        id: candidate
         uses: actions/upload-artifact@v7
         with:
-          path: packages/blue-app/release/blue-macos-${{ matrix.arch }}-${{ needs.validate-version.outputs.app-version }}.dmg
-          archive: false
-          if-no-files-found: error
+          name: release-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          path: consolidated/
+          compression-level: 0
           retention-days: 14
-          overwrite: true
-
-  package-windows:
-    name: package (windows-x64)
-    needs: validate-version
-    runs-on: windows-2022
-    env:
-      BLUE_RELEASE_CHANNEL: ${{ needs.validate-version.outputs.release-channel }}
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Bootstrap workspace
-        uses: ./.github/actions/setup-blue-build
-        with:
-          require-runtime-score-host: 'true'
-
-      - name: Verify revision-matched native artifact
-        run: |
-          pnpm verify:native-workspace
-          pnpm --filter @blue/engine-native verify
-          pnpm --filter @blue/engine-client test
-
-      - name: Build unsigned Windows installer
-        run: |
-          pnpm --filter @blue/app package:windows-x64
-
-      - name: Verify packaged app (smoke)
-        run: |
-          pnpm --filter @blue/app verify:packaged-app -- --no-playwright
-
-      - name: Stage release Windows package
-        shell: pwsh
-        env:
-          APP_VERSION: ${{ needs.validate-version.outputs.app-version }}
-        run: |
-          $source = "packages/blue-app/release/Blue-Setup-$env:APP_VERSION.exe"
-          $asset = "packages/blue-app/release/blue-windows-x64-$env:APP_VERSION.exe"
-          if (-not (Test-Path -PathType Leaf $source)) {
-            throw "Expected Windows installer not found: $source"
-          }
-          Copy-Item -Path $source -Destination $asset
-
-      - name: Upload Windows package
-        uses: actions/upload-artifact@v7
-        with:
-          path: packages/blue-app/release/blue-windows-x64-${{ needs.validate-version.outputs.app-version }}.exe
-          archive: false
           if-no-files-found: error
-          retention-days: 14
-          overwrite: true
-
-  package-linux:
-    name: package (linux-x64)
-    needs: validate-version
-    runs-on: ubuntu-22.04
-    env:
-      BLUE_RELEASE_CHANNEL: ${{ needs.validate-version.outputs.release-channel }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Bootstrap workspace
-        uses: ./.github/actions/setup-blue-build
-        with:
-          require-runtime-score-host: 'true'
-
-      - name: Verify revision-matched native artifact
-        run: |
-          pnpm verify:native-workspace
-          pnpm --filter @blue/engine-native verify
-          pnpm --filter @blue/engine-client test
-
-      - name: Build Linux packages
-        run: |
-          pnpm --filter @blue/app package:linux-x64
-
-      - name: Verify packaged app (smoke)
-        run: |
-          xvfb-run --auto-servernum pnpm --filter @blue/app verify:packaged-app -- --no-playwright
-
-      - name: Verify AppImage direct and extracted runtime
-        run: |
-          xvfb-run --auto-servernum pnpm --filter @blue/app verify:appimage
-
-      - name: Stage release Linux packages
-        env:
-          APP_VERSION: ${{ needs.validate-version.outputs.app-version }}
-        run: |
-          appimage_source="packages/blue-app/release/Blue-${APP_VERSION}.AppImage"
-          deb_source="packages/blue-app/release/Blue_${APP_VERSION}_amd64.deb"
-          appimage_asset="packages/blue-app/release/blue-linux-x64-${APP_VERSION}.AppImage"
-          deb_asset="packages/blue-app/release/blue-linux-x64-${APP_VERSION}.deb"
-          test -f "$appimage_source"
-          test -f "$deb_source"
-          cp "$appimage_source" "$appimage_asset"
-          cp "$deb_source" "$deb_asset"
-
-      - name: Upload Linux AppImage
-        uses: actions/upload-artifact@v7
-        with:
-          path: packages/blue-app/release/blue-linux-x64-${{ needs.validate-version.outputs.app-version }}.AppImage
-          archive: false
-          if-no-files-found: error
-          retention-days: 14
-          overwrite: true
-
-      - name: Upload Linux Debian package
-        uses: actions/upload-artifact@v7
-        with:
-          path: packages/blue-app/release/blue-linux-x64-${{ needs.validate-version.outputs.app-version }}.deb
-          archive: false
-          if-no-files-found: error
-          retention-days: 14
-          overwrite: true
 
   publish-release:
-    name: publish-release
-    needs: [validate-version, package-macos, package-windows, package-linux]
-    runs-on: ubuntu-22.04
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [validate-version, verify-assets]
+    runs-on: ubuntu-24.04
     environment: release
     permissions:
       contents: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v5
+      - uses: actions/checkout@v5
+        with: *source
+      - uses: actions/setup-node@v5
+        with: *node
+      - uses: actions/download-artifact@v8
         with:
-          node-version: 22
-          package-manager-cache: false
-
-      - name: Download all package artifacts
-        uses: actions/download-artifact@v8
-        with:
-          path: release-assets
-          pattern: blue-*-${{ needs.validate-version.outputs.app-version }}.*
-
-      - name: Consolidate and verify the exact release asset set
+          artifact-ids: ${{ needs.verify-assets.outputs.candidate-id }}
+          merge-multiple: true
+          path: consolidated
+      - name: Revalidate candidate and publish only a complete verified draft
         env:
-          APP_VERSION: ${{ needs.validate-version.outputs.app-version }}
-        run: |
-          mkdir -p consolidated
-          expected=(
-            "blue-macos-arm64-${APP_VERSION}.dmg"
-            "blue-windows-x64-${APP_VERSION}.exe"
-            "blue-linux-x64-${APP_VERSION}.AppImage"
-            "blue-linux-x64-${APP_VERSION}.deb"
-          )
-          for asset in "${expected[@]}"; do
-            mapfile -t matches < <(find release-assets -type f -name "$asset" -print)
-            if [ "${#matches[@]}" -ne 1 ]; then
-              echo "Expected exactly one $asset, found ${#matches[@]}"
-              exit 1
-            fi
-            cp "${matches[0]}" consolidated/
-          done
-          mapfile -t actual < <(find release-assets -type f -name 'blue-*' -print)
-          if [ "${#actual[@]}" -ne "${#expected[@]}" ]; then
-            echo "Unexpected or duplicate release packages were downloaded:"
-            printf '  %s\n' "${actual[@]}"
-            exit 1
-          fi
-          ls -la consolidated
-
-      - name: Generate consolidated manifest
-        env:
-          APP_VERSION: ${{ needs.validate-version.outputs.app-version }}
-        run: |
-          node scripts/release-artifact-manifest.mjs generate \
-            --out consolidated/release-manifest.json \
-            --release-dir consolidated \
-            --checksums-out consolidated/checksums-sha256.txt \
-            --asset-mode packages \
-            --verification-status verified \
-            --app-version "$APP_VERSION" \
-            --source-revision ${{ github.sha }}
-
-      - name: Validate the consolidated manifest
-        env:
-          APP_VERSION: ${{ needs.validate-version.outputs.app-version }}
-        run: |
-          node scripts/release-artifact-manifest.mjs validate \
-            --manifest consolidated/release-manifest.json \
-            --asset-mode packages \
-            --require-verified \
-            --app-version "$APP_VERSION" \
-            --source-revision ${{ github.sha }} \
-            --expected-targets macos-arm64,windows-x64,linux-x64
-
-      - name: Compose release body
-        id: body
-        run: |
-          {
-            echo "body<<RELEASE_BODY_EOF"
-            echo "Source revision: \`${{ github.sha }}\`"
-            echo ""
-            if [[ "${{ needs.validate-version.outputs.is-prerelease }}" == "true" ]]; then
-              echo "This is a prerelease build for tester feedback and is not the stable release."
-              echo ""
-            fi
-            echo "macOS: **unsigned** \`blue-macos-arm64-${{ needs.validate-version.outputs.app-version }}.dmg\`."
-            echo "Windows: **unsigned** \`blue-windows-x64-${{ needs.validate-version.outputs.app-version }}.exe\`."
-            echo "Linux: \`blue-linux-x64-${{ needs.validate-version.outputs.app-version }}.AppImage\` or \`blue-linux-x64-${{ needs.validate-version.outputs.app-version }}.deb\`."
-            echo ""
-            echo "## Installation"
-            echo ""
-            echo "**macOS (Apple Silicon)**: the DMG is unsigned and unnotarized, so macOS will report \"Blue is damaged and can't be opened\" and will not list Blue under **System Settings → Privacy & Security**. This is expected for unsigned builds and does not mean the download is corrupted; you can verify the DMG SHA-256 against \`checksums-sha256.txt\`."
-            echo ""
-            echo "1. Open the DMG and copy \`Blue.app\` to \`/Applications\`."
-            echo "2. Before opening Blue, run this command in Terminal to clear the download quarantine attribute:"
-            echo "   \`\`\`sh"
-            echo "   xattr -r -s -d com.apple.quarantine /Applications/Blue.app"
-            echo "   \`\`\`"
-            echo "3. Open Blue from \`/Applications\`. (If the alert already appeared, click **Cancel**—not **Move to Trash**—ensure no earlier \`Blue\` process is still running, run the command above, and reopen Blue.)"
-            echo ""
-            echo "See the [Installation guide](https://kunstmusik.github.io/blue/manual/${GITHUB_REF_NAME}/installation.html) for details."
-            echo ""
-            echo "**Windows**: the installer is unsigned. SmartScreen will show \"Windows protected your PC.\" Click **More info → Run anyway**."
-            echo ""
-            echo "**Linux**: install the \`.deb\` or mark the \`.AppImage\` as executable (\`chmod +x\`) and launch."
-            echo ""
-            echo "## Runtime prerequisites"
-            echo ""
-            echo "Blue Engine is bundled. Install **Java 17+** for Java-backed features and **Csound 7** for audio playback; Blue still opens and edits projects when Csound is unavailable."
-            echo ""
-            echo "## Verification"
-            echo ""
-            echo "See \`checksums-sha256.txt\` and \`release-manifest.json\` for per-asset SHA-256 values."
-            echo "RELEASE_BODY_EOF"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Create draft GitHub Release
-        id: draft
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: Blue ${{ github.ref_name }}
-          draft: true
-          prerelease: ${{ needs.validate-version.outputs.is-prerelease }}
-          body: ${{ steps.body.outputs.body }}
-          generate_release_notes: true
-          files: |
-            consolidated/blue-*.dmg
-            consolidated/blue-*.exe
-            consolidated/blue-*.AppImage
-            consolidated/blue-*.deb
-            consolidated/checksums-sha256.txt
-            consolidated/release-manifest.json
-          fail_on_unmatched_files: true
-
-      - name: Publish the release (un-draft)
-        if: success()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          # Convert the draft into a public release now that every required
-          # asset has been uploaded and verified. `gh release edit` accepts
-          # the tag name as the release identifier.
-          gh release edit "${{ github.ref_name }}" --draft=false
+          GH_TOKEN: ${{ github.token }}
+          TAG_OBJECT: ${{ needs.validate-version.outputs.tag-object }}
+        run: node scripts/desktop-release.mjs publish

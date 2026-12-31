@@ -1,15 +1,8 @@
-name: AudioClip acoustic correctness
+name: Rust and reference audio correctness
 
 on:
-  pull_request:
-    branches: [develop, main]
-  push:
-    branches: [develop]
+  workflow_call:
   workflow_dispatch:
-
-concurrency:
-  group: audio-clip-correctness-${{ github.ref }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -19,17 +12,20 @@ jobs:
     name: Stock Csound (${{ matrix.target-id }})
     runs-on: ${{ matrix.runner }}
     # Includes the real-time Orchestra, mixer and shared playback suites,
-    # plus the legacy sidecar build on Linux.
-    timeout-minutes: 40
+    # the libzmq and Rust loopback builds, plus the legacy sidecar on Linux.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
           - target-id: darwin-arm64
+            client-id: macos-arm64
             runner: macos-15
           - target-id: win32-x64
+            client-id: windows-x64
             runner: windows-2022
           - target-id: linux-x64
+            client-id: linux-x64
             runner: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
@@ -116,6 +112,8 @@ jobs:
           export CSOUND_LIBRARY_PATH="$LIBCSOUND_PATH"
           node native/blue-engine/scripts/build.mjs
           build="native/blue-engine/build-$TARGET_ID-release"
+          cmake --build "$build" --target test_curve_server --config Release
+          ctest --test-dir "$build" -C Release -R '^CurveServerTests$' --no-tests=error --output-on-failure
           cmake --build "$build" --target test_csound_integration test_live_mixer_revision test_live_mixer_audio test_orchestra_order --config Release
           cmake --build "$build" --target test_project_input test_project_evaluate test_project_performance_probe test_project_performance_protocol --config Release
       - name: Test native Windows readers with a Unicode temp directory
@@ -186,6 +184,7 @@ jobs:
           "$fixture_dir/test_live_mixer_audio$executable_suffix"
           # Match the cold automation fixture's CTest profile for the null audio device.
           BLUE_RUNTIME_SCORE_TEST_PROFILE=1 "$fixture_dir/test_live_mixer_audio$executable_suffix" --cold
+          BLUE_RUNTIME_SCORE_TEST_PROFILE=1 "$fixture_dir/test_live_mixer_audio$executable_suffix" --cold-racks
           "$fixture_dir/test_orchestra_order$executable_suffix"
           "$fixture_dir/test_orchestra_order$executable_suffix" --pinned
           for scenario in --routing --cold-wide --tail --retirement --cold-expiry --cold-instrument; do
@@ -259,7 +258,7 @@ jobs:
             ['project-performance.integration.test.ts', 20],
             ['project-evaluate.integration.test.ts', 14],
             ['project-performance-parity.integration.test.ts', 10],
-            ['engine-session-ownership.integration.test.ts', 3],
+            ['engine-session-ownership.integration.test.ts', 4],
           ]);
           for (const [name, minimum] of expectedApp) {
             const assertions = app.testResults.find((suite) => basename(suite.name) === name)?.assertionResults ?? [];
@@ -300,6 +299,54 @@ jobs:
           NODE
           pnpm --filter @blue/app test src/main/live-routing-workflow.integration.test.ts src/main/live-routing-controls.integration.test.ts src/main/live-routing-parity.integration.test.ts --maxWorkers=1
 
+      - name: Prepare the Rust client for authenticated loopback
+        id: loopback_client
+        if: ${{ !cancelled() && steps.build_audio.outcome == 'success' }}
+        env:
+          CLIENT_ID: ${{ matrix.client-id }}
+        shell: bash
+        # Keep the packaging script's BLUE_ZMQ_LIBRARY assignment local to loopback.
+        run: GITHUB_ENV="$GITHUB_OUTPUT" bash apps/blue/packaging/zmq.sh "$CLIENT_ID"
+      - name: Probe the Windows Csound engine for Rust loopback
+        id: loopback_probe
+        if: ${{ !cancelled() && matrix.target-id == 'win32-x64' && steps.loopback_client.outcome == 'success' }}
+        env:
+          BLUE_ZMQ_LIBRARY: ${{ steps.loopback_client.outputs.BLUE_ZMQ_LIBRARY }}
+        shell: pwsh
+        run: |
+          # The packaging step checks the standalone DLL and exports BLUE_ZMQ_LIBRARY.
+          if (!(Test-Path -LiteralPath $env:BLUE_ZMQ_LIBRARY -PathType Leaf)) { throw 'Missing client DLL' }
+          $engine = (Resolve-Path native/blue-engine/dist/win32-x64/blue-engine.exe).Path
+          $env:CSOUND_LIBRARY_PATH = $env:LIBCSOUND_PATH
+          $probe = & $engine --probe-csound --json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$probe.ready -or $probe.csound.major -ne 7) { throw 'Expected a ready Csound 7 engine' }
+          Write-Host "Engine $engine, Csound $($probe.csound.major).$($probe.csound.minor).$($probe.csound.patch), client $env:BLUE_ZMQ_LIBRARY"
+          "engine=$engine" >> $env:GITHUB_OUTPUT
+      - name: Probe the Unix Csound engine for Rust loopback
+        id: loopback_unix
+        if: ${{ !cancelled() && matrix.target-id != 'win32-x64' && steps.loopback_client.outcome == 'success' }}
+        env:
+          TARGET_ID: ${{ matrix.target-id }}
+          BLUE_ZMQ_LIBRARY: ${{ steps.loopback_client.outputs.BLUE_ZMQ_LIBRARY }}
+        shell: bash
+        run: |
+          command -v pgrep
+          test -f "$BLUE_ZMQ_LIBRARY"
+          engine="$GITHUB_WORKSPACE/native/blue-engine/dist/$TARGET_ID/blue-engine"
+          export CSOUND_LIBRARY_PATH="${LIBCSOUND_PATH:?}"
+          "$engine" --probe-csound --json | node -e '
+            const probe = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            if (!probe.ready || probe.csound.major !== 7) throw new Error("Expected a ready Csound 7 engine");
+            console.log(probe.csound);
+          '
+          echo "engine=$engine" >> "$GITHUB_OUTPUT"
+      - name: Verify Rust playback and Clips over authenticated loopback
+        id: loopback
+        if: ${{ !cancelled() && (steps.loopback_probe.outcome == 'success' || steps.loopback_unix.outcome == 'success') }}
+        uses: ./.github/actions/verify-rust-loopback
+        with:
+          engine: ${{ steps.loopback_probe.outputs.engine || steps.loopback_unix.outputs.engine }}
+          library: ${{ steps.loopback_client.outputs.BLUE_ZMQ_LIBRARY }}
       # Pin a Blue revision that predates shared Score and Clips negotiation.
       - name: Check out the legacy engine for compatibility testing
         if: matrix.target-id == 'linux-x64'
@@ -318,8 +365,20 @@ jobs:
           export CSOUND_LIBRARY_PATH="$LIBCSOUND_PATH"
           node legacy-blue/native/blue-engine/scripts/build.mjs
           export BLUE_OLD_ENGINE_PATH="$PWD/legacy-blue/native/blue-engine/dist/linux-x64/blue-engine"
-          BLUE_REQUIRE_LEGACY_ENGINE_TESTS=1 BLUE_ENGINE_TRANSPORT=tcp \
-            pnpm --filter @blue/app test src/main/shared-playback-compatibility.integration.test.ts -t 'declines an old sidecar'
+          # This pinned sidecar predates authenticated TCP. Keep its Unix sockets
+          # private and short enough for sockaddr_un, only for this negotiation test.
+          ipc_dir=$(mktemp -d /tmp/blue-ipc.XXXXXXXX)
+          trap 'rm -rf -- "$ipc_dir"' EXIT
+          TMPDIR="$ipc_dir" BLUE_REQUIRE_LEGACY_ENGINE_TESTS=1 BLUE_ENGINE_TRANSPORT=ipc \
+            pnpm --filter @blue/app test src/main/shared-playback-compatibility.integration.test.ts -t 'declines an old sidecar' \
+              --reporter=default --reporter=json --outputFile="$ipc_dir/legacy.json"
+          node --input-type=module - "$ipc_dir/legacy.json" <<'NODE'
+          import {readFileSync} from 'node:fs';
+          const report = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          const title = 'declines an old sidecar through negotiation and still uses the same bridge for ordinary Score';
+          const cases = report.testResults.flatMap(suite => suite.assertionResults).filter(test => test.title === title);
+          if (cases.length !== 1 || cases[0].status !== 'passed') throw new Error('Expected one passing case: ' + title);
+          NODE
 
       - name: Retain synthetic audio captures
         if: always()

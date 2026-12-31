@@ -59,7 +59,7 @@
 6. Validate before evidence is lost, then publish accepted candidates atomically. Saving, copying,
    or restoring accepted data must preserve significant text and independent mutable ownership.
 
-These decisions are governed by [constitution 4.0.0](../../.specify/memory/constitution.md),
+These decisions are governed by [constitution 4.0.0](https://github.com/kunstmusik/blue/blob/df32bed85ae0e3b56587a1b559a54b0c90a905f4/.specify/memory/constitution.md),
 replacing the earlier blanket preservation direction in
 [Spec 115's deferred note](../115-smpte-timecode/spec.md#deferred-follow-up).
 

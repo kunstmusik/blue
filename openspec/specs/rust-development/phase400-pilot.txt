@@ -1,0 +1,22 @@
+test workbench::offline::tests::authoring::exchange::lifecycle::desktop_exchange_cancel_at_progress ... exchange-start,warmup,0,disk
+exchange-threshold,warmup,0,125640,200000,1360000
+exchange-progress,warmup,0,99,125640,125897,139101,180367,54470,194398,353056,365689,158658,192064,25.219864950606542
+exchange-start,warmup,1,disk
+exchange-threshold,warmup,1,432272,200000,1200000
+exchange-progress,warmup,1,385300,432272,432449,441938,483664,51215,498255,653563,668035,155308,192064,25.763858483357797
+exchange-start,warmup,2,disk
+exchange-threshold,warmup,2,727557,200000,600000
+exchange-progress,warmup,2,689224,727557,727709,739187,775284,47575,788853,932997,932999,144144,192064,27.759277759277758
+exchange-start,measured,3,disk
+exchange-threshold,measured,3,1004977,200000,1400000
+exchange-progress,measured,3,949809,1004977,1006274,1024008,1067634,61360,1079139,1220208,1220209,141069,192064,28.364370154557932
+exchange-start,measured,4,disk
+exchange-threshold,measured,4,1280233,200000,640000
+exchange-progress,measured,4,1235944,1280233,1283606,1294344,1334286,50680,1343163,1492451,1506153,149288,192064,26.802779415179607
+exchange-start,measured,5,disk
+exchange-threshold,measured,5,1575609,200000,4001333
+
+thread 'workbench::offline::tests::authoring::exchange::lifecycle::desktop_exchange_cancel_at_progress' (441492963) panicked at src/workbench/offline/tests/authoring/exchange/lifecycle.rs:386:5:
+already observed the end of the study
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+exchange-failed,measured,5,disk,cancel

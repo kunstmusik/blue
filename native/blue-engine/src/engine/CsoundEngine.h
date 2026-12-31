@@ -6,6 +6,7 @@
 #include "protocol/OrchestraRevisionProtocol.h"
 #include "protocol/ProjectPerformanceProtocol.h"
 #include "EditorOpenGapDiagnostics.h"
+#include "MeterWindows.h"
 #include "RealtimeChannelMailbox.h"
 #include "SharedPlaybackCapture.h"
 #include <array>
@@ -55,6 +56,9 @@ enum class EngineStopReason : uint8_t {
   FAILED = 4,
 };
 
+// Meaningful only when stopReason is FAILED.
+enum class EngineFailureReason : uint8_t { OTHER, CSOUND_ERRORS };
+
 struct EngineStateSnapshot {
   EngineLifecycleState state = EngineLifecycleState::EMPTY;
   EngineStopReason stopReason = EngineStopReason::NONE;
@@ -65,6 +69,9 @@ struct EngineStateSnapshot {
   int32_t ksmps = 0;
   uint64_t sequence = 0;
   std::string lastError;
+  uint64_t passId = 0;
+  std::optional<int32_t> csoundErrors;
+  EngineFailureReason failureReason = EngineFailureReason::OTHER;
 };
 
 struct EnginePerformanceSummary {
@@ -179,7 +186,7 @@ public:
   // Report the final FIFO position when a running orchestra is quiesced, even
   // if compilation fails. The caller can settle its old write receipts.
   bool compileOrc(const std::string &orc, ChannelWriteReceipt *recompiledWrites = nullptr);
-  bool readScore(const std::string &sco);
+  bool readScore(const std::string &sco, bool qualifiedStartup = false);
   bool createChannel(const std::string &name, double initialValue);
   bool setChannel(const std::string &name, double value);
   enum class ChannelWriteStatus { Accepted, Rejected, Unavailable };
@@ -240,7 +247,11 @@ public:
   bool observeMaster(size_t maxFrames);
   SharedPlaybackCapture::Snapshot readMaster(size_t afterBlock, size_t afterReceipt) const;
 
-  bool start();
+  // A non-null list requires every ordinary control to resolve before block zero.
+  bool prepareMeterWindows(std::string_view request);
+  std::optional<MeterWindows::Frame> readMeterWindows(uint64_t passId, uint64_t ack);
+
+  bool start(const std::vector<std::pair<std::string, double>> *qualifiedControls = nullptr);
   void stop();
 
   void setThreadPriorityElevationEnabled(bool enabled) {
@@ -284,10 +295,12 @@ private:
   std::atomic<uint64_t> captureHotPathAllocationCount_{0};
   void performThread();
   void destroyCsoundInstance();
+  void destroyLocked(const std::string &startupError = {});
   void saveMasterObservationLocked();
   RuntimeScoreReadiness runtimeScoreReadinessLocked(bool clips = false) const;
   RuntimeScoreSharedReadiness sharedPlaybackReadinessLocked() const;
   bool rebuildControlChannelCache();
+  bool seedQualifiedControls(const std::vector<std::pair<std::string, double>> &controls);
   void clearControlChannelCache();
   void settlePendingChannelBatches(bool ended);
   void applyPendingChannelValues();
@@ -314,12 +327,14 @@ private:
       int64_t localSample, double sampleRate,
       std::shared_ptr<const RuntimeChannelBindingSnapshot> &cachedBindings,
       uint64_t &cachedGeneration);
-  void resumePerformThread();
+  void resumePerformThread(bool newPass = false);
   void joinPerformThread(bool preservePerformanceState);
   void setLastError(const std::string &message);
   void clearLastError();
   void transitionState(EngineLifecycleState state, EngineStopReason stopReason,
-                       const std::string &lastError = "");
+                       const std::string &lastError = "", bool newPass = false,
+                       std::optional<int32_t> csoundErrors = std::nullopt,
+                       EngineFailureReason failureReason = EngineFailureReason::OTHER);
   void publishStateSnapshot(const EngineStateSnapshot &snapshot);
 
   csound::CSOUND *csound_ = nullptr;
@@ -358,6 +373,9 @@ private:
   std::unique_ptr<MixerRevisionPublication> liveMixer_;
   std::shared_ptr<const StockMixerMacros> liveMixerMacros_;
   bool compiledOrchestra_ = false;
+  // A failed Score initialization can reset Csound without clearing the
+  // automation store. Keep this history until the instance is destroyed.
+  bool compiledRoutedMixer_ = false;
   size_t liveMixerOpcodes_ = 0;
   // Serializes stock source and cold mixer compilers with engine reset.
   // Performing blocks do not acquire it.
@@ -376,6 +394,12 @@ private:
   mutable std::mutex lifecycleMutex_;
   std::atomic<uint64_t> channelBindingGeneration_{1};
   std::shared_ptr<const RuntimeChannelBindingSnapshot> runtimeChannelBindings_;
+
+  // The lifecycle owner installs/retires these outside the performance thread.
+  std::optional<OneShotMeterRequest> requestedMeterWindows_;
+  std::unique_ptr<MeterWindows> meterWindows_;
+  bool qualifiedPass_ = false;
+  bool qualifiedScoreRejected_ = false;
 
   // Meter telemetry layout and bounded lock-free handoff (FR-014, T050).
   // The layout setup and slot preallocation happen on the control thread
@@ -424,6 +448,9 @@ private:
   double sampleRate_ = 0.0;
   int32_t ksmps_ = 0;
   uint64_t stateSequence_ = 0;
+  uint64_t passId_ = 0;
+  std::optional<int32_t> csoundErrors_;
+  EngineFailureReason failureReason_ = EngineFailureReason::OTHER;
   std::string lastError_;
   mutable std::mutex performanceMutex_;
   EnginePerformanceSummary lastPerformanceSummary_{};

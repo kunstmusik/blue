@@ -72,11 +72,10 @@ import {
 } from '@blue/data';
 import { UnifiedLibraryEditorSessionService } from './editor-session-service';
 import { UnifiedLibraryImportExportService } from './import-export-service';
-import { LibraryMigrationStateStore } from './migration-state-store';
+import { openUnifiedLibraryRepository } from './startup';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { classifyRepositoryFailure, createVerifiedRepositoryBackup } from './recovery';
-import { preserveDatabaseFiles, restoreDatabaseFiles } from '../sqlite-recovery-files';
 import { LibraryDragSessionService } from './drag-session-service';
 
 type RepositoryClientFactory = (databasePath: string) => UnifiedLibraryRepositoryClient;
@@ -126,6 +125,7 @@ export class UnifiedLibraryService {
   private editorSessions: UnifiedLibraryEditorSessionService | null = null;
   private importExport: UnifiedLibraryImportExportService | null = null;
   private acceptingRecovery = true;
+  private startupPromise: Promise<LibraryServiceSnapshot> | null = null;
   private recoveryPromise: Promise<LibraryResult<LibraryServiceSnapshot>> | null = null;
   private activeOperation: LibraryServiceOperationSnapshot | null = null;
   private context: LibraryContextSnapshot = { selectedType: 'instrument', target: null };
@@ -189,44 +189,39 @@ export class UnifiedLibraryService {
 
   start(): Promise<LibraryServiceSnapshot> {
     this.acceptingRecovery = true;
-    return this.openRepository(false);
+    if (this.recoveryPromise) return this.recoveryPromise.then(() => this.getSnapshot());
+    this.startupPromise ??= Promise.resolve()
+      .then(() => this.openRepository())
+      .finally(() => {
+        this.startupPromise = null;
+      });
+    return this.startupPromise;
   }
 
-  private async openRepository(fresh: boolean): Promise<LibraryServiceSnapshot> {
-    if (this.client || this.snapshot.phase === 'ready') return this.getSnapshot();
+  private async openRepository(replacement?: {
+    readonly stagedPath?: string;
+  }): Promise<LibraryServiceSnapshot> {
+    if (this.client) return this.getSnapshot();
     this.updateSnapshot({ phase: 'initializing', writable: false, failure: undefined });
     try {
-      this.client = this.clientFactory(this.databasePath);
-      this.editorSessions = new UnifiedLibraryEditorSessionService(
-        this.client,
-        this.projectAdapter,
+      const { client, repository, migrationState } = await openUnifiedLibraryRepository(
+        this.databasePath,
+        {
+          legacyConfigurationDirectory: this.options.legacyConfigurationDirectory,
+          migrationStatePath: this.options.migrationStatePath,
+          replacement,
+          onMigrating: (state) =>
+            this.updateSnapshot({ phase: 'migrating', migrationState: state, writable: true }),
+        },
+        this.clientFactory,
       );
-      this.importExport = new UnifiedLibraryImportExportService(this.client);
-      let repository = await this.client.getSnapshot();
-      let migrationState = this.snapshot.migrationState;
-      if (this.options.migrationStatePath && (fresh || this.options.legacyConfigurationDirectory)) {
-        const stateStore = new LibraryMigrationStateStore(this.options.migrationStatePath);
-        migrationState = stateStore.load().legacyMigrationState;
-        if (fresh && migrationState === 'never') {
-          migrationState = stateStore.finishAttempt({
-            state: 'skipped',
-            resultKind: 'noSources',
-            batchId: null,
-          }).legacyMigrationState;
-        } else if (this.options.legacyConfigurationDirectory) {
-          this.updateSnapshot({ phase: 'migrating', migrationState, writable: true });
-          await this.importExport.runAutomaticMigration(
-            this.options.legacyConfigurationDirectory,
-            stateStore,
-          );
-          migrationState = stateStore.load().legacyMigrationState;
-          repository = await this.client.getSnapshot();
-        }
-      }
+      this.client = client;
+      this.editorSessions = new UnifiedLibraryEditorSessionService(client, this.projectAdapter);
+      this.importExport = new UnifiedLibraryImportExportService(client);
       this.updateSnapshot({
         phase: 'ready',
         writable: true,
-        migrationState,
+        migrationState: migrationState ?? this.snapshot.migrationState,
         contentRevision: repository.contentRevision,
         userItemCounts: repository.itemCounts,
         projectSessionId: this.projectAdapter.getProjectSessionId(),
@@ -1778,7 +1773,7 @@ export class UnifiedLibraryService {
   retryRecovery(): Promise<LibraryResult<LibraryServiceSnapshot>> {
     return this.runRecovery(async () => {
       await this.closeRepositoryForRecovery();
-      return this.openRepository(false);
+      return this.openRepository();
     });
   }
 
@@ -1802,17 +1797,10 @@ export class UnifiedLibraryService {
 
   private async replaceRecoveryDatabase(stagedPath?: string): Promise<LibraryServiceSnapshot> {
     await this.closeRepositoryForRecovery();
-    const preserved = preserveDatabaseFiles(this.databasePath);
-    try {
-      if (stagedPath) fs.renameSync(stagedPath, this.databasePath);
-      const snapshot = await this.openRepository(!stagedPath);
-      if (snapshot.phase !== 'ready')
-        throw new Error(snapshot.failure?.message ?? 'Recovered library failed to open');
-      return snapshot;
-    } catch (error) {
-      restoreDatabaseFiles(this.databasePath, preserved);
-      throw error;
-    }
+    const snapshot = await this.openRepository({ stagedPath });
+    if (snapshot.phase !== 'ready')
+      throw new Error(snapshot.failure?.message ?? 'Recovered library failed to open');
+    return snapshot;
   }
 
   async previewLibraryInsertion(
@@ -2353,6 +2341,7 @@ export class UnifiedLibraryService {
   async stop(): Promise<void> {
     // The active recovery owns its staging files and may still open a replacement client.
     this.acceptingRecovery = false;
+    if (this.startupPromise) await this.startupPromise;
     if (this.recoveryPromise) await this.recoveryPromise;
     const client = this.client;
     this.client = null;
@@ -2379,9 +2368,22 @@ export class UnifiedLibraryService {
   ): Promise<LibraryResult<LibraryServiceSnapshot>> {
     if (!this.acceptingRecovery) return Promise.resolve(this.notReady());
     if (this.recoveryPromise) return this.recoveryPromise;
+    const startup = this.startupPromise;
     this.recoveryPromise = Promise.resolve()
-      .then(operation)
-      .then((value) => ({ ok: true as const, value }))
+      .then(async () => {
+        if (startup && (await startup).phase === 'ready') {
+          return {
+            ok: false as const,
+            error: createLibraryServiceError(
+              'cancelled',
+              'The Unified Library finished opening successfully.',
+              false,
+            ),
+          };
+        }
+        this.updateSnapshot({ phase: 'recovering', writable: false });
+        return { ok: true as const, value: await operation() };
+      })
       .catch((error) => {
         this.updateSnapshot({
           phase: 'readOnlyFailure',
@@ -2400,7 +2402,6 @@ export class UnifiedLibraryService {
       .finally(() => {
         this.recoveryPromise = null;
       });
-    this.updateSnapshot({ phase: 'recovering', writable: false });
     return this.recoveryPromise;
   }
 

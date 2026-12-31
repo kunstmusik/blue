@@ -2233,6 +2233,45 @@ SharedTransactionStage audition(SharedHarness &run, uint64_t command, uint64_t i
   return stage;
 }
 
+void testSharedLauncherAutomationOptIn() {
+  using Result = SharedHarness::Result;
+  for (bool opted : {false, true}) {
+    double gain = -99;
+    SharedHarness run(32, 2, 32, false,
+                      [&](const std::string &name) { return name == "gain" ? &gain : nullptr; },
+                      [] { return uint64_t{1}; });
+    RuntimeScoreClip clip{9, 4, true, {event(10, 0, 2, 9)}};
+    clip.trackKey = 8;
+    auto score = SharedHarness::candidate({event(1, 0, 5, 1)}, {7}, {clip});
+    score.score.automations.push_back({"gain", AutomationCurve::LINEAR, {{0, 2}, {1, 10}, {1.5, 10}, {2.5, 26}}, true, "0"});
+    score.score.launcherAutomation = opted;
+    require(run.session.publishShared(std::move(score)).code == Result::READY, "Stage automated project");
+    std::string diagnostic;
+    require(run.session.bindInitialChannels(diagnostic), "Bind automated project control");
+    run.step();
+    require(gain == (opted ? 2. : -99.), "Only opted-in automation writes before the first launch");
+    auto start = run.command(1, SharedHarness::Kind::RESERVE);
+    start.prepared = true;
+    start.changes = {{8, {SharedHarness::Source::CLIP, 9}}};
+    require(run.session.controlShared(start).code == Result::RESERVED, "Queue Clip before Score");
+    run.before(50);
+    require(gain == (opted ? 10. : -99.), "Only opted-in automation advances with Clips alone");
+    require(run.session.controlShared(run.command(2, SharedHarness::Kind::JOIN_SCORE)).code == Result::READY,
+            "Join Score to Clips");
+    run.step();
+    require(gain == 10., "Both automation modes follow Score");
+    require(run.session.controlShared(run.command(3, SharedHarness::Kind::STOP)).code == Result::READY,
+            "Park on the rising segment");
+    run.step();
+    const double parked = run.session.mixerAutomationBeat();
+    require(parked > 1.5 && parked < 2.5, "Park retains a distinct Mixer beat");
+    const double expected = opted ? 10. + (parked - 1.5) * 16. : 10.;
+    require(gain == expected, "Only opted-in automation follows the Park boundary");
+    run.step();
+    require(gain == expected, "Parked gain holds the captured Mixer beat");
+  }
+}
+
 void testSharedAuditionTakeoverAndProjectRestore() {
   using Outcome = SharedTransactionOutcome;
   using Mode = SharedTransactionMode;
@@ -3351,6 +3390,39 @@ void testSharedRoundedHandoffAndReturn() {
           "Return suppresses the rounded outgoing Clip onset and admits each adjacent Score onset once");
 }
 
+void testSharedFromStartResetsOnlyTheRequestedResidentClips() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  SharedHarness run(8, 2);
+  auto score = SharedHarness::candidate({event(1, 0, 8, 1)}, {0},
+      {{3, 4, true, {event(1, 0, 4, 3)}, 0, 7}, {4, 4, true, {event(1, 0, 4, 4)}, 0, 8}});
+  require(run.session.publishShared(std::move(score)).code == Result::READY, "stage two resident Clips");
+  run.step();
+  run.session.controlShared(run.command(1, Kind::PLAY));
+  run.step();
+  run.reserve(2, 1, {{7, {Source::CLIP, 3}}});
+  run.ready(3, 2);
+  run.before(12);
+  require(run.host.tags == std::vector<double>{1, 3}, "first Clip launches against Score");
+  const auto scene = run.reserve(4, 2, {{7, {Source::CLIP, 3}}, {8, {Source::CLIP, 4}}});
+  run.ready(5, 4);
+  run.before(20);
+  require(run.host.tags == std::vector<double>{1, 3, 3, 4} &&
+          run.host.releases == std::vector<uint32_t>{2},
+          "scene restarts the resident Clip on the new Track's boundary without touching Score");
+  require(run.session.controlShared(scene).code == Result::APPLIED,
+          "duplicate command returns the previously applied result");
+  run.step();
+  require(run.host.tags.size() == 4 && run.host.releases.size() == 1,
+          "observing the same command does not start the scene again");
+  run.reserve(6, 3, {{7, {Source::CLIP, 3}}, {8, {Source::CLIP, 4}}});
+  run.ready(7, 6);
+  run.before(28);
+  require(run.host.tags == std::vector<double>{1, 3, 3, 4, 3, 4} && run.host.releases.size() == 3,
+          "a fresh command retriggers the whole playing scene once");
+}
+
 void testSharedLegatoIncludesRoundedEntryBlock() {
   using Kind = SharedHarness::Kind;
   using Result = SharedHarness::Result;
@@ -3382,6 +3454,67 @@ void testSharedLegatoIncludesRoundedEntryBlock() {
     run.step();
     require(run.host.tags == std::vector<double>{10, 30, 41, 42, 43, 44},
             "the upper half-period tie belongs to the next block");
+  }
+}
+
+void testSharedPendingFenceAtConsumption() {
+  using Kind = SharedHarness::Kind;
+  using Result = SharedHarness::Result;
+  using Source = SharedHarness::Source;
+  for (bool direct : {false, true}) {
+    for (bool late : {false, true}) {
+      SharedHarness run(8, 2);
+      auto score = SharedHarness::candidate({event(1, 0, 8, 10)}, {8},
+          {{3, 8, true, {event(1, 0, 8, 30)}, 0, 7}});
+      require(run.session.publishShared(std::move(score)).code == Result::READY, "stage guarded Stop");
+      run.step();
+      run.session.controlShared(run.command(1, Kind::PLAY));
+      run.step();
+      run.reserve(2, 1, {{7, {Source::CLIP, 3}}});
+      run.ready(3, 2);
+      run.before(12);
+      run.reserve(4, 3, {{7, {Source::CLIP, 3}}});
+      run.ready(5, 4);
+      run.step();
+      auto wrong = run.command(6, Kind::RESERVE);
+      wrong.prepared = true;
+      wrong.changes = {{8, {Source::STOPPED, 0}}};
+      wrong.changes[0].expectedPending = 4;
+      run.session.controlShared(wrong);
+      run.step();
+      require(run.session.controlShared(wrong).reason == RuntimeScoreSharedReason::STALE_SOURCE &&
+              run.view().tracks[1].source.kind == Source::SCORE, "another Track cannot borrow a live pending ID");
+      auto stop = run.command(7, direct ? Kind::STOP_CLIP : Kind::RESERVE);
+      if (direct) {
+        stop.expectedTrackKey = 7;
+        stop.expectedClipInstance = 3;
+        stop.expectedPending = 4;
+      } else {
+        stop.prepared = true;
+        stop.changes = {{8, {Source::STOPPED, 0}}, {7, {Source::SCORE, 0}}};
+        stop.changes.back().expectedPending = 4;
+      }
+      require(run.view().tracks[0].pending->commandId == 4, "observed retrigger awaiting crossing");
+      if (late) run.before(28);
+      const auto releases = run.host.releases.size();
+      run.session.controlShared(stop);
+      run.step();
+      const auto reply = run.session.controlShared(stop);
+      const auto view = run.view();
+      if (late) {
+        require(reply.code == Result::STALE && reply.reason == RuntimeScoreSharedReason::STALE_SOURCE &&
+                view.tracks[0].source.instanceId == 3 && view.tracks[1].source.kind == Source::SCORE &&
+                run.host.releases.size() == releases, "late Stop cannot silence a retrigger or another scene member");
+      } else {
+        require(reply.code == Result::APPLIED &&
+                view.tracks[0].source.kind == (direct ? Source::STOPPED : Source::SCORE),
+                "a current guarded Stop takes effect without waiting for the future crossing");
+      }
+      if (direct) stop.expectedPending = 0;
+      else stop.changes.back().expectedPending = 0;
+      require(run.session.controlShared(stop).reason == RuntimeScoreSharedReason::CONFLICT,
+              "a retry cannot drop its precondition");
+    }
   }
 }
 
@@ -4449,6 +4582,7 @@ void testSharedScoreReaderEntryUsesHalfOpenRenderedFrames() {
 
 int main() {
   try {
+    testSharedLauncherAutomationOptIn();
     testSharedAuditionTakeoverAndProjectRestore();
     testSharedAuditionCancelStopAndPark();
     testSharedAuditionCapacityAndReceiptExpiry();
@@ -4466,7 +4600,9 @@ int main() {
     testSharedDistinguishesInitializationFailures(StartupFailure::FirstVoice);
     testSharedDistinguishesInitializationFailures(StartupFailure::Helper);
     testSharedRoundedHandoffAndReturn();
+    testSharedFromStartResetsOnlyTheRequestedResidentClips();
     testSharedLegatoIncludesRoundedEntryBlock();
+    testSharedPendingFenceAtConsumption();
     testSharedStopAllClipsAndExpectedSource();
     testSharedClipRetirementIsBoundedIndependently();
     testSharedClipRetainsTwoMediaRevisionsThroughWrap();

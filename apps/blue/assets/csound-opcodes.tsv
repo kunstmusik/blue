@@ -1,0 +1,1437 @@
+0dbfs	Orchestra Syntax:Header	0dbfs
+a	Signal Modifiers:Sample Level Operators	opa
+A4	Orchestra Syntax:Header	A4
+abs	Mathematical Operations:Mathematical Functions	abs
+active	Instrument Control:Realtime Performance Control	active
+adsr	Signal Generators:Envelope Generators	adsr
+adsyn	Signal Generators:Additive Synthesis/Resynthesis	adsyn
+adsynt	Signal Generators:Additive Synthesis/Resynthesis	adsynt
+adsynt2	Signal Generators:Additive Synthesis/Resynthesis	adsynt2
+aftouch	Real-time MIDI:Input	aftouch
+allpole	Spectral Processing:LPC	allpole
+alpass	Signal Modifiers:Reverberation	alpass
+alwayson	Signal Flow Graph Opcodes	alwayson
+ampdb	Mathematical Operations:Amplitude Functions	ampdb
+ampdbfs	Mathematical Operations:Amplitude Functions	ampdbfs
+ampmidi	Real-time MIDI:Converters	ampmidi
+ampmidicurve	Real-time MIDI:Converters	ampmidicurve
+ampmidid	Real-time MIDI:Converters	ampmidid
+apoleparams	Spectral Processing:LPC	apoleparams
+arduinoread	Serial I/O	arduinoRead
+arduinoreadf	Serial I/O	arduinoReadF
+arduinostart	Serial I/O	arduinoStart
+arduinostop	Serial I/O	arduinoStop
+areson	Signal Modifiers:Standard Filters:Resonant	areson
+aresonk	Signal Modifiers:Standard Filters:Control	aresonk
+arg	Mathematical Operations:Mathematical Functions	arg
+argv	Strings:Definition	argv
+array	Array Opcodes	array
+assert	Miscellaneous:Testing	assert
+assert_false	Miscellaneous:Testing	assert_false
+assert_true	Miscellaneous:Testing	assert_true
+assertfalse	Miscellaneous:Testing	assertfalse
+asserttrue	Miscellaneous:Testing	asserttrue
+atone	Signal Modifiers:Standard Filters	atone
+atonek	Signal Modifiers:Standard Filters:Control	atonek
+atonex	Signal Modifiers:Standard Filters	atonex
+atsadd	Spectral Processing:ATS	ATSadd
+atsaddnz	Spectral Processing:ATS	ATSaddnz
+atsbufread	Spectral Processing:ATS	ATSbufread
+atscross	Spectral Processing:ATS	ATScross
+atsinfo	Spectral Processing:ATS	ATSinfo
+atsinterpread	Spectral Processing:ATS	ATSinterpread
+atspartialtap	Spectral Processing:ATS	ATSpartialtap
+atsread	Spectral Processing:ATS	ATSread
+atsreadnz	Spectral Processing:ATS	ATSreadnz
+atssinnoi	Spectral Processing:ATS	ATSsinnoi
+autocorr	Array Operations: Autocorrelation	autocorr
+babo	Signal Modifiers:Reverberation	babo
+babo2	Signal Modifiers:Reverberation	babo
+balance	Signal Modifiers:Amplitude Modifiers	balance
+balance2	Signal Modifiers:Amplitude Modifiers	balance2
+bamboo	Signal Generators:Models and Emulations	bamboo
+barmodel	Signal Generators:Models and Emulations	barmodel
+bbcutm	Signal Generators:Sample Playback	bbcutm
+bbcuts	Signal Generators:Sample Playback	bbcuts
+betarand	Signal Generators:Random (Noise) Generators	betarand
+bexprnd	Signal Generators:Random (Noise) Generators	bexprnd
+bformdec	Signal Modifiers:Panning and Spatialization	bformdec
+bformdec1	Signal Modifiers:Panning and Spatialization	bformdec1
+bformdec2	Signal Modifiers:Panning and Spatialization	bformdec2
+bformenc	Signal Modifiers:Panning and Spatialization	bformenc
+bformenc1	Signal Modifiers:Panning and Spatialization	bformenc1
+binit	Spectral Processing:Streaming	binit
+biquad	Signal Modifiers:Standard Filters	biquad
+biquada	Signal Modifiers:Standard Filters	biquada
+birnd	Mathematical Operations:Random Functions	birnd
+bob	Signal Modifiers:Standard Filters:Resonant	bob
+bpf	Signal Generators:Linear and Exponential Generators	bpf
+bpfcos	Signal Generators:Linear and Exponential Generators	bpfcos
+bqrez	Signal Modifiers:Standard Filters:Resonant	bqrez
+break	Instrument Control:Program Flow Control	break
+butbp	Signal Modifiers:Standard Filters	butbp
+butbr	Signal Modifiers:Standard Filters	butbr
+buthp	Signal Modifiers:Standard Filters	buthp
+butlp	Signal Modifiers:Standard Filters	butlp
+butterbp	Signal Modifiers:Standard Filters	butterbp
+butterbr	Signal Modifiers:Standard Filters	butterbr
+butterhp	Signal Modifiers:Standard Filters	butterhp
+butterlp	Signal Modifiers:Standard Filters	butterlp
+button	Instrument Control:Sensing and Control	button
+buzz	Signal Generators:Dynamic Spectrum Oscillators	buzz
+c2r	Array Operations: complex numbers	c2r
+cabasa	Signal Generators:Models and Emulations	cabasa
+cauchy	Signal Generators:Random (Noise) Generators	cauchy
+cauchyi	Signal Generators:Random (Noise) Generators	cauchyi
+cbrt	Mathematical Operations:Arrays	cbrt
+ceil	Mathematical Operations:Mathematical Functions	ceil
+cell	Vectorial:Cellular Automata	cell
+cent	Pitch Converters:Functions	cent
+centroid	Spectral Processing:Other	centroid
+ceps	Array Operations: Cepstrum	ceps
+cepsinv	Array Operations: Cepstrum	cepsinv
+cggoto	Instrument Control:Program Flow Control	cggoto
+chanctrl	Real-time MIDI:Input	chanctrl
+changed	Instrument Control:Sensing and Control	changed
+changed2	Instrument Control:Sensing and Control	changed2
+chani	Signal I/O:Software Bus	chani
+chano	Signal I/O:Software Bus	chano
+chebyshevpoly	Signal Modifiers:Waveshaping	chebyshevpoly
+chebyshevpoly2	Signal Modifiers:Waveshaping	chebyshevpoly2
+checkbox	Instrument Control:Sensing and Control	checkbox
+chn	Signal I/O:Software Bus	chn
+chna	Signal I/O:Software Bus	chn
+chnarray	Signal I/O:Software Bus	chn
+chnclear	Signal I/O:Software Bus	chnclear
+chnclear_array	Signal I/O:Software Bus	chnclear_array
+chncleararray	Signal I/O:Software Bus	chncleararray
+chnexport	Signal I/O:Software Bus	chnexport
+chnget	Signal I/O:Software Bus	chnget
+chngeta	Signal I/O:Software Bus	chnget
+chngeti	Signal I/O:Software Bus	chnget
+chngetk	Signal I/O:Software Bus	chnget
+chngetks	Signal I/O:Software Bus	chnget
+chngets	Signal I/O:Software Bus	chnget
+chnk	Signal I/O:Software Bus	chn
+chnmix	Signal I/O:Software Bus	chnmix
+chnparams	Signal I/O:Software Bus	chnparams
+chnS	Signal I/O:Software Bus	chn
+chnset	Signal I/O:Software Bus	chnset
+chnseta	Signal I/O:Software Bus	chnset
+chnseti	Signal I/O:Software Bus	chnset
+chnsetk	Signal I/O:Software Bus	chnset
+chnsetks	Signal I/O:Software Bus	chnset
+chnsets	Signal I/O:Software Bus	chnset
+cigoto	Instrument Control:Program Flow Control	cigoto
+ckgoto	Instrument Control:Program Flow Control	ckgoto
+clear	Mathematical Operations:Comparators and Accumulators	clear
+clfilt	Signal Modifiers:Standard Filters	clfilt
+clip	Signal Modifiers:Amplitude Modifiers	clip
+clockoff	Instrument Control:Clock Control	clockoff
+clockon	Instrument Control:Clock Control	clockon
+cmp	Signal Modifiers:Comparators and Accumulators	cmp
+cmplxprod	Array Operations: complex numbers	cmplxprod
+cngoto	Instrument Control:Program Flow Control	cngoto
+cntcreate	Instrument Control:Sensing and Control	cntcreate
+cntcycles	Instrument Control:Sensing and Control	cntcycles
+cntdelete	Instrument Control:Sensing and Control	cntDelete
+cntDelete_i	Instrument Control:Sensing and Control	cntDelete_i
+cntdeletei	Instrument Control:Sensing and Control	cntDelete_i
+cntread	Instrument Control:Sensing and Control	cntread
+cntreset	Instrument Control:Sensing and Control	cntreset
+cntstate	Instrument Control:Sensing and Control	cntstate
+comb	Signal Modifiers:Reverberation	comb
+combinv	Signal Modifiers:Reverberation	combinv
+compilecsd	Instrument Control:Compilation	compilecsd
+compileorc	Instrument Control:Compilation	compileorc
+compilestr	Instrument Control:Compilation	compilestr
+complex	Mathematical Operations:Mathematical Functions	complex
+compress	Signal Modifiers:Amplitude Modifiers	compress
+compress2	Signal Modifiers:Amplitude Modifiers	compress2
+conj	Mathematical Operations:Mathematical Functions	conj
+connect	Signal Flow Graph Opcodes	connect
+continue	Instrument Control:Program Flow Control	continue
+control	Instrument Control:Sensing and Control	control
+convle	Signal Modifiers:Convolution and Morphing	convle
+convolve	Signal Modifiers:Convolution and Morphing	convolve
+copy2ftab	Array Opcodes	copy2ftab
+copy2ttab	Array Opcodes	copy2ttab
+copya2ftab	Array Opcodes	copya2ftab
+copyf2array	Array Opcodes	copyf2array
+cos	Mathematical Operations:Trigonometric Functions	cos
+cosh	Mathematical Operations:Trigonometric Functions	cosh
+cosinv	Mathematical Operations:Trigonometric Functions	cosinv
+cosseg	Signal Generators:Linear and Exponential Generators	cosseg
+cossegb	Signal Generators:Linear and Exponential Generators	cossegb
+cossegr	Signal Generators:Linear and Exponential Generators	cossegr
+count	Instrument Control:Sensing and Control	count
+count_i	Instrument Control:Sensing and Control	count_i
+counti	Instrument Control:Sensing and Control	count_i
+cps2pch	Pitch Converters:Tuning Opcodes	cps2pch
+cpsmidi	Real-time MIDI:Converters	cpsmidi
+cpsmidib	Real-time MIDI:Converters	cpsmidib
+cpsmidinn	Pitch Converters:Functions	cpsmidinn
+cpsoct	Pitch Converters:Functions	cpsoct
+cpspch	Pitch Converters:Functions	cpspch
+cpstmid	Real-time MIDI:Converters	cpstmid
+cpstun	Pitch Converters:Tuning Opcodes	cpstun
+cpstuni	Pitch Converters:Tuning Opcodes	cpstuni
+cpsxpch	Pitch Converters:Tuning Opcodes	cpsxpch
+cpumeter	Instrument Control:Realtime Performance Control	cpumeter
+cpuprc	Instrument Control:Realtime Performance Control	cpuprc
+create	Instrument Control:Initialization and Reinitialization	create
+createinstr	Instrument Control:Initialization and Reinitialization	createinstr
+cross2	Signal Modifiers:Convolution and Morphing	cross2
+crossfm	Signal Generators:FM Synthesis	crossfm
+crossfmi	Signal Generators:FM Synthesis	crossfm
+crossfmpm	Signal Generators:FM Synthesis	crossfm
+crossfmpmi	Signal Generators:FM Synthesis	crossfm
+crosspm	Signal Generators:FM Synthesis	crossfm
+crosspmi	Signal Generators:FM Synthesis	crossfm
+crunch	Signal Generators:Models and Emulations	crunch
+ctlchn	Real-time MIDI:Input	ctlchn
+ctrl14	Real-time MIDI:Input	ctrl14
+ctrl21	Real-time MIDI:Input	ctrl21
+ctrl7	Real-time MIDI:Input	ctrl7
+ctrlinit	Real-time MIDI:Input	ctrlinit
+ctrlpreset	Real-time MIDI:Input	ctrlpreset
+ctrlprint	Real-time MIDI:Input	ctrlprint
+ctrlprintpresets	Real-time MIDI:Input	ctrlprintpresets
+ctrlsave	Real-time MIDI:Input	ctrlsave
+ctrlselect	Real-time MIDI:Input	ctrlselect
+cuserrnd	Signal Generators:Random (Noise) Generators	cuserrnd
+dam	Signal Modifiers:Amplitude Modifiers	dam
+date	Instrument Control:Time Reading	date
+dates	Instrument Control:Time Reading	dates
+db	Mathematical Operations:Amplitude Functions	db
+dbamp	Mathematical Operations:Amplitude Functions	dbamp
+dbap	Signal Modifiers:Panning and Spatialization	dbap
+dbapgains	Signal Modifiers:Panning and Spatialization	dbapgains
+dbfsamp	Mathematical Operations:Amplitude Functions	dbfsamp
+dcblock	Signal Modifiers:Specialized Filters	dcblock
+dcblock2	Signal Modifiers:Specialized Filters	dcblock2
+dconv	Signal Modifiers:Convolution and Morphing	dconv
+dct	Array Operations: Discrete Cosine Transform	dct
+dctinv	Array Operations: Discrete Cosine Transform	dctinv
+deconv	Array Operations: Fast Fourier Transform	deconv
+deinterleave	Array Opcodes	deinterleave
+delay	Signal Modifiers:Delay	delay
+delay1	Signal Modifiers:Delay	delay1
+delayk	Signal Modifiers:Delay	delayk
+delayr	Signal Modifiers:Delay	delayr
+delayw	Signal Modifiers:Delay	delayw
+delete	Instrument Control:Initialization and Reinitialization	delete
+deltap	Signal Modifiers:Delay	deltap
+deltap3	Signal Modifiers:Delay	deltap3
+deltapi	Signal Modifiers:Delay	deltapi
+deltapn	Signal Modifiers:Delay	deltapn
+deltapx	Signal Modifiers:Delay	deltapx
+deltapxw	Signal Modifiers:Delay	deltapxw
+denorm	Signal Modifiers:Sample Level Operators	denorm
+destroy	Instrument Control:Initialization and Reinitialization	destroy
+diff	Signal Modifiers:Sample Level Operators	diff
+digiInBela	Signal I/O:Signal Input	digiInBela
+digiIOBela	Signal I/O:Signal Output	digiIOBela
+digiOutBela	Signal I/O:Signal Output	digiOutBela
+diode_ladder	Signal Modifiers:Standard Filters	diode_ladder
+diodeladder	Signal Modifiers:Standard Filters	diode_ladder
+directory	Miscellaneous	directory
+diskgrain	Signal Generators:Granular Synthesis	diskgrain
+diskin	Signal I/O:Signal Input	diskin
+diskin2	Signal I/O:Signal Input	diskin2
+dispfft	Signal I/O:Printing and Display	dispfft
+display	Signal I/O:Printing and Display	display
+distort	Signal Modifiers:Special Effects	distort
+distort1	Signal Modifiers:Special Effects	distort1
+divz	Mathematical Operations:Opcode Equivalents of Functions	divz
+doppler	Signal Modifiers:Special Effects	doppler
+dot	Array Operations: dot product	dot
+downsamp	Signal Modifiers:Sample Level Operators	downsamp
+dripwater	Signal Generators:Models and Emulations	dripwater
+dssiactivate	Plugin Hosting:DSSI and LADSPA	dssiactivate
+dssiaudio	Plugin Hosting:DSSI and LADSPA	dssiaudio
+dssictls	Plugin Hosting:DSSI and LADSPA	dssictls
+dssiinit	Plugin Hosting:DSSI and LADSPA	dssiinit
+dssilist	Plugin Hosting:DSSI and LADSPA	dssilist
+dumpk	Signal I/O:File I/O	dumpk
+dumpk2	Signal I/O:File I/O	dumpk2
+dumpk3	Signal I/O:File I/O	dumpk3
+dumpk4	Signal I/O:File I/O	dumpk4
+duserrnd	Signal Generators:Random (Noise) Generators	duserrnd
+dust	Signal Generators:Random (Noise) Generators	dust
+dust2	Signal Generators:Random (Noise) Generators	dust2
+earlysmps	Signal Modifiers:Sample Level Operators	earlysmps
+elapsedcycles	Instrument Control:Time Reading	elapsedcycles
+elapsedtime	Instrument Control:Time Reading	elapsedtime
+else	Instrument Control:Program Flow Control	else
+elseif	Instrument Control:Program Flow Control	elseif
+endif	Instrument Control:Program Flow Control	endif
+endin	Orchestra Syntax:Block Statements	endin
+endop	Orchestra Syntax:Block Statements	endop
+envlpx	Signal Generators:Envelope Generators	envlpx
+envlpxr	Signal Generators:Envelope Generators	envlpxr
+ephasor	Signal Generators:Phasors	ephasor
+eqfil	Signal Modifiers:Specialized Filters	eqfil
+evalstr	Instrument Control:Compilation	evalstr
+event	Instrument Control:Invocation	event
+event_i	Instrument Control:Invocation	event_i
+eventcycles	Instrument Control:Time Reading	eventcycles
+eventi	Instrument Control:Invocation	event_i
+eventtime	Instrument Control:Time Reading	eventtime
+eventtype	MIDI files:MIDI input and Initialization	eventtype
+exciter	Signal Modifiers:Specialized Filters	exciter
+exitnow	Instrument Control:Realtime Performance Control	exitnow
+exitnowk	Instrument Control:Realtime Performance Control	exitnowk
+exp	Mathematical Operations:Mathematical Functions	exp
+expcurve	Signal Generators:Linear and Exponential Generators	expcurve
+expon	Signal Generators:Linear and Exponential Generators	expon
+exprand	Signal Generators:Random (Noise) Generators	exprand
+exprandi	Signal Generators:Random (Noise) Generators	exprandi
+expseg	Signal Generators:Linear and Exponential Generators	expseg
+expsega	Signal Generators:Linear and Exponential Generators	expsega
+expsegb	Signal Generators:Linear and Exponential Generators	expsegb
+expsegba	Signal Generators:Linear and Exponential Generators	expsegba
+expsegr	Signal Generators:Linear and Exponential Generators	expsegr
+fareylen	Signal Generators:Models and Emulations	fareylen
+fareyleni	Signal Generators:Models and Emulations	fareyleni
+fft	Array Operations: Fast Fourier Transform	fft
+fftinv	Array Operations: Fast Fourier Transform	ifft
+ficlose	Signal I/O:File I/O	ficlose
+filebit	Signal I/O:Soundfile Queries	filebit
+filelen	Signal I/O:Soundfile Queries	filelen
+filenchnls	Signal I/O:Soundfile Queries	filenchnls
+filepeak	Signal I/O:Soundfile Queries	filepeak
+filescal	Spectral Processing:Other	filescal
+filesr	Signal I/O:Soundfile Queries	filesr
+filevalid	Signal I/O:Soundfile Queries	filevalid
+fillarray	Array Opcodes	fillarray
+filter2	Signal Modifiers:Specialized Filters	filter2
+fin	Signal I/O:File I/O	fin
+fini	Signal I/O:File I/O	fini
+fink	Signal I/O:File I/O	fink
+fiopen	Signal I/O:File I/O	fiopen
+flanger	Signal Modifiers:Special Effects	flanger
+flashtxt	Signal I/O:Printing and Display	flashtxt
+floatsize	Miscellaneous	floatsize
+flooper	Signal Generators:Sample Playback	flooper
+flooper2	Signal Generators:Sample Playback	flooper2
+floor	Mathematical Operations:Mathematical Functions	floor
+fmanal	Signal Modifiers:Specialized Filters	fmanal
+fmax	Mathematical Operations:Arrays	fmax
+fmb3	Signal Generators:FM Synthesis	fmb3
+fmbell	Signal Generators:FM Synthesis	fmbell
+fmin	Mathematical Operations:Arrays	fmin
+fmmetal	Signal Generators:FM Synthesis	fmmetal
+fmod	Mathematical Operations:Arrays	fmod
+fmpercfl	Signal Generators:FM Synthesis	fmpercfl
+fmrhode	Signal Generators:FM Synthesis	fmrhode
+fmvoice	Signal Generators:FM Synthesis	fmvoice
+fmwurlie	Signal Generators:FM Synthesis	fmwurlie
+fof	Signal Generators:Granular Synthesis	fof
+fof2	Signal Generators:Granular Synthesis	fof2
+fofilter	Signal Modifiers:Specialized Filters	fofilter
+fog	Signal Generators:Granular Synthesis	fog
+fold	Signal Modifiers:Sample Level Operators	fold
+follow	Instrument Control:Sensing and Control	follow
+follow2	Instrument Control:Sensing and Control	follow2
+for	Instrument Control:Program Flow Control	for
+foscil	Signal Generators:FM Synthesis	foscil
+foscili	Signal Generators:FM Synthesis	foscili
+fout	Signal I/O:File I/O	fout
+fouti	Signal I/O:File I/O	fouti
+foutir	Signal I/O:File I/O	foutir
+foutk	Signal I/O:File I/O	foutk
+fprintks	Signal I/O:File I/O	fprintks
+fprints	Signal I/O:File I/O	fprints
+frac	Mathematical Operations:Mathematical Functions	frac
+fractalnoise	Signal Generators:Random (Noise) Generators	fractalnoise
+framebuffer	Miscellaneous	framebuffer
+freeverb	Signal Modifiers:Reverberation	freeverb
+ftaudio	Table Control:Read/Write Operations	ftaudio
+ftchnls	Table Control:Table Queries	ftchnls
+ftconv	Signal Modifiers:Convolution and Morphing	ftconv
+ftcps	Table Control:Table Queries	ftcps
+ftexists	Table Control:Table Queries	ftexists
+ftfree	Table Control	ftfree
+ftgen	Table Control	ftgen
+ftgenonce	Signal Flow Graph Opcodes	ftgenonce
+ftgentmp	Table Control	ftgentmp
+ftlen	Table Control:Table Queries	ftlen
+ftload	Table Control:Read/Write Operations	ftload
+ftloadk	Table Control:Read/Write Operations	ftloadk
+ftlptim	Table Control:Table Queries	ftlptim
+ftmorf	Signal Modifiers:Convolution and Morphing	ftmorf
+ftom	Pitch Converters:Functions	ftom
+ftprint	Table Control:Read/Write Operations	ftprint
+ftresize	Table Control	ftresize
+ftresizei	Table Control	ftresizei
+ftsamplebank	Table Control:Read/Write Operations	ftsamplebank
+ftsave	Table Control:Read/Write Operations	ftsave
+ftsavek	Table Control:Read/Write Operations	ftsavek
+ftset	Table Control:Read/Write Operations	ftset
+ftslice	Table Control:Read/Write Operations	ftslice
+ftslicei	Table Control:Read/Write Operations	ftslicei
+ftsr	Table Control:Table Queries	ftsr
+gain	Signal Modifiers:Amplitude Modifiers	gain
+gainslider	Signal Generators:Linear and Exponential Generators	gainslider
+gauss	Signal Generators:Random (Noise) Generators	gauss
+gaussi	Signal Generators:Random (Noise) Generators	gaussi
+gausstrig	Signal Generators:Random (Noise) Generators	gausstrig
+gbuzz	Signal Generators:Dynamic Spectrum Oscillators	gbuzz
+genarray	Array Opcodes	genarray
+genarray_i	Table Control:Table Queries	genarray_i
+genarrayi	Table Control:Table Queries	genarray_i
+gendy	Signal Generators:Models and Emulations	gendy
+gendyc	Signal Generators:Models and Emulations	gendyc
+gendyx	Signal Generators:Models and Emulations	gendyx
+getcfg	Instrument Control:Sensing and Control	getcfg
+getcol	Array Opcodes	getcol
+getftargs	Table Control	getftargs
+getinstance	Instrument Control:Initialization and Reinitialization	getinstance
+getp	Instrument Control:Realtime Performance Control	getp
+getrow	Array Opcodes	getrow
+getseed	Signal Generators:Random (Noise) Generators	getseed
+gogobel	Signal Generators:Models and Emulations	gogobel
+goto	Instrument Control:Program Flow Control	goto
+grain	Signal Generators:Granular Synthesis	grain
+grain2	Signal Generators:Granular Synthesis	grain2
+grain3	Signal Generators:Granular Synthesis	grain3
+granule	Signal Generators:Granular Synthesis	granule
+gtadsr	Signal Generators:Envelope Generators	gtadsr
+gtf	Signal Modifiers:Specialized Filters	gtf
+guiro	Signal Generators:Models and Emulations	guiro
+harmon	Signal Modifiers:Special Effects	harmon
+harmon2	Signal Modifiers:Special Effects	harmon234
+harmon3	Signal Modifiers:Special Effects	harmon234
+harmon4	Signal Modifiers:Special Effects	harmon234
+hilbert	Signal Modifiers:Specialized Filters	hilbert
+hilbert2	Signal Modifiers:Specialized Filters	hilbert2
+hrtfearly	Signal Modifiers:Panning and Spatialization	hrtfearly
+hrtfer	Signal Modifiers:Panning and Spatialization	hrtfer
+hrtfmove	Signal Modifiers:Panning and Spatialization	hrtfmove
+hrtfmove2	Signal Modifiers:Panning and Spatialization	hrtfmove2
+hrtfreverb	Signal Modifiers:Panning and Spatialization	hrtfreverb
+hrtfstat	Signal Modifiers:Panning and Spatialization	hrtfstat
+hsboscil	Signal Generators:Additive Synthesis/Resynthesis	hsboscil
+hvs1	Signal Generators:Hyper Vectorial Synthesis	hvs1
+hvs2	Signal Generators:Hyper Vectorial Synthesis	hvs2
+hvs3	Signal Generators:Hyper Vectorial Synthesis	hvs3
+hypot	Mathematical Operations:Arrays	hypot
+i	Signal Modifiers:Sample Level Operators	opi
+if	Instrument Control:Program Flow Control	if
+igoto	Instrument Control:Program Flow Control	igoto
+ihold	Instrument Control:Duration Control	ihold
+imag	Mathematical Operations:Mathematical Functions	imag
+in	Signal I/O:Signal Input	in
+in32	Signal I/O:Signal Input	in32
+inch	Signal I/O:Signal Input	inch
+inh	Signal I/O:Signal Input	inh
+init	Instrument Control:Initialization and Reinitialization	init
+initc14	Real-time MIDI:Input	initc14
+initc21	Real-time MIDI:Input	initc21
+initc7	Real-time MIDI:Input	initc7
+inleta	Signal Flow Graph Opcodes	inleta
+inletf	Signal Flow Graph Opcodes	inletf
+inletk	Signal Flow Graph Opcodes	inletk
+inletkid	Signal Flow Graph Opcodes	inletkid
+inletv	Signal Flow Graph Opcodes	inletv
+ino	Signal I/O:Signal Input	ino
+inq	Signal I/O:Signal Input	inq
+inrg	Signal I/O:Signal Input	inrg
+ins	Signal I/O:Signal Input	ins
+insglobal	Remote Opcodes	insglobal
+insremot	Remote Opcodes	insremot
+instr	Orchestra Syntax:Block Statements	instr
+instrnum	Instrument Control:Initialization and Reinitialization	instrnum
+instrstr	Instrument Control:Initialization and Reinitialization	instrstr
+int	Mathematical Operations:Mathematical Functions	int
+integ	Signal Modifiers:Sample Level Operators	integ
+interleave	Array Opcodes	interleave
+interp	Signal Modifiers:Sample Level Operators	interp
+invalue	Signal I/O:Signal Input	invalue
+inx	Signal I/O:Signal Input	inx
+inz	Signal I/O:Signal Input	inz
+isactive	Instrument Control:Realtime Performance Control	isactive
+isreleasing	Instrument Control:Realtime Performance Control	isreleasing
+jitter	Signal Generators:Random (Noise) Generators	jitter
+jitter2	Signal Generators:Random (Noise) Generators	jitter2
+joystick	Instrument Control:Sensing and Control	joystick
+jsonmarshal	Strings:Conversion	jsonmarshal
+jsonunmarshal	Strings:Conversion	jsonunmarshal
+jsonunmarshalfile	Signal I/O:File I/O	jsonunmarshalfile
+jspline	Signal Generators:Random (Noise) Generators	jspline
+k	Signal Modifiers:Sample Level Operators	opk
+k35_hpf	Signal Modifiers:Standard Filters	k35_hpf
+k35_lpf	Signal Modifiers:Standard Filters	k35_lpf
+k35hpf	Signal Modifiers:Standard Filters	k35_hpf
+k35lpf	Signal Modifiers:Standard Filters	k35_lpf
+kgoto	Instrument Control:Program Flow Control	kgoto
+kr	Orchestra Syntax:Header	kr
+ksmps	Orchestra Syntax:Header	ksmps
+ktableseg	Spectral Processing:STFT	ktableseg
+lag	Signal Modifiers:Standard Filters:Control	lag
+lagud	Signal Modifiers:Standard Filters:Control	lagud
+lastcycle	Real-time MIDI:Event Extenders	lastcycle
+lenarray	Table Control:Table Queries	lenarray
+lentab	Table Control:Table Queries	lentab
+lfo	Signal Generators:Basic Oscillators	lfo
+lfsr	Signal Generators:Random (Noise) Generators	lfsr
+limit	Signal Modifiers:Signal Limiters	limit
+limit1	Mathematical Operations:Arrays	limit1
+lincos	Signal Generators:Linear and Exponential Generators	lincos
+line	Signal Generators:Linear and Exponential Generators	line
+linen	Signal Generators:Envelope Generators	linen
+linenr	Signal Generators:Envelope Generators	linenr
+lineto	Signal Modifiers:Standard Filters:Control	lineto
+linlin	Signal Generators:Linear and Exponential Generators	linlin
+linrand	Signal Generators:Random (Noise) Generators	linrand
+linseg	Signal Generators:Linear and Exponential Generators	linseg
+linsegb	Signal Generators:Linear and Exponential Generators	linsegb
+linsegr	Signal Generators:Linear and Exponential Generators	linsegr
+liveconv	Signal Modifiers:Convolution and Morphing	liveconv
+locsend	Signal Modifiers:Panning and Spatialization	locsend
+locsig	Signal Modifiers:Panning and Spatialization	locsig
+log	Mathematical Operations:Mathematical Functions	log
+log10	Mathematical Operations:Mathematical Functions	log10
+log2	Mathematical Operations:Mathematical Functions	log2
+logbtwo	Mathematical Operations:Mathematical Functions	logbtwo
+logcurve	Signal Generators:Linear and Exponential Generators	logcurve
+loop_ge	Instrument Control:Program Flow Control	loop_ge
+loop_gt	Instrument Control:Program Flow Control	loop_gt
+loop_le	Instrument Control:Program Flow Control	loop_le
+loop_lt	Instrument Control:Program Flow Control	loop_lt
+loopge	Instrument Control:Program Flow Control	loop_ge
+loopgt	Instrument Control:Program Flow Control	loop_gt
+loople	Instrument Control:Program Flow Control	loop_le
+looplt	Instrument Control:Program Flow Control	loop_lt
+loopseg	Signal Generators:Linear and Exponential Generators	loopseg
+loopsegp	Signal Generators:Linear and Exponential Generators	loopsegp
+looptseg	Signal Generators:Linear and Exponential Generators	looptseg
+loopxseg	Signal Generators:Linear and Exponential Generators	loopxseg
+lorenz	Signal Generators:Models and Emulations	lorenz
+loscil	Signal Generators:Sample Playback	loscil
+loscil3	Signal Generators:Sample Playback	loscil3
+loscil3phs	Signal Generators:Sample Playback	loscil3
+loscilphs	Signal Generators:Sample Playback	loscil
+loscilx	Signal Generators:Sample Playback	loscilx
+lowpass2	Signal Modifiers:Standard Filters:Resonant	lowpass2
+lowres	Signal Modifiers:Standard Filters:Resonant	lowres
+lowresx	Signal Modifiers:Standard Filters:Resonant	lowresx
+lpcanal	Spectral Processing:LPC	lpcanal
+lpcfilter	Spectral Processing:LPC	lpcfilter
+lpf18	Signal Modifiers:Standard Filters:Resonant	lpf18
+lpform	Spectral Processing:LPC	lpform
+lpfreson	Spectral Processing:LPC	lpfreson
+lphasor	Signal Generators:Sample Playback	lphasor
+lpinterp	Spectral Processing:LPC	lpinterp
+lposcil	Signal Generators:Sample Playback	lposcil
+lposcil3	Signal Generators:Sample Playback	lposcil3
+lposcila	Signal Generators:Sample Playback	lposcila
+lposcilsa	Signal Generators:Sample Playback	lposcilsa
+lposcilsa2	Signal Generators:Sample Playback	lposcilsa2
+lpread	Spectral Processing:LPC	lpread
+lpreson	Spectral Processing:LPC	lpreson
+lpshold	Signal Generators:Linear and Exponential Generators	lpshold
+lpsholdp	Signal Generators:Linear and Exponential Generators	lpsholdp
+lpslot	Spectral Processing:LPC	lpslot
+lufs	Utilities	lufs
+mac	Mathematical Operations:Opcode Equivalents of Functions	mac
+maca	Mathematical Operations:Opcode Equivalents of Functions	maca
+madsr	Signal Generators:Envelope Generators	madsr
+mags	Array Operations: complex numbers	mags
+mandel	Signal Generators:Models and Emulations	mandel
+mandol	Signal Generators:Models and Emulations	mandol
+maparray	Table Control:Table Queries	maparray
+maparrayi	Table Control:Table Queries	maparray
+marimba	Signal Generators:Models and Emulations	marimba
+massign	Real-time MIDI:Input	massign
+max	Signal Modifiers:Comparators and Accumulators	max
+max_k	Signal Modifiers:Comparators and Accumulators	max_k
+maxabs	Signal Modifiers:Comparators and Accumulators	maxabs
+maxabsaccum	Signal Modifiers:Comparators and Accumulators	maxabsaccum
+maxaccum	Signal Modifiers:Comparators and Accumulators	maxaccum
+maxalloc	Instrument Control:Realtime Performance Control	maxalloc
+maxarray	Array Opcodes	maxarray
+maxk	Signal Modifiers:Comparators and Accumulators	max_k
+maxtab	Array Opcodes	maxtab
+mclock	Real-time MIDI:System Realtime	mclock
+mdelay	Signal I/O:Signal Output	mdelay
+median	Signal Modifiers:Standard Filters	median
+mediank	Signal Modifiers:Standard Filters	mediank
+metro	Instrument Control:Sensing and Control	metro
+metro2	Instrument Control:Sensing and Control	metro2
+metrobpm	Instrument Control:Sensing and Control	metrobpm
+mfb	Array Operations: Mel scale filterbank	mfb
+midglobal	Remote Opcodes	midglobal
+midiarp	Real-time MIDI:Note Output	midiarp
+midic14	Real-time MIDI:Input	midic14
+midic21	Real-time MIDI:Input	midic21
+midic7	Real-time MIDI:Input	midic7
+midichannelaftertouch	Real-time MIDI:MIDI/Score Interoperability	midichannelaftertouch
+midichn	Real-time MIDI:MIDI/Score Interoperability	midichn
+midiclockfreq	Real-time MIDI:System Realtime	midiclockfreq
+midiclockin	Real-time MIDI:System Realtime	midiclockin
+midicontinue	Real-time MIDI:System Realtime	midicontinue
+midicontrolchange	Real-time MIDI:MIDI/Score Interoperability	midicontrolchange
+midictrl	Real-time MIDI:Input	midictrl
+mididefault	Real-time MIDI:MIDI/Score Interoperability	mididefault
+midifilein	Instrument Control:Sensing and Control	midifilein
+midifilelen	Instrument Control:Sensing and Control	midifilelen
+midifileloop	Instrument Control:Sensing and Control	midifileloop
+midifilemute	Instrument Control:Sensing and Control	midifilemute
+midifileopen	Instrument Control:Sensing and Control	midifileopen
+midifilepause	Instrument Control:Sensing and Control	midifilepause
+midifileplay	Instrument Control:Sensing and Control	midifileplay
+midifilepos	Instrument Control:Sensing and Control	midifilepos
+midifilerewind	Instrument Control:Sensing and Control	midifilerewind
+midifilestatus	MIDI files:MIDI input and Initialization	midifilestatus
+midifiletempo	Instrument Control:Sensing and Control	midifiletempo
+midifilevents	Instrument Control:Sensing and Control	midifilevents
+midiin	Real-time MIDI:Generic I/O	midiin
+midinoteoff	Real-time MIDI:MIDI/Score Interoperability	midinoteoff
+midinoteoncps	Real-time MIDI:MIDI/Score Interoperability	midinoteoncps
+midinoteonkey	Real-time MIDI:MIDI/Score Interoperability	midinoteonkey
+midinoteonoct	Real-time MIDI:MIDI/Score Interoperability	midinoteonoct
+midinoteonpch	Real-time MIDI:MIDI/Score Interoperability	midinoteonpch
+midion	Real-time MIDI:Note Output	midion
+midion2	Real-time MIDI:Note Output	midion2
+midiout	Real-time MIDI:Generic I/O	midiout
+midiout_i	Real-time MIDI:Generic I/O	midiout_i
+midiouti	Real-time MIDI:Generic I/O	midiouti
+midipgm	Real-time MIDI:Input	midipgm
+midipitchbend	Real-time MIDI:MIDI/Score Interoperability	midipitchbend
+midipolyaftertouch	Real-time MIDI:MIDI/Score Interoperability	midipolyaftertouch
+midiprogramchange	Real-time MIDI:MIDI/Score Interoperability	midiprogramchange
+midistart	Real-time MIDI:System Realtime	midistart
+midistop	Real-time MIDI:System Realtime	midistop
+miditempo	Instrument Control:Sensing and Control	miditempo
+midremot	Remote Opcodes	midremot
+min	Signal Modifiers:Comparators and Accumulators	min
+minabs	Signal Modifiers:Comparators and Accumulators	minabs
+minabsaccum	Signal Modifiers:Comparators and Accumulators	minabsaccum
+minaccum	Signal Modifiers:Comparators and Accumulators	minaccum
+minarray	Array Opcodes	minarray
+mincer	Spectral Processing:Other	mincer
+mintab	Array Opcodes	mintab
+mirror	Signal Modifiers:Signal Limiters	mirror
+mixerclear	Mixer Opcodes	mixerclear
+mixergetlevel	Mixer Opcodes	mixergetlevel
+mixerreceive	Mixer Opcodes	mixerreceive
+mixersend	Mixer Opcodes	mixersend
+mixersetlevel	Mixer Opcodes	mixersetlevel
+MixerSetLevel_i	Mixer Opcodes	mixersetlevel_i
+mixersetleveli	Mixer Opcodes	mixersetlevel_i
+mode	Signal Modifiers:Standard Filters	mode
+modmatrix	Miscellaneous	modmatrix
+monitor	Signal I/O:Signal Output	monitor
+moog	Signal Generators:Models and Emulations	moog
+moogladder	Signal Modifiers:Standard Filters:Resonant	moogladder
+moogladder2	Signal Modifiers:Standard Filters:Resonant	moogladder2
+moogvcf	Signal Modifiers:Standard Filters:Resonant	moogvcf
+moogvcf2	Signal Modifiers:Standard Filters:Resonant	moogvcf2
+moscil	Real-time MIDI:Note Output	moscil
+mp3bitrate	Signal I/O:Soundfile Queries	mp3bitrate
+mp3in	Signal I/O:Signal Input	mp3in
+mp3len	Signal I/O:Soundfile Queries	mp3len
+mp3nchnls	Signal I/O:Soundfile Queries	mp3nchnls
+mp3scal	Spectral Processing:Other	mp3scal
+mp3sr	Signal I/O:Soundfile Queries	mp3sr
+mpulse	Signal Generators:Dynamic Spectrum Oscillators	mpulse
+mrtmsg	Real-time MIDI:System Realtime	mrtmsg
+ms2st	Signal Modifiers:Panning and Spatialization	ms2st
+mtof	Pitch Converters:Functions	mtof
+mton	Pitch Converters:Functions	mton
+multitap	Signal Modifiers:Delay	multitap
+mute	Instrument Control:Invocation	mute
+mvchpf	Signal Modifiers:Standard Filters:Resonant	mvchpf
+mvclpf1	Signal Modifiers:Standard Filters:Resonant	mvclpf1
+mvclpf2	Signal Modifiers:Standard Filters:Resonant	mvclpf2
+mvclpf3	Signal Modifiers:Standard Filters:Resonant	mvclpf3
+mvclpf4	Signal Modifiers:Standard Filters:Resonant	mvclpf4
+mvmfilter	Signal Modifiers:Specialized Filters	mvmfilter
+mxadsr	Signal Generators:Envelope Generators	mxadsr
+nchnls	Orchestra Syntax:Header	nchnls
+nchnls_hw	Miscellaneous	nchnls_hw
+nchnls_i	Orchestra Syntax:Header	nchnls_i
+nchnlshw	Miscellaneous	nchnls_hw
+nestedap	Signal Modifiers:Reverberation	nestedap
+nlalp	Signal Modifiers:Specialized Filters	nlalp
+nlfilt	Signal Modifiers:Specialized Filters	nlfilt
+nlfilt2	Signal Modifiers:Specialized Filters	nlfilt2
+noise	Signal Generators:Random (Noise) Generators	noise
+noteoff	Real-time MIDI:Note Output	noteoff
+noteon	Real-time MIDI:Note Output	noteon
+noteondur	Real-time MIDI:Note Output	noteondur
+noteondur2	Real-time MIDI:Note Output	noteondur2
+notnum	Real-time MIDI:Input	notnum
+nreverb	Signal Modifiers:Reverberation	nreverb
+nrpn	Real-time MIDI:Output	nrpn
+nsamp	Table Control:Table Queries	nsamp
+nstance	Instrument Control:Invocation	nstance
+nstrnum	Instrument Control:Initialization and Reinitialization	nstrnum
+nstrstr	Instrument Control:Initialization and Reinitialization	nstrstr
+ntof	Pitch Converters:Functions	ntof
+ntom	Pitch Converters:Functions	ntom
+ntrpol	Signal Modifiers:Sample Level Operators	ntrpol
+nxtpow2	Mathematical Operations:Mathematical Functions	nxtpow2
+octave	Pitch Converters:Functions	octave
+octcps	Pitch Converters:Functions	octcps
+octmidi	Real-time MIDI:Converters	octmidi
+octmidib	Real-time MIDI:Converters	octmidib
+octmidinn	Pitch Converters:Functions	octmidinn
+octpch	Pitch Converters:Functions	octpch
+offsetsmps	Signal Modifiers:Sample Level Operators	offsetsmps
+olabuffer	Miscellaneous	olabuffer
+opcode	Orchestra Syntax:Block Statements	opcode
+opcodeinfo	Instrument Control:Initialization and Reinitialization	opcodeinfo
+opcoderef	Instrument Control:Initialization and Reinitialization	opcoderef
+oscbundle	OSC	OSCbundle
+osccount	OSC	OSCcount
+oscil	Signal Generators:Basic Oscillators	oscil
+oscil1	Signal Generators:Table Access	oscil1
+oscil1i	Signal Generators:Table Access	oscil1i
+oscil3	Signal Generators:Basic Oscillators	oscil3
+oscilbank	Signal Generators:Basic Oscillators	oscbnk
+oscili	Signal Generators:Basic Oscillators	oscili
+oscilikt	Signal Generators:Basic Oscillators	oscilikt
+osciliktp	Signal Generators:Basic Oscillators	osciliktp
+oscilikts	Signal Generators:Basic Oscillators	oscilikts
+osciln	Signal Generators:Basic Oscillators	osciln
+oscils	Signal Generators:Basic Oscillators	oscils
+oscilx	Signal Generators:Basic Oscillators	oscilx
+oscinit	OSC	OSCinit
+oscinitm	OSC	OSCinitM
+osclisten	OSC	OSClisten
+oscraw	OSC	OSCraw
+oscsend	OSC	OSCsend
+OSCsend_lo	OSC	OSCsend_lo
+oscsendlo	OSC	oscsendlo
+otafilter	Signal Modifiers:Standard Filters:Resonant	otafilter
+out	Signal I/O:Signal Output	out
+out32	Signal I/O:Signal Output	out32
+outall	Signal I/O:Signal Output	outall
+outc	Signal I/O:Signal Output	outc
+outch	Signal I/O:Signal Output	outch
+outh	Signal I/O:Signal Output	outh
+outiat	Real-time MIDI:Output	outiat
+outic	Real-time MIDI:Output	outic
+outic14	Real-time MIDI:Output	outic14
+outipat	Real-time MIDI:Output	outipat
+outipb	Real-time MIDI:Output	outipb
+outipc	Real-time MIDI:Output	outipc
+outkat	Real-time MIDI:Output	outkat
+outkc	Real-time MIDI:Output	outkc
+outkc14	Real-time MIDI:Output	outkc14
+outkpat	Real-time MIDI:Output	outkpat
+outkpb	Real-time MIDI:Output	outkpb
+outkpc	Real-time MIDI:Output	outkpc
+outleta	Signal Flow Graph Opcodes	outleta
+outletf	Signal Flow Graph Opcodes	outletf
+outletk	Signal Flow Graph Opcodes	outletk
+outletkid	Signal Flow Graph Opcodes	outletkid
+outletv	Signal Flow Graph Opcodes	outletv
+outo	Signal I/O:Signal Output	outo
+outq	Signal I/O:Signal Output	outq
+outq1	Signal I/O:Signal Output	outq1
+outq2	Signal I/O:Signal Output	outq2
+outq3	Signal I/O:Signal Output	outq3
+outq4	Signal I/O:Signal Output	outq4
+outrg	Signal I/O:Signal Output	outrg
+outs	Signal I/O:Signal Output	outs
+outs1	Signal I/O:Signal Output	outs1
+outs2	Signal I/O:Signal Output	outs2
+outvalue	Signal I/O:Signal Output	outvalue
+outx	Signal I/O:Signal Output	outx
+outz	Signal I/O:Signal Output	outz
+oversample	Signal I/O:Software Bus	oversample
+p	Instrument Control:Initialization and Reinitialization	p
+pan	Signal Modifiers:Panning and Spatialization	pan
+pan2	Signal Modifiers:Panning and Spatialization	pan2
+pareq	Signal Modifiers:Specialized Filters	pareq
+part2txt	Spectral Processing:Streaming	part2txt
+partials	Spectral Processing:Streaming	partials
+partikkel	Signal Generators:Granular Synthesis	partikkel
+partikkelget	Signal Generators:Granular Synthesis	partikkelget
+partikkelset	Signal Generators:Granular Synthesis	partikkelset
+partikkelsync	Signal Generators:Granular Synthesis	partikkelsync
+passign	Instrument Control:Initialization and Reinitialization	passign
+paulstretch	Spectral Processing:Other	paulstretch
+pause	Instrument Control:Realtime Performance Control	pause
+pcauchy	Signal Generators:Random (Noise) Generators	pcauchy
+pchbend	Real-time MIDI:Input	pchbend
+pchmidi	Real-time MIDI:Converters	pchmidi
+pchmidib	Real-time MIDI:Converters	pchmidib
+pchmidinn	Pitch Converters:Functions	pchmidinn
+pchoct	Pitch Converters:Functions	pchoct
+pchtom	Pitch Converters:Functions	pchtom
+pconvolve	Signal Modifiers:Convolution and Morphing	pconvolve
+pcount	Instrument Control:Sensing and Control	pcount
+pdclip	Signal Modifiers:Waveshaping	pdclip
+pdhalf	Signal Modifiers:Waveshaping	pdhalf
+pdhalfy	Signal Modifiers:Waveshaping	pdhalfy
+peak	Instrument Control:Sensing and Control	peak
+perf	Instrument Control:Realtime Performance Control	perf
+pgmassign	Real-time MIDI:Input	pgmassign
+pgmchn	Real-time MIDI:Input	pgmchn
+phaser1	Signal Modifiers:Special Effects	phaser1
+phaser2	Signal Modifiers:Special Effects	phaser2
+phasor	Signal Generators:Phasors	phasor
+phasorbnk	Signal Generators:Phasors	phasorbnk
+phs	Array Operations: complex numbers	phs
+pindex	Instrument Control:Sensing and Control	pindex
+pinker	Signal Generators:Random (Noise) Generators	pinker
+pinkish	Signal Generators:Random (Noise) Generators	pinkish
+pitch	Instrument Control:Sensing and Control	pitch
+pitchac	Instrument Control:Sensing and Control	pitchac
+pitchamdf	Instrument Control:Sensing and Control	pitchamdf
+planet	Signal Generators:Models and Emulations	planet
+platerev	Signal Modifiers:Reverberation	platerev
+play	Instrument Control:Invocation	play
+plltrack	Instrument Control:Sensing and Control	plltrack
+pluck	Signal Generators:Waveguide Physical Modeling	pluck
+poisson	Signal Generators:Random (Noise) Generators	poisson
+pol2rect	Array Operations: complex numbers	pol2rect
+polar	Mathematical Operations:Mathematical Functions	polar
+polyaft	Real-time MIDI:Input	polyaft
+polynomial	Mathematical Operations:Opcode Equivalents of Functions	polynomial
+pop	Instrument Control:Stacks	pop
+pop_f	Instrument Control:Stacks	pop_f
+port	Signal Modifiers:Standard Filters:Control	port
+portk	Signal Modifiers:Standard Filters:Control	portk
+poscil	Signal Generators:Basic Oscillators	poscil
+poscil3	Signal Generators:Basic Oscillators	poscil3
+pow	Mathematical Operations:Opcode Equivalents of Functions	pow
+powershape	Signal Modifiers:Waveshaping	powershape
+powoftwo	Mathematical Operations:Mathematical Functions	powoftwo
+pows	Array Operations: complex numbers	pows
+prealloc	Instrument Control:Realtime Performance Control	prealloc
+prepiano	Signal Generators:Models and Emulations	prepiano
+print	Signal I/O:Printing and Display	print
+print_type	Signal I/O:Printing and Display	print_type
+printarray	Array Opcodes	printarray
+printf	Signal I/O:Printing and Display	printf
+printfi	Signal I/O:Printing and Display	printf
+printk	Signal I/O:Printing and Display	printk
+printk2	Signal I/O:Printing and Display	printk2
+printks	Signal I/O:Printing and Display	printks
+printks2	Signal I/O:Printing and Display	printks2
+println	Signal I/O:Printing and Display	println
+prints	Signal I/O:Printing and Display	prints
+printsk	Signal I/O:Printing and Display	printsk
+printtype	Signal I/O:Printing and Display	printtype
+product	Mathematical Operations:Opcode Equivalents of Functions	product
+pset	Instrument Control:Initialization and Reinitialization	pset
+ptable	Signal Generators:Table Access	ptable
+ptable3	Signal Generators:Table Access	ptable3
+ptablei	Signal Generators:Table Access	ptablei
+ptableiw	Table Control:Read/Write Operations	ptableiw
+ptablew	Table Control:Read/Write Operations	ptablew
+ptrack	Instrument Control:Sensing and Control	ptrack
+push	Instrument Control:Stacks	push
+push_f	Instrument Control:Stacks	push_f
+puts	Strings:Manipulation	puts
+pvadd	Spectral Processing:STFT	pvadd
+pvbufread	Spectral Processing:STFT	pvbufread
+pvcross	Spectral Processing:STFT	pvcross
+pvinterp	Spectral Processing:STFT	pvinterp
+pvoc	Spectral Processing:STFT	pvoc
+pvread	Spectral Processing:STFT	pvread
+pvs2array	Spectral Processing:Streaming	pvs2array
+pvs2tab	Spectral Processing:Streaming	pvs2tab
+pvsadsyn	Spectral Processing:Streaming	pvsadsyn
+pvsanal	Spectral Processing:Streaming	pvsanal
+pvsarp	Spectral Processing:Streaming	pvsarp
+pvsbandp	Spectral Processing:Streaming	pvsbandp
+pvsbandr	Spectral Processing:Streaming	pvsbandr
+pvsbandwidth	Spectral Processing:Streaming	pvsbandwidth
+pvsbin	Spectral Processing:Streaming	pvsbin
+pvsblur	Spectral Processing:Streaming	pvsblur
+pvsbuffer	Spectral Processing:Streaming	pvsbuffer
+pvsbufread	Spectral Processing:Streaming	pvsbufread
+pvsbufread2	Spectral Processing:Streaming	pvsbufread2
+pvscale	Spectral Processing:Streaming	pvscale
+pvscent	Spectral Processing:Streaming	pvscent
+pvsceps	Spectral Processing:Streaming	pvsceps
+pvscfs	Spectral Processing:LPC	pvscfs
+pvscross	Spectral Processing:Streaming	pvscross
+pvsdemix	Spectral Processing:Streaming	pvsdemix
+pvsdiskin	Spectral Processing:Streaming	pvsdiskin
+pvsdisp	Spectral Processing:Streaming	pvsdisp
+pvsenvftw	Spectral Processing:Streaming	pvsenvftw
+pvsfilter	Spectral Processing:Streaming	pvsfilter
+pvsfread	Spectral Processing:Streaming	pvsfread
+pvsfreeze	Spectral Processing:Streaming	pvsfreeze
+pvsfromarray	Spectral Processing:Streaming	pvsfromarray
+pvsftr	Spectral Processing:Streaming	pvsftr
+pvsftw	Spectral Processing:Streaming	pvsftw
+pvsfwrite	Spectral Processing:Streaming	pvsfwrite
+pvsgain	Spectral Processing:Streaming	pvsgain
+pvsgendy	Spectral Processing:Streaming	pvsgendy
+pvshift	Spectral Processing:Streaming	pvshift
+pvsifd	Spectral Processing:Streaming	pvsifd
+pvsin	Spectral Processing:Streaming	pvsin
+pvsinfo	Spectral Processing:Streaming	pvsinfo
+pvsinit	Spectral Processing:Streaming	pvsinit
+pvslpc	Spectral Processing:LPC	pvslpc
+pvsmaska	Spectral Processing:Streaming	pvsmaska
+pvsmix	Spectral Processing:Streaming	pvsmix
+pvsmooth	Spectral Processing:Streaming	pvsmooth
+pvsmorph	Spectral Processing:Streaming	pvsmorph
+pvsosc	Spectral Processing:Streaming	pvsosc
+pvsout	Spectral Processing:Streaming	pvsout
+pvspitch	Spectral Processing:Streaming	pvspitch
+pvstanal	Spectral Processing:Streaming	pvstanal
+pvstencil	Spectral Processing:Streaming	pvstencil
+pvstrace	Spectral Processing:Streaming	pvstrace
+pvsvoc	Spectral Processing:Streaming	pvsvoc
+pvswarp	Spectral Processing:Streaming	pvswarp
+pvsynth	Spectral Processing:Streaming	pvsynth
+pwd	Miscellaneous	pwd
+qinf	Mathematical Operations:Mathematical Functions	qinf
+qnan	Mathematical Operations:Mathematical Functions	qnan
+quadosc	Signal Generators:Basic Oscillators	quadosc
+r2c	Array Operations: complex numbers	r2c
+rand	Signal Generators:Random (Noise) Generators	rand
+randc	Signal Generators:Random (Noise) Generators	randc
+randh	Signal Generators:Random (Noise) Generators	randh
+randi	Signal Generators:Random (Noise) Generators	randi
+random	Signal Generators:Random (Noise) Generators	random
+randomh	Signal Generators:Random (Noise) Generators	randomh
+randomi	Signal Generators:Random (Noise) Generators	randomi
+rbjeq	Signal Modifiers:Specialized Filters	rbjeq
+readclock	Instrument Control:Time Reading	readclock
+readf	Signal I/O:File I/O	readf
+readfi	Signal I/O:File I/O	readfi
+readk	Signal I/O:File I/O	readk
+readk2	Signal I/O:File I/O	readk2
+readk3	Signal I/O:File I/O	readk3
+readk4	Signal I/O:File I/O	readk4
+readks	Signal I/O:File I/O	readks
+readline	Signal I/O:File I/O	readline
+readscore	Instrument Control:Invocation	readscore
+readscratch	Instrument Control:Sensing and Control	readscratch
+real	Mathematical Operations:Mathematical Functions	real
+rect2pol	Array Operations: complex numbers	rect2pol
+reinit	Instrument Control:Initialization and Reinitialization	reinit
+release	Real-time MIDI:Event Extenders	release
+remap	Signal Generators:Linear and Exponential Generators	remap
+remoteport	Network	remoteport
+remove	Instrument Control:Invocation	remove
+repluck	Signal Generators:Waveguide Physical Modeling	repluck
+reshapearray	Array Opcodes	reshapearray
+reson	Signal Modifiers:Standard Filters:Resonant	reson
+resonbnk	Spectral Processing:LPC	resonbnk
+resonk	Signal Modifiers:Standard Filters:Control	resonk
+resonr	Signal Modifiers:Standard Filters:Resonant	resonr
+resonx	Signal Modifiers:Standard Filters:Resonant	resonx
+resonxk	Signal Modifiers:Standard Filters:Control	resonxk
+resony	Signal Modifiers:Standard Filters:Resonant	resony
+resonz	Signal Modifiers:Standard Filters:Resonant	resonz
+resyn	Spectral Processing:Streaming	resyn
+return	Instrument Control:Compilation	return
+reverb	Signal Modifiers:Reverberation	reverb
+reverb2	Signal Modifiers:Reverberation	reverb2
+reverbsc	Signal Modifiers:Reverberation	reverbsc
+reverbsc2	Signal Modifiers:Reverberation	reverbsc2
+rewindscore	Instrument Control:Sensing and Control	rewindscore
+rezzy	Signal Modifiers:Standard Filters:Resonant	rezzy
+rfft	Array Operations: Fast Fourier Transform	rfft
+rifft	Array Operations: Fast Fourier Transform	rifft
+rigoto	Instrument Control:Initialization and Reinitialization	rigoto
+rireturn	Instrument Control:Initialization and Reinitialization	rireturn
+rms	Instrument Control:Sensing and Control	rms
+rnd	Mathematical Operations:Random Functions	rnd
+rnd31	Signal Generators:Random (Noise) Generators	rnd31
+rndseed	Signal Generators:Random (Noise) Generators	rndseed
+round	Mathematical Operations:Mathematical Functions	round
+rspline	Signal Generators:Random (Noise) Generators	rspline
+rtclock	Instrument Control:Time Reading	rtclock
+run	Instrument Control:Realtime Performance Control	run
+S	Signal Modifiers:Sample Level Operators	ops
+s16b14	Real-time MIDI:Slider Banks	s16b14
+s32b14	Real-time MIDI:Slider Banks	s32b14
+samphold	Signal Modifiers:Sample Level Operators	samphold
+sandpaper	Signal Generators:Models and Emulations	sandpaper
+savgol	Signal Modifiers:Specialized Filters	savgol
+savgolmat	Signal Modifiers:Specialized Filters	savgolmat
+sc_lag	Signal Modifiers:Standard Filters:Control	sc_lag
+sc_lagud	Signal Modifiers:Standard Filters:Control	sc_lagud
+sc_phasor	Signal Generators:Phasors	sc_phasor
+sc_trig	Signal Modifiers:Standard Filters:Control	sc_trig
+scale	Signal Generators:Linear and Exponential Generators	scale
+scale2	Signal Generators:Linear and Exponential Generators	scale2
+scalearray	Array Opcodes	scalearray
+scalet	Array Opcodes	scalet
+scanhammer	Signal Generators:Scanned Synthesis	scanhammer
+scanmap	Signal Generators:Scanned Synthesis	scanmap
+scans	Signal Generators:Scanned Synthesis	scans
+scansmap	Signal Generators:Scanned Synthesis	scansmap
+scantable	Signal Generators:Scanned Synthesis	scantable
+scanu	Signal Generators:Scanned Synthesis	scanu
+scanu2	Signal Generators:Scanned Synthesis	scanu2
+schedkwhen	Instrument Control:Invocation	schedkwhen
+schedkwhennamed	Instrument Control:Invocation	schedkwhennamed
+schedule	Instrument Control:Invocation	schedule
+schedulek	Instrument Control:Invocation	schedulek
+schedwhen	Instrument Control:Invocation	schedwhen
+sclag	Signal Modifiers:Standard Filters:Control	sc_lag
+sclagud	Signal Modifiers:Standard Filters:Control	sc_lagud
+scoreline	Instrument Control:Invocation	scoreline
+scoreline_i	Instrument Control:Invocation	scoreline_i
+scorelinei	Instrument Control:Invocation	scoreline_i
+scphasor	Signal Generators:Phasors	sc_phasor
+sctrig	Signal Modifiers:Standard Filters:Control	sc_trig
+seed	Signal Generators:Random (Noise) Generators	seed
+sekere	Signal Generators:Models and Emulations	sekere
+select	Miscellaneous	select
+semitone	Pitch Converters:Functions	semitone
+sense	Instrument Control:Sensing and Control	sense
+sensekey	Instrument Control:Sensing and Control	sensekey
+seqtime	Instrument Control:Sensing and Control	seqtime
+seqtime2	Instrument Control:Sensing and Control	seqtime2
+sequ	Instrument Control:Sensing and Control	sequencer
+sequstate	Instrument Control:Sensing and Control	sequstate
+serialbegin	Serial I/O	serialBegin
+serialend	Serial I/O	serialEnd
+serialflush	Serial I/O	serialFlush
+serialprint	Serial I/O	serialPrint
+serialread	Serial I/O	serialRead
+serialwrite	Serial I/O	serialWrite
+serialWrite_i	Serial I/O	serialWrite_i
+serialwritei	Serial I/O	serialWrite_i
+setcol	Array Opcodes	setcol
+setctrl	Instrument Control:Sensing and Control	setctrl
+setksmps	Signal I/O:Software Bus	setksmps
+setoption	Instrument Control:Initialization and Reinitialization	setoption
+setp	Instrument Control:Realtime Performance Control	setp
+setrow	Array Opcodes	setrow
+setscorepos	Instrument Control:Sensing and Control	setscorepos
+sfilist	Signal Generators:Sample Playback	sfilist
+sfinstr	Signal Generators:Sample Playback	sfinstr
+sfinstr3	Signal Generators:Sample Playback	sfinstr3
+sfinstr3m	Signal Generators:Sample Playback	sfinstr3m
+sfinstrm	Signal Generators:Sample Playback	sfinstrm
+sfload	Signal Generators:Sample Playback	sfload
+sflooper	Signal Generators:Sample Playback	sflooper
+sfpassign	Signal Generators:Sample Playback	sfpassign
+sfplay	Signal Generators:Sample Playback	sfplay
+sfplay3	Signal Generators:Sample Playback	sfplay3
+sfplay3m	Signal Generators:Sample Playback	sfplay3m
+sfplaym	Signal Generators:Sample Playback	sfplaym
+sfplist	Signal Generators:Sample Playback	sfplist
+sfpreset	Signal Generators:Sample Playback	sfpreset
+shaker	Signal Generators:Models and Emulations	shaker
+shiftin	Array Opcodes	shiftin
+shiftout	Array Opcodes	shiftout
+signum	Mathematical Operations:Trigonometric Functions	signum
+sin	Mathematical Operations:Trigonometric Functions	sin
+sinh	Mathematical Operations:Trigonometric Functions	sinh
+sininv	Mathematical Operations:Trigonometric Functions	sininv
+sinsyn	Spectral Processing:Streaming	sinsyn
+skf	Signal Modifiers:Standard Filters:Resonant	skf
+sleighbells	Signal Generators:Models and Emulations	sleighbells
+slicearray	Table Control:Table Queries	slicearray
+slicearray_i	Table Control:Table Queries	slicearray_i
+slicearrayi	Table Control:Table Queries	slicearrayi
+slider16	Real-time MIDI:Slider Banks	slider16
+slider16f	Real-time MIDI:Slider Banks	slider16f
+slider16table	Real-time MIDI:Slider Banks	slider16table
+slider16tablef	Real-time MIDI:Slider Banks	slider16tablef
+slider32	Real-time MIDI:Slider Banks	slider32
+slider32f	Real-time MIDI:Slider Banks	slider32f
+slider32table	Real-time MIDI:Slider Banks	slider32table
+slider32tablef	Real-time MIDI:Slider Banks	slider32tablef
+slider64	Real-time MIDI:Slider Banks	slider64
+slider64f	Real-time MIDI:Slider Banks	slider64f
+slider64table	Real-time MIDI:Slider Banks	slider64table
+slider64tablef	Real-time MIDI:Slider Banks	slider64tablef
+slider8	Real-time MIDI:Slider Banks	slider8
+slider8f	Real-time MIDI:Slider Banks	slider8f
+slider8table	Real-time MIDI:Slider Banks	slider8table
+slider8tablef	Real-time MIDI:Slider Banks	slider8tablef
+sliderkawai	Real-time MIDI:Slider Banks	sliderkawai
+sndload	Table Control	sndload
+sndloop	Signal Generators:Sample Playback	sndloop
+sndwarp	Signal Generators:Granular Synthesis	sndwarp
+sndwarpst	Signal Generators:Granular Synthesis	sndwarpst
+sockrecv	Network	sockrecv
+sockrecvs	Network	sockrecv
+socksend	Network	socksend
+socksends	Network	socksend
+sorta	Array Operations: sorting	sorta
+sortd	Array Operations: sorting	sortd
+soundin	Signal I/O:Signal Input	soundin
+soundout	Signal I/O:Signal Output	soundout
+soundouts	Signal I/O:Signal Output	soundouts
+space	Signal Modifiers:Panning and Spatialization	space
+spat3d	Signal Modifiers:Panning and Spatialization	spat3d
+spat3di	Signal Modifiers:Panning and Spatialization	spat3di
+spat3dt	Signal Modifiers:Panning and Spatialization	spat3dt
+spdist	Signal Modifiers:Panning and Spatialization	spdist
+specaddm	Spectral Processing:Non-Standard	specaddm
+specdiff	Spectral Processing:Non-Standard	specdiff
+specdisp	Spectral Processing:Non-Standard	specdisp
+specfilt	Spectral Processing:Non-Standard	specfilt
+spechist	Spectral Processing:Non-Standard	spechist
+specptrk	Spectral Processing:Non-Standard	specptrk
+specscal	Spectral Processing:Non-Standard	specscal
+specsum	Spectral Processing:Non-Standard	specsum
+spectrum	Spectral Processing:Non-Standard	spectrum
+spf	Signal Modifiers:Standard Filters:Resonant	spf
+splice	Instrument Control:Initialization and Reinitialization	splice
+splitrig	Instrument Control:Sensing and Control	splitrig
+sprintf	Strings:Manipulation	sprintf
+sprintfk	Strings:Manipulation	sprintfk
+spsend	Signal Modifiers:Panning and Spatialization	spsend
+sqrt	Mathematical Operations:Mathematical Functions	sqrt
+squinewave	Signal Generators:Dynamic Spectrum Oscillators	squinewave
+sr	Orchestra Syntax:Header	sr
+st2ms	Signal Modifiers:Panning and Spatialization	st2ms
+stack	Instrument Control:Stacks	stack
+start	Instrument Control:Initialization and Reinitialization	start
+statevar	Signal Modifiers:Standard Filters:Resonant	statevar
+sterrain	Signal Generators:Wave Terrain Synthesis	sterrain
+stix	Signal Generators:Models and Emulations	stix
+str	Instrument Control:Initialization and Reinitialization	str
+strcat	Strings:Manipulation	strcat
+strcatk	Strings:Manipulation	strcatk
+strchar	Strings:Conversion	strchar
+strchark	Strings:Conversion	strchark
+strcmp	Strings:Manipulation	strcmp
+strcmpk	Strings:Manipulation	strcmpk
+strcpy	Strings:Manipulation	strcpy
+strcpyk	Strings:Manipulation	strcpyk
+strecv	Network	sockrecv
+streson	Signal Generators:Waveguide Physical Modeling	streson
+strfromurl	Strings:Definition	strfromurl
+strget	Strings:Definition	strget
+strindex	Strings:Manipulation	strindex
+strindexk	Strings:Manipulation	strindexk
+string2array	Strings:Conversion	string2array
+strlen	Strings:Manipulation	strlen
+strlenk	Strings:Manipulation	strlenk
+strlower	Strings:Conversion	strlower
+strlowerk	Strings:Conversion	strlowerk
+strrindex	Strings:Manipulation	strrindex
+strrindexk	Strings:Manipulation	strrindexk
+strset	Strings:Definition	strset
+strstrip	Strings:Manipulation	strstrip
+strsub	Strings:Manipulation	strsub
+strsubk	Strings:Manipulation	strsubk
+strtod	Strings:Conversion	strtod
+strtodk	Strings:Conversion	strtodk
+strtol	Strings:Conversion	strtol
+strtolk	Strings:Conversion	strtolk
+strupper	Strings:Conversion	strupper
+strupperk	Strings:Conversion	strupperk
+stsend	Network	socksend
+subinstr	Instrument Control:Subinstrument Control	subinstr
+subinstrinit	Instrument Control:Subinstrument Control	subinstrinit
+sum	Mathematical Operations:Opcode Equivalents of Functions	sum
+sumarray	Array Opcodes	sumarray
+sumtab	Array Opcodes	sumtab
+svfilter	Signal Modifiers:Standard Filters:Resonant	svfilter
+svn	Signal Modifiers:Standard Filters:Resonant	svn
+switch	Instrument Control:Program Flow Control	switch
+syncgrain	Signal Generators:Granular Synthesis	syncgrain
+syncloop	Signal Generators:Granular Synthesis	syncloop
+syncphasor	Signal Generators:Phasors	syncphasor
+system	Miscellaneous	system
+systemi	Miscellaneous	system
+systime	Instrument Control:Time Reading	systime
+tab	Signal Generators:Table Access	tab
+tab2array	Array Opcodes	tab2array
+tab2pvs	Spectral Processing:Streaming	tab2pvs
+tab_i	Signal Generators:Table Access	tab_i
+tabgen	Array Opcodes	tabgen
+tabi	Signal Generators:Table Access	tab_i
+tabifd	Spectral Processing:Streaming	tabifd
+table	Signal Generators:Table Access	table
+table3	Signal Generators:Table Access	table3
+table3kt	Table Control:Dynamic Selection	table3kt
+tablecopy	Table Control:Read/Write Operations	tablecopy
+tablefilter	Table Control:Read/Write Operations	tablefilter
+tablefilteri	Table Control:Read/Write Operations	tablefilteri
+tablegpw	Table Control:Read/Write Operations	tablegpw
+tablei	Signal Generators:Table Access	tablei
+tableicopy	Table Control:Read/Write Operations	tableicopy
+tableigpw	Table Control:Read/Write Operations	tableigpw
+tableikt	Table Control:Dynamic Selection	tableikt
+tableimix	Table Control:Read/Write Operations	tableimix
+tableiw	Table Control:Read/Write Operations	tableiw
+tablekt	Table Control:Dynamic Selection	tablekt
+tablemix	Table Control:Read/Write Operations	tablemix
+tableng	Table Control:Table Queries	tableng
+tablera	Table Control:Read/Write Operations	tablera
+tableseg	Spectral Processing:STFT	tableseg
+tableshuffle	Miscellaneous	tableshuffle
+tableshufflei	Miscellaneous	tableshuffle
+tablew	Table Control:Read/Write Operations	tablew
+tablewa	Table Control:Read/Write Operations	tablewa
+tablewkt	Table Control:Read/Write Operations	tablewkt
+tablexkt	Table Control:Dynamic Selection	tablexkt
+tablexseg	Spectral Processing:STFT	tablexseg
+tabmap	Array Opcodes	tabmap
+tabmap_i	Array Opcodes	tabmap_i
+tabmapi	Array Opcodes	tabmapi
+tabmorph	Table Control:Read/Write Operations	tabmorph
+tabmorpha	Table Control:Read/Write Operations	tabmorpha
+tabmorphak	Table Control:Read/Write Operations	tabmorphak
+tabmorphi	Table Control:Read/Write Operations	tabmorphi
+tabplay	Table Control:Read/Write Operations	tabplay
+tabrec	Table Control:Read/Write Operations	tabrec
+tabslice	Array Opcodes	tabslice
+tabsum	Table Control:Table Queries	tabsum
+tabw	Signal Generators:Table Access	tabw
+tabw_i	Signal Generators:Table Access	tabw_i
+tabwi	Signal Generators:Table Access	tabw_i
+tambourine	Signal Generators:Models and Emulations	tambourine
+tan	Mathematical Operations:Trigonometric Functions	tan
+tanh	Mathematical Operations:Trigonometric Functions	tanh
+taninv	Mathematical Operations:Trigonometric Functions	taninv
+taninv2	Mathematical Operations:Opcode Equivalents of Functions	taninv2
+tb	Table Control:Table Queries	tb
+tb0	Table Control:Table Queries	tb
+tb0_init	Table Control:Table Queries	tb
+tb1	Table Control:Table Queries	tb
+tb10	Table Control:Table Queries	tb
+tb10_init	Table Control:Table Queries	tb
+tb11	Table Control:Table Queries	tb
+tb11_init	Table Control:Table Queries	tb
+tb12	Table Control:Table Queries	tb
+tb12_init	Table Control:Table Queries	tb
+tb13	Table Control:Table Queries	tb
+tb13_init	Table Control:Table Queries	tb
+tb14	Table Control:Table Queries	tb
+tb14_init	Table Control:Table Queries	tb
+tb15	Table Control:Table Queries	tb
+tb15_init	Table Control:Table Queries	tb
+tb1_init	Table Control:Table Queries	tb
+tb2	Table Control:Table Queries	tb
+tb2_init	Table Control:Table Queries	tb
+tb3	Table Control:Table Queries	tb
+tb3_init	Table Control:Table Queries	tb
+tb4	Table Control:Table Queries	tb
+tb4_init	Table Control:Table Queries	tb
+tb5	Table Control:Table Queries	tb
+tb5_init	Table Control:Table Queries	tb
+tb6	Table Control:Table Queries	tb
+tb6_init	Table Control:Table Queries	tb
+tb7	Table Control:Table Queries	tb
+tb7_init	Table Control:Table Queries	tb
+tb8	Table Control:Table Queries	tb
+tb8_init	Table Control:Table Queries	tb
+tb9	Table Control:Table Queries	tb
+tb9_init	Table Control:Table Queries	tb
+tbvcf	Signal Modifiers:Standard Filters:Resonant	tbvcf
+tempest	Instrument Control:Sensing and Control	tempest
+tempo	Instrument Control:Sensing and Control	tempo
+temposcal	Spectral Processing:Other	temposcal
+tempoval	Instrument Control:Sensing and Control	tempoval
+tigoto	Instrument Control:Program Flow Control	tigoto
+timedseq	Instrument Control:Sensing and Control	timedseq
+timeinstk	Instrument Control:Time Reading	timeinstk
+timeinsts	Instrument Control:Time Reading	timeinsts
+timek	Instrument Control:Time Reading	timek
+times	Instrument Control:Time Reading	times
+timout	Instrument Control:Program Flow Control	timout
+tival	Instrument Control:Initialization and Reinitialization	tival
+tlineto	Signal Modifiers:Standard Filters:Control	tlineto
+tone	Signal Modifiers:Standard Filters	tone
+tonek	Signal Modifiers:Standard Filters:Control	tonek
+tonex	Signal Modifiers:Standard Filters	tonex
+tradsyn	Spectral Processing:Streaming	tradsyn
+trandom	Signal Generators:Random (Noise) Generators	trandom
+transeg	Signal Generators:Linear and Exponential Generators	transeg
+transegb	Signal Generators:Linear and Exponential Generators	transegb
+transegr	Signal Generators:Linear and Exponential Generators	transegr
+trcross	Spectral Processing:Streaming	trcross
+trfilter	Spectral Processing:Streaming	trfilter
+trhighest	Spectral Processing:Streaming	trhighest
+trigexpseg	Signal Generators:Linear and Exponential Generators	trigexpseg
+trigger	Instrument Control:Sensing and Control	trigger
+trighold	Signal Modifiers:Standard Filters:Control	trighold
+triglinseg	Signal Generators:Linear and Exponential Generators	triglinseg
+trigphasor	Signal Generators:Phasors	trigphasor
+trigseq	Instrument Control:Sensing and Control	trigseq
+trill	Signal I/O:Signal Input	trill
+trim	Array Opcodes	trim
+trimi	Array Opcodes	trim
+trirand	Signal Generators:Random (Noise) Generators	trirand
+trlowest	Spectral Processing:Streaming	trlowest
+trmix	Spectral Processing:Streaming	trmix
+trscale	Spectral Processing:Streaming	trscale
+trshift	Spectral Processing:Streaming	trshift
+trsplit	Spectral Processing:Streaming	trsplit
+turnoff	Instrument Control:Duration Control	turnoff
+turnoff2	Instrument Control:Duration Control	turnoff2
+turnoff2i	Instrument Control:Duration Control	turnoff2
+turnoff3	Instrument Control:Duration Control	turnoff3
+turnon	Instrument Control:Duration Control	turnon
+tvconv	Signal Modifiers:Convolution and Morphing	tvconv
+typecheck	Instrument Control:Conditional Values	typecheck
+typeof	Miscellaneous	typeof
+undersample	Signal I/O:Software Bus	undersample
+unirand	Signal Generators:Random (Noise) Generators	unirand
+unschedule	Instrument Control:Invocation	unschedule
+unscheduleall	Instrument Control:Invocation	unscheduleall
+until	Instrument Control:Program Flow Control	until
+unwrap	Array Operations: Fast Fourier Transform	unwrap
+upsamp	Signal Modifiers:Sample Level Operators	upsamp
+urandom	Signal Generators:Random (Noise) Generators	urandom
+urd	Signal Generators:Random (Noise) Generators	urd
+vactrol	Instrument Control:Sensing and Control	vactrol
+vadd	Vectorial:Scalar operations	vadd
+vadd_i	Vectorial:Scalar operations	vadd_i
+vaddi	Vectorial:Scalar operations	vadd_i
+vaddv	Vectorial:Vectorial operations	vaddv
+vaddv_i	Vectorial:Vectorial operations	vaddv_i
+vaddvi	Vectorial:Vectorial operations	vaddv_i
+vaget	Signal Modifiers:Sample Level Operators	vaget
+valpass	Signal Modifiers:Reverberation	valpass
+vaset	Signal Modifiers:Sample Level Operators	vaset
+vbap	Signal Modifiers:Panning and Spatialization	vbap
+vbap16	Signal Modifiers:Panning and Spatialization	vbap16
+vbap16move	Signal Modifiers:Panning and Spatialization	vbap16move
+vbap4	Signal Modifiers:Panning and Spatialization	vbap4
+vbap4move	Signal Modifiers:Panning and Spatialization	vbap4move
+vbap8	Signal Modifiers:Panning and Spatialization	vbap8
+vbap8move	Signal Modifiers:Panning and Spatialization	vbap8move
+vbapg	Signal Modifiers:Panning and Spatialization	vbapg
+vbapgmove	Signal Modifiers:Panning and Spatialization	vbapgmove
+vbaplsinit	Signal Modifiers:Panning and Spatialization	vbaplsinit
+vbapmove	Signal Modifiers:Panning and Spatialization	vbapmove
+vbapz	Signal Modifiers:Panning and Spatialization	vbapz
+vbapzmove	Signal Modifiers:Panning and Spatialization	vbapzmove
+vcella	Vectorial:Cellular Automata	vcella
+vclpf	Signal Modifiers:Standard Filters:Resonant	vclpf
+vco	Signal Generators:Dynamic Spectrum Oscillators	vco
+vco2	Signal Generators:Dynamic Spectrum Oscillators	vco2
+vco2ft	Signal Generators:Dynamic Spectrum Oscillators	vco2ft
+vco2ift	Signal Generators:Dynamic Spectrum Oscillators	vco2ift
+vco2init	Signal Generators:Dynamic Spectrum Oscillators	vco2init
+vcomb	Signal Modifiers:Reverberation	vcomb
+vcopy	Vectorial:Vectorial operations	vcopy
+vcopy_i	Vectorial:Vectorial operations	vcopy_i
+vcopyi	Vectorial:Vectorial operations	vcopy_i
+vdel_k	Signal Modifiers:Delay	delayk
+vdelay	Signal Modifiers:Delay	vdelay
+vdelay3	Signal Modifiers:Delay	vdelay3
+vdelayk	Vectorial:Delay Paths	vdelayk
+vdelayx	Signal Modifiers:Delay	vdelayx
+vdelayxq	Signal Modifiers:Delay	vdelayxq
+vdelayxs	Signal Modifiers:Delay	vdelayxs
+vdelayxw	Signal Modifiers:Delay	vdelayxw
+vdelayxwq	Signal Modifiers:Delay	vdelayxwq
+vdelayxws	Signal Modifiers:Delay	vdelayxws
+vdivv	Vectorial:Vectorial operations	vdivv
+vdivv_i	Vectorial:Vectorial operations	vdivv_i
+vdivvi	Vectorial:Vectorial operations	vdivv_i
+vecdelay	Vectorial:Delay Paths	vecdelay
+veloc	Real-time MIDI:Input	veloc
+vexp	Vectorial:Scalar operations	vexp
+vexp_i	Vectorial:Scalar operations	vexp_i
+vexpi	Vectorial:Scalar operations	vexp_i
+vexpseg	Vectorial:Envelopes	vexpseg
+vexpv	Vectorial:Vectorial operations	vexpv
+vexpv_i	Vectorial:Vectorial operations	vexpv_i
+vexpvi	Vectorial:Vectorial operations	vexpv_i
+vibes	Signal Generators:Models and Emulations	vibes
+vibr	Signal Generators:Basic Oscillators	vibr
+vibrato	Signal Generators:Basic Oscillators	vibrato
+vincr	Mathematical Operations:Comparators and Accumulators	vincr
+vlimit	Vectorial:Limiting and Wrapping	vlimit
+vlinseg	Vectorial:Envelopes	vlinseg
+vlowres	Signal Modifiers:Standard Filters:Resonant	vlowres
+vmap	Vectorial:Vectorial operations	vmap
+vmirror	Vectorial:Limiting and Wrapping	vmirror
+vmult	Vectorial:Scalar operations	vmult
+vmult_i	Vectorial:Scalar operations	vmult_i
+vmulti	Vectorial:Scalar operations	vmult_i
+vmultv	Vectorial:Vectorial operations	vmultv
+vmultv_i	Vectorial:Vectorial operations	vmultv_i
+vmultvi	Vectorial:Vectorial operations	vmultv_i
+voice	Signal Generators:Models and Emulations	voice
+vosim	Signal Generators:Granular Synthesis	vosim
+vphaseseg	FLTK:Other	vphaseseg
+vport	Vectorial:Delay Paths	vport
+vpow	Vectorial:Scalar operations	vpow
+vpow_i	Vectorial:Scalar operations	vpow_i
+vpowi	Vectorial:Scalar operations	vpow_i
+vpowv	Vectorial:Vectorial operations	vpowv
+vpowv_i	Vectorial:Vectorial operations	vpowv_i
+vpowvi	Vectorial:Vectorial operations	vpowv_i
+vps	Signal Modifiers:Phase Shaping	vps
+vpvoc	Spectral Processing:STFT	vpvoc
+vrandh	Vectorial:Random	vrandh
+vrandi	Vectorial:Random	vrandi
+vsubv	Vectorial:Vectorial operations	vsubv
+vsubv_i	Vectorial:Vectorial operations	vsubv_i
+vsubvi	Vectorial:Vectorial operations	vsubv_i
+vtaba	Vectorial:Tables	vtaba
+vtabi	Vectorial:Tables	vtabi
+vtabk	Vectorial:Tables	vtabk
+vtable1k	Vectorial:Tables	vtable1k
+vtablea	Vectorial:Tables	vtablea
+vtablei	Vectorial:Tables	vtablei
+vtablek	Vectorial:Tables	vtablek
+vtablewa	Vectorial:Tables	vtablewa
+vtablewi	Vectorial:Tables	vtablewi
+vtablewk	Vectorial:Tables	vtablewk
+vtabwa	Vectorial:Tables	vtabwa
+vtabwi	Vectorial:Tables	vtabwi
+vtabwk	Vectorial:Tables	vtabwk
+vwrap	Vectorial:Limiting and Wrapping	vwrap
+waveset	Signal Generators:Sample Playback	waveset
+weibull	Signal Generators:Random (Noise) Generators	weibull
+wgbow	Signal Generators:Waveguide Physical Modeling	wgbow
+wgbowedbar	Signal Generators:Waveguide Physical Modeling	wgbowedbar
+wgbrass	Signal Generators:Waveguide Physical Modeling	wgbrass
+wgclar	Signal Generators:Waveguide Physical Modeling	wgclar
+wgflute	Signal Generators:Waveguide Physical Modeling	wgflute
+wgpluck	Signal Generators:Waveguide Physical Modeling	wgpluck
+wgpluck2	Signal Generators:Waveguide Physical Modeling	wgpluck2
+wguide1	Signal Modifiers:Waveguides	wguide1
+wguide2	Signal Modifiers:Waveguides	wguide2
+while	Instrument Control:Program Flow Control	while
+window	Array Operations: Fast Fourier Transform	window
+wrap	Signal Modifiers:Signal Limiters	wrap
+writescratch	Instrument Control:Sensing and Control	writescratch
+wterrain	Signal Generators:Wave Terrain Synthesis	wterrain
+wterrain2	Signal Generators:Wave Terrain Synthesis	wterrain2
+xadsr	Signal Generators:Envelope Generators	xadsr
+xin	Signal I/O:Software Bus	xin
+xout	Signal I/O:Software Bus	xout
+xscanmap	Signal Generators:Scanned Synthesis	xscanmap
+xscans	Signal Generators:Scanned Synthesis	xscans
+xscansmap	Signal Generators:Scanned Synthesis	xscansmap
+xscanu	Signal Generators:Scanned Synthesis	xscanu
+xtratim	Real-time MIDI:Event Extenders	xtratim
+xyin	Instrument Control:Sensing and Control	xyin
+xyscale	Signal Generators:Linear and Exponential Generators	xyscale
+zacl	Zak Patch System	zacl
+zakinit	Zak Patch System	zakinit
+zamod	Zak Patch System	zamod
+zar	Zak Patch System	zar
+zarg	Zak Patch System	zarg
+zaw	Zak Patch System	zaw
+zawm	Zak Patch System	zawm
+zdf1pole	Signal Modifiers:Standard Filters	zdf_1pole
+zdf1polemode	Signal Modifiers:Standard Filters	zdf_1pole_mode
+zdf2pole	Signal Modifiers:Standard Filters	zdf_2pole
+zdf2polemode	Signal Modifiers:Standard Filters	zdf_2pole_mode
+zdf_1pole	Signal Modifiers:Standard Filters	zdf_1pole
+zdf_1pole_mode	Signal Modifiers:Standard Filters	zdf_1pole_mode
+zdf_2pole	Signal Modifiers:Standard Filters	zdf_2pole
+zdf_2pole_mode	Signal Modifiers:Standard Filters	zdf_2pole_mode
+zdf_ladder	Signal Modifiers:Standard Filters	zdf_ladder
+zdfladder	Signal Modifiers:Standard Filters	zdf_ladder
+zfilter2	Signal Modifiers:Specialized Filters	zfilter2
+zir	Zak Patch System	zir
+ziw	Zak Patch System	ziw
+ziwm	Zak Patch System	ziwm
+zkcl	Zak Patch System	zkcl
+zkmod	Zak Patch System	zkmod
+zkr	Zak Patch System	zkr
+zkw	Zak Patch System	zkw
+zkwm	Zak Patch System	zkwm

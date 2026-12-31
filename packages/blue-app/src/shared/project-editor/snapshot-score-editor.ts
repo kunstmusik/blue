@@ -49,9 +49,6 @@ import type {
   ScoreObjectEditorDocumentSnapshot,
   ScoreObjectEditorRequest,
   LiveObjectCellSnapshot,
-  BlueSynthBuilderInstrumentSnapshot,
-  SoundEditorTab,
-  SoundAutomationParameterSnapshot,
   SoundEditorPayload,
 } from './contract';
 import {
@@ -62,7 +59,7 @@ import {
   recordScoreObjectIdForData,
   wasScoreObjectIdAssignedInData,
 } from './identity';
-import { buildSoundAutomationParameters, parseSoundBSB } from './bsb-widgets';
+import { buildSoundAutomationParameters } from './bsb-widgets';
 import { resolveAudioClipTimeContext } from './audio-clip-playback-clock';
 import {
   buildObjectBuilderBsbInstrumentSnapshot,
@@ -1206,34 +1203,18 @@ export function createScoreObjectEditorDocument(
           payload,
         };
       } else if (sObj instanceof Sound) {
-        const snd = sObj as Sound;
-        const bsbText = snd.getBSBInstrumentText();
-        const bsb = parseSoundBSB(bsbText);
-
-        let bsbInstrument: BlueSynthBuilderInstrumentSnapshot | null = null;
-        let automationParameters: SoundAutomationParameterSnapshot[] = [];
-
-        if (bsb) {
-          bsbInstrument = buildSoundBSBInstrumentSnapshot(bsb);
-          automationParameters = buildSoundAutomationParameters(bsb);
-        }
-
-        const availableTabs: SoundEditorTab[] = [];
-        if (bsb) {
-          availableTabs.push('interface', 'automation', 'code', 'udo');
-        }
-        availableTabs.push('comments');
+        const bsb = sObj.getBlueSynthBuilder();
 
         editor = {
           kind: 'structured',
           target,
           editorFamily: objectType,
-          payloadSummary: bsb ? 'BSB instrument' : 'BSB instrument (empty)',
+          payloadSummary: 'BSB instrument',
           payload: {
-            comment: snd.getComment(),
-            bsbInstrument,
-            automationParameters,
-            availableTabs,
+            comment: sObj.getComment(),
+            bsbInstrument: buildSoundBSBInstrumentSnapshot(bsb),
+            automationParameters: buildSoundAutomationParameters(bsb),
+            availableTabs: ['interface', 'automation', 'code', 'udo', 'comments'],
             testAvailable: false,
             deferredCapabilities: [],
           } satisfies SoundEditorPayload,

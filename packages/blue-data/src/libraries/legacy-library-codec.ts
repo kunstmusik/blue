@@ -48,6 +48,7 @@ function parseFolder(
   source: XmlSource,
   path: string,
   diagnostics: XmlDiagnostic[],
+  folderIndex = 0,
 ): LegacyLibraryFolderPlan {
   const children: LegacyLibraryTreeNode[] = [];
   let sourceIndex = 0;
@@ -57,7 +58,9 @@ function parseFolder(
     counts.set(child.name, count);
     const childPath = `${path}/${child.name}[${count}]`;
     if (child.name === descriptor.categoryElement) {
-      children.push(parseFolder(descriptor, child, false, source, childPath, diagnostics));
+      children.push(
+        parseFolder(descriptor, child, false, source, childPath, diagnostics, sourceIndex),
+      );
     } else if (child.name === descriptor.leafElement) {
       const payload = classifyLibraryPayload(descriptor.libraryType, child, source, childPath);
       diagnostics.push(...(payload.diagnostics ?? []));
@@ -76,7 +79,7 @@ function parseFolder(
     kind: 'folder',
     name: element.attributes.categoryName ?? `${descriptor.libraryType} Library`,
     isRoot,
-    sourceIndex: 0,
+    sourceIndex: descriptor.ordering === 'mixed' ? folderIndex : 0,
     children,
   };
 }

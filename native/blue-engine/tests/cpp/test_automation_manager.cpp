@@ -479,6 +479,57 @@ void testRetirementRingSaturationContinuesAdvancingAndRecovers() {
             "direct store edit takes effect automatically once reclamation runs");
 }
 
+void testBatchReclaimsFullRingBeforeFirstReboundBlock() {
+    using namespace blue;
+    auto store = std::make_shared<AutomationStore>();
+    assert(store->createAutomations({
+        {"late", AutomationCurve::LINEAR, {{0, 1}, {1, 5}}, true, "-1"},
+        {"old", AutomationCurve::LINEAR, {{0, 0}, {10, 10}}, true, "-1"},
+    }) == AutomationPrepareError::Ok);
+
+    uint64_t generation = 1;
+    size_t lateLookups = 0;
+    double oldOwner = -1;
+    double newOwner = -1;
+    AutomationManager manager(
+        store, AutomationManager::ChannelWriter{},
+        [&](const std::string& name) -> double* {
+            if (name == "old") return &oldOwner;
+            assert(name == "late");
+            ++lateLookups;
+            return generation == 1 ? nullptr : &newOwner;
+        },
+        [&]() { return generation; });
+
+    manager.process(200, 100.0); // "late" completes without a binding.
+    store->setAutoReclaimPausedForTesting(true);
+    for (int i = 0; i < 256; ++i) {
+        assert(store->updateAutomation("old", AutomationCurve::LINEAR,
+                                       {{0, 0}, {10, 10}}, true, "-1") == AutomationPrepareError::Ok);
+        manager.process(200, 100.0);
+    }
+    assert(store->inlineRetireCount() == 0);
+    assert(store->updateAutomations({
+        {"late", AutomationCurve::LINEAR, {{0, 100}, {10, 110}}, true, "-1"},
+        {"old", AutomationCurve::LINEAR, {{0, 100}, {10, 110}}, true, "-1"},
+    }) == AutomationPrepareError::Ok);
+    manager.process(300, 100.0);
+    assert(store->inlineRetireCount() == 1);
+    assert(oldOwner == 3 && newOwner == -1 && lateLookups == 1);
+
+    // Only the final batch can free a slot before the new binding goes live.
+    store->setAutoReclaimPausedForTesting(false);
+    assert(store->updateAutomations({
+        {"late", AutomationCurve::LINEAR, {{0, 200}, {10, 210}}, true, "-1"},
+        {"old", AutomationCurve::LINEAR, {{0, 100}, {10, 110}}, false, "-1"},
+    }) == AutomationPrepareError::Ok);
+    generation = 2;
+    manager.process(400, 100.0);
+    assert(newOwner == 204); // Stale completed and deferred values would be 5 and 104.
+    assert(oldOwner == 3 && lateLookups == 2);
+    assert(store->inlineRetireCount() == 1);
+}
+
 void testDirectStoreMutationsReclaimAndAdoptEdits() {
     using namespace blue;
 
@@ -602,6 +653,7 @@ int main() {
     testInvalidDefinitionKeepsPreviousRevision();
     std::cout << "Starting test 8..." << std::endl;
     testRetirementRingSaturationContinuesAdvancingAndRecovers();
+    testBatchReclaimsFullRingBeforeFirstReboundBlock();
     std::cout << "Starting test 9..." << std::endl;
     testDirectStoreMutationsReclaimAndAdoptEdits();
     std::cout << "Starting test 10..." << std::endl;

@@ -408,6 +408,60 @@ describe('project library graph acceptance', () => {
     expect((reopened.getObject(0) as Instance).getSoundObject()).toBe(reopened.getObject(1));
   });
 
+  it('wraps historical and new IDs without taking a reserved identity', () => {
+    const root = Element.parse(`<soundObjectLibrary>
+      <soundObject type="GenericScore"/>
+      <soundObject type="GenericScore"/>
+      <soundObject type="GenericScore" objRefId="lib_9007199254740989"/>
+      <soundObject type="GenericScore" objRefId="lib_9007199254740991"/>
+      <soundObject type="GenericScore" objRefId="lib_9007199254740992"/>
+      <soundObject type="GenericScore" objRefId="lib_0"/>
+    </soundObjectLibrary>`);
+    const map = new ObjRefLoadMap();
+    const library = SoundObjectLibrary.loadFromXML(root, map);
+    expect(map.get('0')).toBe(library.getObjectById('lib_9007199254740990'));
+    expect(map.get('1')).toBe(library.getObjectById('lib_1'));
+    expect(map.has('lib_1')).toBe(false);
+    expect(map.has('lib_9007199254740990')).toBe(false);
+    expect(library.addObject(new GenericScore())).toBe('lib_2');
+    const saved = library.saveAsXML();
+    const reopened = SoundObjectLibrary.loadFromXML(saved);
+    expect(reopened.getEntries().map((entry) => entry.libraryId)).toEqual([
+      'lib_9007199254740990',
+      'lib_1',
+      'lib_9007199254740989',
+      'lib_9007199254740991',
+      'lib_9007199254740992',
+      'lib_0',
+      'lib_2',
+    ]);
+    expect(reopened.addObject(new GenericScore())).toBe('lib_3');
+  });
+
+  it('does not publish generated links or reject unused conflicting ordinals', () => {
+    const prefix =
+      '<soundObjectLibrary><soundObject type="GenericScore" objRefId="first"/>' +
+      '<soundObject type="GenericScore"/><soundObject type="GenericScore"/>';
+    const map = new ObjRefLoadMap();
+    const library = SoundObjectLibrary.loadFromXML(
+      Element.parse(prefix + '</soundObjectLibrary>'),
+      map,
+    );
+    expect(map.get('0')).toBe(library.getObject(1));
+    expect(map.get('2')).toBe(library.getObject(2));
+    expect(map.has('1')).toBe(false);
+    for (const key of ['1', 'lib_0']) {
+      const input =
+        prefix +
+        '<soundObject type="Instance"><soundObjectReference soundObjectLibraryID="' +
+        key +
+        '"/></soundObject></soundObjectLibrary>';
+      const refs = new ObjRefLoadMap();
+      expect(() => SoundObjectLibrary.loadFromXML(Element.parse(input), refs)).toThrow();
+      expect(refs.has('first')).toBe(false);
+    }
+  });
+
   it('allocates missing historical IDs without colliding with explicit identities', () => {
     const library = SoundObjectLibrary.loadFromXML(
       Element.parse(

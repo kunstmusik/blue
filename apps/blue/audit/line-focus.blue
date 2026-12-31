@@ -1,0 +1,23 @@
+<blueData version="2.10.1">
+  <score>
+    <soundObject type="blue.soundObject.PolyObject">
+      <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+      <subjectiveDuration type="BEATS"><csoundBeats>4</csoundBeats></subjectiveDuration>
+      <name>SoundObject Layer Group</name>
+      <timeBehavior>2</timeBehavior>
+      <soundLayer name="Layer 1">
+        <soundObject type="blue.soundObject.LineObject">
+          <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+          <subjectiveDuration type="BEATS"><csoundBeats>2</csoundBeats></subjectiveDuration>
+          <name>Control lines</name>
+          <line name="gain" version="2" min="0" max="1" color="-65536" rightBound="true">
+            <linePoint x="0" y="0.25"/><linePoint x="1" y="0.75"/>
+          </line>
+          <line name="pan" version="2" min="0" max="1" color="-16711936" rightBound="true">
+            <linePoint x="0" y="0.75"/><linePoint x="1" y="0.25"/>
+          </line>
+        </soundObject>
+      </soundLayer>
+    </soundObject>
+  </score>
+</blueData>

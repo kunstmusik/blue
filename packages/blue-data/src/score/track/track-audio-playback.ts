@@ -531,6 +531,17 @@ aBlueClipLeft, aBlueClipRight ${read}`;
         channels === 1
           ? `aBlueClipLeft diskin2 ${operands}`
           : `aBlueClipLeft, aBlueClipRight diskin2 ${operands}`;
+      // Csound rounds note ends to control blocks. Count project frames as in
+      // getAudioClipRenderedEntry. At half frames Math.round rounds up,
+      // whereas Csound round can select the lower even frame.
+      if (authoredExcerpt) {
+        reader += `
+iBlueClipEntry = floor(p6 * sr + 0.5)
+aBlueClipPosition line iBlueClipEntry, 1, iBlueClipEntry + sr
+aBlueClipMask cmp aBlueClipPosition, "<", floor(p7 * sr + 0.5)
+aBlueClipLeft *= aBlueClipMask`;
+        if (channels === 2) reader += '\naBlueClipRight *= aBlueClipMask';
+      }
     }
     const instrument = new GenericInstrument();
     const channel = findAssociatedChannel(compileData, trackId);

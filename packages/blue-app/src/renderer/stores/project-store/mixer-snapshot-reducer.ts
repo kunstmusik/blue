@@ -1,4 +1,5 @@
-import { Effect, Element } from '@blue/data';
+import { loadEffectSnapshot } from '../../../shared/project-editor/snapshot-xml';
+import { Effect } from '@blue/data';
 import {
   createMixerEffectEntrySnapshot,
   isValidMeterProfileKey,
@@ -150,7 +151,7 @@ function createEffectEntrySnapshotFromXml(
   entryId: string,
   refs?: { projectRef?: { channelId: string; chain: 'pre' | 'post'; entryId: string } },
 ): MixerEffectEntrySnapshot {
-  const effect = Effect.loadFromXML(Element.parse(effectXml));
+  const effect = loadEffectSnapshot(effectXml);
   return createMixerEffectEntrySnapshot(effect, entryId, refs);
 }
 

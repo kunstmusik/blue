@@ -172,6 +172,7 @@ private:
     mutable std::array<std::array<RouteLane, 2>, MixerMaxStrips> stripAutomation;
     mutable std::array<RouteLane, MixerSendOffset> sendAutomation;
     std::vector<std::pair<std::string, double *>> automationPorts;
+    void finishAutomationPorts();
     std::vector<std::vector<Operation>> sites;
     std::vector<FadeOut> fadeOuts;
     std::vector<uint16_t> detach;
@@ -191,6 +192,7 @@ private:
     double desired;
     uint16_t token;
     bool overridden = false;
+    uint64_t stagedRequest = 0;
   };
   struct StringPort {
     std::string name;
@@ -199,6 +201,7 @@ private:
     std::array<char, MixerMaxStringBytes + 1> latest{}, desired{};
     uint16_t latestSize = 0;
     uint16_t desiredSize = 0;
+    uint64_t stagedRequest = 0;
   };
   struct ColdOwnerPorts {
     uint16_t token = 0;
@@ -228,6 +231,7 @@ private:
   bool reserveCold(RenderPlan &next, const std::vector<MixerColdDescriptor> &effects, uint64_t now,
                    MixerOutcome &failure, std::string &detail, MixerRevisionReceipt &diagnostic);
   void adopt() noexcept;
+  uint64_t &stagedRequest(const ScopedValue &value) noexcept;
   void consumeScopedWrite() noexcept;
   void applyScoped(const ScopedValue &value, ScopedValue *prior = nullptr) noexcept;
   template <typename Visitor> void visitControls(Visitor visit) noexcept;
@@ -305,6 +309,7 @@ private:
   std::array<ScopedValue, scopedCapacity> priorControls_;
   std::atomic<uint64_t> scopedWrite_{0};
   std::atomic<uint64_t> scopedRead_{0};
+  bool discardScopedOnCommit_ = false;
   uint64_t highestScopedRequest_ = 0;
   MixerRevisionFence lastScopedFence_;
   std::vector<StringPort> strings_;

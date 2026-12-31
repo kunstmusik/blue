@@ -1,0 +1,507 @@
+//! Native menus, project paths and file pickers shared by document and welcome windows.
+use super::{Command, Input, Playback, ProjectEditor, Workbench};
+
+mod close;
+mod examples;
+pub(crate) use examples::{bundled_root, catalog_entries};
+mod navigation;
+pub(super) use navigation::Startup;
+pub(crate) use navigation::{explicit_sibling, open_prepared, open_projects, project_target};
+mod sources;
+use gpui_kit::{component::WindowExt, *};
+#[cfg(test)]
+pub(crate) use sources::{
+    ExampleLibraryOverride, set_example_library_error, set_example_library_override,
+};
+pub(crate) use sources::{Prepared, Request, open_example, open_source};
+use std::{future::Future, path::PathBuf};
+
+fn items(recents: &[PathBuf]) -> Vec<MenuItem> {
+    vec![
+        MenuItem::action("New Project", crate::NewProject),
+        MenuItem::action("Open…", crate::OpenProject),
+        MenuItem::action("Open Example Project…", crate::OpenExample),
+        MenuItem::action("Import CSD…", crate::ImportCsd),
+        MenuItem::action("Import ORC/SCO…", crate::ImportOrcSco),
+        MenuItem::action("Import MIDI File…", crate::ImportMidiFile),
+        MenuItem::action("Open CSD Demo", crate::OpenDemo),
+        MenuItem::separator(),
+        MenuItem::action("Revert", crate::RevertProject),
+        MenuItem::action("Save", crate::SaveProject),
+        MenuItem::action("Save As…", crate::SaveAsProject),
+        MenuItem::separator(),
+        MenuItem::action("Render to Disk", crate::RenderToDisk),
+        MenuItem::action("Render to Disk and Play", crate::RenderAndPlay),
+        MenuItem::action("Render to Disk and Open", crate::RenderAndOpen),
+        MenuItem::separator(),
+        MenuItem::submenu(recent_projects_menu(recents)),
+        MenuItem::separator(),
+        MenuItem::action("Previous Project", crate::PreviousProject),
+        MenuItem::action("Next Project", crate::NextProject),
+        MenuItem::separator(),
+        MenuItem::action("Close Project", crate::CloseProject),
+        MenuItem::action("Close Window", crate::CloseWindow),
+    ]
+}
+
+fn recent_projects_menu(recents: &[PathBuf]) -> Menu {
+    if recents.is_empty() {
+        return Menu::new("Recent Projects").items([MenuItem::Action {
+            name: "No Recent Projects".into(),
+            action: Box::new(crate::NoRecentProjects),
+            os_action: None,
+            checked: false,
+            disabled: true,
+        }]);
+    }
+    let slice = &recents[..recents.len().min(crate::recents::LIMIT)];
+    let labels = crate::recents::menu_labels(slice);
+    let mut items: Vec<MenuItem> = slice
+        .iter()
+        .zip(labels)
+        .map(|(path, label)| {
+            MenuItem::action(label, crate::OpenRecentProject { path: path.clone() })
+        })
+        .collect();
+    items.push(MenuItem::separator());
+    items.push(MenuItem::action("Clear Recent", crate::ClearRecentProjects));
+    Menu::new("Recent Projects").items(items)
+}
+
+pub(crate) fn menu(recents: &[PathBuf]) -> Menu {
+    let mut entries = items(recents);
+    if !cfg!(target_os = "macos") {
+        let settings_pos = entries.len() - 2;
+        entries.splice(
+            settings_pos..settings_pos,
+            [
+                MenuItem::action("Settings…", crate::ShowSettings),
+                MenuItem::separator(),
+            ],
+        );
+    }
+    Menu::new("File").items(entries)
+}
+
+pub(crate) fn project_path(mut path: PathBuf, save: bool) -> Result<PathBuf, String> {
+    if path.file_name().is_none() || !path.is_absolute() {
+        return Err("Choose a project file.".into());
+    }
+    if save && path.extension().is_none() {
+        path.set_extension("blue");
+    }
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("blue"))
+    {
+        return Err("Choose a project with a .blue extension.".into());
+    }
+    Ok(path)
+}
+
+pub(crate) use super::file_drop::follow_external_drags;
+
+pub(crate) fn open_path(path: PathBuf) -> Result<PathBuf, String> {
+    if path.is_absolute() && crate::recovery::is_backup(&path) {
+        return Ok(path);
+    }
+    project_path(path, false)
+}
+
+pub(crate) fn pick_project(
+    project_folder: Option<PathBuf>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl Future<Output = Result<Option<Vec<PathBuf>>, String>> + 'static {
+    let selection = crate::file_dialog::open_paths(
+        crate::file_dialog::specs::PROJECT_OPEN
+            .request()
+            .project_folder(project_folder),
+        window,
+        cx,
+    );
+    async move { selection.await.map_err(|e| e.to_string()) }
+}
+
+pub(crate) fn alert(message: &str, window: &mut Window, cx: &mut App) {
+    let answer = window.prompt(
+        PromptLevel::Warning,
+        "Project Warning",
+        Some(message),
+        &["OK"],
+        cx,
+    );
+    crate::file_dialog::panel_question(answer, window, cx).detach();
+}
+
+impl Workbench {
+    /// Native sheets can reserve the owner without occupying GPUI's prompt slot.
+    /// Check the reservation even when a command comes from another frame.
+    pub(super) fn file_action_blocked(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.picking
+            || !Self::owns_window(window, cx)
+            || self.frame_prompt_active(cx)
+            || window.has_active_prompt()
+            || self.project_has_modal(window, cx)
+    }
+
+    pub(super) fn open_recent_project(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if Self::owns_window(window, cx) {
+            self.request_open(path, window, cx);
+        }
+    }
+
+    /// A detached panel may receive the drop. The main project window owns
+    /// all destination, close and recovery decisions for the request.
+    pub(super) fn open_dropped_project(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if Self::owns_window(window, cx) {
+            self.request_open(path, window, cx);
+        } else if self.owns_project_window(window, cx)
+            && !window.has_active_prompt()
+            && !window.has_active_dialog(cx)
+        {
+            let frame = window.window_handle();
+            let main = self.main_window;
+            let owner = cx.weak_entity();
+            cx.defer(move |cx| {
+                super::frames::with_main(&owner, main, cx, |this, window, cx| {
+                    if this.frames.contains_window(frame) {
+                        this.request_open(path, window, cx);
+                    }
+                });
+            });
+        }
+    }
+
+    fn request_open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_action_blocked(window, cx) {
+            return;
+        }
+        open_projects(vec![path], window, cx);
+    }
+
+    pub(super) fn clear_recent_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_action_blocked(window, cx) {
+            return;
+        }
+        let window_handle = window.window_handle();
+        let owner = cx.weak_entity();
+        crate::recents::clear(cx, move |cx| {
+            _ = window_handle.update(cx, |_, window, cx| {
+                _ = owner.update(cx, |_, cx| {
+                    if Self::owns_window(window, cx) && !window.has_active_dialog(cx) {
+                        alert("Could not clear recent projects. Try again.", window, cx);
+                    }
+                });
+            });
+        });
+    }
+
+    // WeakEntity::update_in resolves the window that last read this workbench,
+    // which can be a detached frame. Use the prompt's own window context.
+    // Callers must release project prompts first, even if the window or owner is gone.
+    pub(super) fn finish_file_prompt(
+        owner: WeakEntity<Self>,
+        cx: &mut AsyncWindowContext,
+        finish: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+    ) {
+        let updated = cx.update(|window, cx| {
+            _ = owner.update(cx, |shell, cx| {
+                shell.picking = false;
+                finish(shell, window, cx);
+            });
+        });
+        if updated.is_err() {
+            // A retained owner can outlive its native window.
+            _ = owner.update(cx, |shell, _| shell.picking = false);
+        }
+    }
+
+    pub(super) fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_action_blocked(window, cx) {
+            return;
+        }
+        self.picking = true;
+        let project_folder = match &self.playback {
+            Playback::Project(project) => project
+                .read(cx)
+                .directory()
+                .map(std::path::Path::to_path_buf),
+            _ => None,
+        };
+        let selection = pick_project(project_folder, window, cx);
+        cx.spawn_in(window, async move |shell, cx| {
+            let result = selection.await;
+            Self::finish_file_prompt(shell, cx, |_, window, cx| {
+                if !Self::owns_window(window, cx) {
+                    return;
+                }
+                match result {
+                    Ok(Some(paths)) => open_projects(paths, window, cx),
+                    Ok(None) => {}
+                    Err(e) => alert(&e, window, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn open_example_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_action_blocked(window, cx) {
+            return;
+        }
+        self.picking = true;
+        let owner = cx.weak_entity();
+        open_example(window, cx, move |result, window, cx| {
+            _ = owner.update(cx, |shell, cx| {
+                shell.picking = false;
+                if !Self::owns_window(window, cx) {
+                    return;
+                }
+                match result {
+                    Ok(Some(path)) => open_projects(vec![path], window, cx),
+                    Ok(None) => {}
+                    Err(error) => alert(&error, window, cx),
+                }
+            });
+        });
+    }
+
+    pub(super) fn open_source(
+        &mut self,
+        request: Request,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_action_blocked(window, cx) {
+            return;
+        }
+        self.picking = true;
+        let project_folder = match &self.playback {
+            Playback::Project(project) => project
+                .read(cx)
+                .directory()
+                .map(std::path::Path::to_path_buf),
+            _ => None,
+        };
+        let owner = cx.weak_entity();
+        open_source(
+            request,
+            project_folder,
+            window,
+            cx,
+            move |result, window, cx| {
+                _ = owner.update(cx, |shell, cx| {
+                    shell.picking = false;
+                    if !Self::owns_window(window, cx) {
+                        return;
+                    }
+                    match result {
+                        Ok(Some(Prepared::Project(session))) => {
+                            crate::open_workbench(Input::from(ProjectEditor::new(*session)), cx);
+                        }
+                        Ok(None) => {}
+                        Err(error) => alert(&error, window, cx),
+                    }
+                });
+            },
+        );
+    }
+
+    pub(super) fn can_revert(editor: &ProjectEditor, cx: &App) -> bool {
+        editor.path().is_some()
+            && editor
+                .history()
+                .is_some_and(|h| h.dirty() || editor.pending(cx))
+    }
+
+    fn revert_blocked(&self, cx: &App) -> bool {
+        self.offline.is_some()
+            || self.clips_modal.active()
+            || self.library_pending(cx)
+            || self.competing_project_draft(cx)
+            || self.timeline_renaming(cx)
+            || self.arrangement_editing(cx)
+            || self.effect_editing(cx)
+    }
+
+    pub(super) fn revert_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Playback::Project(project) = &self.playback else {
+            return;
+        };
+        if self.file_action_blocked(window, cx) || !Self::can_revert(project.read(cx), cx) {
+            return;
+        }
+        if self.library_pending(cx) {
+            self.resolve_library_drafts(window, cx, Self::revert_project);
+            return;
+        }
+        if self.revert_blocked(cx) {
+            alert(
+                "Finish other pending edits before reverting the project.",
+                window,
+                cx,
+            );
+            return;
+        }
+        let project = project.clone();
+        let Some(snapshot) = project.update(cx, |p, cx| p.begin_prompt(cx)) else {
+            return;
+        };
+        self.picking = true;
+        let answer = crate::prompt::confirm_revert(window, cx);
+        cx.spawn_in(window, async move |owner, cx| {
+            let answer = answer.await;
+            let current = project.update(cx, |p, cx| p.finish_prompt(snapshot, cx));
+            Self::finish_file_prompt(owner, cx, |shell, window, cx| {
+                if !answer || shell.project_has_modal(window, cx) || !Self::owns_window(window, cx)
+                {
+                    return;
+                }
+                if !current
+                    || shell.revert_blocked(cx)
+                    || !matches!(&shell.playback, Playback::Project(active) if active == &project)
+                {
+                    alert(
+                        "The project changed while confirming Revert. Try again.",
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                // Validate a detached replacement before stopping the old session.
+                match project.read(cx).reload_from_disk() {
+                    Err(error) => alert(&error, window, cx),
+                    Ok(replacement) => {
+                        shell.retire_project(cx.entity_id(), cx);
+                        project.update(cx, |editor, cx| editor.recovery.retire(cx));
+                        crate::replace_project(replacement, window, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_save_as(None, window, cx);
+    }
+
+    fn pick_save_as(
+        &mut self,
+        close: Option<close::Intent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Playback::Project(project) = &self.playback else {
+            return;
+        };
+        // Save As can retire an open Mixer draft. Only competing owner
+        // decisions and pickers must prevent it from starting.
+        if self.picking
+            || !Self::owns_window(window, cx)
+            || self.frame_prompt_active(cx)
+            || window.has_active_prompt()
+            || project.read(cx).history().is_none()
+        {
+            return;
+        }
+        let project = project.clone();
+        if !self.settle_timeline_edits(window, cx) {
+            return;
+        }
+        let Some(snapshot) = project.update(cx, |p, cx| p.begin_prompt(cx)) else {
+            return;
+        };
+        self.picking = true;
+        let directory = project.read(cx).save_directory().map(PathBuf::from);
+        let source = project.read(cx).source_directory();
+        let executor = cx.background_executor().clone();
+        let name = project.read(cx).save_name().to_owned();
+        let selection = crate::file_dialog::save_path(
+            crate::file_dialog::specs::PROJECT_SAVE
+                .request()
+                .starting_folder(directory)
+                .suggested_name(Some(&name)),
+            window,
+            cx,
+        );
+        let owner = cx.entity_id();
+        cx.spawn_in(window, async move |shell, cx| {
+            let mut result = selection
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|selection| selection.map(|path| project_path(path, true)).transpose());
+            if let (Ok(Some(path)), Some(source)) = (&result, source) {
+                let path = path.clone();
+                match executor.spawn(async move { source.save_changes_base(&path) }).await {
+                    Ok(true) => {
+                        let reply = cx.update(|window, cx| {
+                            (crate::window_content_id(window, cx) == Some(owner)).then(|| {
+                                window.prompt(
+                                    PromptLevel::Warning,
+                                    "Save in a different folder?",
+                                    Some("Relative media, includes, and other resources will resolve from the new folder. Copy or relink any files the project needs."),
+                                    &["Cancel", "Save"],
+                                    cx,
+                                )
+                            })
+                        });
+                        let confirmed = match reply {
+                            Ok(Some(answer)) => matches!(answer.await, Ok(1)),
+                            _ => false,
+                        };
+                        if !confirmed {
+                            result = Ok(None);
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(error) => result = Err(error.to_string()),
+                }
+            }
+            let current = project.update(cx, |p, cx| p.finish_prompt(snapshot, cx));
+            Self::finish_file_prompt(shell, cx, |shell, window, cx| {
+                if !Self::owns_window(window, cx)
+                    || !matches!(&shell.playback, Playback::Project(active) if active == &project)
+                {
+                    return;
+                }
+                match result {
+                    Ok(None) => {}
+                    Ok(Some(path))
+                        if current
+                            && !shell.opcode_draft(cx)
+                            && !shell.performance_dirty(cx)
+                            && !shell.auxiliary_draft(cx)
+                            && !shell.score_editor_draft(cx)
+                            && !shell.arrangement_editing(cx)
+                            && (close.is_none() || shell.close_ready(window, cx)) =>
+                    {
+                        if shell.apply_project_command(Command::SaveAs(&path), window, cx)
+                            && let Some(intent) = close
+                        {
+                            shell.finish_close(intent, window, cx);
+                        }
+                    }
+                    Ok(Some(_)) => alert(
+                        "The project changed while choosing a file. Save again.",
+                        window,
+                        cx,
+                    ),
+                    Err(e) => alert(&e, window, cx),
+                }
+            });
+        })
+        .detach();
+    }
+}

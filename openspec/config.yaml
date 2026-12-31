@@ -1,0 +1,57 @@
+schema: spec-driven
+skillsScope: project
+
+context: |
+  Blue 3 is a composition environment for Csound. New development targets
+  apps/blue and rust/. Rust owns the desktop design contract in DESIGN.md
+  and docs/typography.md. Use Electron as the visual reference and prefer its
+  behavior over Java. Document and verify intentional differences. The live
+  TypeScript data package is the executable compatibility reference.
+  Read AGENTS.md, local AGENTS.md files, openspec/constitution.md and LICENSING.md.
+  Follow openspec/delivery.md and consult openspec/roadmap.md for provisional priorities.
+  Use English. Maintain one capability spec per behavior under openspec/specs/.
+  Historical specs/ is read-only evidence for Java behavior and the Electron app.
+  Keep .blue XML canonical. Preserve authored data and diagnose unsupported input.
+  Native Rust and WASM share one portable model. Hosts own I/O and execution.
+  Prefer maintained cross-platform services. Review native exceptions and
+  platform coverage under openspec/delivery.md when changing OS integrations.
+  Follow the Node.js dependency policy in AGENTS.md. Keep new desktop work in
+  Rust. Unified Libraries and Blue Share are native. Keep zero Node helper sites.
+  Preserve existing pnpm, TypeScript comparison and WASM verification paths.
+  GPUI Project Play uses one committed snapshot and a private, qualified Blue Engine
+  server. Standalone CSD uses --run-csound. Keep Java and local audio grants
+  independent and project-scoped. Desktop JavaScript requires a separate
+  grant and an isolated bounded cancellable native VM without host services or Node.
+rules:
+  proposal:
+    - Identify affected users, changed capabilities, limits and compatibility impact.
+    - Check ownership and licensing before research. Record any cross-scope material.
+  design:
+    - Use the Constitution and license review section from openspec/delivery.md. Include sources, applicable terms, affected inventories and distribution checks.
+    - For Rust or GPUI, identify new runtime, build and packaging dependencies or state that there are none. Apply the Node.js dependency review in openspec/delivery.md, including indirect helper use and any approved exception.
+    - For native service changes, compare portable options, justify platform bindings and record macOS, Linux and Windows behavior, limitations and verification plans.
+    - Use Electron UI reference for visible work. Capture the running Electron baseline before implementation. Otherwise explain the absence of visible changes under UI scope.
+    - Identify state owners, invalid input, failure recovery and cancellation as applicable.
+    - For GPUI playback changes, apply constitution Principle IV. Verify runtime admission, observation ownership, process retirement and any equivalent standalone fallback. Preserve the portable model and host grant boundaries.
+    - For Rust or GPUI, apply the affected scoped guidance to the design. Identify where validation, rendering, publication and foreign callbacks run when those boundaries change.
+    - For Rust parity, cite Electron source and justify each intentional difference.
+    - For Java compatibility work, record Java revisions, historical forms and the live TypeScript comparison.
+  specs:
+    - Specify observable behavior using requirements and WHEN/THEN scenarios.
+    - Separate data retention and safe save from runtime availability.
+  tasks:
+    - Name owners and files. Include the numbered Delivery checklist from openspec/delivery.md with Checks, Licensing, Review, Evidence and, for visible ports, Visual.
+    - For Rust or GPUI, include a check for new Node requirements and expanded helper responsibilities in the existing Delivery review.
+    - For native integrations, use Checks and Review to distinguish each platform's build, runtime and hardware evidence. Record gaps and follow-up checks.
+    - For GPUI ports, inspect Electron source and screenshots, then verify theme, layout and styling against GPUI screenshots at matched width, scale, zoom and state before delivery.
+    - Include failure paths and applicable parity, history, license and release checks. Use the lowest test seam that can distinguish each changed outcome.
+operations:
+  apply:
+    guidance:
+      - Coordinate disjoint implementation scopes, integrate, review independently and rerun checks after fixes. Record any review limitation.
+      - Start with focused checks. Use pnpm rust:verify for portable behavior and pnpm rust:ui:test for GPUI.
+      - Never rewrite user files or run embedded project scripts as part of a compatibility scan.
+  archive:
+    guidance:
+      - Before archival, check delivery as documented in openspec/delivery.md. Reconcile deltas and preserve durable evidence beside the capability. Run pnpm spec:check again after archival.
+      - Keep incomplete work as open changes. Archive only completed changes.

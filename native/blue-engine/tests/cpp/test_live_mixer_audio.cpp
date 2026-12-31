@@ -431,34 +431,48 @@ std::string repeatedStartupMacroCalls() {
   return orchestra + "endin\n#undef BLUE_REPEAT_PANNER\n";
 }
 
+struct Samples {
+  std::filesystem::path directory = std::filesystem::temp_directory_path() /
+      ("blue-live-mixer-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  Samples() {
+    require(std::filesystem::create_directory(directory), "Could not create mixer sample fixture");
+  }
+  Samples(const Samples &) = delete;
+  Samples &operator=(const Samples &) = delete;
+  void removeChecked() {
+    const auto removed = std::filesystem::remove_all(directory);
+    directory.clear();
+    require(removed == 4, "Incomplete reader fixture cleanup");
+  }
+  ~Samples() {
+    if (directory.empty())
+      return;
+    std::error_code ignored;
+    std::filesystem::remove_all(directory, ignored);
+  }
+  void write(const char *name, unsigned frames, unsigned char high = 0x20, unsigned char low = 0x20) const {
+    // Mono signed 16-bit PCM at 48 kHz with a single-byte RIFF size.
+    require(frames > 0 && frames <= 109, "Unsupported mixer sample length");
+    const unsigned char header[]{'R','I','F','F',static_cast<unsigned char>(36 + 2 * frames),0,0,0,
+        'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,1,0,0x80,0xbb,0,0,0,0x77,1,0,2,0,16,0,
+        'd','a','t','a',static_cast<unsigned char>(2 * frames),0,0,0};
+    std::filesystem::create_directory(directory / "Samples");
+    std::ofstream file(directory / "Samples" / name, std::ios::binary);
+    file.write(reinterpret_cast<const char *>(header), sizeof(header));
+    for (unsigned frame = 0; frame < frames; ++frame)
+      file.put(0).put(static_cast<char>(frame < frames / 2 ? high : low));
+    file.close();
+    require(file.good(), "Could not write the mixer sample fixture");
+  }
+};
+
 void checkColdStockBank(std::string directive = {}, const char *macroOption = nullptr,
                         uint64_t earliestSecondFrame = 0, const std::string &startupSuffix = {}) {
   constexpr size_t captureFrames = 20 * 48000;
   // Two complete pulse periods cover both delay lengths, regardless of the
   // phase at which the processor was added.
   constexpr uint64_t effectFrames = 2 * 17 * quantum;
-  struct Samples {
-    std::filesystem::path directory = std::filesystem::temp_directory_path() /
-        ("blue-live-mixer-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    Samples() {
-      require(std::filesystem::create_directories(directory / "Samples"), "Could not create mixer sample fixture");
-    }
-    ~Samples() {
-      std::error_code ignored;
-      std::filesystem::remove_all(directory, ignored);
-    }
-    void write(const char *name, unsigned frames) const {
-      // Mono signed 16-bit PCM at 48 kHz. The different lengths distinguish the two paths.
-      const unsigned char header[]{'R','I','F','F',static_cast<unsigned char>(36 + 2 * frames),0,0,0,
-          'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,1,0,0x80,0xbb,0,0,0,0x77,1,0,2,0,16,0,
-          'd','a','t','a',static_cast<unsigned char>(2 * frames),0,0,0};
-      std::ofstream file(directory / "Samples" / name, std::ios::binary);
-      file.write(reinterpret_cast<const char *>(header), sizeof(header));
-      for (unsigned frame = 0; frame < frames; ++frame)
-        file.write("\x00\x20", 2);
-      require(file.good(), "Could not write the dollar-sign sample fixture");
-    }
-  } samples;
+  Samples samples;
   samples.write("$Room.wav", 8);
   samples.write("$Hall.wav", 16);
   const auto sampleSearch = "--env:SSDIR=\"" + samples.directory.generic_u8string() + "\"";
@@ -592,6 +606,38 @@ void checkColdStockBank(std::string directive = {}, const char *macroOption = nu
     });
   };
   performThrough(std::max(firstReceipt.sampleFrame + effectFrames, earliestSecondFrame));
+  // Leave FreshFilter running across both failures. The continuous reference
+  // below permits only the two successful insertions, including their tails.
+  const auto refuseWhilePlaying = [&](uint64_t desired, MixerColdDescriptor processor, std::string_view diagnostic) {
+    const MixerRevisionFence fence{"cold", status.engineGeneration, request++, 1, desired};
+    const auto declined = engine.prepareMixerRevision({fence, {{0}, {1}}, {std::move(processor)}, true});
+    require(declined.outcome == MixerOutcome::Failed && declined.failedColdSlot == 1 &&
+                declined.detail.find(diagnostic) != std::string::npos && declined.audibleRevision == 1,
+            "Expected cold preparation failure for " + std::string(diagnostic) + ": " + declined.detail);
+    // Explicitly abandon the failed attempt. A late publish must still see
+    // the terminal error and cannot apply a partially prepared processor.
+    const auto rollback = engine.cancelMixerRevision(fence);
+    const auto late = engine.publishMixerRevision(fence);
+    require(rollback.outcome == MixerOutcome::Failed && late.outcome == MixerOutcome::Failed &&
+                late.failedColdSlot == 1 && late.detail == declined.detail,
+            "Cancellation or late publication lost the failed processor receipt");
+    const auto current = engine.mixerRevisionStatus();
+    require(current.audibleRevision == 1 && current.lastApplied.requestId == first.requestId &&
+                current.activeChains == MixerChains{{0}, {}} && current.coldOwned == 1 &&
+                current.coldReserved == 0,
+            "Refusal changed the confirmed processor or retained a reservation");
+    performThrough(current.currentFrame + effectFrames);
+  };
+  // A distinct definition avoids reusing the negative cache from startup.
+  refuseWhilePlaying(9, {1, true, "ColdCompileFault",
+                         "opcode ColdCompileFault, aa, aa\naL, aR xin\n"
+                         "aWet BlueAbsentInsertPlugin aL\nxout aWet, aR\nendop\n"},
+                     "BlueAbsentInsertPlugin");
+  refuseWhilePlaying(11, {1, true, "ColdInitFault",
+                          "opcode ColdInitFault, aa, aa\naL, aR xin\n"
+                          "aWet delay aR, 0.00000002\nxout aL, aWet\nendop\n"},
+                     "illegal delay time");
+
   const MixerRevisionFence collision{"cold", status.engineGeneration, request++, 1, 13};
   const auto rejected = engine.prepareMixerRevision({collision, {{0}, {1}}, {effect(1, "FreshFilter", 0.75, "Samples/$Hall.wav")}});
   require(rejected.outcome == MixerOutcome::Unsupported && engine.mixerRevisionStatus().audibleRevision == 1,
@@ -700,6 +746,235 @@ void checkUnverifiedProjectMacros() {
               "The stock project's macro or the preceding mix changed after a refusal");
     }
   }
+}
+
+// A stale 64-frame output block must not pass as a repeating sample.
+constexpr size_t secondReaderPeriod = 96;
+
+void exerciseColdSampleReader(const Samples &samples, bool instrument) {
+  const std::string source = R"(
+sr = 48000
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+blueMixerCold0@global:Opcode = create(opcoderef("abs"))
+;@blue-live-mixer-v1
+;@blue-live-mixer-cold-bank-v1
+;@blue-live-mixer-site
+;@blue-live-mixer-instr-v1
+gaBlueMixerColdIn1_0 init 0
+gaBlueMixerColdIn2_0 init 0
+gaBlueMixerColdOut1_0 init 0
+gaBlueMixerColdOut2_0 init 0
+instr +blueMixerColdRunner0
+endin
+blueMixerColdDef0:InstrDef init nstrnum("blueMixerColdRunner0")
+blueMixerColdInstr0@global:Instr = create(blueMixerColdDef0)
+iBlueMixerColdReady0 init blueMixerColdInstr0
+instr +blueMixerColdCleanup0
+  xtratim 0
+  delete blueMixerColdInstr0
+  blueMixerColdReleased 0
+endin
+instr 1
+  iRegistered blueMixerBind
+  aLeft = 0.5
+  aRight = 0.375
+  kStatus = 0
+  kCount blueMixerCount 0
+  if kCount > 0 then
+    kEntry, kMode, kElapsed, kGain blueMixerEntry 0, 0
+    if kEntry == -2 then
+      aWetL, aWetR perf blueMixerCold0, aLeft, aRight
+    elseif kEntry == -)" + std::to_string(MixerMaxColdStages + 2) + R"( then
+      gaBlueMixerColdIn1_0 = aLeft
+      gaBlueMixerColdIn2_0 = aRight
+      kStatus perf blueMixerColdInstr0
+      aWetL = gaBlueMixerColdOut1_0
+      aWetR = gaBlueMixerColdOut2_0
+    elseif kEntry != -1 then
+      kStatus = -1
+    endif
+    if kEntry != -1 then
+      aFade blueMixerGain kMode, kElapsed, kGain
+      aLeft += (aWetL - aLeft) * aFade
+      aRight += (aWetR - aRight) * aFade
+    endif
+  endif
+  outc aLeft, aRight
+  if kStatus == 0 then
+    kComplete blueMixerEnd
+  endif
+endin
+)";
+  CsoundEngine engine;
+  require(engine.create(), engine.getLastError());
+  require(engine.setOption("-+rtaudio=null -odac -b128 -B256 -d -m0"), engine.getLastError());
+  require(engine.compileOrc(source), engine.getLastError());
+  require(engine.readScore("i1 0 -1\nf0 z"), engine.getLastError());
+  require(engine.observeMaster(48000 * 20), "Could not arm reader capture");
+  require(engine.start(), engine.getLastError());
+  const auto status = test::waitForMixer([&]() -> std::optional<MixerRevisionStatus> {
+    const auto state = engine.mixerRevisionStatus();
+    return state.flags & MixerReady ? std::optional(state) : std::nullopt;
+  });
+  const auto reader = [&](const std::string &name, const char *file) {
+    const auto selector = "gS_" + name + "_0";
+    const auto definition = instrument
+        ? ";@blue-live-mixer-instr-v1\n;@blue-live-mixer-body\naSample diskin2 " + selector +
+          ", 1, 0, 1\ngaBlueMixerColdOut1 = gaBlueMixerColdIn1 * 0.8 + aSample * 0.1\n"
+          "gaBlueMixerColdOut2 = gaBlueMixerColdIn2\n"
+        : "opcode " + name + ", aa, aa\naL, aR xin\naSample diskin2 " +
+        selector + ", 1, 0, 1\nxout aL * 0.8 + aSample * 0.1, aR\nendop\n";
+    const auto path = (samples.directory / "Samples" / file).generic_u8string();
+    return MixerColdDescriptor{0, true, name, definition, {}, {{selector, path}}};
+  };
+  const auto apply = [&](uint64_t revision, MixerChains chains, std::vector<MixerColdDescriptor> cold) {
+    const MixerRevisionFence fence{"reader", status.engineGeneration, revision, revision - 1, revision};
+    const auto prepared = engine.prepareMixerRevision({fence, std::move(chains), std::move(cold)});
+    require(prepared.outcome == MixerOutcome::Prepared, "Reader preparation failed: " + prepared.detail);
+    engine.publishMixerRevision(fence);
+    const auto receipt = test::waitForMixerReceipt(engine, fence);
+    require(receipt.outcome == MixerOutcome::Applied && receipt.audibleRevision == revision &&
+            receipt.requestId == revision && receipt.sampleFrame % quantum == 0,
+            "Reader edit missing its block receipt");
+    return receipt.sampleFrame;
+  };
+  const auto settle = [&](uint64_t boundary, uint64_t released, uint16_t owned) {
+    test::waitForMixer([&]() -> std::optional<bool> {
+      require(engine.isRunning(), "Sample reader stopped playback");
+      const auto state = engine.mixerRevisionStatus();
+      if (state.currentFrame < boundary + 1024 || state.released != released || state.coldOwned != owned)
+        return std::nullopt;
+      return true;
+    });
+  };
+  settle(0, 0, 0);
+  const auto first = apply(1, {{0}}, {reader("FirstReader", "first take.wav")});
+  settle(first, 0, 1);
+  const auto removed = apply(2, {{}}, {});
+  settle(removed, 1, 0);
+  const auto second = apply(3, {{0}}, {reader("SecondReader", "second take.wav")});
+  settle(second, 1, 1);
+  engine.stop();
+  const auto capture = engine.readMaster(0, 0);
+  require(capture.closed && !capture.overflow && capture.frame == 0 &&
+          first >= quantum && removed >= first + 1024 && second >= removed + 1024 &&
+          capture.samples.size() / channels >= second + 1024, "Incomplete reader capture");
+  // A half-period change distinguishes looping from a held sample. Check all 480
+  // transition samples as well as the dry gap and the settled loops.
+  for (size_t frame = 0; frame < capture.samples.size() / channels; ++frame) {
+    const bool high = frame < second ? frame % quantum < quantum / 2
+                                     : (frame - second) % secondReaderPeriod < secondReaderPeriod / 2;
+    const double sample = frame < second ? (high ? 0.25 : 0.125) : (high ? 0.5 : 0.375);
+    const double wet = 0.5 * 0.8 + sample * 0.1;
+    const double weight = frame < first ? 0.0 : frame < removed ? std::min(1.0, (frame - first) / 479.0)
+        : frame < second ? std::max(0.0, 1.0 - (frame - removed) / 479.0)
+                         : std::min(1.0, (frame - second) / 479.0);
+    const auto expected = 0.5 + (wet - 0.5) * weight;
+    if (!(std::abs(capture.samples[2 * frame] - expected) < 1e-12 && capture.samples[2 * frame + 1] == 0.375))
+      throw std::runtime_error("Reader stereo mismatch at frame " + std::to_string(frame));
+  }
+}
+
+void checkColdSampleReader() {
+  Samples samples;
+  samples.write("first take.wav", quantum, 0x20, 0x10);
+  samples.write("second take.wav", secondReaderPeriod, 0x40, 0x30);
+  exerciseColdSampleReader(samples, false);
+  exerciseColdSampleReader(samples, true);
+  // Both engines have been destroyed. Report locked files on platforms
+  // where they block deletion. The destructor covers exceptional exits.
+  samples.removeChecked();
+}
+
+void checkColdSelectorPublication() {
+  const auto source = fixture("cold-bank.orc");
+  MixerStartup startup;
+  require(readMixerStartup(source, startup) == MixerStartupResult::Valid, "Invalid selector fixture");
+  auto mixer = std::make_unique<MixerRevisionPublication>(55, std::move(startup));
+  std::unique_ptr<csound::CSOUND, decltype(Loader::csoundDestroy)> cs(
+      Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy);
+  size_t opcodeCount = 0;
+  require(cs && Loader::csoundSetOption(cs.get(), "-n -d -m0") == 0 &&
+          installLiveMixerHost(cs.get(), mixer.get(), opcodeCount) &&
+          Loader::csoundCompileOrc(cs.get(), source.c_str(), 0) == 0, "Could not compile selector fixture");
+  Loader::csoundEventString(cs.get(), "i1 0 -1\nf0 z", 0);
+  require(Loader::csoundStart(cs.get()) == 0 && mixer->start(48000, {}, [&](const auto &name) {
+            return reserveMixerString(cs.get(), name);
+          }, openStockColdBank(cs.get())), "Could not start selector fixture");
+
+  uint64_t frame = 0;
+  const auto render = [&](double left, double right) {
+    mixer->beginBlock(frame);
+    require(Loader::csoundPerformKsmps(cs.get()) == 0, "Selector fixture stopped");
+    mixer->completeBlock(true);
+    const auto *pcm = Loader::csoundGetSpout(cs.get());
+    require(pcm != nullptr, "Missing selector output");
+    for (size_t i = 0; i < quantum; ++i) {
+      if (pcm[2 * i] != left || pcm[2 * i + 1] != right)
+        throw std::runtime_error("Selector/gain mismatch at frame " + std::to_string(frame + i) +
+                                 ": " + std::to_string(pcm[2 * i]) + "/" + std::to_string(pcm[2 * i + 1]));
+    }
+    frame += quantum;
+  };
+  render(0.125, 0.0);
+
+  // Each site exposes one copy. Equal-length selectors encode a distinct
+  // offset from the numeric gain, without opening either file.
+  const auto copy = [](uint16_t slot, const std::string &name, double gain) {
+    const auto numeric = "gk_" + name + "_0";
+    const auto selector = "gS_" + name + "_0";
+    const auto definition = "opcode " + name + ", aa, aa\naL, aR xin\n"
+        "kOld strcmpk " + selector + ", \"old.wav\"\n"
+        "kNew strcmpk " + selector + ", \"new.wav\"\n"
+        "kOffset = (kOld == 0 ? 0 : (kNew == 0 ? 0.25 : 0.5))\n"
+        "aProbe = " + numeric + " + kOffset\nxout aProbe, aProbe\nendop\n";
+    return MixerColdDescriptor{slot, true, name, definition, {{numeric, gain}}, {{selector, "old.wav"}}};
+  };
+  const MixerChains chains{{7}, {8}};
+  const MixerRevisionFence insert{"selector", 55, 1, 0, 1};
+  const auto prepared = mixer->prepare({insert, chains, {copy(7, "SelectorA", 0.125), copy(8, "SelectorB", 0.1875)}});
+  require(prepared.outcome == MixerOutcome::Prepared, "Selector owners did not prepare: " + prepared.detail);
+  require(mixer->publish(insert).outcome == MixerOutcome::Pending, "Selector owners did not publish");
+  render(0.125, 0.1875);
+  require(mixer->inspect(insert).outcome == MixerOutcome::Applied, "Selector owners were not adopted");
+
+  const auto stage = [&](const MixerRevisionFence &fence, const std::string &label, double gain) {
+    require(mixer->prepare({fence, chains}).outcome == MixerOutcome::Prepared &&
+            mixer->writeControl({fence, 7, "gS_SelectorA_0", true, label}).outcome == MixerOutcome::Prepared &&
+            mixer->writeControl({fence, 7, "gk_SelectorA_0", false, "", gain}).outcome == MixerOutcome::Prepared,
+            "Could not stage both retained controls under one fence");
+    render(0.125, 0.1875);
+    require(mixer->publish(fence).outcome == MixerOutcome::Pending, "Selector edit did not publish");
+  };
+  const MixerRevisionFence cancel{"selector", 55, 2, 1, 2};
+  stage(cancel, "off.wav", 0.03125);
+  require(mixer->cancel(cancel).outcome == MixerOutcome::Cancelled, "Selector edit did not cancel");
+  render(0.125, 0.1875);
+
+  // Publish the same chain without touching either port. The cancelled
+  // pair must not leak into a later adoption that does not overwrite it.
+  const MixerRevisionFence retain{"selector", 55, 3, 1, 3};
+  require(mixer->prepare({retain, chains}).outcome == MixerOutcome::Prepared &&
+          mixer->publish(retain).outcome == MixerOutcome::Pending, "Could not retain both selector owners");
+  render(0.125, 0.1875);
+  require(mixer->inspect(retain).outcome == MixerOutcome::Applied, "Retained selector owners were not adopted");
+
+  const MixerRevisionFence edit{"selector", 55, 4, 2, 4};
+  stage(edit, "new.wav", 0.0625);
+  const auto adoption = frame;
+  render(0.3125, 0.1875);
+  const auto receipt = mixer->inspect(edit);
+  require(receipt.outcome == MixerOutcome::Applied && receipt.requestId == edit.requestId &&
+          receipt.audibleRevision == 3 && receipt.sampleFrame == adoption,
+          "Retained controls did not share the audible publication boundary");
+  require(mixer->writeControl({edit, 7, "gS_SelectorA_0", true, "old.wav"}).outcome == MixerOutcome::StaleBase &&
+          mixer->writeControl({edit, 7, "gk_SelectorA_0", false, "", 0.125}).outcome == MixerOutcome::StaleBase,
+          "A stale selector or numeric write was admitted");
+  // The direct queue can consume just one write per block.
+  for (int i = 0; i < 2; ++i) render(0.3125, 0.1875);
+  clearLiveMixerHost(cs.get());
 }
 
 void checkColdStockRestoration() {
@@ -817,6 +1092,251 @@ void checkColdStockRestoration() {
   samples = block();
   require(samples[0] == 0.03125 && samples[1] == 0.25, "Bypass lost delay state or restored the wrong controls");
   clearLiveMixerHost(cs.get());
+}
+
+void checkColdScoreAutomation(bool instrument) {
+  constexpr uint64_t rate = 48000;
+  CsoundEngine engine;
+  require(engine.create() && engine.setOption("-+rtaudio=null -odac -b128 -B256 -d -m0"),
+          engine.getLastError());
+  // Ordinary Score has no runtime host marker, tempo map or launch grid.
+  const auto orchestra = fixture(instrument ? "cold-instrument-bank.orc" : "cold-bank.orc");
+  require(engine.compileOrc(orchestra) && engine.readScore("i1 0 -1\nf0 z") &&
+              engine.observeMaster(10 * rate) && engine.start(), engine.getLastError());
+  const auto through = [&](uint64_t frame) {
+    return test::waitForMixer([&]() -> std::optional<MixerRevisionStatus> {
+      const auto current = engine.mixerRevisionStatus();
+      require(engine.isRunning(), "Stock Score ended before the automation measurement");
+      return (current.flags & MixerReady) && current.currentFrame >= frame
+          ? std::optional(current) : std::nullopt;
+    });
+  };
+  const auto status = through(rate / 8);
+  const std::string level = "gk_InsertedGain_0";
+  // The instrument bank supplies steady audio. Give the opcode bank a steady
+  // probe too, so its sparse dry pulses cannot hide an incorrect first block.
+  const std::string definition = instrument
+      ? ";@blue-live-mixer-instr-v1\n;@blue-live-mixer-body\n"
+        "gaBlueMixerColdOut1 = gaBlueMixerColdIn1 * gk_InsertedGain_0\n"
+        "gaBlueMixerColdOut2 = gaBlueMixerColdIn2\n"
+      : "opcode InsertedGain, aa, aa\naL, aR xin\n"
+        "aProbe = 0.125 * gk_InsertedGain_0\nxout aProbe, aR\nendop\n";
+  const MixerColdDescriptor gain{0, true, "InsertedGain", definition, {{level, 0.875}}, {}};
+  const MixerChains chains = instrument ? MixerChains{{0}} : MixerChains{{0}, {}};
+  const auto store = engine.getAutomationStore();
+  const auto stage = [&](const MixerRevisionFence &fence, double start, double end) {
+    require(store->createAutomations({
+                {level, AutomationCurve::LINEAR, {{0, start}, {10, end}}, true, "-1"}}) ==
+                AutomationPrepareError::Ok,
+            "Could not stage the ordinary Score curve");
+    const auto prepared = engine.prepareMixerRevision({fence, chains, {gain}});
+    require(prepared.outcome == MixerOutcome::Prepared,
+            "Could not prepare the stock Score gain: " + prepared.detail);
+    const auto held = through(engine.mixerRevisionStatus().currentFrame + 8 * quantum);
+    require(held.audibleRevision == 0 && held.coldReserved == 1 && held.coldOwned == 0 &&
+                engine.inspectMixerRevision(fence).outcome == MixerOutcome::Prepared,
+            "An unpublished gain did not remain prepared across processing blocks");
+    return held.currentFrame;
+  };
+
+  const MixerRevisionFence cancelled{"seconds", status.engineGeneration, 1, 0, 1};
+  stage(cancelled, 0.75, 0.625);
+  require(engine.cancelMixerRevision(cancelled).outcome == MixerOutcome::Cancelled &&
+              store->deleteAutomation(level) && store->listAutomations().empty() &&
+              engine.publishMixerRevision(cancelled).outcome == MixerOutcome::Cancelled &&
+              engine.mixerRevisionStatus().coldReserved == 0 && engine.mixerRevisionStatus().coldOwned == 0,
+          "Cancelled gain retained a reservation, automation or publication");
+  through(engine.mixerRevisionStatus().currentFrame + 4 * quantum);
+
+  const MixerRevisionFence insert{"seconds", status.engineGeneration, 2, 0, 2};
+  const auto lastPrepared = stage(insert, 0.125, 0.75);
+  engine.publishMixerRevision(insert);
+  const auto applied = test::waitForMixerReceipt(engine, insert);
+  require(applied.outcome == MixerOutcome::Applied && applied.audibleRevision == 1 &&
+              applied.sampleFrame > lastPrepared && applied.sampleFrame % quantum == 0 && applied.order == 0,
+          "No matching mid-ramp Score adoption frame");
+  const MixerRevisionFence manual{"seconds", status.engineGeneration, 3, 1, 3};
+  const auto conflict = engine.writeScopedMixerControl({manual, 0, level, false, "", 0.5});
+  require(conflict.outcome == MixerOutcome::Unsupported &&
+              conflict.detail.find("automation") != std::string::npos,
+          "The adopted automated control did not reject a competing manual write: " + conflict.detail);
+  const auto end = engine.mixerRevisionStatus().currentFrame + 32 * quantum;
+  through(end);
+  engine.stop();
+  const auto capture = engine.readMaster(0, 0);
+  require(capture.closed && !capture.overflow && capture.frame == 0 &&
+              capture.samples.size() / channels >= end && end > applied.sampleFrame + quantum,
+          "Stock Score capture missed the adoption or subsequent ramp");
+  size_t edits = 0;
+  for (const auto &receipt : capture.receipts) {
+    if (!receipt.identity)
+      continue;
+    require(receipt.identity == insert.requestId && receipt.frame == applied.sampleFrame &&
+                receipt.order == applied.order, "Unexpected stock Score revision in the audio stream");
+    ++edits;
+  }
+  require(edits == 1, "Expected exactly one gain adoption in the stock Score capture");
+  // Both fixtures route the insert directly at admission. Compute elapsed
+  // seconds independently at each k boundary, including the first wet block.
+  for (size_t frame = 0; frame < end; ++frame) {
+    const auto block = frame / quantum;
+    const auto pulse = (block + 1) % 17;
+    const double dry = instrument || pulse == 1 || pulse == 2 ? 0.125 : 0;
+    const double right = instrument || pulse == 8 || pulse == 9 ? 0.25 : 0;
+    const double seconds = static_cast<double>(block * quantum) / rate;
+    const double left = frame < applied.sampleFrame ? dry : 0.125 * (0.125 + seconds / 16);
+    if (!(std::abs(capture.samples[frame * channels] - left) < 1e-14 &&
+          capture.samples[frame * channels + 1] == right))
+      throw std::runtime_error("Stock Score automation differs at frame " + std::to_string(frame) +
+                               " (adopted at " + std::to_string(applied.sampleFrame) + ")");
+  }
+}
+
+void checkColdScoreGainMode() {
+  static constexpr uint64_t rate = 48000;
+  constexpr double manual = 0.9375;
+  CsoundEngine engine;
+  require(engine.create() && engine.setOption("-+rtaudio=null -odac -b128 -B256 -d -m0"),
+          engine.getLastError());
+  // The recycling fixture normally monitors only the left return. Listen to
+  // both outputs and mark each held input block so restarting i1 is observable.
+  auto orchestra = fixture("cold-instrument-bank.orc");
+  const std::string left = "aLeft = gaBlueMixerColdOut1_0";
+  const std::string right = "aRight = 0.25";
+  const auto output = orchestra.find(left);
+  require(output != std::string::npos && orchestra.find(right) != std::string::npos,
+          "Missing held stereo fixture routing");
+  orchestra.insert(output + left.size(), "\n        aRight = gaBlueMixerColdOut2_0");
+  orchestra.replace(orchestra.find(right), right.size(),
+                    "kBlock init 0\n  kBlock += 1\n  aRight = 0.25 + kBlock / 65536");
+  require(engine.compileOrc(orchestra) && engine.readScore("i1 0 -1\nf0 z") &&
+              engine.observeMaster(10 * rate) && engine.start(), engine.getLastError());
+  const auto through = [&](uint64_t frame) {
+    return test::waitForMixer([&]() -> std::optional<MixerRevisionStatus> {
+      const auto current = engine.mixerRevisionStatus();
+      require(engine.isRunning(), "Score stopped during paired gain automation");
+      return (current.flags & MixerReady) && current.currentFrame >= frame
+          ? std::optional(current) : std::nullopt;
+    });
+  };
+  const auto startup = through(rate / 8);
+  const auto pass = engine.getStateSnapshot().passId;
+  const std::string level = "gk_ModeGain_0", mode = "gk_ModeGain_1";
+  // Direct automation remembers the preceding audible block. For a manual
+  // target, use the native ten-millisecond fade as a sample interpolation weight.
+  const std::string body = R"(;@blue-live-mixer-instr-v1
+;@blue-live-mixer-body
+kFrom init 0
+kTarget init 0
+kElapsed init 0
+if gk_ModeGain_1 == 1 then
+  kFrom = gk_ModeGain_0
+  kElapsed = 0
+  aLevel = kFrom
+else
+  if kElapsed > 0 && kTarget != gk_ModeGain_0 then
+    kFrom = kTarget
+    kElapsed = 0
+  endif
+  if kElapsed == 0 then
+    kTarget = gk_ModeGain_0
+  endif
+  aWeight blueMixerGain 2, kElapsed, 0
+  aLevel = kFrom + (kTarget - kFrom) * aWeight
+  kElapsed += ksmps
+endif
+; Disjoint ranges let the capture expose even a single split block.
+; Without this check, automatic mode with the old fixed level could
+; sound like a legal extension of the manual interval.
+if (gk_ModeGain_1 == 1 && gk_ModeGain_0 > 0.75) || (gk_ModeGain_1 == 0 && gk_ModeGain_0 != 0.9375) then
+  aLevel = -1
+endif
+gaBlueMixerColdOut1 = gaBlueMixerColdIn1 * aLevel
+gaBlueMixerColdOut2 = gaBlueMixerColdIn2 * aLevel
+)";
+  const MixerColdDescriptor gain{0, true, "ModeGain", body, {{level, 0}, {mode, 0}}, {}};
+  const auto store = engine.getAutomationStore();
+  const AutomationBatchEntry curve{level, AutomationCurve::LINEAR, {{0, 0.125}, {10, 0.75}}, true, "-1"};
+  const AutomationBatchEntry automatic{mode, AutomationCurve::LINEAR, {{0, 1}}, true, "-1"};
+  const AutomationBatchEntry fixed{level, AutomationCurve::LINEAR, {{0, manual}}, true, "-1"};
+  const AutomationBatchEntry released{mode, AutomationCurve::LINEAR, {{0, 0}}, true, "-1"};
+  require(store->createAutomations({curve, automatic}) == AutomationPrepareError::Ok,
+          "Could not create the gain and mode pair");
+  const auto original = store->getList();
+  const MixerRevisionFence insert{"paired", startup.engineGeneration, 1, 0, 1};
+  const auto prepared = engine.prepareMixerRevision({insert, {{0}}, {gain}});
+  require(prepared.outcome == MixerOutcome::Prepared, "Gain mode preparation failed: " + prepared.detail);
+  engine.publishMixerRevision(insert);
+  const auto applied = test::waitForMixerReceipt(engine, insert);
+  require(applied.outcome == MixerOutcome::Applied && applied.sampleFrame > startup.currentFrame &&
+              applied.sampleFrame % quantum == 0, "Missing paired gain admission");
+  through(applied.sampleFrame + 16 * quantum);
+  auto missing = released;
+  missing.channelName = "gk_ModeGain_missing";
+  require(store->updateAutomations({fixed, missing}) == AutomationPrepareError::NotFound &&
+              store->getList() == original, "Rejected mode update changed the gain definitions");
+
+  // The writer acknowledges publication, not adoption. Bracket each update
+  // with completed blocks, then find the actual transition in the capture.
+  const auto releaseAfter = through(engine.mixerRevisionStatus().currentFrame + 16 * quantum).currentFrame;
+  require(store->updateAutomations({fixed, released}) == AutomationPrepareError::Ok,
+          "Could not release the curve to a manual gain");
+  const auto releaseBy = engine.mixerRevisionStatus().currentFrame + 2 * quantum;
+  const auto restoreAfter = through(releaseBy + 32 * quantum).currentFrame;
+  require(store->updateAutomations({curve, automatic}) == AutomationPrepareError::Ok,
+          "Could not restore paired automation");
+  const auto restoreBy = engine.mixerRevisionStatus().currentFrame + 2 * quantum;
+  const auto final = through(restoreBy + 32 * quantum);
+  require(engine.getStateSnapshot().passId == pass && final.engineGeneration == startup.engineGeneration &&
+              final.audibleRevision == 1 && final.activeChains == MixerChains{{0}} &&
+              final.coldOwned == 1 && final.released == 0, "Gain mode switched processor or pass");
+  const auto restored = store->getList();
+  require(restored->automations.size() == 2, "Unexpected gain definition count");
+  for (const auto &name : {level, mode}) {
+    const auto &first = original->automations.at(name);
+    const auto &last = restored->automations.at(name);
+    require(last->id == first->id && last->definitionRevision == first->definitionRevision + 2,
+            "Gain mode did not update the two original definitions in place");
+  }
+  engine.stop();
+  const auto capture = engine.readMaster(0, 0);
+  require(capture.closed && !capture.overflow && capture.frame == 0 &&
+              capture.samples.size() / channels >= final.currentFrame + quantum,
+          "Incomplete paired gain capture");
+  size_t admissions = 0;
+  for (const auto &receipt : capture.receipts) {
+    if (!receipt.identity)
+      continue;
+    require(receipt.identity == insert.requestId && receipt.frame == applied.sampleFrame &&
+                receipt.order == applied.order, "Unexpected revision during gain mode switch");
+    ++admissions;
+  }
+  require(admissions == 1, "Expected only the initial gain admission");
+
+  const auto automated = [](uint64_t frame) {
+    return 0.125 + static_cast<double>(frame / quantum * quantum) / (16 * rate);
+  };
+  auto release = releaseAfter + quantum;
+  while (release <= releaseBy && std::abs(capture.samples[release * channels] - 0.125 * automated(release)) < 1e-14)
+    release += quantum;
+  auto restore = restoreAfter + quantum;
+  while (restore <= restoreBy && capture.samples[restore * channels] == 0.125 * manual)
+    restore += quantum;
+  require(release <= releaseBy && restore <= restoreBy, "Missing measured gain mode boundary");
+  const double preceding = automated(release - quantum);
+  for (size_t frame = 0; frame < capture.samples.size() / channels; ++frame) {
+    double expected = frame < applied.sampleFrame ? 1 : automated(frame);
+    if (frame >= release && frame < restore) {
+      const double weight = std::min(1.0, (frame - release) / 479.0);
+      expected = preceding + (manual - preceding) * weight;
+    }
+    const double rightInput = 0.25 + (frame / quantum + 1) / 65536.0;
+    if (!(std::abs(capture.samples[frame * channels] - 0.125 * expected) < 1e-14 &&
+          std::abs(capture.samples[frame * channels + 1] - rightInput * expected) < 1e-14))
+      throw std::runtime_error("Paired gain differs at frame " + std::to_string(frame) +
+                               " (release " + std::to_string(release) +
+                               ", restore " + std::to_string(restore) + ")");
+  }
 }
 
 void checkColdRuntimeAutomation() {
@@ -1227,6 +1747,7 @@ void checkRoutingMixerAudio();
 void checkCoincidentRoutingOrchestra();
 void checkRetirementMixerAudio();
 void checkExactExpiryMixerAudio();
+void checkColdRackAudio();
 
 int main(int argc, char **argv) {
   if (!Loader::initialize() || !Loader::scoreHostApi() || !Loader::csoundGetSpout) {
@@ -1242,6 +1763,8 @@ int main(int argc, char **argv) {
       if (!Loader::csoundCompileCSD)
         return 77;
       checkRetirementMixerAudio();
+    } else if (argc == 2 && std::string_view(argv[1]) == "--cold-racks") {
+      checkColdRackAudio();
     } else if (argc == 2 && std::string_view(argv[1]) == "--cold") {
       checkColdStockBank({}, nullptr, 0, repeatedStartupMacroCalls());
       checkColdStockBank("#define M_PI #2#\n#define BLUE_UNSAFE_MIXER #(2 + 3)#\n", "--omacro:M_PI=3");
@@ -1249,6 +1772,11 @@ int main(int argc, char **argv) {
       checkColdStockBank({}, "--omacro:M_PI=2.5", 3 * 48000);
       checkUnverifiedProjectMacros();
       checkColdStockRestoration();
+      checkColdSelectorPublication();
+      checkColdSampleReader();
+      checkColdScoreAutomation(true);
+      checkColdScoreAutomation(false);
+      checkColdScoreGainMode();
       checkColdRuntimeAutomation();
       checkColdStandaloneClipAutomation(false);
       checkColdStandaloneClipAutomation(true);

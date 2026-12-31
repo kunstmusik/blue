@@ -1,0 +1,19 @@
+## Context and decisions
+
+Phase 199b. Resizing several layers individually breaks visual comparisons across a dense Score.
+
+Use the Phase 199a menu and stable target capture. In timeline/layer_controls and drag.rs resolve a press on a selected handle to all selected rows, otherwise to the hit row. Selected Layers in the menu always uses the pre-existing selection even over another row. Share the header and canvas preview geometry. Derive every delta from initial heights and resolve per-row limits once, independent of event frequency. Drag alone expands to selected rows. Suppress wheel resize and timeline zoom during drag. With handle focus, Down/Up adjusts that row alone by +1/−1, Shift by +10/−10, Home/End selects 22/660 and Enter or Space opens its menu. Consume these keys before layer navigation and transport. Never intercept a text field. A height wheel step moves only the hit row to the next taller or shorter preset. Match Electron wheel modifier arbitration, Cmd on macOS and coarse Ctrl on Linux/Windows, without also zooming. Record hardware-dependent pinch limits independently.
+
+Extend project/score/layers.rs SetHeight and ResetHeight semantics to one validated batch. Keep logical integer heights 22–660. Presets advance by 22 through 198, or 220 for Track-only targets. Distinguish defaultHeightIndex, per-row preset and custom override. A group default affects future rows until applied explicitly. Reject a mixed batch containing fixed pattern rows. Capture document, revision, owner, keys, frame and geometry. Cancel previews on Escape before transport, blur, deactivation, navigation, conflicting change or detached frame. Recompute hit bounds from committed state after cancellation.
+
+## Electron UI reference
+
+Inspect packages/blue-app/src/renderer/components/workbench/panels/ScorePanel.tsx at 324a652b6. Relative references below use the panels directory or the named package source root.
+
+ScorePanel.tsx, score/LayerHeightContextMenu.tsx, score/LayerHeightResizeHandle.tsx, score/useLayerHeightResize.ts, score/useScoreWheelZoom.ts, score/layer-selection-utils.ts and packages/blue-data/src/score/layer-height-policy.ts. Order This Layer, Selected Layers, This Layer Group. Show checks, custom or mixed status, reset, change default and apply default.
+
+The [Score panel audit](../../specs/desktop-workbench/panel-review.md) at ecbd0b403 records aligned beat starts, header column and row spacing, with transport wrapping in the constrained view. That resting view cannot verify this interaction. Before implementation capture the running dark Electron Score on macOS at 1200 × 768, 100% and 900 × 650, 120%, scale 2. Start with a disposable rust/fixtures/sine.blue copy, add the rows in task 1.1 and record exact state and revision. Match GPUI with the same inputs. Use Body 13/16 regular, 28–32 unit menu rows, semantic menu and focus colors, keyboard traversal and explicit disabled states. Retain Blue’s compact toolbar. Record deviations and distinguish headless checks from native input on macOS, Linux and Windows.
+
+## Constitution and license review
+
+Original GPL-3.0-or-later Rust and GPUI work under LICENSING.md. Electron provides behavioral and visual references only. Retain existing MIT notices. No incorporated source, assets, runtime, build or packaging dependencies, Node services, native bindings or permission changes. Keep .blue canonical, portable calculations host-neutral and execution opt-in. Publish durable changes through typed ProjectDocument operations and ProjectHistory after Workbench settles competing drafts. Preserve opaque inverses, revision checks and playback reconciliation. Use named fields for public edits, typed native rejection and existing WASM diagnostic conventions. Reject private replay forms. Recheck these boundaries after implementation.

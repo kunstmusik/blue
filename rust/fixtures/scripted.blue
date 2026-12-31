@@ -1,0 +1,54 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Shared JavaScript session</title>
+    <author>Blue</author>
+    <sampleRate>44100</sampleRate>
+    <ksmps>64</ksmps>
+    <channels>2</channels>
+    <useZeroDbFS>true</useZeroDbFS>
+    <zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>44100</diskSampleRate>
+    <diskKsmps>1</diskKsmps>
+    <diskChannels>2</diskChannels>
+    <diskUseZeroDbFS>true</diskUseZeroDbFS>
+    <diskZeroDbFS>1</diskZeroDbFS>
+    <useAudioOut>true</useAudioOut>
+  </projectProperties>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.JavaScriptInstrument" enabled="true">
+        <name>Sine</name>
+        <instrumentText>instrument = 'ifreq = p4\n' +
+  'iamp = p5 * ' + (counter / 2) + '\n' +
+  'aenv linseg 0, 0.01, 1, p3 - 0.02, 1, 0.01, 0\n' +
+  'aout poscil aenv * iamp, ifreq\n' +
+  'outs aout, aout';</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <score>
+    <soundObject type="blue.soundObject.PolyObject">
+      <startTime type="BEATS">
+        <csoundBeats>0</csoundBeats>
+      </startTime>
+      <subjectiveDuration type="BEATS">
+        <csoundBeats>4</csoundBeats>
+      </subjectiveDuration>
+      <name>SoundObject Layer Group</name>
+      <timeBehavior>2</timeBehavior>
+      <soundLayer name="Layer 1">
+        <soundObject type="blue.soundObject.JavaScriptObject" onLoadProcessable="true">
+          <startTime type="BEATS">
+            <csoundBeats>0</csoundBeats>
+          </startTime>
+          <subjectiveDuration type="BEATS">
+            <csoundBeats>2</csoundBeats>
+          </subjectiveDuration>
+          <name>Sine Phrase</name>
+          <javaScriptCode>var counter = (counter || 0) + 1;
+score = 'i1 0 ' + blueDuration + ' ' + (220 * counter) + ' 0.2';</javaScriptCode>
+        </soundObject>
+      </soundLayer>
+    </soundObject>
+  </score>
+</blueData>

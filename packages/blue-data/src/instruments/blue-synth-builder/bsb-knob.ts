@@ -1,5 +1,5 @@
 import { XmlLoadContext } from '../../serialization/xml-load';
-import { readBoolean } from '../../utilities/xml';
+import { readBoolean, writeDouble } from '../../utilities/xml';
 /**
  * BSBKnob — rotary control widget.
  * Mirrors the Java BSBKnob class.
@@ -24,7 +24,7 @@ export function loadFontFromXML(data: Element | null): BSBFont {
   if (!data) return font;
   validateBsbFont(data);
   const name = data.getTextString('name');
-  if (name) font.name = name;
+  if (name !== null) font.name = name;
   const size = data.getTextString('size');
   if (size) font.size = parseFloat(size);
   const style = data.getTextString('style');
@@ -36,7 +36,10 @@ export function saveFontToXML(font: BSBFont): Element {
   const elem = new Element('font');
   elem.addElement('name').setText(font.name);
   const roundedSize = Number.isFinite(font.size) ? Math.round(font.size) : 12;
-  elem.addElement('size').setText(`${roundedSize}.0`);
+  // Rounding a tiny positive size to zero would make the next read fail.
+  elem.addElement(
+    writeDouble('size', roundedSize === 0 && font.size > 0 ? font.size : roundedSize),
+  );
   elem.addElement('style').setText(String(font.style));
   return elem;
 }

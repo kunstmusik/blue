@@ -5,7 +5,7 @@
  * Program Disk Render settings with project-owned ProjectProperties,
  * executes Csound in Blue Engine, and verifies the output.
  */
-import * as fs from 'fs';
+import fs from 'node:fs';
 import * as path from 'path';
 
 import {
@@ -27,7 +27,7 @@ import type {
 } from '../shared/render-freeze-contract';
 import type { AudioLayoutDiagnostic } from '../shared/audio-layout';
 import { planDiskCommand } from './disk-render-command';
-import { writeTempCsdSnapshot, cleanupTempCsdSnapshots } from './render-command';
+import { writeTempCsdSnapshot, cleanupTempCsdSnapshot } from './render-command';
 import { canonicalAudioFileIdentity } from './audio-file-identity';
 import { joinPosixAudioPath } from './audio-path';
 import {
@@ -47,6 +47,8 @@ export interface RenderToDiskContext {
   outputFile: string | null;
   /** True after the operation has been cancelled by its main-process owner. */
   isCancelled?: () => boolean;
+  /** The coordinator stops accepting cancellation when publication starts. */
+  beginPublication?: () => void;
   javaScriptSession?: JavaScriptSession;
   javaRuntimeClient?: JavaRuntimeClientContract | null;
 }
@@ -75,7 +77,7 @@ export interface RenderExecutionSeam {
     cwd: string,
     onProgress?: (progress: number) => void,
     totalDuration?: number,
-  ): Promise<{ exitCode: number; stderr: string; stdout?: string }>;
+  ): Promise<{ exitCode: number; stderr: string; stdout?: string; cancelled?: boolean }>;
   runConfinedCsound?(request: ConfinedCsoundRunRequest): Promise<{
     exitCode: number;
     stderr: string;
@@ -84,6 +86,45 @@ export interface RenderExecutionSeam {
     errorCode?: string | null;
     message?: string;
   }>;
+}
+
+// Resolve the parent before joining names. A lexical join can collapse a
+// symlink followed by ".." and stage the file on a different filesystem.
+function renderDestination(requested: string) {
+  // basename silently drops a trailing separator, which could turn a malformed
+  // project output directory into permission to overwrite a file.
+  if (requested.endsWith(path.sep) || requested.endsWith('/'))
+    throw new Error('Choose an output filename, not a directory.');
+  const directory = fs.realpathSync.native(path.dirname(requested));
+  const parent = fs.statSync(directory, { bigint: true });
+  const filename = path.join(directory, path.basename(requested));
+  const file = fs.lstatSync(filename, { bigint: true, throwIfNoEntry: false });
+  if (file) {
+    if (!file.isFile()) throw new Error('Choose a regular output file, not a link or directory.');
+  }
+  return { directory, parent, filename, file };
+}
+
+function sameEntry(before: fs.BigIntStats, after: fs.BigIntStats) {
+  return before.dev === after.dev && before.ino === after.ino;
+}
+
+function verifyDestination(requested: string, original: ReturnType<typeof renderDestination>) {
+  const current = renderDestination(requested);
+  const before = original.file;
+  const after = current.file;
+  if (
+    original.filename !== current.filename ||
+    !sameEntry(original.parent, current.parent) ||
+    (before && after
+      ? !sameEntry(before, after) ||
+        before.size !== after.size ||
+        before.mtimeNs !== after.mtimeNs ||
+        before.ctimeNs !== after.ctimeNs
+      : before !== after)
+  ) {
+    throw new Error('The render destination changed. Choose the output file again.');
+  }
 }
 
 // ─── Service ───
@@ -189,6 +230,19 @@ export async function executeRenderToDisk(
     return reportFailure(firstDiag?.message ?? 'Audio layout preflight failed', firstDiag);
   }
 
+  // Bind the user-selected name before asynchronous generation. Complete
+  // overrides own their command and keep their existing output semantics.
+  let destination;
+  try {
+    if (plan.mode === 'normal') {
+      destination = renderDestination(verifyPath);
+      if (destination.file) await fs.promises.access(destination.filename, fs.constants.W_OK);
+    }
+  } catch (err) {
+    return reportFailure(err instanceof Error ? err.message : String(err));
+  }
+  if (isCancelled?.()) return reportCancelled();
+
   let csdText: string;
   try {
     csdText = await generateDiskCsd(
@@ -232,6 +286,9 @@ export async function executeRenderToDisk(
   });
 
   let staging: string | undefined;
+  let stagingIdentity: fs.BigIntStats | undefined;
+  let stagedFile: fs.BigIntStats | undefined;
+  let failureContext = 'Could not prepare Csound render';
   let publishPath = verifyPath;
   let renderPath = verifyPath;
   const args = [...plan.args];
@@ -239,14 +296,13 @@ export async function executeRenderToDisk(
   const totalDuration = estimateTotalScoreDuration(csdText);
 
   try {
-    if (excerpts.length) {
-      // Keep the previous output through Csound initialization failure, cancellation and media races.
-      // Resolve the parent before joining names. A lexical join can collapse a
-      // symlink followed by ".." and stage the file on a different filesystem.
-      const parent = await fs.promises.realpath(path.dirname(verifyPath));
+    if (destination || excerpts.length) {
+      const parent =
+        destination?.directory ?? (await fs.promises.realpath(path.dirname(verifyPath)));
       publishPath = path.join(parent, path.basename(verifyPath));
       if (overwritesSource(publishPath)) return reportFailure(protectedRecording);
       staging = await fs.promises.mkdtemp(path.join(parent, '.blue-render-'));
+      stagingIdentity = await fs.promises.lstat(staging, { bigint: true });
       renderPath = path.join(staging, path.basename(verifyPath));
       let output = args.length - 1;
       while (
@@ -266,38 +322,110 @@ export async function executeRenderToDisk(
         else args.push('-o', renderPath);
       }
     }
-    const result = await executionSeam.runCsound(
-      [...args, csdPath],
-      projectDirectory,
-      (progress) => {
-        statusCallback({
-          operationId,
-          kind: 'diskRender',
-          phase: 'rendering',
-          message: `Rendering to ${path.basename(verifyPath)}...`,
-          progress,
-          outputPath: verifyPath,
-          error: null,
-        });
-      },
-      totalDuration,
-    );
     if (isCancelled?.()) return reportCancelled();
+    failureContext = 'Could not start Csound';
+    let result;
+    try {
+      result = await executionSeam.runCsound(
+        [...args, csdPath],
+        projectDirectory,
+        (progress) => {
+          statusCallback({
+            operationId,
+            kind: 'diskRender',
+            phase: 'rendering',
+            message: `Rendering to ${path.basename(verifyPath)}...`,
+            progress,
+            outputPath: verifyPath,
+            error: null,
+          });
+        },
+        totalDuration,
+      );
+    } finally {
+      // Capture what this worker left, including partial output on failure.
+      if (staging) stagedFile = fs.lstatSync(renderPath, { bigint: true, throwIfNoEntry: false });
+    }
+    failureContext = 'Could not complete Csound render';
+    if (result.cancelled || isCancelled?.()) return reportCancelled();
     if (result.exitCode !== 0)
       return reportFailure(`Csound exited with code ${result.exitCode}. ${result.stderr}`);
     if (!fs.existsSync(renderPath))
       return reportFailure(`Render completed but output file not found: ${verifyPath}`);
-    if (staging) {
+    if (staging && stagingIdentity) {
+      if (destination?.file) {
+        try {
+          await fs.promises.access(publishPath, fs.constants.W_OK);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+            throw new Error('The render destination changed. Choose the output file again.');
+          throw error;
+        }
+      }
+      // Keep the final metadata checks and publication in one event-loop turn.
+      // An external writer can still race the OS checks and replacement rename.
+      if (destination) verifyDestination(verifyPath, destination);
       if (overwritesSource(publishPath)) return reportFailure(protectedRecording);
-      await fs.promises.rename(renderPath, publishPath);
+      const staged = fs.lstatSync(renderPath, { bigint: true });
+      if (
+        !sameEntry(stagingIdentity, fs.lstatSync(staging, { bigint: true })) ||
+        !stagedFile ||
+        !sameEntry(stagedFile, staged) ||
+        stagedFile.size !== staged.size ||
+        stagedFile.mtimeNs !== staged.mtimeNs ||
+        stagedFile.ctimeNs !== staged.ctimeNs ||
+        !staged.isFile() ||
+        staged.nlink !== 1n ||
+        staged.size === 0n
+      )
+        return reportFailure('Csound did not produce a valid staged output file.');
+      if (destination?.file && process.platform !== 'win32') {
+        // Replacing a private output must not make its contents world-readable.
+        fs.chmodSync(renderPath, Number(destination.file.mode & 0o777n));
+      }
+      if (isCancelled?.()) return reportCancelled();
+      context.beginPublication?.();
+      // Never overwrite a file created after a new destination was chosen.
+      if (destination && !destination.file) {
+        try {
+          fs.linkSync(renderPath, publishPath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST')
+            throw new Error('The render destination changed. Choose the output file again.');
+          throw new Error(
+            'Cannot safely publish new audio. Choose a writable folder on a filesystem supporting hard links. ' +
+              String(error),
+          );
+        }
+      } else {
+        fs.renameSync(renderPath, publishPath);
+        stagedFile = undefined; // The old staging name is no longer ours.
+      }
     }
   } catch (err) {
-    return reportFailure(
-      `${staging ? 'Could not complete Csound render' : 'Could not start Csound'}: ${err instanceof Error ? err.message : String(err)}`,
-    );
+    return reportFailure(`${failureContext}: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
-    await cleanupTempCsdSnapshots();
-    if (staging) await fs.promises.rm(staging, { recursive: true, force: true }).catch(() => {});
+    if (staging && stagingIdentity) {
+      try {
+        const current = fs.lstatSync(staging, { bigint: true });
+        if (sameEntry(stagingIdentity, current)) {
+          if (stagedFile) {
+            const file = fs.lstatSync(renderPath, { bigint: true, throwIfNoEntry: false });
+            if (
+              file &&
+              sameEntry(stagedFile, file) &&
+              stagedFile.size === file.size &&
+              stagedFile.mtimeNs === file.mtimeNs
+            )
+              fs.unlinkSync(renderPath);
+          }
+          fs.rmdirSync(staging);
+        }
+      } catch {
+        // Never recursively remove a nonempty or replaced staging directory.
+      }
+    }
+    await cleanupTempCsdSnapshot(csdPath);
   }
 
   statusCallback({
@@ -339,19 +467,35 @@ export async function generateDiskCsd(
  * Uses the project's `fileName` when configured and `askOnRender` is false.
  * Returns null when the caller should show a dialog (askOnRender or empty fileName).
  */
-export function resolveOutputFilePath(data: BlueData, projectDirectory: string): string | null {
+export function resolveOutputFilePath(
+  data: BlueData,
+  projectDirectory: string,
+  platform = process.platform,
+): string | null {
   const props = data.getProjectProperties();
 
   if (props.askOnRender || !props.fileName || props.fileName.trim().length === 0) {
     return null;
   }
 
-  return absoluteOutputPath(projectDirectory, props.fileName);
+  return absoluteOutputPath(projectDirectory, props.fileName, platform);
 }
 
-function absoluteOutputPath(projectDirectory: string, filename: string): string {
+function absoluteOutputPath(
+  projectDirectory: string,
+  filename: string,
+  platform = process.platform,
+): string {
+  if (platform === 'win32') {
+    if (path.win32.isAbsolute(filename)) return filename;
+    const resolved = path.win32.resolve(projectDirectory, filename);
+    // Preserve an authored directory suffix through Windows normalization.
+    return (filename.endsWith('/') || filename.endsWith(path.win32.sep)) &&
+      !resolved.endsWith(path.win32.sep)
+      ? resolved + path.win32.sep
+      : resolved;
+  }
   if (path.isAbsolute(filename)) return filename;
-  if (process.platform === 'win32') return path.resolve(projectDirectory, filename);
   const directory = path.isAbsolute(projectDirectory)
     ? projectDirectory
     : joinPosixAudioPath(process.cwd(), projectDirectory);

@@ -18,13 +18,15 @@ public:
   OwnerMonitor(const OwnerMonitor &) = delete;
   OwnerMonitor &operator=(const OwnerMonitor &) = delete;
 
+  enum class Mode { Server, OneShot, NonParentForTest };
   bool start(int64_t ownerPid, OwnerLostCallback callback,
-             bool requireParentProcess = true);
+             Mode mode = Mode::Server);
   void stop();
   bool isWatching() const;
 
 private:
   int64_t ownerPid_ = 0;
+  Mode mode_ = Mode::Server;
   std::atomic<bool> watching_{false};
   std::atomic<bool> stopRequested_{false};
   std::atomic<bool> notified_{false};

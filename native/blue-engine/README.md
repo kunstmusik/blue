@@ -32,6 +32,7 @@ provide the Csound 7 API; Csound 6 remains unsupported. `--csound-library` and
 - Node.js and pnpm as listed in the [workspace prerequisites](../../README.md#prerequisites)
 - CMake 3.21 or newer
 - A supported C/C++ toolchain
+- On macOS and Linux, autoconf, autoconf-archive, automake and libtool for the pinned static libsodium build
 - Csound 7 plugin headers (`csdl.h` and `version.h`) for the voice host and live mixer.
   A minimal sidecar can build without them. Desktop Score and Clips use the shared
   host even for an intact Csound Score without Tracks.
@@ -127,16 +128,32 @@ Validate PCM continuity and hardware timing separately with the
 
 ## Running
 
-```bash
-./blue-engine [--port 5555] [--pub-port 5556] [--control-endpoint ipc:///tmp/blue-engine-control.ipc] [--pub-endpoint ipc:///tmp/blue-engine-pub.ipc] [--shm blue-engine]
+Use a matching Rust or Electron desktop build to launch the server. For a
+manual macOS or Linux IPC session, use a private directory and remove it
+after the client and server exit.
+
+```sh
+dir=$(mktemp -d) || exit 1
+./blue-engine --control-endpoint "ipc://$dir/control" --pub-endpoint "ipc://$dir/events" --disable-shared-memory
 ```
 
-- `--port` binds the control-plane REQ/REP socket to IPv4 loopback.
-- `--pub-port` binds the engine-state PUB socket to IPv4 loopback and defaults to `port + 1`.
-- `--control-endpoint` and `--pub-endpoint` let you bind alternate ZeroMQ transports such as `ipc://...`.
-- `ipc` transport works on macOS and Linux, but not on Windows with the current libzmq support model.
-- On POSIX, each engine creates an owner-only shared memory object. Concurrent instances
-  and standalone restarts after an unclean exit need distinct `--shm` names.
+Windows uses IPv4 loopback TCP. Both sockets require [ZeroMQ CURVE](https://libzmq.readthedocs.io/en/latest/zmq_curve.html)
+and a [ZAP](https://rfc.zeromq.org/spec/27/) allowlist of one client. The Rust
+client library must provide CURVE in libzmq 4.3.5. Rebuild the sidecar and
+clients together. Legacy plaintext TCP launches fail, including the bare
+server command. Private IPC and one-shot services need no keys.
+
+- Generate fresh server and client key pairs per launch. Pass two distinct
+  `tcp://127.0.0.1:<port>` endpoints or use `--port` and `--pub-port`.
+- With `--curve-stdin-v1`, write exactly 40 ASCII Z85 bytes of server secret
+  followed by 40 ASCII Z85 bytes of client public key to the child's private
+  stdin, then close it. Send no newline or NUL. Keep keys out of arguments,
+  environment, logs and shared memory.
+- Pin the server public key and set the client key pair on every REQ and SUB
+  socket before connect. The launch name remains a separate ownership check.
+  A client that cannot authenticate must stop and reap its child.
+- For shared memory use a unique `--shm` name per instance. POSIX shared
+  memory objects are owner-only.
 
 ### Csound runtime one-shot services
 
@@ -147,6 +164,9 @@ offline work. These modes do not start ZeroMQ and exit after one request:
 # Probe the selected Csound library and print one JSON document.
 ./blue-engine --probe-csound --json [--csound-library /absolute/path]
 
+# Add the opcodes of that library to the probe report.
+./blue-engine --probe-csound --json --opcodes [--csound-library /absolute/path]
+
 # Enumerate modules; add one selected module to query only that backend's devices.
 ./blue-engine --list-io --json [--audio-module pa_bl] [--midi-module portmidi]
 
@@ -156,6 +176,22 @@ offline work. These modes do not start ZeroMQ and exit after one request:
 # Compile and perform an argument-driven Csound workload without a shell.
 ./blue-engine --run-csound -- -n path/to/workload.csd
 ```
+
+The desktop passes `--run-csound --csound-owner-pid <pid> -- ...`. The engine
+verifies its direct parent before loading Csound and exits on owner loss. Launch
+directly or through a wrapper that replaces itself with the engine. Older builds
+ignore the server's `--owner-pid` during one-shot work and reject the dedicated
+option. Upgrade both binaries together. Independent CLI runs can omit ownership.
+
+`--opcodes` adds an `opcodes` array to the probe report. Each item has `name`,
+`outputs`, `inputs` (Csound type codes, empty when Csound gives none) and
+`deprecated`. There is one item per form, so a name can repeat. The list
+includes deprecated and internal entries, and the opcodes of installed plugins. No performance starts and no device
+opens. If Csound cannot list its opcodes, the report has `opcodesError` instead
+of `opcodes` and the exit code is 65, or 2 if the library did not load.
+`csound-opcodes-v1` is advertised when the loaded library can list opcodes.
+Check for it with the ordinary probe first, because an older engine rejects
+`--opcodes`.
 
 `csound-io-v1`, `csound-utility-v1`, and `csound-performance-v1` are advertised
 in the capabilities report. The application checks those feature names before
@@ -169,6 +205,60 @@ machine-readable response. Empty device arrays are successful results.
 | ---------------- | -------------------------------- |
 | `LIBCSOUND_PATH` | Override Csound library location |
 
+Set `BLUE_ENGINE_REPORT_PROGRESS=1` for `--run-csound` to receive
+`BLUE_PROGRESS <microseconds>` lines on stdout. The first value is zero after
+successful startup. Subsequent values count completed audio blocks at the active
+sample rate, approximately every 40 ms of rendered audio and at completion.
+This clock excludes device latency. Reports are best effort and may be dropped
+when a pipe is full or cannot be configured for nonblocking writes. Drain stderr
+separately for diagnostics and use the process exit status to detect completion.
+With progress enabled, a nonzero Csound error count or an unavailable
+`csoundErrCnt` also yields a failing exit status, even at end of score.
+
+#### One-shot mixer meters
+
+A host can opt in per `--run-csound` process by passing
+`BLUE_ENGINE_METER_REQUEST=1:<nchnls>:<key>,<key>,...` and assigning the
+writable end of a dedicated pipe to the child's stdin slot. A connected
+private Unix stream socket pair also works. The host closes its copy of the
+child endpoint after launch and owns the read end. The engine verifies the
+endpoint type, marks it non-inheritable and uses nonblocking writes. On Windows
+the supplied pipe must support `PIPE_NOWAIT`. An
+unsupported handle or platform leaves the ordinary performance enabled. The
+handle stays open through process exit. This stream uses neither stdout nor
+stderr. The server-mode `engine.meters` stream keeps its existing protocol.
+
+Version 1 uses ASCII with no spaces. The decimal output count has no leading
+zeros. The request contains 1–256 unique strip keys and 1–256 outputs with at
+most 4,096 strip/output pairs. Keys contain 1–42 characters from
+`[A-Za-z0-9_]`. The strip order comes from the matching CSD compilation map.
+The request is at most 11,013 bytes, excluding the environment terminator.
+Upon binding the requested outputs the engine echoes the exact request
+followed by a single LF byte. The host must match that header before accepting
+frames. Older engines, malformed requests and unavailable bindings produce no
+version confirmation. Missing controls, an output-count mismatch, or missing
+or invalid effective Csound full scale disables the entire version 1 stream.
+
+After the header, each fixed-size frame contains a little-endian unsigned
+64-bit sequence followed by a little-endian IEEE 754 binary32 RMS and peak
+pair for each strip/output combination. Values are interleaved RMS then peak,
+strip-major, in ascending zero-based output order within a strip. There are
+exactly `16 + 8 * strip_count * nchnls` bytes per frame, including an eight-byte
+trailer containing the bitwise complement of the sequence in little-endian
+order. A mismatched trailer invalidates the stream. Window numbering begins
+at 1 in each process. Frame sequences increase strictly and may skip.
+
+The engine samples completed Csound meter windows, every
+`ceil(sr / (30 * ksmps))` completed blocks. The engine divides each
+measurement by effective positive Csound `0dBFS` once. Unity represents
+full scale and values above 1 represent overload. A window with a nonfinite,
+negative or unrepresentable value is skipped. During congestion, the latest
+RMS and highest peak in each lane are retained in bounded storage until they
+can be handed to the sender. No Csound callback writes to the stream. Delivery
+is best effort. A stalled reader cannot delay playback or teardown, and a
+trailing partial header or frame is discarded. Use ordinary diagnostics,
+progress and exit status even when metering is unavailable.
+
 ## Testing
 
 ```bash
@@ -178,6 +268,24 @@ pnpm --filter @blue/engine-native test:integration
 ```
 
 Unit tests do not require Csound. The integration suite requires Csound 7.
+
+## Optional live Mixer capacity experiment
+
+Use a separate Release build tree with the Csound 7 SDK and append
+`-DBLUE_EXPERIMENT_MIXER_STORAGE=ON` to the normal CMake configuration.
+Build the two targets explicitly. On a single-configuration generator run
+
+```sh
+cmake --build "$build" --target mixer_storage_16 mixer_storage_32
+"$build/tests/cpp/mixer_storage_16"
+"$build/tests/cpp/mixer_storage_32"
+```
+
+Add `--measure` to an executable for the longer timing run. Use a fresh
+process for each run. Exit 77 means the required runtime is unavailable.
+The test executables use private protocol headers and silent Csound blocks.
+Neither is a Blue Engine server. Keep the shipping bank at sixteen.
+See the [measurements and limits](../../openspec/specs/host-execution/evidence.md#phase-303d-runtime-storage-experiment).
 
 ## Channel Model
 
@@ -224,6 +332,9 @@ Binary protocol over two ZeroMQ transports:
 | 0x08 | GET_ENGINE_STATE         | none (response: JSON state snapshot)                                                                                                                                  |
 | 0x09 | GET_CAPABILITIES         | none (response: immutable engine/protocol/features JSON)                                                                                                              |
 | 0x0a | CREATE_OWNED_ENGINE      | 16-byte writer nonce followed by the expected launch name. A mismatch rejects creation.                                                                               |
+| 0x0b | START_QUALIFIED          | Owned writer nonce and the complete ordinary control seed list. Requires `qualified-ordinary-start-v1`.                                                               |
+| 0x0c | PREPARE_METER_WINDOWS    | Version 1 ASCII meter layout. Requires `ordinary-meter-windows-v1`.                                                                                                   |
+| 0x0d | READ_METER_WINDOWS       | Pass identity and acknowledged window sequence. Requires `ordinary-meter-windows-v1`.                                                                                 |
 | 0x10 | SET_CHANNEL              | `name\0` + double value (8B)                                                                                                                                          |
 | 0x11 | GET_CHANNEL              | `name\0` (response: double value)                                                                                                                                     |
 | 0x12 | CREATE_CHANNEL           | `name\0` + initial double value (8B)                                                                                                                                  |
@@ -300,16 +411,44 @@ and verification workflow, see
 the [Orchestra engine contract](../../specs/131-dynamic-orchestra-crud/contracts/engine.md)
 and [developer guide](../../docs/blue-engine.md#how-live-instrument-edits-reach-csound).
 
+### Ordered Mixer previews
+
+The optional `ordered-mixer-preview-v1` feature qualifies transient scoped
+writes across consecutive adoptions. It uses the existing numeric and
+string messages. Pending means the write is queued. The audio callback
+consumes one entry per block and retains the latest staged request on each
+port across moves. A failed adoption restores the previous fence and leaves
+a suppressed cancellation queued. Callers use increasing request IDs for
+both publications and transient writes and restore the confirmed value
+before unrelated changes. An inactive processor cannot receive a restore.
+Include the baseline in the next live publication while a preview could
+still be queued, and restage the committed value on re-enable. Older engines can still process
+committed Mixer edits without offering this preview capability.
+
 ### Verify a routed mixer
 
 Check both the [negotiated feature](../../docs/blue-engine.md#negotiate-routing-at-startup)
 and the running instance. Require a ready routing status with the expected
-generation and audible revision before binding any controls. A Send is a
+generation and audible revision before sending manual control writes. A Send is a
 tap at an ordered processing site. A graph change takes effect at one
-control block boundary. Removed returns stop processing at that boundary
+control block boundary. Removed Subchannels stop processing at that boundary
 and Master smooths the output for 10 ms. Undo uses fresh processor state.
 Run `test_live_mixer_audio --routing` and the [routing tests](../../specs/132-dynamic-mixer-routing/quickstart.md)
 with a matching Csound CLI and library.
+
+### Qualified ordinary startup
+
+A private client checks protocol 2, feature `qualified-ordinary-start-v1` and the launch identity, then uses `CREATE_OWNED_ENGINE`. Configure and compile an ordinary orchestra, submit its decimal automation definitions and read its score. Keep initial channel values out of the pending-write cache. Send the same 16-byte writer nonce followed by a little-endian u16 count (0–4096). Each record is a little-endian u16 length, 1–63 UTF-8 name bytes without NUL and a finite little-endian f64 seed. Names must be unique.
+
+Csound 7 executes global channel declarations during initialization. After `csoundStart`, before any audio block, the engine checks the complete list against native writable control exports and verifies all active curves have destinations and fit the 256 performer slots. It applies the initial values together. A failed qualification retires the initialized instance. A client must discard a failed launch and cannot replay an uncertain start. Use state events and polling to distinguish successful admission from completed performance. Legacy `START` retains its existing behavior.
+
+A peer advertising `qualified-live-mixer-start-v1` also accepts a generated
+ordinary live mixer orchestra through this startup. Require the applicable
+mixer capabilities separately and confirm the running layout with its
+revision status before publishing an edit. Control seeds and ordinary meter
+exports still have to qualify before the performer starts.
+
+The optional test pair `BLUE_SHARED_PLAYBACK_TEST_PROFILE=1` and `BLUE_EXAMPLE_MASTER_CAPTURE_PATH` requires double samples and the null backend. `BLUE_EXAMPLE_MASTER_CAPTURE_PACED=1` keeps the null clock for mid-run verification. See the [Rust host tests](../../rust/README.md#verify-ordinary-realtime-automation).
 
 ### Ordered mixer gate writes
 
@@ -358,11 +497,73 @@ Example payload:
   "sampleRate": 44100,
   "ksmps": 64,
   "sequence": 3,
+  "passId": 2,
+  "csoundErrors": 0,
   "lastError": ""
 }
 ```
 
 `GET_ENGINE_STATE` returns the same JSON schema on the control socket for polling and reconciliation.
+
+The lifecycle `sequence` can stay the same while live `sampleFrames`
+advances. `passId` is the starting lifecycle sequence of the current
+performance and stays the same until a fresh performance or instance
+replacement. A zero pass ID indicates no performance. IDs are scoped to the
+current engine process and cannot identify a relaunched process.
+
+The server advertises `ordinary-terminal-v1` when the loaded Csound runtime
+provides scoped message diagnostics and the `csoundErrCnt` counter.
+`csoundErrors` is the terminal count read from that
+instance before reset, or `null` while running or if unavailable. A qualified
+ordinary pass that reaches the score end with errors reports `stopReason`
+`error`. Failed snapshots also include `failureReason`: `csound-errors` only
+when this positive count alone changed completion to failure, or `other`
+for every other failure, even if its count is positive. The reason and
+count belong to the same `passId`. Keep `lastError` for display. Older
+protocol v2 servers omit the reason. Only then can the exact historical
+message `Csound reported N performance error(s)` identify a counted
+failure, with N equal to the positive terminal count for that pass.
+
+Pre-start owned ordinary `READ_SCORE` rejects a typed Csound error
+during synchronous submission, even at a quiet message level. A refused
+submission requires a fresh engine instance. Acknowledgement does not certify
+future execution of the submitted notes. A repeat requires positive progress
+and `completed` with zero Csound errors for the active pass.
+
+### Acknowledged ordinary mixer windows
+
+The server advertises `ordinary-meter-windows-v1` when the loaded Csound runtime
+supports reading output count and effective full scale through its double ABI.
+After compiling a fresh owned ordinary orchestra, submit the same version 1
+ASCII layout used by one-shot metering with `PREPARE_METER_WINDOWS`. An empty
+acknowledgement confirms staging. The next `START_QUALIFIED` checks the
+compiled output count, finite positive `0dbfs` (including Csound's default
+when omitted), and every named RMS and peak output control before performing
+any block. A binding failure rejects the start with a diagnostic. A qualified
+metered performance requires a stable orchestra.
+
+Poll `READ_METER_WINDOWS` with two little-endian unsigned 64-bit fields,
+`passId` and `acknowledgedSequence`. Start with acknowledgement zero. A
+successful reply echoes the pass ID and carries a little-endian unsigned
+64-bit sequence. A zero sequence means no new observation and ends the
+reply. Otherwise the header is followed by three little-endian IEEE 754
+binary32 values per lane in the requested strip order, then ascending
+zero-based output channel order within each strip.
+
+1. RMS of the latest valid completed window.
+2. Peak of that same window.
+3. Highest peak across all windows included in the observation.
+
+The window cadence and normalization match the one-shot pipeline. Values
+remain linear and peaks can exceed 1.0. Invalid windows do not replace a
+valid observation. Withheld windows coalesce into the latest values and
+the highest peak. A reply is retained until a read acknowledges its
+sequence, so retrying with the previous acknowledgement replays the same
+reply after a lost response. Unknown acknowledgements and stale passes
+return an error. Final observations remain available after Stop or a natural
+terminal result until another performance starts or the instance is
+destroyed. The legacy `engine.meters` PUB topic continues to use its existing
+format and delivery semantics.
 
 ### Status Codes
 
@@ -370,6 +571,33 @@ Example payload:
 | ---- | -------------------------------------- |
 | 0x00 | OK                                     |
 | 0x01 | ERROR (payload contains error message) |
+
+### Automation on Mixer routes
+
+`live-mixer-route-automation-v1` identifies the automation ports on Sends and
+Subchannels added during playback. `live-mixer-route-automation-handoff-v1`
+adds an ordering guarantee. When a queued manual write clears a previously
+held value, the performer refreshes active automation in that same block.
+A deleted definition stays deleted. This also covers reassigning a curve
+before the previous release drains. Commands and payloads are unchanged.
+
+An engine advertising `live-mixer-startup-send-automation-v1` also exposes
+`blue_route_send_<token>_<incarnation>` for Sends in the initial routed
+Mixer graph. For a fresh shared launch, a host can stage the definition in
+the automation store before starting performance. Check routing readiness,
+generation and revision before subsequent control writes. Qualified
+ordinary startup still accepts only its existing writable Csound targets.
+An accepted revision keeps the same target for a retained Send. Removing
+it retires the endpoint. A replacement uses its own incarnation. The same
+automation ownership and handoff rules apply. Hosts must check this feature
+and the existing automation and handoff capabilities before using a startup
+target. A shared session also needs its transport clock.
+
+Use a fresh instance when replacing a routed orchestra. Recompiling another
+routed Mixer on the same stopped instance requires deleting its route
+definitions first, including disabled ones. Otherwise the next graph might
+reuse a token still addressed by the previous curve. This restriction
+leaves ordinary global automation intact.
 
 ### Automation protocol version
 
@@ -399,6 +627,31 @@ session readiness (`ready`, `no-engine`, `no-extension`,
 `incompatible-extension`, `unsupported-session`, or `unqualified`).
 
 The companion capability `runtime-score-channel-order-v1` orders queued writes to Score-owned mixer parameters. Revisions changing those parameters wait for the audio thread to consume their earlier writes. Current Blue clients require both capabilities for Runtime Score playback. The additional `runtime-score-wide-pfields-v1` capability permits individual notes with more than 64 fields. The original v6 encoding still applies to every note an earlier sidecar accepted.
+
+In shared playback, a new `FromStart` Clip launch restarts the addressed
+Tracks together, even when a Track already plays the same prepared instance.
+Repeating that command cannot restart playback. A retry reuses the result or
+returns an expired identity. A rejected launch preserves the current voices.
+Other Tracks keep their current source and clock.
+
+The optional `runtime-score-shared-launcher-automation-v1` feature permits
+candidate-body flag `0x80` on a shared Project publication with positioned
+Clips, one enabled automation lane and no fixed writes. Repeat the flag on
+each eligible refresh. The lane follows the Mixer beat during Clips and Score
+playback and while parked, including managed input before launch. Park holds
+the current project beat. Unmarked publications retain Score-only
+automation. Stock Score and audition stages cannot request this clock.
+
+The optional `runtime-score-shared-pending-fence-v1` capability protects
+a change against a pending reservation crossing after observation. With
+RESERVE flag `0x04`, append one little-endian u64 per change after all
+ordinary member bytes, in order. Zero leaves a member unguarded. At least
+one ID must be nonzero. STOP_CLIP can append a single nonzero u64 after
+the instance. Each nonzero ID must precede this command and still own
+the corresponding pending Track when consumed. Otherwise the audio
+thread rejects the whole command as STALE_SOURCE before mutation. Retry
+identity includes the guards. Legacy bytes are unchanged. A client needing
+this guard must refuse the action when the feature is absent.
 
 An owned status query can observe a command for same-ID retry or resolve a cancelled command. The latter fences an unseen ID before returning its result, so a delayed seek cannot move the cursor after rollback. See the [wire format](../../specs/124-runtime-score-scheduling/contracts/engine-runtime.md#runtime-score-v6-negotiation-and-wire-format).
 

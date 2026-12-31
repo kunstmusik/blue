@@ -1,0 +1,163 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Mixer track audio</title>
+    <sampleRate>44100</sampleRate>
+    <ksmps>64</ksmps>
+    <channels>2</channels>
+    <useZeroDbFS>true</useZeroDbFS>
+    <zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>44100</diskSampleRate>
+    <diskKsmps>1</diskKsmps>
+    <diskChannels>2</diskChannels>
+    <diskUseZeroDbFS>true</diskUseZeroDbFS>
+    <diskZeroDbFS>1</diskZeroDbFS>
+  </projectProperties>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+        <name>Sine</name>
+        <instrumentText>ifreq = p4
+iamp = p5
+aenv linseg 0, 0.01, 1, p3 - 0.02, 1, 0.01, 0
+aout poscil aenv * iamp, ifreq
+outs aout, aout</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <mixer panningEnabled="true" panLawDb="-3" panOffCenterBoost="false">
+    <enabled>true</enabled>
+    <channelListGroups>
+      <channelList listName="Track audio" association="track-audio">
+        <channel association="mono-track">
+          <name>Mono</name>
+          <outChannel>Master</outChannel>
+          <level>0</level>
+          <muted>false</muted>
+          <solo>false</solo>
+          <effectsChain bin="pre" />
+          <effectsChain bin="post" />
+        </channel>
+        <channel association="stereo-track">
+          <name>Stereo</name>
+          <outChannel>Master</outChannel>
+          <level>0</level>
+          <muted>false</muted>
+          <solo>false</solo>
+          <effectsChain bin="pre" />
+          <effectsChain bin="post" />
+        </channel>
+      </channelList>
+    </channelListGroups>
+    <channel>
+      <name>Master</name>
+      <outChannel>Master</outChannel>
+      <level>0</level>
+      <effectsChain bin="pre" />
+      <effectsChain bin="post" />
+    </channel>
+  </mixer>
+  <score trackLayerMuteSoloMode="audio">
+    <soundObject type="blue.soundObject.PolyObject">
+      <startTime type="BEATS">
+        <csoundBeats>0</csoundBeats>
+      </startTime>
+      <subjectiveDuration type="BEATS">
+        <csoundBeats>4</csoundBeats>
+      </subjectiveDuration>
+      <name>Voices</name>
+      <timeBehavior>2</timeBehavior>
+      <soundLayer name="Upper">
+        <soundObject type="blue.soundObject.GenericScore">
+          <startTime type="BEATS">
+            <csoundBeats>0</csoundBeats>
+          </startTime>
+          <subjectiveDuration type="BEATS">
+            <csoundBeats>2</csoundBeats>
+          </subjectiveDuration>
+          <name>Sine Phrase</name>
+          <score>i1 0 2 440 0.2</score>
+        </soundObject>
+        <soundObject type="blue.soundObject.PolyObject">
+          <startTime type="BEATS">
+            <csoundBeats>2</csoundBeats>
+          </startTime>
+          <subjectiveDuration type="BEATS">
+            <csoundBeats>4</csoundBeats>
+          </subjectiveDuration>
+          <name>Ensemble</name>
+          <timeBehavior>2</timeBehavior>
+          <soundLayer name="Inner">
+            <soundObject type="blue.soundObject.GenericScore">
+              <startTime type="BEATS">
+                <csoundBeats>0</csoundBeats>
+              </startTime>
+              <subjectiveDuration type="BEATS">
+                <csoundBeats>2</csoundBeats>
+              </subjectiveDuration>
+              <name>Held</name>
+              <score>i1 0 2 440 0.2</score>
+            </soundObject>
+          </soundLayer>
+        </soundObject>
+        <soundObject type="blue.soundObject.PolyObject">
+          <startTime type="BEATS">
+            <csoundBeats>6</csoundBeats>
+          </startTime>
+          <subjectiveDuration type="BEATS">
+            <csoundBeats>4</csoundBeats>
+          </subjectiveDuration>
+          <name>Ensemble</name>
+          <timeBehavior>2</timeBehavior>
+          <soundLayer name="Inner">
+            <soundObject type="blue.soundObject.GenericScore">
+              <startTime type="BEATS">
+                <csoundBeats>0</csoundBeats>
+              </startTime>
+              <subjectiveDuration type="BEATS">
+                <csoundBeats>2</csoundBeats>
+              </subjectiveDuration>
+              <name>Held</name>
+              <score>i1 0 2 440 0.2</score>
+            </soundObject>
+          </soundLayer>
+        </soundObject>
+      </soundLayer>
+      <soundLayer name="Lower" />
+    </soundObject>
+    <trackLayerGroup name="Track audio" uniqueId="track-audio">
+      <tracks>
+        <track name="Mono" uniqueId="mono-track">
+          </track>
+        <track name="Stereo" uniqueId="stereo-track">
+          </track>
+      </tracks>
+    </trackLayerGroup>
+    <patternsLayerGroup name="Patterns">
+      <patternLayers>
+        <patternLayer name="Pulse" muted="false" solo="false">
+          <soundObject type="blue.soundObject.GenericScore">
+            <startTime type="BEATS">
+              <csoundBeats>0</csoundBeats>
+            </startTime>
+            <subjectiveDuration type="BEATS">
+              <csoundBeats>2</csoundBeats>
+            </subjectiveDuration>
+            <name>Pulse</name>
+            <score>i1 0 2 440 0.2</score>
+          </soundObject>
+          <patternData>1010000000000000</patternData>
+        </patternLayer>
+      </patternLayers>
+    </patternsLayerGroup>
+    <soundObject type="blue.soundObject.PolyObject">
+      <startTime type="BEATS">
+        <csoundBeats>0</csoundBeats>
+      </startTime>
+      <subjectiveDuration type="BEATS">
+        <csoundBeats>4</csoundBeats>
+      </subjectiveDuration>
+      <name>Empty</name>
+      <timeBehavior>2</timeBehavior>
+    </soundObject>
+  </score>
+</blueData>

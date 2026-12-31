@@ -15,7 +15,7 @@ import { AUDIO_CLIP_STRETCH_ORC, getAudioClipStretchBounds } from './audio-clip-
 const csoundVersion = spawnSync('csound', ['--version'], { encoding: 'utf8' });
 const hasCsound7 =
   csoundVersion.status === 0 &&
-  /Csound version 7\.0/.test(csoundVersion.stdout + csoundVersion.stderr);
+  /Csound version 7\.[01]\b/.test(csoundVersion.stdout + csoundVersion.stderr);
 
 it.runIf(process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1')(
   'has the required stock Csound 7 CLI',
@@ -621,6 +621,31 @@ e
     expect(measurePitch(output, rate, onset + 0.25, onset + 0.75)).toBeCloseTo(240, 0);
     expect(measurePitch(output, rate, onset + 1.25, onset + 1.75)).toBeCloseTo(720, 0);
   });
+
+  it.each([
+    // Round the entry (6,148.5) and the end (24,052.5) up independently at 48 kHz.
+    { entry: 0.12809375, duration: 0.501, remaining: 17899 },
+    { entry: 0.128, duration: 0.50109375, remaining: 17909 },
+  ])(
+    'silences the rounded Original tail before its neighbor at entry $entry',
+    ({ entry, duration, remaining }) => {
+      const { data, context, track, clip, renderScore } = twoToneScore();
+      clip.editTiming(context, {
+        kind: 'excerpt',
+        startSeconds: 0.25,
+        endSeconds: 0.25 + duration,
+      });
+      const next = AudioClip.copyFrom(clip);
+      next.setStartTime(TimePosition.beats(duration));
+      track.push(clip, next);
+      data.setRenderStartTime(entry);
+      const output = renderScore('original-entered-neighbors');
+      const nextStart = 280 * 64;
+      expect(Math.abs(output[remaining - 1]!)).toBeGreaterThan(1000);
+      expect(peak(output, remaining, nextStart)).toBe(0);
+      expect(peak(output, nextStart, nextStart + 64)).toBeGreaterThan(1000);
+    },
+  );
 
   it('renders the same reversed passage from either retained timeline edge', () => {
     const { context, track, clip, rate, renderScore } = twoToneScore();

@@ -3,7 +3,6 @@ import {
   BlueSynthBuilder,
   BSBGroup,
   BSBWidget,
-  Element,
   OpcodeDefinition,
   OpcodeList,
   Preset,
@@ -559,30 +558,6 @@ export function collectBsbWidgets(bsb: BlueSynthBuilder): BsbWidgetSnapshot[] {
 
 export function collectBsbObjectNames(bsb: BlueSynthBuilder): string[] {
   return collectBsbReplacementKeysFromWidgetTree(bsb.getGraphicInterface().getRootGroup());
-}
-
-export function parseSoundBSB(text: string): BlueSynthBuilder {
-  const trimmed = text.trim();
-  if (!trimmed) {
-    return new BlueSynthBuilder();
-  }
-
-  try {
-    const elem = Element.parse(trimmed);
-    if (elem.getName() === 'instrument') {
-      return BlueSynthBuilder.loadFromXML(elem);
-    }
-    const nestedInstrument = elem.getElement('instrument');
-    if (nestedInstrument) {
-      return BlueSynthBuilder.loadFromXML(nestedInstrument);
-    }
-  } catch {
-    // Fall through to legacy plain-text migration
-  }
-
-  const legacy = new BlueSynthBuilder();
-  legacy.setInstrumentText(trimmed);
-  return legacy;
 }
 
 export function buildSoundAutomationParameters(

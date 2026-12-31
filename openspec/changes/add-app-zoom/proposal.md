@@ -1,0 +1,18 @@
+## Why
+
+Blue users need to enlarge the whole workbench without changing a composition or losing access to commands. Establishing zoom before production editors prevents each editor from inventing its own scale and hit testing.
+
+## What Changes
+
+- Extend the Phase 6 sizing convention across the workbench in Phase 6.5, before production editors.
+- Add one persistent application scale, View commands and keyboard equivalents. Require usable geometry at every supported scale across Blue windows.
+
+## Capabilities
+
+### New Capabilities
+
+- `app-zoom` covers application magnification, restoration and independent domain controls.
+
+## Impact
+
+Standalone Rust shell, window roots, preferences and UI tests in `apps/blue/`. No project format, engine or dependency changes. The implementation and tests use original code under the repository license. See the [verification record](evidence.md).

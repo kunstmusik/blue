@@ -2871,10 +2871,6 @@ opcode bluex7_voice(iMidiNote, iVelocity, iVoice[], iOperatorMask, iGateSeconds,
   ipmsi     = (iPms > 7 ? 7 : iPms)
   iPmsVal   = giDx7PmsTab[ipmsi]
   iAmdPeak  = 52.75 * (exp(0.0429 * iAmd) - 1) / (exp(0.0429 * 99) - 1)
-  ; live mirrors of the i-rate LFO/modulation values (identical until the
-  ; wrapper publishes new channel values)
-  kPmsVal   = iPmsVal
-  kAmdPeak  = iAmdPeak
 
   iop = 0
   while iop < 6 do
@@ -2934,17 +2930,9 @@ opcode bluex7_voice(iMidiNote, iVelocity, iVoice[], iOperatorMask, iGateSeconds,
     iEnabledA[iop] = int(iOpMask / (2 ^ iop)) % 2
     iop += 1
   od
-  kMode  = iModeA
-  kFbase = iFbaseA
-  kDetF  = iDetFA
-  kOlm   = iOlmA
-  kQrs   = iQrsA
-  kAmsI  = iAmsIA
-  kEnabled = iEnabledA
 
   ; ---------------- routing metadata -----------------------------
   iCb      = iAlgo * 7
-  kFbAmt   = (iFbRaw == 0 ? 0 : 2 ^ (iFbRaw - 8))
   iNcar     = giDx7Carriers[iCb]
   iNcar     = (iNcar < 1 ? 1 : iNcar)
   iOutScale = 0.5 / iNcar
@@ -2997,8 +2985,6 @@ opcode bluex7_voice(iMidiNote, iVelocity, iVoice[], iOperatorMask, iGateSeconds,
     iTailA[iop] = (17 * 16777216 / iinc4) * 64 / sr
     iop += 1
   od
-  kEgL = iEgLA
-  kEgR = iEgRA
   iTailCap = 0.1
   iop = 0
   while iop < 6 do
@@ -3019,8 +3005,6 @@ opcode bluex7_voice(iMidiNote, iVelocity, iVoice[], iOperatorMask, iGateSeconds,
   kPegRis   init (iPegT0 > iPegL0 ? 1 : 0)
   kPegInc   init giDx7PegRate[iVoice[126]] * ksmps * 16777216 / (21.3 * sr)
   kPegAdvance init 0
-  kPegL4Live  = iPegL4
-  kPegR4Live  = iPegR4
 
   ; ---------------- LFO state (per-note; lfo.cc port) ------------
   isr16  = (iLfoSpd == 0 ? 1 : int(iLfoSpd * 165 / 64))
@@ -3039,11 +3023,6 @@ opcode bluex7_voice(iMidiNote, iVelocity, iVoice[], iOperatorMask, iGateSeconds,
   iDInc2  = ia2 * iUnit32
   kDInc   = iDInc1
   kSAndH  init 0
-  kLfoHz    = iLfoHz
-  kLfoWave  = iLfoWave
-  kPmd      = iPmd
-  kDlyInc1  = iDInc1
-  kDlyInc2  = iDInc2
 
   ; ---------------- oscillator initial phase ----------------------
   iPh0A[] init 6
@@ -3075,6 +3054,27 @@ opcode bluex7_voice(iMidiNote, iVelocity, iVoice[], iOperatorMask, iGateSeconds,
     kEgTarget = iEgTargetA
     kEgInc    = iEgIncA
     kEgRis    = iEgRisA
+    ; Active-note values start from the note's own voice. A live edit writes
+    ; them once, so copying them again would undo it one cycle later.
+    kMode     = iModeA
+    kFbase    = iFbaseA
+    kDetF     = iDetFA
+    kOlm      = iOlmA
+    kQrs      = iQrsA
+    kAmsI     = iAmsIA
+    kEnabled  = iEnabledA
+    kEgL      = iEgLA
+    kEgR      = iEgRA
+    kFbAmt    = (iFbRaw == 0 ? 0 : 2 ^ (iFbRaw - 8))
+    kPmsVal   = iPmsVal
+    kAmdPeak  = iAmdPeak
+    kPegL4Live = iPegL4
+    kPegR4Live = iPegR4
+    kLfoHz    = iLfoHz
+    kLfoWave  = iLfoWave
+    kPmd      = iPmd
+    kDlyInc1  = iDInc1
+    kDlyInc2  = iDInc2
     kDidInit  = 1
   endif
 
@@ -3663,10 +3663,6 @@ kBlueX7EpochSeen = gk_blue_x7_epoch_0
   ipmsi     = (iPms > 7 ? 7 : iPms)
   iPmsVal   = giDx7PmsTab[ipmsi]
   iAmdPeak  = 52.75 * (exp(0.0429 * iAmd) - 1) / (exp(0.0429 * 99) - 1)
-  ; live mirrors of the i-rate LFO/modulation values (identical until the
-  ; wrapper publishes new channel values)
-  kPmsVal   = iPmsVal
-  kAmdPeak  = iAmdPeak
 
   iop = 0
   while iop < 6 do
@@ -3726,17 +3722,9 @@ kBlueX7EpochSeen = gk_blue_x7_epoch_0
     iEnabledA[iop] = int(iOpMask / (2 ^ iop)) % 2
     iop += 1
   od
-  kMode  = iModeA
-  kFbase = iFbaseA
-  kDetF  = iDetFA
-  kOlm   = iOlmA
-  kQrs   = iQrsA
-  kAmsI  = iAmsIA
-  kEnabled = iEnabledA
 
   ; ---------------- routing metadata -----------------------------
   iCb      = iAlgo * 7
-  kFbAmt   = (iFbRaw == 0 ? 0 : 2 ^ (iFbRaw - 8))
   iNcar     = giDx7Carriers[iCb]
   iNcar     = (iNcar < 1 ? 1 : iNcar)
   iOutScale = 0.5 / iNcar
@@ -3789,8 +3777,6 @@ kBlueX7EpochSeen = gk_blue_x7_epoch_0
     iTailA[iop] = (17 * 16777216 / iinc4) * 64 / sr
     iop += 1
   od
-  kEgL = iEgLA
-  kEgR = iEgRA
   iTailCap = 0.1
   iop = 0
   while iop < 6 do
@@ -3811,8 +3797,6 @@ kBlueX7EpochSeen = gk_blue_x7_epoch_0
   kPegRis   init (iPegT0 > iPegL0 ? 1 : 0)
   kPegInc   init giDx7PegRate[iBlueX7Voice[126]] * ksmps * 16777216 / (21.3 * sr)
   kPegAdvance init 0
-  kPegL4Live  = iPegL4
-  kPegR4Live  = iPegR4
 
   ; ---------------- LFO state (per-note; lfo.cc port) ------------
   isr16  = (iLfoSpd == 0 ? 1 : int(iLfoSpd * 165 / 64))
@@ -3831,11 +3815,6 @@ kBlueX7EpochSeen = gk_blue_x7_epoch_0
   iDInc2  = ia2 * iUnit32
   kDInc   = iDInc1
   kSAndH  init 0
-  kLfoHz    = iLfoHz
-  kLfoWave  = iLfoWave
-  kPmd      = iPmd
-  kDlyInc1  = iDInc1
-  kDlyInc2  = iDInc2
 
   ; ---------------- oscillator initial phase ----------------------
   iPh0A[] init 6
@@ -3867,6 +3846,27 @@ kBlueX7EpochSeen = gk_blue_x7_epoch_0
     kEgTarget = iEgTargetA
     kEgInc    = iEgIncA
     kEgRis    = iEgRisA
+    ; Active-note values start from the note's own voice. A live edit writes
+    ; them once, so copying them again would undo it one cycle later.
+    kMode     = iModeA
+    kFbase    = iFbaseA
+    kDetF     = iDetFA
+    kOlm      = iOlmA
+    kQrs      = iQrsA
+    kAmsI     = iAmsIA
+    kEnabled  = iEnabledA
+    kEgL      = iEgLA
+    kEgR      = iEgRA
+    kFbAmt    = (iFbRaw == 0 ? 0 : 2 ^ (iFbRaw - 8))
+    kPmsVal   = iPmsVal
+    kAmdPeak  = iAmdPeak
+    kPegL4Live = iPegL4
+    kPegR4Live = iPegR4
+    kLfoHz    = iLfoHz
+    kLfoWave  = iLfoWave
+    kPmd      = iPmd
+    kDlyInc1  = iDInc1
+    kDlyInc2  = iDInc2
     kDidInit  = 1
   endif
 
@@ -4496,10 +4496,6 @@ kBlueX7EpochSeen = gk_blue_x7_epoch_151
   ipmsi     = (iPms > 7 ? 7 : iPms)
   iPmsVal   = giDx7PmsTab[ipmsi]
   iAmdPeak  = 52.75 * (exp(0.0429 * iAmd) - 1) / (exp(0.0429 * 99) - 1)
-  ; live mirrors of the i-rate LFO/modulation values (identical until the
-  ; wrapper publishes new channel values)
-  kPmsVal   = iPmsVal
-  kAmdPeak  = iAmdPeak
 
   iop = 0
   while iop < 6 do
@@ -4559,17 +4555,9 @@ kBlueX7EpochSeen = gk_blue_x7_epoch_151
     iEnabledA[iop] = int(iOpMask / (2 ^ iop)) % 2
     iop += 1
   od
-  kMode  = iModeA
-  kFbase = iFbaseA
-  kDetF  = iDetFA
-  kOlm   = iOlmA
-  kQrs   = iQrsA
-  kAmsI  = iAmsIA
-  kEnabled = iEnabledA
 
   ; ---------------- routing metadata -----------------------------
   iCb      = iAlgo * 7
-  kFbAmt   = (iFbRaw == 0 ? 0 : 2 ^ (iFbRaw - 8))
   iNcar     = giDx7Carriers[iCb]
   iNcar     = (iNcar < 1 ? 1 : iNcar)
   iOutScale = 0.5 / iNcar
@@ -4622,8 +4610,6 @@ kBlueX7EpochSeen = gk_blue_x7_epoch_151
     iTailA[iop] = (17 * 16777216 / iinc4) * 64 / sr
     iop += 1
   od
-  kEgL = iEgLA
-  kEgR = iEgRA
   iTailCap = 0.1
   iop = 0
   while iop < 6 do
@@ -4644,8 +4630,6 @@ kBlueX7EpochSeen = gk_blue_x7_epoch_151
   kPegRis   init (iPegT0 > iPegL0 ? 1 : 0)
   kPegInc   init giDx7PegRate[iBlueX7Voice[126]] * ksmps * 16777216 / (21.3 * sr)
   kPegAdvance init 0
-  kPegL4Live  = iPegL4
-  kPegR4Live  = iPegR4
 
   ; ---------------- LFO state (per-note; lfo.cc port) ------------
   isr16  = (iLfoSpd == 0 ? 1 : int(iLfoSpd * 165 / 64))
@@ -4664,11 +4648,6 @@ kBlueX7EpochSeen = gk_blue_x7_epoch_151
   iDInc2  = ia2 * iUnit32
   kDInc   = iDInc1
   kSAndH  init 0
-  kLfoHz    = iLfoHz
-  kLfoWave  = iLfoWave
-  kPmd      = iPmd
-  kDlyInc1  = iDInc1
-  kDlyInc2  = iDInc2
 
   ; ---------------- oscillator initial phase ----------------------
   iPh0A[] init 6
@@ -4700,6 +4679,27 @@ kBlueX7EpochSeen = gk_blue_x7_epoch_151
     kEgTarget = iEgTargetA
     kEgInc    = iEgIncA
     kEgRis    = iEgRisA
+    ; Active-note values start from the note's own voice. A live edit writes
+    ; them once, so copying them again would undo it one cycle later.
+    kMode     = iModeA
+    kFbase    = iFbaseA
+    kDetF     = iDetFA
+    kOlm      = iOlmA
+    kQrs      = iQrsA
+    kAmsI     = iAmsIA
+    kEnabled  = iEnabledA
+    kEgL      = iEgLA
+    kEgR      = iEgRA
+    kFbAmt    = (iFbRaw == 0 ? 0 : 2 ^ (iFbRaw - 8))
+    kPmsVal   = iPmsVal
+    kAmdPeak  = iAmdPeak
+    kPegL4Live = iPegL4
+    kPegR4Live = iPegR4
+    kLfoHz    = iLfoHz
+    kLfoWave  = iLfoWave
+    kPmd      = iPmd
+    kDlyInc1  = iDInc1
+    kDlyInc2  = iDInc2
     kDidInit  = 1
   endif
 
