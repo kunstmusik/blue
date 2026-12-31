@@ -1469,3 +1469,18 @@ draft must match the title, notes and complete verified manifest before publicat
 The existing npm delivery remains separate. Workflow and packaging tests cover
 mismatched or replaced tags, swapped asset identities, altered checksums, wrong-run
 downloads and unexpected publisher steps. All 102 release workflow contracts passed.
+
+## Phase 413 — Disposable downgrade and restore
+
+Three runs of `node scripts/performance/beta-rollback.mjs` exercised the
+beta.7 serializers and SQLite code from `664ff6f091b22c7e3eb8ad0b9a4c3abefcca52a8`
+with workspace dependencies. A project edit with referenced media reopened across
+the Rust edit, Undo and Redo and the historical reader. Duplicate names remained
+distinct by SQLite identity. The rollback interop check and 12 Python tests passed.
+The old reader rejected newer `audioTiming` content. Retain original projects and
+a complete profile backup including library journals before testing.
+
+The isolated Apple silicon installed-profile test with tester `306b5e0dd934` and
+a locally staged beta yielded zoom and library counts (110, 6), (120, 6), (120, 7)
+and restored (110, 6). This exercises WAL recovery and settings with disposable
+data. The historical serializer test does not launch the full Electron UI.

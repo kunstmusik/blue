@@ -3,7 +3,7 @@
 - [x] 1.1 Integrate #825, verify develop, retire transitional rules and preserve trusted push checks.
 - [x] 1.2 Version and stage distinct native beta installs, review bundled materials and test identities.
 - [x] 1.3 Switch tagged beta delivery to Cargo and support a read-only rehearsal.
-- [ ] 1.4 Exercise disposable migration and rollback, recording limits of installed testing.
+- [x] 1.4 Exercise disposable migration and rollback, recording limits of installed testing.
 - [ ] 1.5 Qualify candidate packages, audio and desktop behavior, separating physical checks.
 - [ ] 1.6 Supply beta notes, installation, known limits, backup and rollback guidance.
 - [ ] 1.7 Rehearse on develop, tag the approved revision, verify publication and public downloads.
