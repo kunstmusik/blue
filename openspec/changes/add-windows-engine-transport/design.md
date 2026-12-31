@@ -47,7 +47,7 @@ A bearer token in a command would leave the event channel exposed. The existing 
 
 ## Installed Windows loopback check
 
-The hosted Windows packaging job first runs the existing fresh-profile installer and desktop checks, then uploads the verified EXE. Before the VM retires, use the installed engine and client DLL for the same two exact Rust host tests as the acoustic matrix. Use explicit paths for the version and revision that were installed. The existing stock Csound setup supplies the runtime. Keep failures visible and check for surviving engine children even after test failures. Never terminate unrelated processes.
+The hosted Windows packaging job first runs the existing fresh-profile installer and desktop checks, then uploads the verified EXE. Before the VM retires, use the installed engine and client DLL for the same named Rust host tests as the acoustic matrix. Use explicit paths for the version and revision that were installed. The existing stock Csound setup supplies the runtime. Keep failures visible and check for surviving engine children even after test failures. Never terminate unrelated processes.
 
 This tests the delivered payload with the checkout's Rust host harness. The packaged app separately checks path selection without overrides. GUI playback, physical devices and shipping approval remain separate. No new dependencies or distributed files.
 
@@ -56,3 +56,7 @@ This tests the delivered payload with the checkout's Rust host harness. The pack
 Original work in the existing Rust, MIT engine and engine-client, and GPL-3.0-or-later Electron application scopes. The initial transport changed only Rust. Authentication updates the shared engine and both clients. No new Node service, JS dependency, Rust crate, OS binding or project format change.
 
 The existing [vcpkg baseline](../../../native/blue-engine/vcpkg.json) builds [libzmq 4.3.5](https://github.com/zeromq/libzmq/tree/v4.3.5) with [libsodium 1.0.22](https://github.com/jedisct1/libsodium/tree/1.0.22-RELEASE) statically linked. Its permissive ISC terms require preserving the [copyright and permission notice](../../../LICENSES/libsodium-ISC.txt) in both distributions. Keep the existing MPL source and notice obligations. Unix builds need autoconf, autoconf-archive, automake and libtool. The GPUI host still loads a separately supplied libzmq 4.3.5.
+
+## Phase 419 simultaneous owners
+
+Expand the original two tests to three in the shared verification action. Run two owner sessions at once with identical project, pass and control IDs. Compare independent Master peaks and captured stereo before and after a gain change, then stop one owner, change the survivor and ensure the retired recording stays unchanged. Verify each named result and the exact count. Keep physical driver teardown, installed application input and unrelated-client checks separate. This uses the existing test-only paced capture and the same stock engine and DLL workflow.

@@ -128,7 +128,7 @@ With the published app at `e9dc63e0e` and a separate release build of that exact
 
 ## Installed Windows loopback
 
-After the [installer workflow](../../../.github/workflows/desktop-packages.yml) verifies the fresh NSIS installation and uploads its EXE, the [shared action](../../../.github/actions/verify-rust-loopback/action.yml) takes the versioned installation’s blue-engine.exe and libzmq.dll. Stock Csound comes from the existing setup action. The [Rust tests](../../../rust/crates/blue-host/tests/loopback_tcp.rs) exercise two launches with stereo gain checks and an abruptly dropped Clips session. The checkout supplies the test executable. This is independent of the installed application's own path resolution check.
+After the [installer workflow](../../../.github/workflows/desktop-packages.yml) verifies the fresh NSIS installation and uploads its EXE, the [shared action](../../../.github/actions/verify-rust-loopback/action.yml) takes the versioned installation’s blue-engine.exe and libzmq.dll. Stock Csound comes from the existing setup action. The [Rust tests](../../../rust/crates/blue-host/tests/loopback_tcp.rs) exercise sequential playback and replay, an abruptly dropped Clips session and [simultaneous owners](#phase-419-concurrent-engine-owners). The checkout supplies the test executable. This is independent of the installed application's own path resolution check.
 
 The [Windows package job](https://github.com/kunstmusik/blue/actions/runs/52503808033/job/162432158090) at `303c03b04` passed after a fresh NSIS installation. The log identified both files under `Programs/Blue Test/0.1.0-303c03b0491f` with a separate stock Csound DLL. Both exact Rust cases passed and the final process scan reported no surviving engine at that path. Keep hardware, GUI device handling and negative cases in the [Windows tasks](../../changes/add-windows-engine-transport/tasks.md) open. Changing the package workflow also changes the keys for the dependency caches.
 
@@ -159,3 +159,9 @@ The [workflow tests](../../../scripts/validate-release-workflows.test.mjs) check
 ## Windows offline progress
 
 The [Phase 417 reader](evidence.md#phase-417-windows-progress-and-linux-cancellation) changes only the Windows offline stdout wait. Repeat the five manual series on the Windows build and check shutdown with a writer left open. Distinguish reported progress before a click from progress during simulated delivery. Linux and macOS keep their interruptible stream.
+
+## Phase 419 Concurrent engine owners
+
+The shared action requires all three named cases, including the new concurrent playback check. Two independent launches use the same project, pass and control IDs. Their gains start at −9 and −21 dB. A subsequent −15 dB write to the first must leave the second at −21 dB. After the first stops, the survivor returns to −9 dB and the first capture must remain byte-identical. Both channels must match the expected ratios within 1% in the PCM and advancing Master meter readings. A second write while both run prevents a later initialization from masking a change to the wrong owner.
+
+All three passed on Apple silicon with Csound 7.1, libzmq and paced null output. Focused Clippy, 39 workflow tests and 102 contract checks passed. The installed Windows job still needs to run the third case and check for surviving processes. The earlier Windows runs above covered two cases. Physical drivers, device loss, desktop interaction and unrelated-client checks remain separate.

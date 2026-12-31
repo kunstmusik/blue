@@ -10,7 +10,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Require both Rust loopback cases with Csound 7 and CURVE
+    - name: Require all three Rust loopback cases with Csound 7 and CURVE
       id: loopback_tests
       if: ${{ !cancelled() }}
       env:
@@ -39,6 +39,7 @@ runs:
         # blue-host checks zmq_version == 4.3.5 and requires CURVE for TCP.
         cases=(
           loopback_tcp_playback_controls_meters_and_clean_teardown
+          loopback_tcp_concurrent_owners_keep_controls_and_meters_independent
           loopback_tcp_clips_launch_revision_and_forced_drop_teardown
         )
         log="$RUNNER_TEMP/rust-loopback.log"
@@ -46,7 +47,7 @@ runs:
         for name in "${cases[@]}"; do
           grep -Fx "test $name ... ok" "$log"
         done
-        grep -F 'test result: ok. 2 passed; 0 failed; 0 ignored;' "$log" >> "$GITHUB_STEP_SUMMARY"
+        grep -F 'test result: ok. 3 passed; 0 failed; 0 ignored;' "$log" >> "$GITHUB_STEP_SUMMARY"
     - name: Check for a surviving Windows loopback engine
       id: loopback_cleanup
       if: ${{ !cancelled() && runner.os == 'Windows' }}

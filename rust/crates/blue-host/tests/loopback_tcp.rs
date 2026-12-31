@@ -2,7 +2,8 @@
 #![cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 
 use blue_data::project::{
-    PreparedClip, PreparedClipEvent, PreparedClipScore, ProjectDocument, ScheduledTempoPoint,
+    EnginePlan, PreparedClip, PreparedClipEvent, PreparedClipScore, ProjectDocument,
+    ScheduledScore, ScheduledTempoPoint,
 };
 use blue_host::engine::{
     ClipGrid, ClipLaunch, ClipResultCode, ClipSessionState, ClipTicket, EngineConfig,
@@ -118,98 +119,139 @@ fn applied_clip(session: &mut EngineSession, ticket: ClipTicket) {
     assert_eq!(effect.receipt.code, ClipResultCode::Applied, "{effect:?}");
 }
 
-#[test]
-#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null backend"]
-fn loopback_tcp_playback_controls_meters_and_clean_teardown() {
-    let xml = include_str!("../../../fixtures/scheduled-parameter-mixer.blue").replace(
-        "<enabled>true</enabled><extraRenderTime>",
-        "<enabled>true</enabled><enableMeters>true</enableMeters><extraRenderTime>",
-    );
-    let mut doc = ProjectDocument::default();
-    let loaded = doc.load_xml(&xml, "loopback-mixer.blue", "loopback-mixer");
-    assert!(loaded.ok, "{loaded:?}");
-    let plan = blue_host::compile_playback_observed(
-        &doc,
-        &Default::default(),
-        blue_data::project::CsdOptions {
-            emit_metering: true,
-        },
-    )
-    .0
-    .unwrap();
-    let score = doc.prepare_scheduled_score_with(true).unwrap();
-    let bindings = plan
-        .playback
-        .meter_binding_map
-        .as_ref()
-        .expect("fixture enables mixer meters");
-    let manifest = format!(
-        "1:{}:{}",
-        bindings.nchnls,
-        bindings
-            .entries
-            .iter()
-            .map(|entry| entry.csd_key.as_str())
-            .collect::<Vec<_>>()
-            .join(",")
-    );
+struct MeteredScore {
+    plan: EnginePlan,
+    score: ScheduledScore,
+    manifest: String,
+    master_level: String,
+}
 
-    let capture = Capture::new("scheduled");
-    let play_and_stop = |file: &str, id, gain_db| {
-        let mut config = capture.config(file);
-        config.shared_meters = Some(manifest.clone());
-        config.project = Some(blue_host::engine::ProjectOutput {
-            meter_manifest: None,
-        });
+impl MeteredScore {
+    fn new() -> Self {
+        let xml = include_str!("../../../fixtures/scheduled-parameter-mixer.blue").replace(
+            "<enabled>true</enabled><extraRenderTime>",
+            "<enabled>true</enabled><enableMeters>true</enableMeters><extraRenderTime>",
+        );
+        let mut doc = ProjectDocument::default();
+        let loaded = doc.load_xml(&xml, "loopback-mixer.blue", "loopback-mixer");
+        assert!(loaded.ok, "{loaded:?}");
+        let plan = blue_host::compile_playback_observed(
+            &doc,
+            &Default::default(),
+            blue_data::project::CsdOptions {
+                emit_metering: true,
+            },
+        )
+        .0
+        .unwrap();
+        let score = doc.prepare_scheduled_score_with(true).unwrap();
+        let bindings = plan
+            .playback
+            .meter_binding_map
+            .as_ref()
+            .expect("fixture enables mixer meters");
+        let manifest = format!(
+            "1:{}:{}",
+            bindings.nchnls,
+            bindings
+                .entries
+                .iter()
+                .map(|entry| entry.csd_key.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
 
-        let mut session =
-            EngineSession::start_scheduled_with_plan(config, &score, &plan, id).unwrap();
-        let launch = session.launch_name().to_owned();
-        assert!(launch.starts_with("blue-"));
-
+        assert_eq!(bindings.nchnls, 2);
+        assert_eq!(bindings.entries.last().unwrap().csd_key, "sub_Master");
         let master_level = plan
             .controls
             .iter()
             .find(|control| control.parameter_id == "master-level")
-            .expect("master-level control binding");
-        session
-            .write_controls(vec![(master_level.channel.clone(), gain_db)])
-            .unwrap();
-
-        let deadline = Instant::now() + Duration::from_secs(6);
-        // Only the constant-gain sine sounds before beat 9. Allow 250 ms
-        // after the write and note onset, then measure the next 250 ms.
-        let written = session.scheduled_state().unwrap();
-        assert_eq!(written.sample_rate, 48_000.);
-        let start = written.frame.max(written.origin_frame) + 12_000;
-        let end = start + 12_000;
-        let mut played_window = false;
-        let mut saw_meters = false;
-        while Instant::now() < deadline {
-            let state = session.scheduled_state().unwrap();
-            played_window = state.transport == ScheduledTransport::Playing
-                && state.beat >= 0.5
-                && state.frame >= end;
-            assert!(state.beat < 9., "measurement crossed the second attack");
-            if let Some(window) = state.meters
-                && !window.lanes.is_empty()
-            {
-                saw_meters = true;
-            }
-            if played_window && saw_meters {
-                break;
-            }
-            thread::sleep(Duration::from_millis(15));
+            .expect("master-level control binding")
+            .channel
+            .clone();
+        Self {
+            plan,
+            score,
+            manifest,
+            master_level,
         }
-        assert!(
-            played_window,
-            "expected Playing through the measurement window over loopback TCP"
-        );
-        assert!(saw_meters, "expected advisory meters over loopback TCP");
+    }
 
+    fn play(&self, capture: &Capture, file: &str, id: u64) -> EngineSession {
+        let mut config = capture.config(file);
+        config.shared_meters = Some(self.manifest.clone());
+        config.project = Some(blue_host::engine::ProjectOutput {
+            meter_manifest: None,
+        });
+        let session =
+            EngineSession::start_scheduled_with_plan(config, &self.score, &self.plan, id).unwrap();
+        assert!(session.launch_name().starts_with("blue-"));
+        session
+    }
+
+    fn gain(&self, session: &mut EngineSession, db: f64) {
+        session
+            .write_controls(vec![(self.master_level.clone(), db)])
+            .unwrap();
+    }
+}
+
+struct Reading {
+    frames: std::ops::Range<usize>,
+    sequence: u64,
+    peak: [f32; 2],
+}
+
+fn measurement_start(session: &mut EngineSession) -> u64 {
+    // Only the constant-gain sine sounds before beat 9. Allow 250 ms
+    // after the write and note onset, then measure the next 250 ms.
+    let written = session.scheduled_state().unwrap();
+    assert_eq!(written.sample_rate, 48_000.);
+    written.frame.max(written.origin_frame) + 12_000
+}
+
+fn measure(session: &mut EngineSession, start: u64) -> Reading {
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let end = start + 12_000;
+    while Instant::now() < deadline {
+        let state = session.scheduled_state().unwrap();
+        assert!(state.beat < 9., "measurement crossed the second attack");
+        if state.transport == ScheduledTransport::Playing
+            && state.beat >= 0.5
+            && state.frame >= end
+            && let Some(window) = state.meters
+        {
+            // Source and Master are stereo. Read the latest peak, not
+            // the interval maximum which can include an earlier gain.
+            assert_eq!(window.lanes.len(), 4);
+            let peak = [window.lanes[2][1], window.lanes[3][1]];
+            assert!(peak.iter().all(|&v| v.is_finite() && v > 0.), "{window:?}");
+            return Reading {
+                frames: start as usize..end as usize,
+                sequence: window.sequence,
+                peak,
+            };
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    panic!("expected Playing and live meters after the loopback measurement window");
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null backend"]
+fn loopback_tcp_playback_controls_meters_and_clean_teardown() {
+    let mixer = MeteredScore::new();
+    let capture = Capture::new("scheduled");
+    let play_and_stop = |file: &str, id, gain_db| {
+        let mut session = mixer.play(&capture, file, id);
+        let launch = session.launch_name().to_owned();
+        mixer.gain(&mut session, gain_db);
+        let start = measurement_start(&mut session);
+        let reading = measure(&mut session, start);
         session.stop().expect("explicit Stop and worker retirement");
         let pcm = fs::read(capture.0.join(file)).unwrap();
-        let rms = settled_stereo_rms(&pcm, start as usize..end as usize);
+        let rms = settled_stereo_rms(&pcm, reading.frames);
         (launch, pcm, rms)
     };
 
@@ -229,6 +271,58 @@ fn loopback_tcp_playback_controls_meters_and_clean_teardown() {
         fs::read(capture.0.join("scheduled.pcm")).unwrap() == retired,
         "replay changed the retired capture"
     );
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null backend"]
+fn loopback_tcp_concurrent_owners_keep_controls_and_meters_independent() {
+    let mixer = MeteredScore::new();
+    let capture = Capture::new("concurrent");
+    // Use identical project, pass and channel identities in both launches.
+    let mut first = mixer.play(&capture, "first.pcm", 1);
+    let mut second = mixer.play(&capture, "second.pcm", 1);
+    assert_ne!(first.launch_name(), second.launch_name());
+    mixer.gain(&mut first, -9.);
+    mixer.gain(&mut second, -21.);
+    // Start both measurement windows together to stay before beat 9.
+    let paired = |a: &mut EngineSession, b: &mut EngineSession| {
+        let starts = (measurement_start(a), measurement_start(b));
+        (measure(a, starts.0), measure(b, starts.1))
+    };
+    let (loud, quiet) = paired(&mut first, &mut second);
+    // A second write to the first owner must not reach its peer. The
+    // initial -21 dB write could otherwise mask that direction of leakage.
+    mixer.gain(&mut first, -15.);
+    let (changed, unchanged) = paired(&mut first, &mut second);
+    assert!(changed.sequence > loud.sequence && unchanged.sequence > quiet.sequence);
+    first.stop().unwrap();
+    let retired = fs::read(capture.0.join("first.pcm")).unwrap();
+
+    mixer.gain(&mut second, -9.);
+    let start = measurement_start(&mut second);
+    let recovered = measure(&mut second, start);
+    assert!(recovered.sequence > unchanged.sequence);
+    second.stop().unwrap();
+    assert!(fs::read(capture.0.join("first.pcm")).unwrap() == retired);
+    let survivor = fs::read(capture.0.join("second.pcm")).unwrap();
+    let baseline = settled_stereo_rms(&retired, loud.frames);
+    for (label, pcm, reading, delta_db) in [
+        ("second", &survivor, quiet, -12.),
+        ("first changed", &retired, changed, -6.),
+        ("second unchanged", &survivor, unchanged, -12.),
+        ("survivor after Stop", &survivor, recovered, 0.),
+    ] {
+        let rms = settled_stereo_rms(pcm, reading.frames);
+        let expected = 10_f64.powf(delta_db / 20.);
+        for lane in 0..2 {
+            let audio = rms[lane] / baseline[lane];
+            let meter = f64::from(reading.peak[lane] / loud.peak[lane]);
+            assert!(
+                (audio / expected - 1.).abs() < 0.01 && (meter / expected - 1.).abs() < 0.01,
+                "{label} lane {lane}: PCM ratio {audio}, Master peak ratio {meter}, expected {expected}"
+            );
+        }
+    }
 }
 
 fn settled_stereo_rms(pcm: &[u8], window: std::ops::Range<usize>) -> [f64; 2] {

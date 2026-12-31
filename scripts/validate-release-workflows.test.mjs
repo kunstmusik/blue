@@ -905,7 +905,7 @@ test('Windows headless results require an unfiltered run and report the counts',
   assert.notEqual(cargoResult(full, summary.replace('0 filtered', '7 filtered')), 0);
 });
 
-test('Rust loopback requires both named ignored cases to run serially and pass', () => {
+test('Rust loopback requires all three named ignored cases to run serially and pass', () => {
   const { steps } = loopback.runs;
   const loop = steps.find((step) => step.id === 'loopback_tests');
   assert.match(
@@ -917,9 +917,9 @@ test('Rust loopback requires both named ignored cases to run serially and pass',
     'utf8',
   );
   const names = Array.from(source.matchAll(/^fn (loopback_tcp_\w+)\(\)/gm), ([, name]) => name);
-  assert.equal(names.length, 2);
+  assert.equal(names.length, 3);
   const output = names.map((name) => 'test ' + name + ' ... ok');
-  output.push('test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;');
+  output.push('test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;');
   const passed = output.join('\r\n');
   const expectedArgs = [
     'test',
@@ -946,7 +946,7 @@ test('Rust loopback requires both named ignored cases to run serially and pass',
     }
   }
   assert.notEqual(cargoResult(loop, passed, 1), 0);
-  assert.notEqual(cargoResult(loop, passed.replace('2 passed', '0 passed')), 0);
+  assert.notEqual(cargoResult(loop, passed.replace('3 passed', '0 passed')), 0);
   for (const name of names) assert.notEqual(cargoResult(loop, passed.replace(name, 'other')), 0);
   assert.notEqual(cargoResult(loop, passed.replace('... ok', '... ignored')), 0);
 });
