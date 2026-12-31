@@ -11,6 +11,7 @@ import {
   CMD_PROJECT_INPUT_BATCH,
   EngineClient,
   EngineCurve,
+  type EngineStateSnapshot,
   type ProjectPerformanceReceipt,
 } from '@blue/engine-client';
 import { expect, it, vi } from 'vite-plus/test';
@@ -156,10 +157,33 @@ it.runIf(Boolean(required || enginePath))(
       /* Connection below also fails on early child exit. */
     });
     child.stdin.end(curve.takeBootstrap());
+    const states: EngineStateSnapshot[] = [];
+    const unsubscribe = client.onEngineState((state) => states.push(state));
     try {
       await client.connect();
       const owner = { name, hasLegacyReadySignal: () => false };
-      expect(await client.createEngine(owner)).toMatchObject({ ok: true });
+      // Request replies can precede subscription delivery. Only cycle this
+      // disposable owner during setup. Keep all commands outside the event wait.
+      let ready: EngineStateSnapshot | undefined;
+      const deadline = performance.now() + 5000;
+      for (let attempt = 0; attempt < 10 && performance.now() < deadline; attempt++) {
+        if (attempt > 0) expect(await client.destroyEngine()).toMatchObject({ ok: true });
+        expect(await client.createEngine(owner)).toMatchObject({ ok: true });
+        const current = await client.getEngineState();
+        expect(current).toMatchObject({
+          ok: true,
+          state: { state: 'ready', engineCreated: true },
+        });
+        const until = Math.min(deadline, performance.now() + 250);
+        const matchingReady = () =>
+          states.find((state) => state.sequence === current.state!.sequence);
+        await vi.waitUntil(() => matchingReady() !== undefined || performance.now() >= until);
+        ready = matchingReady();
+        if (!ready) continue;
+        expect(ready).toEqual(current.state);
+        break;
+      }
+      if (!ready) throw new Error('Owner did not receive its ready state notification.');
       for (const authenticatedProtocol of [false, true]) {
         const request = new Request();
         const subscriber = new Subscriber();
@@ -189,20 +213,28 @@ it.runIf(Boolean(required || enginePath))(
           await vi.waitFor(() => expect(denied).toHaveBeenCalledTimes(2), { timeout: 5000 });
           expect(connected).toHaveBeenCalledTimes(2);
           expect(admitted).not.toHaveBeenCalled();
-          expect(await client.getEngineState()).toMatchObject({
-            ok: true,
-            state: { engineCreated: true },
-          });
+          const current = await client.getEngineState();
+          expect(current.ok).toBe(true);
+          expect(current.state).toEqual(ready);
         } finally {
           request.close();
           subscriber.close();
         }
       }
-      const changed = vi.fn();
-      client.onEngineState(changed);
+      const destroyedSequence = ready.sequence + 1;
+      states.length = 0;
       expect(await client.destroyEngine()).toMatchObject({ ok: true });
-      await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+      const destroyed = await vi.waitUntil(() =>
+        states.find((state) => state.sequence === destroyedSequence),
+      );
+      expect(destroyed).toMatchObject({
+        state: 'empty',
+        stopReason: 'destroyed',
+        engineCreated: false,
+        running: false,
+      });
     } finally {
+      unsubscribe();
       await client.disconnect(false);
       child.kill();
       await exited;

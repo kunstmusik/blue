@@ -17,3 +17,7 @@ No visible change. CI branch selection, workflow guards and qualification eviden
 ## Constitution and license review
 
 Original workflow tests and documentation in the existing repository scope. No runtime, build or packaging dependencies, new Node sites, copied code, assets, license changes or distribution changes. No change to authored data, history, desktop behavior or release defaults.
+
+## CI correction
+
+The final branch run missed the owner notification after successful engine destruction on Apple silicon. Request replies and subscription delivery are independent. Establish state delivery on the legitimate local test owner before the final observation and verify the specific destroyed state. Keep the existing assertions and full job matrix. This is original test code in the existing GPL-3.0-or-later application scope with no runtime or dependency change.
