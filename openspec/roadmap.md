@@ -1128,7 +1128,7 @@ Verify the base, candidate SHA, hosted checks, four tester downloads, stock Csou
 
 ### Phase 408 — Prepare the workflow transition (integration 397)
 
-Carry the disposable exFAT test onto trusted develop pushes. Retain the existing branch, PR and installer coverage. Validate the workflow and PowerShell guards together and verify the updated push.
+Carry the disposable exFAT test onto trusted develop pushes. Retain the existing branch, PR and installer coverage. The [updated branch push](specs/rust-development/evidence.md#phase-409-integration-handoff) passed, including the guarded virtual disk check.
 
 ### Phase 409 — Draft integration PR (integration 398)
 
