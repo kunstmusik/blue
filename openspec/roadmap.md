@@ -1196,7 +1196,7 @@ The [manual](../docs/manual/README.md) covers Rust setup, the first project, aud
 
 ### Phase 424 — Simulated Cancel dispatch
 
-[The Cancel study](specs/rust-development/evidence.md#phase-424-simulated-cancel-dispatch) isolated the cost of completing a GPUI update between the two simulated events. With live lookup and no explicit waits, combining the events reduced median request time on Apple silicon from 3991 to 66 µs. Preserve the original five series, separate controls, integrity checks and installed input qualification.
+[The Cancel study](specs/rust-development/evidence.md#phase-424-simulated-cancel-dispatch) isolated the cost of completing a GPUI update between the two simulated events. With live lookup and no explicit waits, combining the events reduced median request time on Apple silicon from 3991 to 66 µs. Single-update delivery caught all measured windows on [Linux and Windows](specs/rust-development/evidence.md#linux-and-windows-dispatch-results). Both original timing controls failed. All retry checks passed. Keep installed input qualification separate.
 
 ### Phase 425 — Installed first edit
 

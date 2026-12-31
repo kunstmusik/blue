@@ -1644,6 +1644,25 @@ With both waits, the intervals before lookup, in lookup, in the mouse-down updat
 
 Local verification passed all 3,047 ordinary desktop tests with 300 opt-in tests ignored, Clippy, the linked debug build and the zoom probe in a disposable checkout. The macOS linker warned about compact unwind table size. The three driver tests, governance, OpenSpec and parity checks passed. Independent review matched all 437 timing rows to their logs.
 
+### Linux and Windows dispatch results
+
+[All 460 attempts](phase424-platforms.csv) used debug desktops at `0b367410d`, Rust 1.101.0 and the ten-series procedure above. Linux used blue-linux and the [Phase 417 engine](#phase-417-windows-progress-and-linux-cancellation) with Csound SHA-256 `9e3e4d702ff03e447f666ef6c61158dccb62bca0472b0933514073c1097e67ee`. The [Windows Server 2022 job](https://github.com/kunstmusik/blue/actions/runs/53030731229/job/164206224794) built engine SHA-256 `f1373fcaeb1fde95064309fe29e7d552b6ca8bdcacc18e147f658531c33383f4` and used Csound `83128e2d1a1d42d4b0643553daee5709e2ba55145b9f522e8609660faefe96e4`. The CSV uses the Apple silicon schema. Wall timestamps are microseconds from the trial clock origin and audio positions are parsed progress in audio microseconds. Blank values indicate unavailable observations.
+
+Both diagnostics **failed the original series and all four separate-update controls**. Every missed window reached the reported audio end during dispatch. None had reached it when the helper started. Counts include 111 Linux and 115 Windows misses across warmups and measurements. The Linux before-only and between-only controls each missed 19/20 measured attempts and 2/3 warmups. The other failing series missed all 23 attempts. The single-update, prelocated, stacked, one-frame and held-publication series passed on both hosts. All 460 attempts verified competing bytes, cleanup, project state and stereo retry audio.
+
+Times below are microseconds across 20 measured attempts per row, including misses. Request and helper return start at helper entry. Cleanup starts at the request. All columns except p95 and misses are medians.
+
+| Host    | Delivery      | Request | Request p95 | Helper return | Cleanup | Misses |
+| ------- | ------------- | ------: | ----------: | ------------: | ------: | -----: |
+| Linux   | Original      | 10438.5 |       15920 |         20467 |   51160 |     20 |
+| Linux   | Neither wait  |   10452 |       11624 |         20565 |   51133 |     20 |
+| Linux   | Single update |   149.5 |         161 |         10385 |   51450 |      0 |
+| Windows | Original      | 10013.5 |       13135 |       18552.5 |   42499 |     20 |
+| Windows | Neither wait  |   10055 |       13778 |         18575 |   42970 |     20 |
+| Windows | Single update |     202 |         270 |         12050 |   46362 |      0 |
+
+With neither wait the mouse-down update took 10375 µs on Linux and 9977.5 µs on Windows. Live lookup took 10 and 12 µs. In one update, median audio progress through request was 0.24 and 0.28 seconds respectively. The request now precedes most of the simulated UI work. In the single-update series the median interval from request to child reap was 1.65 ms on Linux and 3.56 ms on Windows. From the same request to observed desktop cleanup the medians were 51.45 and 46.36 ms respectively. No production input or engine behavior changed. The controls remain diagnostic failures, separate from the [ordinary Windows desktop suite](https://github.com/kunstmusik/blue/actions/runs/53030707879/job/164206139609).
+
 ## Phase 425 Installed first edit
 
 Use the [first-edit driver](../../../scripts/performance/linux-packaged-first-edit.py) on the [Phase 422 package and fixture](#phase-422-installed-beta-workload). This original GPL-3.0-or-later diagnostic reuses existing tools. It changes no app, dependencies, permissions or distribution. Keep timing opt-in. Run separately from compilation and other performance work.

@@ -4,6 +4,8 @@ Source baseline `7ccd58da3` (through Phase 113). This review covers Blue-owned R
 
 ## Open platform gaps
 
+- **Cancel input.** [Phase 424](evidence.md#phase-424-simulated-cancel-dispatch) separates test-client delivery from worker and file cleanup on three hosts. Time an installed click with physical input and a trace of the engine's last synthesized block to qualify those boundaries.
+
 - **Installed first edit.** [Phase 425](evidence.md#installed-linux-measurements) used Xvfb and software Vulkan. Repeat the balanced cache and input conditions in an isolated account with authorized native graphics access. Calibrate the display independently and trace presentation, renderer CPU activity and shortcut delivery. Keep cache state and all raw trials.
 
 - **Linux prompt choices.** [Phase 244b](../desktop-workbench/evidence.md#phase-244b-linux-prompt-choices) exercised the stock fallback and production prompt on a macOS test host. Repeat Cancel, Don’t Save and Save with mouse and keyboard on X11 and Wayland over dirty Score editors, including long paths, concurrent warnings and Quit. Recheck native macOS and Windows prompts separately.
