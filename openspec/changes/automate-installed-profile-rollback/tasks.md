@@ -5,6 +5,7 @@
 - [x] 1.3 Document the procedure and test platform paths, readiness and rejection without desktop input.
 - [x] 1.4 Exercise verified Apple silicon payloads and record package identities and limits.
 - [ ] 1.5 Exercise verified Windows payloads in a disposable Windows session and record limits.
+- [x] 1.6 Automate the [disposable Windows installer rehearsal](../../../scripts/performance/README-installed-profile-rollback.md#disposable-windows-installer-rehearsal) and test rejection of untrusted sources, failed installer jobs, digest mismatches and occupied profiles. Keep 1.5 open until Windows startup and recovery pass.
 
 ## Delivery
 

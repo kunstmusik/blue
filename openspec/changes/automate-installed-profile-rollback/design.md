@@ -15,3 +15,7 @@ No visible change. Only opt-in package verification tooling and instructions cha
 ## Constitution and license review
 
 Original GPL-3.0-or-later tooling uses project-owned helpers, existing pinned fixtures and Python standard library services. No changed runtime, build or packaging dependencies, OS bindings, Node helpers, notices or bundled material. Preserve canonical XML and host ownership. No script permissions or audio execution. Keep source checks, native results and unrun paths distinct.
+
+## Phase 418 — Windows installer rehearsal
+
+Only a manual dispatch on the repository's develop branch may install the two packages in a disposable GitHub-hosted Windows profile. Verify the public beta.8 hash from Phase 416 and the tester artifact from a trusted Develop push with a successful Windows installer job. Require a commit-specific filename, matching SHA-256 and fresh installation roots before running either silent installer. Reuse the package verifier and the four-launch probe. Report the Windows job and the overall source run independently. Refuse missing graphical startup evidence. The two packages coexist for the duration of the job and disappear with the VM. System replacement, machine-wide migration and ordinary Quit remain outside this check.

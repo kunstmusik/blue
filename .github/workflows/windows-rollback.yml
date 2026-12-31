@@ -1,0 +1,42 @@
+name: Windows installed profile rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Develop push run ID with a successful Windows installer job
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  rollback:
+    if: github.repository == 'kunstmusik/blue' && github.ref == 'refs/heads/develop'
+    runs-on: windows-2022
+    timeout-minutes: 12
+    env:
+      BLUE_CANDIDATE_RUN: ${{ inputs.run }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Identify the verified Develop installer
+        id: candidate
+        env:
+          BLUE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: python -I -B scripts/performance/windows-rollback.py select
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run }}
+          name: ${{ steps.candidate.outputs.name }}
+          skip-decompress: true
+          path: installers
+      - name: Verify both installers, install side by side and exercise recovery
+        env:
+          BLUE_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python -I -B scripts/performance/windows-rollback.py exercise

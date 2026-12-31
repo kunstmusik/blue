@@ -16,6 +16,18 @@ py -3 -I scripts/performance/installed-profile-rollback.py 'C:\Trials\Old\Blue.e
 
 For Linux retain [the X11 rehearsal](linux-packaged-rollback.py). To run deterministic checks without packages or a display, use `python3 -I -B -m unittest discover -s scripts/performance -p 'test_*rollback.py'`.
 
+## Disposable Windows installer rehearsal
+
+After a trusted Develop push, select its numeric Actions run ID. Dispatch the read-only [Windows rollback workflow](../../.github/workflows/windows-rollback.yml) from `develop`.
+
+```sh
+gh workflow run windows-rollback.yml --ref develop -f run=RUN_ID
+```
+
+The job accepts a successful Windows installer job from a `kunstmusik/blue` Develop push, even if an unrelated job failed. Choose a revision newer than beta.8 with an unexpired tester EXE. The workflow verifies its commit-specific name and Actions digest and the [public beta.8 digest](../../openspec/specs/rust-development/evidence.md#phase-416--beta8-publication) before running either installer. A fresh hosted Windows VM installs Blue Beta and Blue Test side by side and runs the package checks before the four launches below. The VM owns both installations and is discarded afterwards. Do not run the installer wrapper locally.
+
+Retain the run URL, source revisions, installer hashes and probe JSON from the job log. A failure to start a graphical desktop is an unqualified result. The workflow exercises profile upgrade and rollback between side-by-side packages. It does not replace an existing installation or test an account upgrade, graceful Windows Quit or Electron beta.7.
+
 ## What counts as a pass
 
 Keep the JSON output with both package revisions and verify the two executable digests. Require exit zero and `status` equal to `ok`. Failed runs retain the temporary directory with application logs and report the failing stage. Inspect only that directory before disposing of it. Invalid command arguments or unreadable executables fail before creating a trial.
