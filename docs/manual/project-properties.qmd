@@ -13,19 +13,16 @@ the composition rather than Csound code.
 
 ## Realtime
 
-Set the project sample rate, `ksmps`, channel count, and optional `0dbfs`
-value for realtime playback. **Use Audio Out/In** and **Use MIDI In/Out**
-control which I/O the project requests. The **Note Amps**, **Out Of Range**,
-**Warnings**, and **Benchmark** switches control Csound's message level.
+Set the project sample rate, `ksmps`, channel count and optional `0dbfs`
+value for realtime playback. **Project → Generate Realtime CSD to Screen**
+shows the generated header. The disk preview uses separate project settings.
+Leave **Complete Override** off for an ordinary project.
 
-**Advanced Settings** adds Csound option flags. **Complete Override** uses
-that text as the real-time Csound option list instead of Blue's normal
-audio/MIDI, device, buffer, and message-level options. Add any required driver
-and device flags to the override. The project's sample rate, `ksmps`, channel
-count, and `0dbfs` remain in the generated CSD orchestra header. **Project →
-Generate CSD to Screen** shows that header but not the real-time launch
-options. Without an override, device and buffer choices come from
-[Settings](settings.qmd).
+Choose project playback output in
+[Settings → Realtime Render](settings.qmd#realtime-render). To play a
+controller through Blue, enable it in [Settings → MIDI](settings.qmd#midi)
+and check [MIDI Mapping](blue-live.qmd#midi-input-routing). The project’s
+Csound MIDI switches do not connect a controller to Blue.
 
 ## Disk Render
 
@@ -49,7 +46,7 @@ the project refers to the source files. Changing this setting does not move
 assets imported earlier, so verify their paths when sharing the project.
 
 The **Clojure** tab lists project libraries by dependency coordinates and
-version. Blue loads these dependencies for the project's Clojure content
-before evaluation and rendering. Keep the list aligned with the dependencies
+version. Review the listed libraries, versions and repositories before you
+approve a download. Declaring a dependency grants no permission to run scripts. Keep the list aligned with the dependencies
 expected by that content; use **Add Library**, **Move Up**, **Move Down**, and
 **Remove** to maintain it.

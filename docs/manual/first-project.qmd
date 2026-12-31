@@ -1,64 +1,60 @@
 # First project
 
-This short project makes a sine tone from one instrument and one score event.
-Install [Csound 7](installation.qmd) before the final render. You can do the
-editing and inspect the generated CSD without starting Csound.
+Make a sine tone with one instrument and one score event. You can edit and
+inspect the generated CSD before installing [Csound 7](installation.qmd).
+This exercise assumes the default stereo project with the mixer enabled
+and `0dbfs` set to `1`.
 
 ## Create and save the project
 
-1. Choose **File → New Project**. The new project has an empty Orchestra and a
-   Score with a Track layer that can hold SoundObjects or audio clips.
-2. Choose **File → Save as...**, choose a location, and save the `.blue` file.
-   Save again as you work with **File → Save**.
+1. Choose **New Project** on the welcome screen or **File → New Project**.
+   With default settings, **Untitled** has an empty Orchestra and one
+   blank Track.
+2. Choose **File → Save As…** and save the `.blue` file in a new folder.
 
 ## Add an instrument
 
-1. Open the **Orchestra** panel. If it is hidden, choose it from **Window →
-   Editors**.
-2. Click **+ Add → Generic Instrument**. In the new row, set **Instr ID** to
-   `1` if it has another value. The ID connects the instrument to score events.
-   You can also give it a name such as `Sine tone`.
-3. Select the row. On the **Instrument** tab, replace the editor contents with:
+1. Open **Window → Editors → Orchestra** (**Cmd/Ctrl+2**).
+2. Click **+ Add → Generic Instrument**. Check that **Use** is enabled and
+   **Instr ID** is `1`.
+3. Select the row. On the **Instrument** tab, replace the body with the
+   following two lines. Blue supplies `instr` and `endin`.
 
    ```csound
-   aTone oscili p4, p5
-   outs aTone, aTone
+   aTone poscil p4, p5
+   blueMixerOut aTone, aTone
    ```
 
-   Blue supplies the `instr` and `endin` lines when it generates the CSD.
-   Here `p4` is amplitude and `p5` is frequency. See [Orchestra](orchestra.qmd)
-   for the other instrument types and editor tabs.
+4. Choose **Edit → Apply Project Edits**. The first line makes a sine
+   tone using `p4` for amplitude and `p5` for frequency. The second sends it
+   through the mixer on both channels.
 
 ## Add a score event
 
-1. In the **Score** panel, right-click near the start of the Track layer
-   and choose **Add SoundObject → GenericScore**.
-2. Double-click the new object to open its editor. Replace its score text with:
+1. Open **Score** (**Cmd/Ctrl+1**). Right-click an empty part of the Track
+   near its start and choose **Add SoundObject → GenericScore**.
+2. Click the block. In **Score Object Editor**, replace the score text with
 
    ```csound-sco
    i1 0 4 0.15 440
    ```
 
-   `i1` uses instrument ID `1`; the following values give the event's start,
-   duration, amplitude, and frequency. The start and duration are relative to
-   this SoundObject on the timeline. The new object is four beats long, matching
-   the event's duration. See [GenericScore](generic-score.qmd) for more event
-   examples and [SoundObjects](soundobjects.qmd) for how moving or resizing the
-   object changes its generated score.
+3. Choose **Edit → Apply Project Edits**, then **File → Save**.
+   The event calls instrument `1` at the start of the block for four beats,
+   with amplitude `0.15` and frequency `440` Hz.
 
 ## Inspect and render
 
-1. Choose **Project → Generate CSD to Screen**. Look for `instr 1` and the
-   score event. Its absolute start in the CSD includes the position where you
-   placed the GenericScore on the Track. If the instrument ID and the event's
-   `i` number differ, make them match before rendering.
-2. Save the project, then choose **File → Render to Disk**. The render dialog
-   reports progress and the output file. Listen to the result after it finishes.
-   You can also choose **Project → Render/Stop Project** or press **F9** for
-   realtime playback.
+1. Choose **Project → Generate CSD to Screen**. Look for instrument `1`
+   and its score event. The event's absolute start includes the block's
+   position on the timeline.
+2. Choose **Project → Rewind to Start**. Lower your listening volume,
+   then press **F9** to play. Press **F9** again to stop early.
+3. Choose **File → Render to Disk** and save to a new name such as
+   `first-tone.wav`. Wait for **Complete**. To render and listen in Blue,
+   choose **File → Render to Disk and Play** with another new filename.
 
-If Csound cannot start, check its installation and the **Realtime Render** or
-**Disk Render** sections of [Settings](settings.qmd). [Rendering](rendering.qmd)
-explains the other render and CSD commands.
-
-To explore a larger prepared project, choose **File → Open Example Project...**.
+If you hear nothing, check **Settings → Realtime Render → Check Engine and
+Csound** and **Audio Output**. See [Rendering](rendering.qmd) for progress,
+cancellation and troubleshooting. To try a larger project, choose **File →
+Open Example Project…**.

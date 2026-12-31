@@ -43,9 +43,13 @@ If FUSE is unavailable, run `APPIMAGE_EXTRACT_AND_RUN=1 ./blue-linux-x64-3.0.0-b
 
 Install double-precision [Csound 7](https://csound.com/download.html) and its plugins for playback and disk rendering. Blue Engine is included. Java-backed features require Java 17 or later. No Node.js installation is needed.
 
-Blue Beta keeps its settings in `desktop-settings.json` and leaves Electron's `program-settings.json` separate. Check your audio output, MIDI devices and routing. Start with **File → Open Example Project…**. Try Play, Stop, replay and a short render. Save a copy, close and reopen it before relying on the new version. Review permission prompts for scripts and external commands individually.
+Blue Beta keeps its settings in `desktop-settings.json` and leaves Electron's `program-settings.json` separate. Review permission prompts for scripts and external commands individually.
 
-Some manual chapters describe the Electron interface. Use the [Rust desktop guide](../apps/blue/README.md) for current controls. Physical audio, MIDI hot-plug, assistive technology and GPU behavior need broader device testing. A short render can complete before cancellation takes effect. Please [report issues](https://github.com/kunstmusik/blue/issues) with the version, OS, device, reproduction steps and any relevant diagnostics.
+1. Open **Settings → Realtime Render**. Choose **Check Engine and Csound**, then **Rescan Audio Devices**. Select your audio module and output, then click **Apply**.
+2. Choose **File → Open Example Project…**. Try Play, Stop and replay. For a short test, choose **File → Render to Disk** and select a new filename. Wait for **Complete** or **Cancelled** before trying again. Save a project copy, close it and reopen it.
+3. For hardware input, check your controller in **Settings → MIDI** and click **Apply**. Turn on **Project Audio**, select a playable Orchestra instrument and check **Focused Target** in **Window → Properties → MIDI Mapping**. **Always On** keeps compatible playback ready after Stop. Choosing it alone does not start audio.
+
+Some manual chapters describe the Electron interface. Use the [Rust desktop guide](../apps/blue/README.md) for current controls. Physical audio, MIDI hot-plug, assistive technology and GPU behavior need broader device testing. A short render can complete before cancellation takes effect. Please [report issues](https://github.com/kunstmusik/blue/issues) with the **Version** and **Build** from **About Blue**, OS, device, reproduction steps and any relevant diagnostics. The beta.8 release has no Git hash field. If you used a later development build, include its hash when available.
 
 ## Return to beta.7
 

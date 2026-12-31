@@ -1,91 +1,73 @@
 # Rendering and CSD output
 
-Blue combines the project's [Orchestra](orchestra.qmd) and
-[Score](score.qmd) into a Csound document, or CSD. Generating a CSD lets you
-inspect that result without playing audio. The managed Blue Engine runs
-Csound for realtime playback and disk output. [First project](first-project.qmd)
-walks through one complete render.
+Blue combines the project's [Orchestra](orchestra.qmd) and [Score](score.qmd)
+into a Csound document, or CSD. Use [First project](first-project.qmd) to
+try a short render.
 
-## Choose an output
+## Inspect the generated CSD
 
-| Command | Use it to |
-| --- | --- |
-| **Project → Generate CSD to Screen** | Inspect the disk-render version of the generated CSD. |
-| **Project → Generate Realtime CSD to Screen** | Inspect the realtime version, including its audio and MIDI options. |
-| **Project → Generate CSD to File** | Save the disk-render CSD for inspection or another Csound workflow. |
-| **Project → Render/Stop Project** (**F9**) | Start or stop realtime playback. The toolbar Play/Stop button also controls playback. |
-| **File → Render to Disk** | Write an audio file and show render progress. |
-| **File → Render to Disk and Play** | Render, then play the file in Blue's Audio File Player. |
-| **File → Render to Disk and Open** | Render, then run the configured open command or show the file in its folder. |
+Use **Project → Generate CSD to Screen** to inspect the disk version or
+**Generate Realtime CSD to Screen** for the realtime version. Apply pending
+drafts when prompted. Check instrument IDs and event times here, then edit
+the project to make corrections. **Project → Generate CSD to File…** saves
+the disk version to a new `.csd` file.
 
-Use **Generate CSD to Screen** when a note is missing, an instrument ID seems
-wrong, or you want to see how Blue translated SoundObjects into Csound score
-events. The generated text shows the result of the project; edit the Blue
-project rather than the displayed CSD to make a lasting change. Use the
-realtime CSD command when diagnosing a device or playback option; the plain
-CSD-to-screen and CSD-to-file commands use the disk profile.
+## Choose a range and play
 
-## Render a selection or a full project
+On the root Score ruler, click to set a start or drag to select a range.
+**Project → Rewind to Start** resets the range. For a full disk render
+regardless of selection, enable **Project Properties → Disk Render →
+Render Entire Project**.
 
-On the root Score ruler, click to set the render start and clear the end, or
-drag to set both ends of a range. The toolbar's **Selection** display shows
-start, end, and duration. **Rewind to Start** resets the range to the whole
-project. Ruler dragging follows the Score's snap value; hold Shift to place
-the boundary without snapping. The transport toolbar's **Loop rendering**
-button repeats a selected range during realtime playback.
+Choose **Project → Render/Stop Project** (**F9**) to start or stop playback.
+Use **Project → Toggle Loop Rendering** for repeated playback. On a shared
+transport, use **Pause** and **Resume** to continue the same performance.
+If playback is silent, check **Window → Output → Output**, then the audio
+output and engine in [Settings](settings.qmd#realtime-render).
 
-For a Score that Blue can schedule directly, the playhead wraps while
-the engine keeps running. A note can release and an echo can carry into
-the next pass. This works in both audio modes, including projects with
-only GenericScore or PianoRoll phrases on ordinary SoundObject layers.
-Projects that need Csound to perform the complete Score, such as a Global
-Score with additional instrument events, still restart at each repeat.
+## Project Audio
 
-In **Project Properties → Disk Render**, **Render Entire Project** ignores the
-selected range for disk CSD generation and renders from the beginning. Leave
-it off when you want the disk render to follow the Score selection.
+Click the toolbar's **Project Audio** power button to prepare live input
+while stopped. This manual choice keeps audio ready after **Stop** until
+you turn power off. Use **All Notes Off** to release held input notes while
+keeping the device connected.
 
-## Choose project and application render options
+Right-click the power button or use **Settings → Realtime Render → Project
+Audio Mode** to choose a preference for all projects.
 
-**Render on Play** opens the device on first use and releases it after the
-performance. **Always On** prepares project audio while the transport is
-parked. Use the toolbar's **Project Audio** power button to release the device
-or right-click it to change the app-wide mode. Playback uses the project's
-**Realtime** settings. Exports use its **Disk Render** settings.
+- **Render on Play** releases idle audio after playback unless you turned
+  power on manually.
+- **Always On** keeps a compatible shared Score or Clips session ready
+  after **Stop**. Opening a project or selecting this mode alone leaves
+  audio off. Independent Score playback still ends at Stop or completion.
 
-The **Project Properties** panel stores settings with the `.blue` project.
-Its **Realtime** tab has sample rate, `ksmps`, channel count, audio and MIDI
-input/output switches, message flags, `0dbfs`, and advanced flags. Its
-**Disk Render** tab has separate sample rate, `ksmps`, channel count, `0dbfs`,
-message flags, and advanced flags. **Complete Override** is an expert option
-that replaces normal realtime or disk command flags; leave it off for the
-usual workflow.
-
-Blue's [Settings](settings.qmd) store application-wide defaults and runtime
-choices. **Realtime Render** selects the Blue Engine, Csound library, audio
-and MIDI modules and devices, and buffers. **Disk Render** chooses output
-format and sample format. For a project that behaves differently on another
-machine, check its saved Project Properties alongside that machine's
-application Settings.
+Switching back to **Render on Play** releases an automatic hold when idle.
+Turn off manual power separately to release the device.
 
 ## Render an audio file
 
-In **Project Properties → Disk Render**, set **File Name** to reuse a specific
-output path. A relative name is resolved from the saved project's directory.
-Enable **Ask on Render**, or leave File Name empty, to choose a destination in
-a save dialog for each render. The render dialog shows the output file,
-progress, and any error; expand **Output** for Csound messages, or click
-**Cancel** to stop a running render. The **Csound (Disk)** output tab also
-receives the console text.
+1. Apply pending edits. Choose **File → Render to Disk** to render a snapshot
+   of the project. You can leave **Project Audio** off.
+2. Choose a **new filename**. Blue leaves existing files untouched. To
+   choose a destination each time, enable **Ask on Render** in **Project
+   Properties → Disk Render**. A configured relative filename is resolved
+   from the saved project's folder.
+3. Watch the dialog for the path, progress and Csound messages. **Complete**
+   means the file is ready. If you see **Failed**, check the message and
+   output path before trying again. Choose **Close** to dismiss the result.
 
-**Render to Disk and Play** opens the completed file in Blue's Audio File
-Player. **Render to Disk and Open** uses **Render and Open Command** in
-[Settings](settings.qmd) when configured; with the default setting, Blue
-reveals the file in its folder. A custom command can use `$outfile` for the
-rendered path.
+Click **Cancel** during a render and wait for **Cancelled** before retrying.
+Blue removes the temporary output when cancellation wins. A fast render
+can finish before your request arrives. If the dialog says **Complete**,
+the file was saved. Choose another new filename for the next render.
 
-If realtime playback is silent, use **Check Engine and Csound** in Settings,
-then confirm the selected output device and the instrument ID in the
-generated realtime CSD. If a disk render fails, check the dialog's error and
-**Csound (Disk)** output first. Confirm the destination and project disk
-options before changing score content.
+**File → Render to Disk and Play** renders WAV and starts Blue's Audio
+Player. **File → Render to Disk and Open** reveals the file in its folder or
+runs the program set in **Settings → Disk Render**. In that command,
+`$outfile` stands for the completed file. Blue starts the program directly
+without a shell.
+
+A recognized extension such as `.flac` or `.aiff` selects that format for
+a normal render if the installed Csound supports it. Check [Project
+Properties](project-properties.qmd#disk-render) for projects that supply
+their own complete set of disk options.

@@ -36,10 +36,11 @@ If FUSE is unavailable, use the extraction option in the installation guide.
 
 Blue 3 includes its own Blue Engine executable. You do not need to install a
 separate Blue Engine. Blue can open, edit, and save `.blue` projects without
-Csound. Install **Csound 7** from the [official Csound download
+Csound. Install **double-precision Csound 7** and its plugins from the [official Csound download
 page](https://csound.com/download.html) to play or render audio. After
-installation, `csound --version` in a terminal should report Csound 7.
-Engine features report an error until Csound is available.
+installation, open **Settings → Realtime Render** and choose **Check Engine
+and Csound**. Use **Rescan Audio Devices** to select an output and click
+**Apply**. See [Settings](settings.qmd) for controller setup.
 
 The basic Blue 3 desktop workflow does not use the Java Blue launcher or its
 `blue64.exe` scripts. Some Java-backed project features still require Java 17 or newer. Blue preserves that project data if the runtime is unavailable.

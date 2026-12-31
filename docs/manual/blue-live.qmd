@@ -3,85 +3,70 @@
 To copy an individual Live Space cell into a Track scene, use
 [Clips and scenes](clips.qmd).
 
-**Blue Live** lets you trigger SoundObjects alongside Score and Clips through
-the same Csound instance. Open **Blue Live** from **Window → Editors**. Turn on
-**Project Audio** in the transport toolbar to trigger cells with the transport
-stopped, including in projects without Tracks. You can also trigger cells
-during shared Score or Clips playback.
+Open **Window → Editors → Blue Live** (**Cmd/Ctrl+8**) to trigger
+SoundObjects. Turn on [Project Audio](rendering.qmd#project-audio) to
+play while the Score is stopped. You can also trigger cells during
+compatible shared Score or Clips playback.
 
-**Render on Play** opens audio automatically for Play or Launch and releases
-it after the final use. Turning on Project Audio explicitly keeps it ready
-after Stop. **Always On** can also leave the engine ready after Stop. **All
-Notes Off** cancels pending Live, MIDI and PianoRoll preview input and releases
-their held notes through the instruments' normal tails. Turn Project Audio
-off to close the session.
+**Stop** can leave Project Audio ready for live input. **All Notes Off**
+releases managed input notes and cancels Repeat. To end the session, turn
+off Project Audio. If a Score cannot share the session, turn power off
+and use **Play** to hear it independently.
 
-You can use **Power** and **Play** together with JavaScript, JMask,
-PatternObject and TrackerObject phrases that generate supported numeric
-notes. Blue prepares the notes when it prepares the Score. Press **Play**
-to hear the timeline. Press **Stop** to keep playing Live with Power on.
-Replaying the prepared Score uses the same notes. An edit that rebuilds the
-Score or a fresh audio start can produce new random values.
-
-JavaScript instruments in the Arrangement or on a Track work even if the
-Score contains no JavaScript phrases. To share definitions between phrases
-and instruments, put them in a JavaScript SoundObject and mark it for
-on-load processing. Shared playback runs these definitions in a fresh
-context. Variables entered only in the JavaScript console are unavailable
-there.
-
-Shared playback requires constant tempo, supported Note Processors and
-finite notes with numeric fields and enabled instrument targets. PatternObject
-is a SoundObject. A Patterns Layer Group uses a separate generation path.
-
-Some projects need ordinary Csound Score playback. For these projects, Power
-can prepare **Live-only** audio while the timeline is stopped. In this mode,
-legacy code can still use the built-in `BLUE_LIVE` orchestra and score macros.
-To return to ordinary Score playback, turn Project Audio off and press Play.
-For an incompatible engine, select the bundled engine in **Settings**.
+When a cell needs a script, review the permission request before allowing
+it. An unattended Repeat cannot answer a permission prompt. Check **Output**
+for skipped beats or unavailable instruments.
 
 ## Live Space
 
-The **Live Space** tab is a grid of SoundObject cells. Right-click an empty
-cell to add an available object, or copy and paste objects between the grid
-and Score. Select a cell to edit its object. Double-click it to toggle its
-enabled state; enabled cells are highlighted.
+The **Live Space** tab is a grid of SoundObject cells. Select an empty
+cell and press **Enter** to add a GenericScore, or right-click to choose
+another type. Select an occupied cell and press **Enter** to edit it.
+New and replaced cells start disabled. Double-click a cell or use **Enable**
+or **Disable** in its menu to change whether it participates in **Trigger**.
 
-Live Space accepts [Machines](soundobject-types.qmd#machine) in **Audio**,
-**Score**, and **Both** modes, including linked and nested Machines. Playback
-of their private instruments requires a compatible engine.
+A [Machine](soundobject-types.qmd#machine) directly in a cell can use
+**Score** output with literal notes for a numbered Orchestra instrument.
+Private Machine voices and nested Machines cannot play in this batch.
 
 **Trigger Selected** sends the selected cell's generated notes to the
 running engine. **Trigger** sends all enabled cells. With focus in Live
 Space, use **Cmd/Ctrl+T** and **Cmd/Ctrl+Shift+T**, respectively. The
 toolbar's **Tempo** value controls triggering. Blue Live applies the
-object's Note Processors; inspect generated notes if their timing or
+object's Note Processors. Inspect generated notes if their timing or
 instrument is unexpected.
 
 You can save and recall sets of enabled cells in the Live Space panel.
 Set **Repeat every** to the number of quarter-note beats between triggers.
-With Project Audio ready, activate **Repeat** to arm the schedule. The
-interval is `Repeat × 60 ÷ Tempo` seconds. Tempo and interval changes affect
-future repeats. Missed periods are skipped, and an empty set stays silent.
-Repeat starts disarmed after reopening a project or turning off audio. Click
-**Repeat** again to use the saved settings.
+With Project Audio ready, click **Repeat** to trigger enabled cells every
+`Repeat every × 60 ÷ Tempo` seconds. Missed beats are skipped. Changing
+**Tempo** or **Repeat every** stops the active schedule when you commit
+the edit. Click **Repeat** again to start with the new values.
+
+With audio off, **Repeat** only changes the preference saved with the
+project. Reopening the project or turning on audio does not start the
+schedule. Wait for Project Audio to be ready, then click **Repeat**.
 
 ## MIDI input routing
 
-The **Virtual Keyboard** panel's **Routing** selector applies to both the
-Virtual Keyboard and enabled hardware MIDI inputs. In **Focused Target** mode,
-new notes go to the focused Track or Orchestra assignment, regardless of the
-input channel, when that assignment has an enabled instrument in the compiled
-target list. Click a Track's timeline or layer row, or its instrument control,
-to focus that Track. Select an Orchestra assignment row in Arrangement to focus
-it. If no eligible target is focused, new notes are not sent to an instrument.
+1. To use a controller, [enable its input](settings.qmd#midi). To try
+   notes without one, open **Window → Output → Virtual Keyboard**.
+2. Activate your project and turn on **Project Audio**. Only the active
+   project receives hardware input.
+3. Open **Window → Properties → MIDI Mapping**. Its **Routing** menu and
+   the one in **Virtual Keyboard** control the same route for hardware and
+   on-screen notes. Changing the route leaves the project file unchanged.
 
-In **Direct Channel** mode, MIDI channel 1 routes to the first Orchestra
-assignment, channel 2 to the second, and so on through channel 16 and the
-sixteenth assignment. The assignment must be enabled and have an instrument.
-Hardware MIDI uses the channel carried by each message. The Virtual Keyboard
-uses its **Channel** value. A release reaches the voice started by that input,
-even after focus or the active instrument definition changes.
+**Focused Target** accepts any channel. Select a playable Orchestra
+assignment or a Track with an available instrument. A held note releases
+on its original instrument even if you change focus.
+
+**Direct Channel** uses the instrument number. For example, channel 3
+targets instrument 3 regardless of its row in the Orchestra. Check the
+accepted channels shown in **MIDI Mapping**. Use a channel from 1 to 16
+that the running project accepts. Set it on your controller or use
+**Channel** on the Virtual Keyboard. If no channel is available, try
+**Focused Target**.
 
 ## Live Code
 

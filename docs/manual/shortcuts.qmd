@@ -11,7 +11,7 @@ unavailable until a project or suitable selection is active.
 | Save                             | Cmd/Ctrl+S                                                    |
 | Close project                    | Shift+Cmd/Ctrl+W                                              |
 | Undo                             | Cmd/Ctrl+Z                                                    |
-| Redo                             | Shift+Cmd+Z on macOS; Ctrl+Y or Ctrl+Shift+Z on Windows/Linux |
+| Redo                             | Shift+Cmd+Z on macOS; Ctrl+Shift+Z on Windows/Linux or Ctrl+Y on Windows |
 | Generate CSD to screen           | Cmd/Ctrl+Shift+G                                              |
 | Generate CSD to file             | Cmd/Ctrl+G                                                    |
 | Render or stop project           | F9                                                            |
@@ -32,7 +32,10 @@ In [PianoRoll](piano-roll.qmd), tab to the pitch keys and use **Up** or
 while project audio is ready. The [Tracker](soundobject-types.qmd#trackerobject)
 editor has its own **Keyboard Shortcuts** help button.
 
-The older Java Blue shortcut table included fixed `Ctrl+1` through
-`Ctrl+6` editor switching and a Quick Time dialog. Those are not current
-application-menu shortcuts. Check a panel's own help or tooltip for
-local editing gestures.
+## Open a panel
+
+Use **Cmd/Ctrl+1** through **Cmd/Ctrl+8** for Score, Orchestra, UDOs,
+Tables, Global Orchestra, Global Score, Project Properties and Blue Live,
+in that order. **Cmd/Ctrl+Shift+E** opens Score Object Editor and
+**Cmd/Ctrl+Shift+O** opens Output. Press **Shift+F5** for Mixer or
+**F6** for Audio Player.

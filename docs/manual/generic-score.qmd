@@ -7,12 +7,13 @@ one GenericScore and one Generic Instrument.
 
 ## Create and edit one
 
-1. In a SoundObject layer of the [Score](score.qmd), right-click at the
+1. On a Track or SoundObject layer of the [Score](score.qmd), right-click at the
    intended position and choose **Add SoundObject → GenericScore**.
-2. Double-click the object to open the Score Object Editor. Replace its
+2. Click the block to open **Score Object Editor**. Replace its
    example text with events for an instrument in your
    [Orchestra](orchestra.qmd).
-3. Choose **Project → Generate CSD to Screen** to check the final `i` events.
+3. Choose **Edit → Apply Project Edits**, then **Project → Generate CSD to
+   Screen** to check the final `i` events.
 
 For the first-project instrument, `p4` is amplitude and `p5` is frequency.
 This two-note phrase calls its instrument ID `1`:
@@ -31,11 +32,9 @@ changing Csound settings.
 GenericScore parses `i` statements into notes before generation; it does not
 pass all its text through as a raw `<CsScore>` block. An event needs at least
 the instrument (`p1`), start time (`p2`), and duration (`p3`): `i1 0 1` has
-those required fields, while `i1 0` is too short. Blue 3 raises a
-`NoteParseException` for malformed `i` events and reports their source line
-and text, matching Java Blue. Other score statements in the editor still do
-not become generated notes. In the packaged macOS app, `i1 0` displayed its
-line and text in the Generate CSD error toast; corrected input generated CSD.
+those required fields, while `i1 0` is too short. If generation fails,
+check the reported event and its source line. Correct the text, apply the
+edit and generate the CSD again.
 
 The parser recognizes `;` and `//` line comments and `/* ... */` block
 comments. It also expands `+` in `p2` to the preceding note's end time, and `.`

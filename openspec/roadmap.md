@@ -1168,31 +1168,31 @@ These phases qualify the desktop on develop. Publication, signing, stable migrat
 
 ### Phase 417 — Offline render cancellation
 
-Investigate the Windows progress misses. Repeat the five [cancellation series](changes/measure-desktop-audio-lifecycle/tasks.md) on Linux and Windows, retaining missed windows alongside worker retirement, destination integrity, cleanup and PCM retry results. Keep timing opt-in.
+[Linux cancellation](specs/rust-development/evidence.md#phase-417-windows-progress-and-linux-cancellation) protected the competing file and verified retry audio in all 230 attempts. The original click missed 19/20 measured debug windows and 2/20 with optimized application code. The Windows reader change still needs [native tests and the five timed series](changes/improve-windows-render-progress/tasks.md).
 
 ### Phase 418 — Windows upgrade and rollback
 
-Run two verified Windows installers on a disposable hosted machine. Check profile migration, settings, Libraries journal replay, project and media preservation and independent backup restore. Distinguish process termination from graceful exit and in-place operating system upgrades.
+The [installer rehearsal](specs/rust-development/evidence.md#phase-418-windows-installer-rehearsal) checks verified installers, settings, Libraries journal replay, media and independent backup restore. Local harness tests passed. Run all four launches on a disposable hosted Windows machine.
 
 ### Phase 419 — Windows engine transport
 
-Exercise the installed engine and client with stock Csound, managed commands and events, Stop, replay, launch isolation and process cleanup. Reconcile hosted coverage with the [Windows transport checks](changes/add-windows-engine-transport/tasks.md). Keep physical drivers and device loss separate.
+[Concurrent owners](specs/rust-development/platforms.md#phase-419-concurrent-engine-owners) maintained independent playback, meters and Stop behavior on Apple silicon. Verify all three named cases with the installed Windows engine and DLL. Keep physical drivers and device loss separate.
 
 ### Phase 420 — Real projects and measured sound
 
-Extend [the return edits](specs/csd-generation/evidence.md#phase-390-real-project-return-edits) beyond generation. Compare renderings of reviewed, digest-pinned copies across the reference and Rust, including duration, stereo output and audible edit effects. Retain script and External boundaries.
+[Return edit audio](specs/csd-generation/evidence.md#phase-420-return-edit-audio) matched the reference in all edited stages of four digest-checked compositions. The 40 offline renders include the four originals. No expansion of script or External grants.
 
 ### Phase 421 — Populated panels, keyboard and zoom
 
-Expand [panel command coverage](changes/audit-populated-panel-commands/tasks.md) across populated and constrained layouts. Exercise focus, accessible content, keyboard decisions and dialog clipping under zoom. Keep simulated events separate from native hardware and screen readers.
+[Populated shortcuts and repair](specs/desktop-workbench/visual-audit.md#phase-421-zoomed-shortcuts-and-repair) passed with simulated focus traversal, editor values and nested discard decisions through zoom and resize. Keep native input, speech and display checks open.
 
 ### Phase 422 — Installed performance and memory
 
-Repeat startup, editing, save, history, close and process memory observations with a verified package and isolated sessions. Include audio lifecycle data where measured. Retain samples and failure stages, and distinguish software rendering from native display timing.
+[All 23 isolated launches](specs/rust-development/evidence.md#phase-422-installed-beta-workload) of the public Linux beta completed. Marker through the next command took about 1.15 s with an empty Mesa cache and 0.10 s on reuse. Repeat on native graphics before attributing the delay.
 
 ### Phase 423 — User guidance and qualification review
 
-Update the manual for the Rust desktop. Reconcile the parity inventory, active OpenSpec tasks and remaining beta risks against recorded results. Review Apple silicon runner acquisition and keep hardware, signing and release decisions explicit.
+The [manual](../docs/manual/README.md) covers Rust setup, the first project, audio, MIDI and rendering. The [stabilization review](specs/rust-development/migration-readiness.md#phase-423-stabilization-review) lists remaining Windows, platform and performance checks. Keep the Apple silicon acquisition issue separate from installer execution. No release changes.
 
 ### Platform checks
 

@@ -1,7 +1,10 @@
 # Blue 3 manual
 
-Installation covers the Rust desktop from beta.8. Earlier chapters and screenshots still describe Electron in places. For the current controls, project recovery, audio setup and
-permissions, use the [Rust desktop guide](../../apps/blue/README.md).
+Installation, the first project, rendering, settings and MIDI routing cover
+the Rust desktop introduced in beta.8. Some earlier chapters and screenshots
+still describe Electron. Compare controls against the
+[Rust desktop guide](../../apps/blue/README.md) and the application source.
+Keep post-release build details separate from the published beta.
 
 Build the book from the repository root.
 
@@ -30,10 +33,9 @@ Several older single-topic pages now share a concise reference chapter;
 the upstream original keeps the full historical detail.
 
 The manual text is licensed under the GNU Free Documentation License 1.3 as
-stated in the original manual. See `COPYING.GFDL`. Keep the attribution and license. Current UI screenshots use disposable
-projects; see [screenshot provenance](images/README.md). Recapture affected
+stated in the original manual. See `COPYING.GFDL`. Keep the attribution and license. Screenshots use disposable
+projects. See [screenshot provenance](images/README.md). Recapture affected
 images when controls or layout change, and verify captions and offline loading.
 
-The separate repository retains its GitHub Pages publishing workflow for the
-older manual. Online publication for Blue 3 needs a destination and versioning
-policy before being enabled here.
+The separate repository retains the older manual. See the
+[hosted editions guide](../site/README.md) for Blue 3 publication.

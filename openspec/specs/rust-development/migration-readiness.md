@@ -2,6 +2,16 @@
 
 **Rust is the main desktop app and ships as [Blue 3.0.0-beta.8](https://github.com/kunstmusik/blue/releases/tag/v3.0.0-beta.8).** The owner approved beta distribution after the [Phase 395 assessment](#phase-395-candidate-assessment). Earlier assessments describe their recorded revisions.
 
+## Phase 423 Stabilization review
+
+The published beta remains at `33b212348`. The [manual](../../../docs/manual/README.md) distinguishes beta.8 from later develop builds with Git details in About. The [beta guide](../../../docs/beta-installation.md) covers a first render, MIDI routing and what to include in a report. Use copies for testing.
+
+- **Before qualifying another Windows build**, verify the [reader and five cancellation series](../../changes/improve-windows-render-progress/tasks.md), the [four-launch installer rehearsal](evidence.md#phase-418-windows-installer-rehearsal) and the [three installed loopback cases](platforms.md#phase-419-concurrent-engine-owners). Verify against the same revision where possible. In the [Linux cancellation study](evidence.md#phase-417-windows-progress-and-linux-cancellation) two of twenty optimized original clicks missed the window even though every retry succeeded.
+- **Before relying on the app in production**, retain the [beta safeguards](#phase-416-beta-decision). The [four return edits](../csd-generation/evidence.md#phase-420-return-edit-audio) and [Linux save cycles](evidence.md#phase-422-installed-beta-workload) cover specific projects and configurations. Use the independent backup to recover older installations. Keep native audio and MIDI, assistive technology, real-account rollback, signing and platform-specific input checks open.
+- **Next performance comparison.** Repeat the marker-to-next-command sequence with native graphics. Compare presentation and input timing with and without cached shaders. The first interval was slow on software Vulkan, with the delay appearing on different commands across trials.
+
+The OpenSpec review found 14 active changes with 35 unchecked tasks, including evidence and review work. Each has an outstanding check. The [zoom and focus cases](../desktop-workbench/visual-audit.md#phase-421-zoomed-shortcuts-and-repair) add simulated coverage only. See the [manual and CI review](evidence.md#phase-423-manual-and-ci-review) for the missing Mac installer. No changes were archived or releases promoted.
+
 ## Phase 416 beta decision
 
 [Candidate and publication checks](evidence.md#phase-416--beta8-publication) support a prerelease for testing on copies. Retain the earlier app, original projects and media, and a complete backup of the shared profile. Beta.7 refuses newer AudioClip timing data. See [installation and rollback](../../../docs/beta-installation.md).

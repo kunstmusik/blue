@@ -2,7 +2,18 @@
 
 Steven Yi created Blue to compose with Csound by arranging SoundObjects in
 time and simplifying repeated setup work. This Blue 3 edition adapts the
-original community manual for Blue 3. Beta.8 updates installation for the Rust desktop. Earlier instructions and screenshots may still show Electron.
+original community manual for Blue 3. The installation and audio
+chapters cover the Rust desktop introduced in beta.8. Earlier instructions
+and screenshots may still show Electron.
+
+## Identify your build
+
+Open **Blue → About Blue** on macOS or **Help → About Blue** on Windows
+and Linux. Include **Version** and **Build** with a problem report. The
+beta.8 release shows those two fields. Later development builds also show
+**Git hash** and print build details when launched from a terminal. The
+hash identifies the source commit and excludes local edits. If it shows
+`unknown`, include the download filename instead.
 
 ## Authors and contributors
 

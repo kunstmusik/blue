@@ -2,13 +2,13 @@
 title: "Blue MCP"
 ---
 
-Blue's Model Context Protocol (MCP) server lets a compatible local client inspect the active project and engine. With read-write access, the client can also request supported project edits, timeline playback, and WAV renders.
+Blue's Model Context Protocol (MCP) server lets a compatible local client inspect the active project and engine. Blue asks separately before allowing project edits, playback control or WAV renders.
 
 ## Enable MCP in Blue
 
 1. Open a project in a Blue 3 build with an **MCP** settings panel. See [Blue releases](https://github.com/kunstmusik/blue/releases) and [development builds](https://github.com/kunstmusik/blue/actions/workflows/develop.yml).
 2. Open **Settings… → MCP**. Settings is in the **Blue** menu on macOS and the **File** menu on Windows and Linux.
-3. Check **Enable MCP Server**, leave **Access Mode** on **Read-only**, then **click Apply**. The server starts when you apply the settings. Wait for **Listening**.
+3. Check **Enable MCP Server**. The change takes effect immediately. Wait for the endpoint to appear.
 
 Keep Blue open and run the client on the same computer. Use the endpoint shown in the MCP panel, including its actual port. **Copy Credential** copies the raw token.
 
@@ -89,21 +89,23 @@ $env:BLUE_MCP_TOKEN = Read-Host "Blue MCP token" -MaskInput
 
 ### Connection problems
 
-- **Blue shows no endpoint** — Check **Enable MCP Server**, click **Apply**, and wait for **Listening**.
-- **The connection is refused** — Keep Blue open and check the configured URL against the one Blue displays. Blue may pick a different port when the preferred port is in use.
-- **Authentication fails** — Copy the current token and reconnect. **Rotate Credential** invalidates the previous token. If Blue shows **Session-only**, copy the new token each time you relaunch Blue.
+- **Blue shows no endpoint** — Check **Enable MCP Server** and read the status in the MCP panel.
+- **The connection is refused** — Before retrying, compare the client's URL with the endpoint in Blue's MCP panel. If Blue started on a different port because its preferred port was busy, a client using the old URL may have sent the token to another program. Choose **Rotate Credential**, then update the client with the current endpoint and new token before reconnecting.
+- **Authentication fails** — Check the endpoint first, then use **Copy Credential** to update the token. **Rotate Credential** invalidates the old token in this copy of Blue. Restart any other running copies, which still accept the old token. If Blue shows **Session-only**, copy the new token each time you relaunch Blue.
 - **OpenCode lists no servers on startup** — Open an OpenCode session, then check `/mcps` again. Some OpenCode 2.x builds can return an empty list while the CLI is starting. [OpenCode issue](https://github.com/anomalyco/opencode/issues/63053)
 
-If you use another client, configure Streamable HTTP with the displayed URL and an `Authorization: Bearer <token>` header. To close the listener, clear **Enable MCP Server** and click **Apply**.
+If you use another client, configure Streamable HTTP with the displayed URL and an `Authorization: Bearer <token>` header. To close the listener, clear **Enable MCP Server**.
 
 ## Inspect the active project
 
-Start with a prompt such as “Use Blue’s `get_project_summary` tool and summarize the active project without editing it.” The client can also read the instrument list, inspect score objects, and read the engine status and recent console messages.
+Start with a prompt such as “Use Blue’s `get_project_summary` tool and summarize the active project without editing it.” The client can also read the instrument list, inspect score objects, and read engine status. Console text stays in Blue.
 
 Ask the client to run `generate_csd` to inspect a disk-profile Csound document. Blue refuses observation-only generation for projects that need script execution, external lookups, or work beyond its inspection limits. Open an active project if the client reports that none is available.
 
 ## Edit, play, and render
 
-Switch **Access Mode** to **Read-write** and click **Apply** when you want the client to make changes. The client must use the current document receipt for writes. If Blue reports a conflict, ask the client to reread the project and confirm the intended edit before retrying. Supported edits appear in Blue's undo history. Save the project in Blue to persist them.
+Review **Edit project**, **Control playback** and **Render to disk** separately. Choose **Don't Allow**, **Allow Once** or **Allow Until MCP Stops** when prompted. Review or withdraw permissions in **Settings → MCP**. Switching active projects also ends them. Stop any running playback separately.
 
-Install [Csound 7](https://csound.com/download.html) for playback and rendering. Both can prompt for approval in the desktop app. For a render, ask for a fresh WAV basename such as `preview.wav`. The client can use the saved project's working directory or ask Blue to display a local folder picker. Blue publishes the result only in the approved directory and refuses an existing file. You can choose another volume if it supports private staging and atomic publication. On macOS, a render to another volume can leave one empty, private scratch file in the approved directory. If Blue rejects a volume, try a different local folder. Keep Csound 7 available and check **Settings… → Realtime Render → Check Engine and Csound** if the engine reports an error.
+Review proposed code carefully. An instrument edit can run during playback and Csound code can write files or launch commands. The client must use the current document receipt for writes. If Blue reports a conflict, ask the client to reread the project and confirm the intended edit before retrying. Supported edits appear in Blue's undo history. Save the project in Blue to persist them.
+
+Install [Csound 7](https://csound.com/download.html) for playback and rendering. Both can prompt for approval in the desktop app. For a render, ask for a fresh WAV basename such as `preview.wav`. The client can use the saved project's working directory or ask Blue to display a local folder picker. Blue publishes the result only in the approved directory and refuses an existing file. MCP renders require a project without advanced disk options or a complete disk override. They run no after-render command. Keep Csound 7 available and check **Settings… → Realtime Render → Check Engine and Csound** if the engine reports an error.
