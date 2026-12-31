@@ -163,16 +163,69 @@ fn populated_audio_repair_distinguishes_row_actions_and_cancels_staged_files(
     assert!(view.debug_bounds("missing-audio-clear-0").is_none());
     browse(cx, &mut view);
     assert!(view.debug_bounds("missing-audio-clear-0").is_some());
-    let metrics = probe::Probe::start();
+    let assert_keep = |metrics: &probe::Probe, view: &mut VisualTestContext| {
+        let keep = metrics.assert_button_in_dialog(
+            view,
+            "dialog-1",
+            "draft-keep-editing",
+            "Keep Editing",
+            rgb(palette::BRIGHT).into(),
+        );
+        assert_eq!(keep.focused(), Some(true));
+        keep.bounds()
+    };
+    {
+        let metrics = probe::Probe::start();
+        test_support::press_key(&mut view, "escape");
+        assert_eq!(view.read(crate::zoom::percent), 120);
+        assert_keep(&metrics, &mut view);
+    }
+    // Resize and zoom while the nested decision owns focus. The safe
+    // action must remain visible and Escape must dismiss only the question.
+    view.simulate_resize(size(px(480.), px(720.)));
+    for _ in 0..8 {
+        view.dispatch_action(crate::zoom::ZoomIn);
+    }
+    view.run_until_parked();
+    assert_eq!(view.read(crate::zoom::percent), 200);
+    {
+        use gpui::component::ActiveTheme;
+        let metrics = probe::Probe::start();
+        probe::Probe::assert_named_dialog(&mut view, "Discard Unsaved Changes?");
+        view.update(|window, _| {
+            metrics.assert_dialog(
+                window,
+                "Discard Unsaved Changes?",
+                "Discard the selected audio replacements?",
+            )
+        });
+        let danger = view.read(|cx| cx.theme().button_danger_foreground);
+        let keep = assert_keep(&metrics, &mut view);
+        let discard = metrics.assert_button_in_dialog(
+            &mut view,
+            "dialog-1",
+            "draft-discard",
+            "Discard Changes",
+            danger,
+        );
+        assert_eq!(discard.focused(), Some(false));
+        assert!(keep.bottom() <= discard.bounds().top());
+    }
+    test_support::press_key(&mut view, "tab");
+    view.update(|window, _| {
+        let discard = gpui::base::test_support::find(window, &[], &"draft-discard".into()).unwrap();
+        assert_eq!(discard.focused(), Some(true));
+    });
     test_support::press_key(&mut view, "escape");
-    let keep = metrics.assert_button_in_dialog(
-        &mut view,
-        "dialog-1",
-        "draft-keep-editing",
-        "Keep Editing",
-        rgb(palette::BRIGHT).into(),
-    );
-    assert_eq!(keep.focused(), Some(true));
+    assert!(view.debug_bounds("draft-discard").is_none());
+    assert!(view.debug_bounds("missing-audio-clear-0").is_some());
+    view.dispatch_action(crate::zoom::ActualSize);
+    view.simulate_resize(size(px(900.), px(650.)));
+    view.run_until_parked();
+    assert_eq!(view.read(crate::zoom::percent), 100);
+    let metrics = probe::Probe::start();
+    click(&mut view, "missing-audio-close");
+    assert_keep(&metrics, &mut view);
     click(&mut view, "draft-keep-editing");
     assert!(view.debug_bounds("missing-audio-clear-0").is_some());
     click(&mut view, "missing-audio-close");

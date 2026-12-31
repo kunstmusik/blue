@@ -431,6 +431,66 @@ fn repl(cx: &mut TestAppContext) {
     check(cx, "REPL");
 }
 
+#[gpui::test]
+fn populated_shortcuts_keep_editor_values_and_canvas_traversal_across_zoom(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, shell, mut view) = test_support::open_score(cx, &study(), true);
+    view.simulate_accessibility_activation();
+    view.simulate_resize(size(px(900.), px(650.)));
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    let pane = |key| cx.read(|cx| shell.read(cx).pane_for(key, cx).unwrap());
+    let score = pane(PanelKey::Score);
+    let code = pane(PanelKey::GlobalScore);
+    view.simulate_keystrokes(&format!("{modifier}-6"));
+    assert_revealed(&shell, &code, PanelKey::GlobalScore, &mut view);
+    for (steps, level) in [(-5_i32, 50), (15, 200), (10, 300), (0, 100)] {
+        let key = match steps.signum() {
+            -1 => "-",
+            1 => "+",
+            _ => "0",
+        };
+        for _ in 0..steps.unsigned_abs().max(1) {
+            view.simulate_keystrokes(&format!("{modifier}-{key}"));
+        }
+        view.run_until_parked();
+        assert_eq!(view.read(zoom::percent), level);
+        check_focused_node(&mut view, PanelKey::GlobalScore, "zoom");
+
+        view.simulate_keystrokes(&format!("{modifier}-1"));
+        assert_revealed(&shell, &score, PanelKey::Score, &mut view);
+        for key in ["tab", "shift-tab"] {
+            view.simulate_keystrokes(key);
+            view.run_until_parked();
+            check_focused_node(&mut view, PanelKey::Score, key);
+        }
+        // Re-enter the actual canvas before using its editor shortcut.
+        view.simulate_keystrokes(&format!("{modifier}-1"));
+        assert_revealed(&shell, &score, PanelKey::Score, &mut view);
+        view.update(|window, cx| {
+            let timeline = shell.read(cx).timeline.as_ref().unwrap();
+            assert!(timeline.read(cx).surface_focus().is_focused(window));
+        });
+        view.simulate_keystrokes(&format!("{modifier}-6"));
+        assert_revealed(&shell, &code, PanelKey::GlobalScore, &mut view);
+        check_focused_node(&mut view, PanelKey::GlobalScore, "shortcut");
+        let editors = named_nodes(
+            &mut view,
+            Role::MultilineTextInput,
+            "Global Score Csound editor",
+        );
+        assert_eq!(editors.len(), 1);
+        assert_eq!(editors[0]["value"], "f 0 5");
+        let tabs = named_nodes(&mut view, Role::Tab, PanelKey::GlobalScore.title());
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0]["selected"], true);
+    }
+}
+
 // Check the focused node itself. Merely finding these names anywhere in the
 // current window would also match unfocused controls and background docks.
 fn check_focused_node(view: &mut VisualTestContext, key: PanelKey, binding: &str) {

@@ -15,6 +15,7 @@ Join packages/blue-app/src/shared/workbench-menu.ts to the GPUI workbench regist
 - [x] 1.3e Expose the focused Clips and Blue Live panel roots as named groups and verify both simulated traversal steps.
 - [ ] 1.3f Check native focus and disabled announcements on each platform.
 - [x] 1.3g Require the [platform-specific first button](../../specs/desktop-workbench/visual-audit.md#platform-specific-focus-wrap) when Tab wraps from Audio File Player, Undo History and Project SoundObjects. Keep the exact Shift-Tab return roles and names.
+- [x] 1.3h Verify [populated Score shortcuts and nested audio repair](../../specs/desktop-workbench/visual-audit.md#phase-421-zoomed-shortcuts-and-repair) across zoom levels, including exact canvas focus and the safe decision after resize.
 - [x] 1.4 Set BLUE_VERIFY_USER_DATA_PATH and BLUE_LIBRARY_LEGACY to separate fresh temporary directories. Use synthetic accounts and no production services.
 
 - [ ] 1.5 Check Score toolbar focus on a physical keyboard, activation, alignment and overflow at constrained zoom. Check native clipboard and pointer selection in Output.

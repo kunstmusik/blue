@@ -36,7 +36,7 @@ Start with [composing from scratch](#cumulative-desktop-acceptance), [Window pan
 
 [Phase 390](specs/csd-generation/evidence.md#phase-390-real-project-return-edits) extends the four reviewed exchanges. [Phase 420](specs/csd-generation/evidence.md#phase-420-return-edit-audio) verifies all four return edits through stereo PCM. The five desktop audio cases use the packaged Mac engine.
 
-[Phase 397](specs/desktop-workbench/visual-audit.md#phase-397-window-command-routing) checks 52 simulated Window command routes on macOS. Native keyboard and accessibility verification remain open.
+[Phase 397](specs/desktop-workbench/visual-audit.md#phase-397-window-command-routing) checks 52 simulated Window command routes on macOS. [Phase 421](specs/desktop-workbench/visual-audit.md#phase-421-zoomed-shortcuts-and-repair) adds Score shortcuts and audio repair under zoom. Native keyboard and accessibility verification remain open.
 
 [Phase 398](specs/desktop-workbench/evidence.md#phase-398-matched-desktop-controls) compares 31 additional views at 1×. The protected draft and explicit line activation are deliberate desktop differences.
 

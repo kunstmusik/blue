@@ -151,3 +151,11 @@ The [Linux](https://github.com/kunstmusik/blue/actions/runs/52854217989/job/1636
 At the constrained audit size, Tab from Audio File Player, empty Undo History and Project SoundObjects wraps to the window's first button. Require File on Linux and Windows and Previous marker on macOS. Shift-Tab must return to the Open button, Undo History tab and Project SoundObjects tree respectively. Keep each name and role exact. A passing simulated run still leaves native focus and screen-reader announcements open.
 
 The corrected macOS suite passed all 3,033 ordinary desktop tests with 294 ignored. A disposable Linux x64 source build passed all 19 focused populated command and prompt tests, including the complete Properties group. Check the full Windows and Linux suites on the next hosted run.
+
+## Phase 421 Zoomed shortcuts and repair
+
+At 900 × 650 the [populated command test](../../../apps/blue/src/workbench/registry/commands/populated.rs) uses the platform modifier with 6 and 1, cycles through 50%, 200%, 300% and Actual Size, and checks Tab and Shift-Tab. Re-entering Score must focus its canvas before the editor shortcut. Each return to Global Score checks its selected tab and the accessible editor value `f 0 5`.
+
+The [Missing Audio case](../../../apps/blue/src/workbench/missing_audio/tests.rs) stages a replacement and presses Escape at 120%. Keep Editing has focus. After resizing to 480 × 720 and zooming to 200%, both named actions fit inside the decision in separate rows. Tab moves to Discard Changes. Escape closes only the decision and retains the staged replacement. The original pointer decisions still run at 900 × 650 and 100%.
+
+Seven targeted cases passed on Apple silicon. A clean checkout with the desktop changes passed 3,042 ordinary tests with 295 ignored. The GPUI harness simulated key input, pointer, layout and accessibility activation. It cannot establish native screen-reader announcements or physical keyboard and display behavior.
