@@ -58,7 +58,7 @@ Start with [composing from scratch](#cumulative-desktop-acceptance), [Window pan
 
 [Phase 396](specs/desktop-workbench/evidence.md#phase-396-control-boundaries) compares Score and Blue Live control outlines in the offscreen desktop and the isolated Chromium reference.
 
-[Phase 392](specs/rust-development/evidence.md#phase-392-installed-and-simulated-workload-results) separates installed Linux launches and saves from simulated editor actions and packaged-engine measurements. [Phase 422](specs/rust-development/evidence.md#phase-422-installed-beta-workload) repeats 23 isolated launches on the public Linux beta. [Phase 425](specs/rust-development/evidence.md#phase-425-installed-first-edit) checks whether waiting for a populated Score changes first-edit latency under software Vulkan.
+[Phase 392](specs/rust-development/evidence.md#phase-392-installed-and-simulated-workload-results) separates installed Linux launches and saves from simulated editor actions and packaged-engine measurements. [Phase 422](specs/rust-development/evidence.md#phase-422-installed-beta-workload) repeats 23 isolated launches on the public Linux beta. [Phase 425](specs/rust-development/evidence.md#phase-425-installed-first-edit) found that waiting for a populated Score shifted part of the first-edit delay earlier under software Vulkan. A prewarmed cache shortened the delay in both input conditions.
 
 [Phase 393](specs/rust-development/evidence.md#phase-393-candidate-downgrade-and-recovery) covers journal retention, version changes, crash copies and cross-client refusal of an incomplete backup.
 

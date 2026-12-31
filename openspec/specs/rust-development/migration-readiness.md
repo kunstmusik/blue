@@ -2,6 +2,10 @@
 
 **Rust is the main desktop app and ships as [Blue 3.0.0-beta.8](https://github.com/kunstmusik/blue/releases/tag/v3.0.0-beta.8).** The owner approved beta distribution after the [Phase 395 assessment](#phase-395-candidate-assessment). Earlier assessments describe their recorded revisions.
 
+## Phase 425 Installed desktop performance
+
+The [installed Linux study](evidence.md#installed-linux-measurements) found that a dirty window title could precede the marked frame by over a second with an empty Mesa cache on software Vulkan. A prewarmed cache shortened the delay. Waiting for a clean Score before sending input increased median launch-to-marker time. Keep the [native graphics check](platforms.md#open-platform-gaps) open. The study used the published beta.8 binary and changes no release decision.
+
 ## Phase 423 Stabilization review
 
 The published beta remains at `33b212348`. The [manual](../../../docs/manual/README.md) distinguishes beta.8 from later develop builds with Git details in About. The [beta guide](../../../docs/beta-installation.md) covers a first render, MIDI routing and what to include in a report. Use copies for testing.
