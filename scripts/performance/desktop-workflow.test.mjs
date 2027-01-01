@@ -157,20 +157,11 @@ for (const project of ['dense', 'syzygyr', 'tapePiece']) {
   );
   for (let i = 4; i <= 23; i++) {
     samples.push(project + ' step=' + i + ' us=43 x=1.5px Counts {}');
-    for (const visible of [false, true])
-      for (const action of ['edit', 'undo', 'redo']) {
-        samples.push(
-          project +
-            ' visible=' +
-            visible +
-            ' step=' +
-            i +
-            ' ' +
-            action +
-            ' bytes=Some(123) command_us=2 pane_us=3 total_us=999999',
-        );
-      }
+    for (const action of ['edit', 'undo', 'redo']) {
+      samples.push(`${project} step=${i} ${action} bytes=Some(123) command_us=2 total_us=999999`);
+    }
   }
+  samples.push(project + ' progress p50=1ms p95=2ms');
 }
 const passed = cases
   .map((name) => 'test ' + name + ' ... ok')
@@ -222,4 +213,13 @@ test('only the six exact headless probes and complete samples count', (t) => {
   assert.notEqual(run(passed.slice(1), samples).status, 0);
   assert.notEqual(run(passed, samples.slice(1)).status, 0);
   assert.notEqual(run(passed, [...samples, samples[0]]).status, 0);
+  assert.notEqual(run(passed, [...samples, samples[1]]).status, 0);
+  assert.notEqual(run(passed, [...samples, samples[1].replace('step=4', 'step=3')]).status, 0);
+  for (const invalid of [
+    samples[1].replace('Some(123)', 'Some(0)'),
+    samples[1].replace('total_us=999999', 'total_us=1'),
+    samples[1].replace('step=', 'visible=false step=').replace('total_us=', 'pane_us=3 total_us='),
+  ]) {
+    assert.notEqual(run(passed, [samples[0], invalid, ...samples.slice(2)]).status, 0);
+  }
 });

@@ -24,7 +24,8 @@ use tree::Node;
 
 const VERSION: u8 = 1;
 // Stable names written by version 1 before these panels were removed.
-const RETIRED_PANELS: &[&str] = &["ProjectDetails", "Syntax"];
+const GENERATED: &str = "GeneratedCsd";
+const RETIRED_PANELS: &[&str] = &["ProjectDetails", "Syntax", GENERATED];
 const REGIONS: [DockPlacement; 4] = [
     DockPlacement::Center,
     DockPlacement::Left,
@@ -120,6 +121,64 @@ fn scale(cx: &App) -> f32 {
 }
 
 impl Layout {
+    fn contains_panel(&self, name: &str) -> bool {
+        self.regions
+            .iter()
+            .filter_map(|region| region.tree.as_ref())
+            .chain(self.windows.iter().map(|frame| &frame.tree))
+            .any(|tree| tree.contains_panel(name))
+            || self
+                .rails
+                .iter()
+                .chain(&self.closed)
+                .any(|origin| origin.panel == name)
+    }
+
+    fn prepare_restore(self, shell: &Workbench, cx: &App) -> Option<(Self, Plan)> {
+        let legacy_preview =
+            shell.layout_profile(cx) == "preview" && self.contains_panel(GENERATED);
+        let mut layout = self.without_retired_panels().ok()?;
+        if legacy_preview {
+            let properties = PanelKey::ProjectProperties.name();
+            // Reopen parked Properties only when the preview center is empty.
+            // Validate saved origins before dropping one. Never move a live tab.
+            if layout.regions[0].tree.is_none()
+                && layout
+                    .rails
+                    .iter()
+                    .chain(&layout.closed)
+                    .any(|item| item.panel == properties)
+            {
+                layout.prepare(shell, cx)?;
+                layout.rails.retain(|item| item.panel != properties);
+                layout.closed.retain(|item| item.panel != properties);
+            }
+            // A collapsed dock still owns its tabs. Reopen it in place if
+            // pruning the preview left no visible workspace.
+            if layout.windows.is_empty()
+                && !layout.regions.iter().any(|r| r.open && r.tree.is_some())
+                && let Some(region) = layout.regions[1..].iter_mut().find(|region| {
+                    region
+                        .tree
+                        .as_ref()
+                        .is_some_and(|tree| tree.contains_panel(properties))
+                })
+            {
+                region.open = true;
+            }
+            // The earliest previews had Generated CSD but no Project Properties.
+            if !layout.contains_panel(properties) {
+                let center = layout.regions[0].tree.get_or_insert_with(|| Node::Tabs {
+                    panels: Vec::new(),
+                    active: 0,
+                });
+                center.append_tab(properties).ok()?;
+            }
+        }
+        let plan = layout.prepare(shell, cx)?;
+        Some((layout, plan))
+    }
+
     fn without_retired_panels(mut self) -> Result<Self, ()> {
         for region in &mut self.regions {
             if let Some(tree) = region.tree.take() {
@@ -283,19 +342,10 @@ impl Layout {
             });
         }
         // Optional never-opened panels deliberately have no saved origin.
-        let editable =
-            matches!(&shell.playback, Playback::Project(p) if p.read(cx).history().is_some());
-        if panes.iter().any(|(name, pane)| {
-            let key = pane.read(cx).key;
-            // Before the prototype panels retired, preview layouts had
-            // Generated CSD but no Project Properties tab.
-            let required = match key {
-                PanelKey::Generated => !editable,
-                PanelKey::ProjectProperties => editable,
-                _ => key.initial(),
-            };
-            required && !seen.contains(name)
-        }) || seen.len() != panes.keys().filter(|key| seen.contains(*key)).count()
+        if panes
+            .iter()
+            .any(|(name, pane)| pane.read(cx).key.initial() && !seen.contains(name))
+            || seen.len() != panes.keys().filter(|key| seen.contains(*key)).count()
         {
             return None;
         }
@@ -383,9 +433,7 @@ impl Workbench {
                     version: VERSION,
                     layout: Some(layout),
                 }) => {
-                    if let Ok(layout) = layout.without_retired_panels()
-                        && let Some(plan) = layout.prepare(self, cx)
-                    {
+                    if let Some((layout, plan)) = layout.prepare_restore(self, cx) {
                         self.preferences.restoring = true;
                         self.apply_layout(plan, window, cx);
                         self.preferences.last = Some(layout);

@@ -378,7 +378,7 @@ fn passive_updates_from_a_second_project_cannot_reverse_an_explicit_reset(cx: &m
 }
 
 #[gpui::test]
-fn legacy_preview_keeps_its_generated_tab_without_project_properties(cx: &mut TestAppContext) {
+fn legacy_preview_replaces_the_only_generated_tab_with_project_properties(cx: &mut TestAppContext) {
     let (_dir, shell, _) = test_support::open_score(cx, test_support::SINE, false);
     cx.read(|cx| {
         let shell = shell.read(cx);
@@ -389,14 +389,105 @@ fn legacy_preview_keeps_its_generated_tab_without_project_properties(cx: &mut Te
                 active: 0,
             })
         };
-        legacy.regions[0].tree = tab(PanelKey::Generated.name());
+        legacy.regions[0].tree = tab("GeneratedCsd");
         legacy.regions[2].tree = tab("ProjectDetails");
         legacy.regions[2].open = true;
-        let mut migrated = legacy.without_retired_panels().unwrap();
+        let (mut migrated, _) = legacy.clone().prepare_restore(shell, cx).unwrap();
+        assert_eq!(
+            migrated.regions[0].tree,
+            tab(PanelKey::ProjectProperties.name())
+        );
         assert!(migrated.prepare(shell, cx).is_some());
         migrated.regions[0].tree = None;
         assert!(migrated.prepare(shell, cx).is_none());
+
+        let properties = PanelKey::ProjectProperties.name();
+        let origin: super::Return = serde_json::from_value(serde_json::json!({
+            "panel": properties, "edge": DockPlacement::Right,
+            "peers": ["GeneratedCsd", properties], "active": "GeneratedCsd", "neighbor": null,
+        }))
+        .unwrap();
+        for minimized in [false, true] {
+            let mut saved = legacy.clone();
+            if minimized {
+                saved.rails.push(origin.clone());
+            } else {
+                saved.closed.push(origin.clone());
+            }
+            let (restored, _) = saved.prepare_restore(shell, cx).unwrap();
+            assert_eq!(restored.regions[0].tree, tab(properties));
+            assert_eq!(restored.rails, legacy.rails);
+            assert_eq!(restored.closed, legacy.closed);
+        }
+
+        // A later layout may already place Properties away from the center.
+        let mut floating = legacy.clone();
+        floating.windows.push(Detached {
+            bounds: [40., 40., 580., 420.],
+            inset: [0., 0.],
+            display: None,
+            tree: tab(properties).unwrap(),
+            origins: vec![origin],
+        });
+        let (restored, _) = floating.prepare_restore(shell, cx).unwrap();
+        assert!(restored.regions[0].tree.is_none());
+        assert_eq!(restored.windows[0].tree.active_key(), Some(properties));
+
+        legacy.regions[2].tree = tab(properties);
+        let (migrated, _) = legacy.prepare_restore(shell, cx).unwrap();
+        assert!(migrated.regions[0].tree.is_none());
+        assert_eq!(
+            migrated.regions[2].tree,
+            tab(PanelKey::ProjectProperties.name())
+        );
+        assert!(migrated.prepare(shell, cx).is_some());
     });
+}
+
+#[gpui::test]
+fn legacy_preview_opens_collapsed_properties_in_place_when_no_other_view_survives(
+    cx: &mut TestAppContext,
+) {
+    test_support::init(cx);
+    cx.update(|cx| storage::install(cx, None));
+    let (_dir, shell, mut view) = test_support::open_score_in_app(cx, test_support::SINE, false);
+    change(&shell, &mut view, |s, w, cx| {
+        s.minimize(s.output, false, w, cx)
+    });
+    cx.update(|cx| {
+        let mut layout = Layout::capture(shell.read(cx), cx).unwrap();
+        layout.regions[2].tree = layout.regions[0].tree.take();
+        layout.regions[2].open = false;
+        layout.regions[0].tree = Some(Node::Tabs {
+            panels: vec!["GeneratedCsd".into()],
+            active: 0,
+        });
+        storage::save(
+            cx,
+            "preview",
+            serde_json::to_vec(&Envelope {
+                version: VERSION,
+                layout: Some(layout),
+            })
+            .unwrap(),
+        );
+    });
+
+    let (_restored_dir, restored, mut view) =
+        test_support::open_score_in_app(cx, test_support::SINE, false);
+    cx.read(|cx| {
+        let shell = restored.read(cx);
+        let properties = id(&restored, PanelKey::ProjectProperties, cx);
+        assert_eq!(locate_edge(shell, properties, cx), DockPlacement::Right);
+        assert!(locations::selected(shell.area.read(cx), properties));
+        assert!(
+            shell
+                .rail_origins(cx)
+                .iter()
+                .any(|(panel, _)| *panel == shell.output)
+        );
+    });
+    assert!(view.debug_bounds("project-properties").is_some());
 }
 
 #[gpui::test]
@@ -424,7 +515,8 @@ fn legacy_layout_restores_surviving_windows_rails_and_closed_tabs(cx: &mut TestA
     };
     let right = DockPlacement::Right;
     let left = DockPlacement::Left;
-    let generated = PanelKey::Generated.name();
+    let generated = "GeneratedCsd";
+    let opcodes = PanelKey::Opcodes.name();
     let properties = PanelKey::Properties.name();
     let orchestra = PanelKey::Orchestra.name();
     let details = "ProjectDetails";
@@ -449,10 +541,16 @@ fn legacy_layout_restores_surviving_windows_rails_and_closed_tabs(cx: &mut TestA
         bounds: [40., 40., 580., 420.],
         inset: [0., 0.],
         display: None,
-        tree: tabs(&[generated, syntax], 1),
+        tree: tabs(&[generated, opcodes], 0),
         origins: vec![
-            returns(generated, right, [generated, syntax], syntax, json!(null)),
-            returns(syntax, right, [generated, syntax], syntax, json!(null)),
+            returns(
+                generated,
+                right,
+                [generated, opcodes],
+                generated,
+                json!(null),
+            ),
+            returns(opcodes, right, [generated, opcodes], generated, json!(null)),
         ],
     });
     cx.update(|cx| {
@@ -473,11 +571,11 @@ fn legacy_layout_restores_surviving_windows_rails_and_closed_tabs(cx: &mut TestA
         assert!(!shell.area.read(cx).has_dock(right));
         let (_, area) = shell
             .frames
-            .host(id(&restored, PanelKey::Generated, cx))
+            .host(id(&restored, PanelKey::Opcodes, cx))
             .unwrap();
         assert!(locations::selected(
             area.read(cx),
-            id(&restored, PanelKey::Generated, cx)
+            id(&restored, PanelKey::Opcodes, cx)
         ));
         assert!(shell.rail_origins(cx).iter().any(|(panel, origin)| {
             *panel == id(&restored, PanelKey::Properties, cx) && origin.slot.placement == right
@@ -486,6 +584,7 @@ fn legacy_layout_restores_surviving_windows_rails_and_closed_tabs(cx: &mut TestA
         let captured = serde_json::to_string(&Layout::capture(shell, cx).unwrap()).unwrap();
         assert!(!captured.contains(details));
         assert!(!captured.contains(syntax));
+        assert!(!captured.contains(generated));
     });
     view.dispatch_action(crate::ShowOrchestra);
     view.run_until_parked();
@@ -520,7 +619,9 @@ fn removing_the_last_retired_panel_discards_its_detached_window() {
         ],
         "rails": [{"panel": "Syntax", "edge": DockPlacement::Bottom,
             "peers": ["Syntax"], "active": "Syntax", "neighbor": null}],
-        "closed": [],
+        "closed": [{"panel": "GeneratedCsd", "edge": DockPlacement::Center,
+            "peers": ["GeneratedCsd"], "active": "GeneratedCsd", "neighbor": null}],
+        "preview_sizes": [{"panel": "GeneratedCsd", "edge": DockPlacement::Left, "extent": 140.}],
         "windows": [{
             "bounds": [40., 40., 580., 420.],
             "inset": [0., 0.],
@@ -532,6 +633,8 @@ fn removing_the_last_retired_panel_discards_its_detached_window() {
     }))
     .unwrap();
     let migrated = layout.without_retired_panels().unwrap();
+    assert!(migrated.closed.is_empty());
+    assert!(migrated.preview_sizes.is_empty());
     assert!(migrated.windows.is_empty());
     assert!(migrated.rails.is_empty());
 }

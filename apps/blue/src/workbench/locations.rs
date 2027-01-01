@@ -162,10 +162,10 @@ mod tests {
             let workbench = shell.read(cx);
             let area = workbench.area.clone();
             let pane = |key| workbench.pane_for(key, cx).unwrap();
-            let (orchestra, details, generated, output) = (
+            let (orchestra, details, opcodes, output) = (
                 pane(PanelKey::Orchestra),
                 pane(PanelKey::Properties),
-                pane(PanelKey::Generated),
+                pane(PanelKey::Opcodes),
                 PanelId::from(pane(PanelKey::Output).entity_id()),
             );
             let details_id = PanelId::from(details.entity_id());
@@ -182,7 +182,7 @@ mod tests {
                     .child(
                         DockLayout::tabs()
                             .panel_view(panel_handle(details), cx)
-                            .panel_view(panel_handle(generated), cx),
+                            .panel_view(panel_handle(opcodes), cx),
                         None,
                     );
                 area.set_dock(DockPlacement::Left, layout, window, cx);

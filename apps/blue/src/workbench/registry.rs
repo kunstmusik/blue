@@ -1,4 +1,4 @@
-//! Panel identity belongs to a workbench. Titles can change after generation,
+//! Panel identity belongs to a workbench. Titles can change,
 //! and GPUI entity IDs are only meaningful for the current app process.
 use super::{Pane, Playback, Workbench, locations::PanelLocations};
 use blue_data::project::ProjectCodeField;
@@ -29,7 +29,6 @@ pub(crate) enum PanelKey {
     FileManager,
     MidiInput,
     VirtualKeyboard,
-    Generated,
     Source,
     Properties,
     ScoreEditor,
@@ -44,7 +43,7 @@ pub(crate) enum PanelKey {
 }
 
 impl PanelKey {
-    pub(crate) const ALL: [Self; 29] = [
+    pub(crate) const ALL: [Self; 28] = [
         Self::Score,
         Self::Orchestra,
         Self::Opcodes,
@@ -54,7 +53,6 @@ impl PanelKey {
         Self::ProjectProperties,
         Self::BlueLive,
         Self::Clips,
-        Self::Generated,
         Self::Source,
         Self::ScratchPad,
         Self::Properties,
@@ -110,7 +108,6 @@ impl PanelKey {
             Self::UndoHistory => "UndoHistoryTopComponent",
             Self::MidiInput => "MidiInputPanelTopComponent",
             Self::VirtualKeyboard => "VirtualKeyboardTopComponent",
-            Self::Generated => "GeneratedCsd",
             Self::Source => "Source",
             Self::Properties => "SoundObjectPropertiesTopComponent",
             Self::ScoreEditor => "ScoreObjectEditorTopComponent",
@@ -144,7 +141,6 @@ impl PanelKey {
             Self::UndoHistory => "Undo History",
             Self::MidiInput => "MIDI Mapping",
             Self::VirtualKeyboard => "Virtual Keyboard",
-            Self::Generated => "Generated CSD",
             Self::Source => "Source",
             Self::Properties => "Score Object Properties",
             Self::ScoreEditor => "Score Object Editor",
@@ -180,7 +176,6 @@ impl PanelKey {
             | Self::BlueLive
             | Self::Clips
             | Self::LibraryItem
-            | Self::Generated
             | Self::Source => DockPlacement::Center,
             Self::ScratchPad
             | Self::AudioPlayer
@@ -339,7 +334,6 @@ impl PanelKey {
             | Self::UndoHistory
             | Self::MidiInput
             | Self::VirtualKeyboard
-            | Self::Generated
             | Self::Source
             | Self::Libraries
             | Self::LibraryItem => {
@@ -356,7 +350,6 @@ impl PanelKey {
             Self::Tables => Box::new(crate::ShowTables),
             Self::GlobalOrchestra => Box::new(crate::ShowGlobalOrchestra),
             Self::GlobalScore => Box::new(crate::ShowGlobalScore),
-            Self::Generated => Box::new(crate::ShowGenerated),
             Self::Source => Box::new(crate::ShowSource),
             Self::ProjectProperties => Box::new(crate::ShowProjectProperties),
             Self::BlueLive => Box::new(crate::ShowBlueLive),

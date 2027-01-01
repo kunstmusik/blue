@@ -137,6 +137,21 @@ impl Node {
         self.collect_keys(0, &mut keys, false).then_some(keys)
     }
 
+    pub(super) fn contains_panel(&self, name: &str) -> bool {
+        match self {
+            Self::Tabs { panels, .. } => panels.iter().any(|panel| panel == name),
+            Self::Split { children, .. } => children.iter().any(|child| child.contains_panel(name)),
+        }
+    }
+
+    pub(super) fn append_tab(&mut self, name: &str) -> Result<(), ()> {
+        match self {
+            Self::Tabs { panels, .. } => panels.push(name.into()),
+            Self::Split { children, .. } => children.first_mut().ok_or(())?.append_tab(name)?,
+        }
+        Ok(())
+    }
+
     pub(super) fn without_retired_panels(self) -> Result<Option<Self>, ()> {
         let mut keys = Vec::new();
         if !self.collect_keys(0, &mut keys, true) {
@@ -344,13 +359,13 @@ mod tests {
             panels: panels.iter().map(|name| (*name).to_owned()).collect(),
             active,
         };
-        let generated = PanelKey::Generated.name();
+        let properties = PanelKey::ProjectProperties.name();
         let score = PanelKey::Score.name();
         let output = tabs(&[PanelKey::Output], 0);
         let legacy = split(
             vec![
                 retired(&["Syntax"], 0),
-                retired(&[score, "ProjectDetails", generated], 1),
+                retired(&[score, "ProjectDetails", "GeneratedCsd", properties], 2),
                 output.clone(),
             ],
             vec![100., 120., 180.],
@@ -358,7 +373,10 @@ mod tests {
         assert_eq!(
             legacy.without_retired_panels(),
             Ok(Some(split(
-                vec![tabs(&[PanelKey::Score, PanelKey::Generated], 1), output],
+                vec![
+                    tabs(&[PanelKey::Score, PanelKey::ProjectProperties], 1),
+                    output
+                ],
                 vec![120., 180.],
             )))
         );
@@ -376,11 +394,7 @@ mod tests {
     ) {
         let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
         view.update(|window, cx| {
-            let keys = [
-                PanelKey::Orchestra,
-                PanelKey::Generated,
-                PanelKey::Properties,
-            ];
+            let keys = [PanelKey::Orchestra, PanelKey::Opcodes, PanelKey::Properties];
             let panes: HashMap<_, _> = keys
                 .iter()
                 .map(|key| {

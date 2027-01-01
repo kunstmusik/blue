@@ -41,14 +41,9 @@ impl Frame {
             cx.subscribe_in(
                 &frame.area,
                 window,
-                move |this, _, event: &DockEvent, window, cx| {
+                move |this, _, event: &DockEvent, _, cx| {
                     if matches!(event, DockEvent::LayoutChanged) {
                         this.schedule_geometry(host, cx);
-                        if crate::window_content_id(window, cx) == Some(content)
-                            && let Some(owner) = this.registered_owner(window, cx)
-                        {
-                            owner.update(cx, |w, cx| w.show_pending_generation(window, cx));
-                        }
                     }
                 },
             ),

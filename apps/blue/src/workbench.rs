@@ -90,9 +90,7 @@ use crate::{
     editor::Source,
     engine::{MeterLayout, Player},
     panels::{Output, ScoreEditor},
-    project::{
-        Command, PlaybackCompletion, PlaybackScope, ProjectEditor, Selection, Target, Unavailable,
-    },
+    project::{Command, PlaybackCompletion, PlaybackScope, ProjectEditor, Selection, Target},
 };
 use blue_data::project::{EnginePlan, ProjectOperation};
 use gpui_kit::{
@@ -250,13 +248,6 @@ impl DockExtent {
 
 struct ProjectPanels {
     libraries: Option<library_item::LibraryPanels>,
-    generated: Entity<Pane>,
-    generation_seen: std::cell::Cell<u64>,
-    generated_pending: std::cell::Cell<bool>,
-    #[cfg(test)]
-    generated_writes: std::cell::Cell<usize>,
-    #[cfg(test)]
-    generated_checks: std::cell::Cell<usize>,
     inspector: Option<Inspector>,
     score_editor: Option<ScorePanel>,
 }
@@ -614,7 +605,6 @@ impl Workbench {
                     window,
                     |this, _, window, cx| {
                         if Self::owns_window(window, cx) {
-                            this.update_project_pane(window, cx);
                             this.refresh_inspector(window, cx);
                             this.update_edited(window, cx);
                             this.sync_native_menu(window, cx);
@@ -622,13 +612,6 @@ impl Workbench {
                         }
                     },
                 ));
-                let owner = cx.weak_entity();
-                let generated = cx.new(|cx| Self::project_pane(&preview, owner, cx));
-                let first = timeline_pane.as_ref().unwrap_or(&generated);
-                window.focus(&Focusable::focus_handle(first, cx), cx);
-                if timeline_pane.is_none() {
-                    center.push(generated.clone());
-                }
                 {
                     let owner = cx.weak_entity();
                     let properties = cx.new(|cx| {
@@ -646,11 +629,10 @@ impl Workbench {
                         window,
                         cx,
                     ));
+                    let first = timeline_pane.as_ref().unwrap_or(&properties_pane);
+                    window.focus(&Focusable::focus_handle(first, cx), cx);
                     center.push(properties_pane);
                     project_properties = Some(properties);
-                }
-                if timeline_pane.is_some() {
-                    center.push(generated.clone());
                 }
                 let inspector = score_editor
                     .is_some()
@@ -668,13 +650,6 @@ impl Workbench {
                 });
                 project_panels = Some(ProjectPanels {
                     libraries,
-                    generated,
-                    generation_seen: std::cell::Cell::new(preview.read(cx).generation_revision()),
-                    generated_pending: std::cell::Cell::new(true),
-                    #[cfg(test)]
-                    generated_writes: std::cell::Cell::new(0),
-                    #[cfg(test)]
-                    generated_checks: std::cell::Cell::new(0),
                     score_editor,
                     inspector,
                 });
@@ -837,16 +812,13 @@ impl Workbench {
             (DockPlacement::Bottom, bottom),
         ];
         subscriptions.extend([
-            Self::observe_main(cx, &area, window, |this, _, window, cx| {
+            Self::observe_main(cx, &area, window, |this, _, _, cx| {
                 this.sync_collapsed_docks(cx);
                 this.dock_changed(cx);
-                this.show_pending_generation(window, cx);
             }),
             Self::subscribe_main(cx, &area, window, |this, _, _: &DockEvent, window, cx| {
                 if Self::owns_window(window, cx) {
                     this.clean_docks(window, cx);
-                    // Selecting an existing tab emits LayoutChanged without notifying the area.
-                    this.show_pending_generation(window, cx);
                 }
             }),
             Self::observe_main(cx, &rails, window, |this, _, window, cx| {
@@ -854,7 +826,6 @@ impl Workbench {
                 this.geometry = None;
                 this.reflow(window, cx);
                 this.score_panel_layout_changed(cx);
-                this.show_pending_generation(window, cx);
                 this.schedule_layout(cx);
                 cx.notify();
             }),
@@ -958,7 +929,6 @@ impl Workbench {
         });
         this.layout(window, cx);
         this.restore_preferences(window, cx);
-        this.show_pending_generation(window, cx);
         // The native window can survive replacement of its Kit root. A test,
         // menu or pending prompt may still hold the retired shell.
         cx.defer_in(window, move |this, window, cx| {
@@ -1150,7 +1120,6 @@ impl Workbench {
                     .filter(|pane| {
                         let key = pane.read(cx).key;
                         match key {
-                            PanelKey::Generated => self.timeline.is_none(),
                             PanelKey::Mixer => offer_mixer,
                             _ => key.initial(),
                         }
@@ -1182,31 +1151,6 @@ impl Workbench {
         self.extents = Self::default_extents(&self.playback, cx);
         self.geometry = None;
         self.reflow(window, cx);
-    }
-
-    fn project_pane(
-        preview: &Entity<ProjectEditor>,
-        owner: WeakEntity<Workbench>,
-        cx: &mut Context<Pane>,
-    ) -> Pane {
-        // The restored layout decides whether an editor is needed at startup.
-        let mut pane = Pane::new(
-            PanelKey::Generated,
-            cx.new(|_| Unavailable(preview.clone())),
-            PaneFocus::TrackContainer,
-            owner,
-            cx,
-        );
-        pane.title = Self::generation_title(preview.read(cx));
-        pane
-    }
-
-    fn generation_title(preview: &ProjectEditor) -> &'static str {
-        if preview.csd().is_none() && !preview.host_enabled() {
-            "Project error"
-        } else {
-            PanelKey::Generated.title()
-        }
     }
 
     fn select_project_target(
@@ -1430,83 +1374,9 @@ impl Workbench {
             // Coalesced observations may skip individual undo steps. Rebind
             // now so each row transition applies exactly once.
             self.sync_score_panel(window, cx);
-            self.update_project_pane(window, cx);
         }
         cx.notify();
         success
-    }
-
-    fn update_project_pane(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let (Playback::Project(preview), Some(panels)) = (&self.playback, &self.project_panels) {
-            let revision = preview.read(cx).generation_revision();
-            if panels.generation_seen.replace(revision) == revision {
-                return;
-            }
-            // A background tab still displays its error label.
-            let title = Self::generation_title(preview.read(cx));
-            if panels.generated.read(cx).title != title {
-                panels.generated.update(cx, |pane, cx| {
-                    pane.title = title;
-                    cx.notify();
-                });
-            }
-            panels.generated_pending.set(true);
-            self.show_pending_generation(window, cx);
-        }
-        cx.notify();
-    }
-
-    // Only the project holds the pending result. A hidden tab accumulates
-    // neither text nor callbacks, and a reveal after undo reads current state.
-    fn show_pending_generation(&self, window: &mut Window, cx: &mut App) {
-        let (Playback::Project(preview), Some(panels)) = (&self.playback, &self.project_panels)
-        else {
-            return;
-        };
-        let tab = &panels.generated;
-        let id = tab.entity_id().into();
-        if !panels.generated_pending.get() || !self.performance_panel_visible(id, cx) {
-            return;
-        }
-        self.in_panel_window(id, window, cx, |window, cx| {
-            panels.generated_pending.set(false);
-            #[cfg(test)]
-            panels
-                .generated_checks
-                .set(panels.generated_checks.get() + 1);
-            let csd = preview.read(cx).csd();
-            if let Some(text) = &csd {
-                #[cfg(test)]
-                let writes = &panels.generated_writes;
-                if let Ok(source) = tab.read(cx).content.clone().downcast::<Source>() {
-                    if source.read(cx).editor.read(cx).text() != text.as_ref() {
-                        source.update(cx, |s, cx| s.refresh_generated(text.clone(), window, cx));
-                        #[cfg(test)]
-                        writes.set(writes.get() + 1);
-                    }
-                    return;
-                }
-                #[cfg(test)]
-                writes.set(writes.get() + 1);
-            }
-            let focused = Focusable::focus_handle(tab, cx).is_focused(window);
-            tab.update(cx, |pane, cx| {
-                if let Some(csd) = csd {
-                    let source = cx.new(|cx| Source::generated(&csd, window, cx));
-                    pane.focus = source.read(cx).editor.focus_handle(cx);
-                    pane.content = source.into();
-                    pane.focus_policy = PaneFocus::LeaveUntracked;
-                } else {
-                    pane.content = cx.new(|_| Unavailable(preview.clone())).into();
-                    pane.focus = cx.focus_handle();
-                    pane.focus_policy = PaneFocus::TrackContainer;
-                }
-                cx.notify();
-            });
-            if focused {
-                window.focus(&Focusable::focus_handle(tab, cx), cx);
-            }
-        });
     }
 
     fn refresh_media(&self, cx: &mut App) {
@@ -1603,7 +1473,6 @@ impl Workbench {
                 }
                 cx.notify();
             });
-            self.update_project_pane(window, cx);
         }
     }
 
@@ -2021,7 +1890,6 @@ impl Workbench {
                     preview.generated(None);
                     cx.notify();
                 });
-                self.update_project_pane(window, cx);
             }
             let token = self.player.update(cx, |player, cx| {
                 cx.notify();

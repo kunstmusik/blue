@@ -1,12 +1,26 @@
 use super::ProjectEditor;
-use crate::style::palette;
-use crate::style::{BlueTypography, TextRole};
-use gpui_kit::{component::ActiveTheme, *};
 
-pub struct Unavailable(pub Entity<ProjectEditor>);
+impl ProjectEditor {
+    /// Keep launch grants visible before a read-only project first plays.
+    pub(crate) fn preparation_notice(&self) -> Option<String> {
+        (self.history().is_none()
+            && self.host_enabled()
+            && self.session.csd.is_none()
+            && self.diagnostics().len() == self.session.warnings)
+            .then(|| {
+                preparation_message(
+                    self.java_enabled(),
+                    self.javascript_enabled(),
+                    self.session.audio_root.is_some(),
+                )
+            })
+    }
+}
 
 fn preparation_message(java: bool, javascript: bool, audio: bool) -> String {
-    let mut text = "Press Play to generate the CSD.".to_owned();
+    let mut text =
+        "Use the Project menu to generate CSD to screen or press Play to start playback."
+            .to_owned();
     if java {
         text.push_str(" Java scripts run with your account’s permissions.");
     }
@@ -17,45 +31,6 @@ fn preparation_message(java: bool, javascript: bool, audio: bool) -> String {
         text.push_str(" Audio files use the selected folder.");
     }
     text
-}
-
-impl Render for Unavailable {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let preview = self.0.read(cx);
-        let waiting =
-            preview.host_enabled() && preview.diagnostics().len() == preview.session.warnings;
-        div()
-            .id("project-error")
-            .size_full()
-            .overflow_y_scroll()
-            .p_4()
-            .bg(rgb(palette::CANVAS))
-            .child(
-                div()
-                    .blue_text(TextRole::Body)
-                    .text_color(if waiting {
-                        cx.theme().foreground
-                    } else {
-                        rgb(palette::DANGER).into()
-                    })
-                    .child(if waiting {
-                        preparation_message(
-                            preview.java_enabled(),
-                            preview.javascript_enabled(),
-                            preview.session.audio_root.is_some(),
-                        )
-                    } else {
-                        "Project playback unavailable".to_owned()
-                    }),
-            )
-            .children(
-                self.0
-                    .read(cx)
-                    .diagnostics()
-                    .iter()
-                    .map(|message| div().pt_3().child(message.clone())),
-            )
-    }
 }
 
 #[cfg(test)]

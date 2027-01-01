@@ -391,42 +391,39 @@ fn unreadable_project_never_reuses_the_previous_snapshot() {
 }
 
 #[gpui::test]
-fn project_reset_preserves_readonly_generated_csd_and_only_project_panels(cx: &mut TestAppContext) {
+fn readonly_project_opens_and_resets_to_project_properties(cx: &mut TestAppContext) {
     let (_dir, input) = project_input(SINE);
     let (shell, cx) = open_input(cx, input);
     cx.run_until_parked();
-    let (editor, csd) = cx.update(|window, cx| {
-        shell.update(cx, |shell, cx| {
-            let super::Playback::Project(preview) = &shell.playback else {
-                panic!()
-            };
-            let csd = preview.read(cx).csd().unwrap();
-            let source = shell.groups[0].1[0]
-                .read(cx)
-                .content
-                .clone()
-                .downcast::<Source>()
-                .ok()
-                .unwrap();
-            let editor = source.read(cx).editor.clone();
-            assert!(editor.focus_handle(cx).is_focused(window));
-            assert_eq!(editor.read(cx).cursor(), 0);
-            assert_eq!(shell.player.read(cx).status(), "Ready");
-            shell.layout(window, cx);
-            (editor, csd)
-        })
+    assert!(
+        cx.debug_bounds("project-properties-title-preview")
+            .is_some()
+    );
+    let csd = cx.update(|window, cx| {
+        let shell = shell.read(cx);
+        let super::Playback::Project(preview) = &shell.playback else {
+            panic!()
+        };
+        let pane = shell
+            .pane_for(super::PanelKey::ProjectProperties, cx)
+            .unwrap();
+        assert!(pane.focus_handle(cx).contains_focused(window, cx));
+        assert_eq!(shell.player.read(cx).status(), "Ready");
+        preview.read(cx).csd().unwrap()
     });
+    cx.dispatch_action(crate::ResetLayout);
     cx.run_until_parked();
-    cx.update(|window, cx| {
+    assert!(
+        cx.debug_bounds("project-properties-title-preview")
+            .is_some()
+    );
+    cx.update(|_, cx| {
         let shell = shell.read(cx);
         assert!(!shell.area.read(cx).has_dock(DockPlacement::Right));
         assert_eq!(shell.groups[1].1.len(), 1);
         assert_eq!(shell.groups[1].1[0].read(cx).key, super::PanelKey::Markers);
         for ((place, panes), titles) in [
-            (
-                &shell.groups[0],
-                &["Generated CSD", "Project Properties"][..],
-            ),
+            (&shell.groups[0], &["Project Properties"][..]),
             (&shell.groups[2], &["Output"][..]),
         ] {
             assert_eq!(panes.len(), titles.len());
@@ -442,18 +439,16 @@ fn project_reset_preserves_readonly_generated_csd_and_only_project_panels(cx: &m
                 );
             }
         }
-        editor.update(cx, |state, cx| state.focus(window, cx));
-    });
-    cx.simulate_keystrokes("x backspace y");
-    cx.run_until_parked();
-    cx.update(|window, cx| {
-        assert!(editor.focus_handle(cx).is_focused(window));
-        assert_eq!(editor.read(cx).value(), csd);
+        let super::Playback::Project(preview) = &shell.playback else {
+            panic!()
+        };
+        assert!(preview.read(cx).draft.is_none());
+        assert_eq!(preview.read(cx).csd(), Some(csd));
     });
 }
 
 #[gpui::test]
-fn generated_pane_refreshes_after_center_tab_order_changes(cx: &mut TestAppContext) {
+fn applying_score_edits_preserves_reordered_center_tabs(cx: &mut TestAppContext) {
     use crate::project::{Command, ProjectEditor};
 
     let (shell, cx) = open_input(cx, crate::Input::from(ProjectEditor::untitled()));
@@ -464,12 +459,15 @@ fn generated_pane_refreshes_after_center_tab_order_changes(cx: &mut TestAppConte
                 panic!()
             };
             let score = project.read(cx).draft.as_ref().unwrap().score.clone();
-            let generated = shell.project_panels.as_ref().unwrap().generated.clone();
+            let properties = shell
+                .pane_for(super::PanelKey::ProjectProperties, cx)
+                .unwrap();
+            let project = project.clone();
             let center = &mut shell.groups[0].1;
-            let index = center.iter().position(|tab| *tab == generated).unwrap();
+            let index = center.iter().position(|tab| *tab == properties).unwrap();
             assert_ne!(index, 0);
             center.rotate_left(index);
-            assert_eq!(center[0], generated);
+            assert_eq!(center[0], properties);
             let untouched = center
                 .iter()
                 .find(|tab| tab.read(cx).key == super::PanelKey::Orchestra)
@@ -477,19 +475,13 @@ fn generated_pane_refreshes_after_center_tab_order_changes(cx: &mut TestAppConte
                 .clone();
             let orchestra = untouched.read(cx).content.entity_id();
             shell.layout(window, cx);
-            shell.activate_panel(super::PanelKey::Generated, window, cx);
+            shell.activate_panel(super::PanelKey::ProjectProperties, window, cx);
 
             score.update(cx, |s, cx| s.set_value("i1 0 2 330 0.2", window, cx));
             shell.project_command(Command::Apply, window, cx);
 
-            let source = generated
-                .read(cx)
-                .content
-                .clone()
-                .downcast::<Source>()
-                .ok()
-                .unwrap();
-            assert!(source.read(cx).editor.read(cx).value().contains("330"));
+            assert!(project.read(cx).csd().unwrap().contains("330"));
+            assert_eq!(shell.groups[0].1[0], properties);
             assert_eq!(untouched.read(cx).content.entity_id(), orchestra);
             assert!(
                 shell
@@ -497,7 +489,7 @@ fn generated_pane_refreshes_after_center_tab_order_changes(cx: &mut TestAppConte
                     .read(cx)
                     .layout(DockPlacement::Center)
                     .unwrap()
-                    .contains_panel(generated.entity_id().into())
+                    .contains_panel(properties.entity_id().into())
             );
         });
     });
@@ -1479,10 +1471,7 @@ fn detached_project_panel_matrix_returns_to_the_same_group_after_restart(cx: &mu
     test_support::init(cx);
     let mut count = 0;
     for key in PanelKey::ALL {
-        if matches!(
-            key,
-            PanelKey::Source | PanelKey::Generated | PanelKey::LibraryItem
-        ) {
+        if matches!(key, PanelKey::Source | PanelKey::LibraryItem) {
             continue;
         }
         count += 1;

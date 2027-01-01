@@ -339,7 +339,11 @@ mod tests {
         let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
         let area = view.update(|_, cx| shell.read(cx).area.clone());
         for (key, placement, selector) in [
-            (PanelKey::Generated, DockPlacement::Center, "source-editor"),
+            (
+                PanelKey::ProjectProperties,
+                DockPlacement::Center,
+                "project-properties",
+            ),
             (PanelKey::Output, DockPlacement::Bottom, "output-status"),
         ] {
             view.update(|window, cx| window.dispatch_action(key.action(), cx));

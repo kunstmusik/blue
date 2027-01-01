@@ -96,21 +96,30 @@ jobs:
           tr -d '\r' < "$out/observations.log" | awk '
             BEGIN {
               split("dense syzygyr tapePiece", studies)
-              split("visible=false visible=true", views)
               split("edit undo redo", actions)
               for (s in studies) for (i = 4; i <= 23; i++) {
                 expected[studies[s] " step=" i] = 1
-                for (v in views) for (a in actions)
-                  expected[studies[s] " " views[v] " step=" i " " actions[a]] = 1
+                for (a in actions)
+                  expected[studies[s] " step=" i " " actions[a]] = 1
               }
             }
             /^(dense|syzygyr|tapePiece) step=[0-9]+ us=[0-9]+ / {
               seen[$1 " " $2]++
+              next
             }
-            /^(dense|syzygyr|tapePiece) visible=(false|true) step=[0-9]+ (edit|undo|redo) bytes=Some\([0-9]+\) command_us=[0-9]+ pane_us=[0-9]+ total_us=[0-9]+$/ {
-              seen[$1 " " $2 " " $3 " " $4]++
+            /^(dense|syzygyr|tapePiece) step=[0-9]+ (edit|undo|redo) bytes=Some\([1-9][0-9]*\) command_us=[0-9]+ total_us=[0-9]+$/ {
+              split($5, command, "=")
+              split($6, total, "=")
+              if (command[2] + 0 > total[2] + 0) exit 1
+              seen[$1 " " $2 " " $3]++
+              next
+            }
+            /^(dense|syzygyr|tapePiece) (visible|step)=/ {
+              print "Malformed sample: " $0
+              exit 1
             }
             END {
+              for (key in seen) if (!(key in expected)) exit 1
               for (key in expected) if (seen[key] != 1) {
                 print "Missing or duplicate sample: " key
                 exit 1

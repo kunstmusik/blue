@@ -21,7 +21,6 @@ pub(crate) use session::{
     ClojureLibraryGrant, Grant, ProjectSession, SourceDirectory, compile_diagnostic,
 };
 mod unavailable;
-pub(crate) use unavailable::Unavailable;
 
 use crate::history::ProjectHistory;
 use blue_data::project::{
@@ -331,6 +330,7 @@ impl ProjectEditor {
         self.session.generation_revision
     }
 
+    #[cfg(test)]
     pub fn csd(&self) -> Option<SharedString> {
         self.session.csd.clone().map(SharedString::from)
     }

@@ -411,7 +411,7 @@ fn expected(key: PanelKey) -> (Role, &'static str, Destination, Destination) {
             Outside,
             Original,
         ),
-        Generated | Source | LibraryItem => unreachable!(),
+        Source | LibraryItem => unreachable!(),
     }
 }
 #[gpui::test]

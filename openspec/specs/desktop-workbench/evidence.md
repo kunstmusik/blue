@@ -4528,3 +4528,33 @@ Clippy checks and the locked debug build. The macOS linker warned about
 the compact unwind table size. The resulting archive binary printed
 `Git hash unknown` once on launch and preserved the same three probe
 outputs and compilation behavior.
+
+## Retire the dockable Generated CSD panel
+
+On macOS arm64 `pnpm rust:ui:verify` passed formatting, both Clippy checks,
+the locked build and 3,058 desktop tests with 300 opt-in cases ignored.
+The linker issued its compact unwind size warning. The verification copy
+used the current desktop sources with tracked examples only.
+Both screen commands opened the same read-only dialog for
+editable and read-only projects. Tests covered dismissal before completion,
+permission revocation, unchanged playback state, undo and redo, standalone
+source editing and saved layouts containing `GeneratedCsd`. Independent
+review identified a blank preview when Properties was collapsed and the
+other panels were minimized. Restore now opens that dock in place. A
+regression test covers this case. Review also corrected the redraw contract
+and an obsolete Window menu reference.
+
+The macOS typography audit produced 296 GPUI captures at 2× display scale.
+All eight ReadOnly entries used Project Properties at 1200×768 and 900×650
+with 50%, 100%, 200% and 300% zoom. At 100% both sizes showed the sine
+project information and Output. Invalid XML showed a diagnostic in both
+panels. The standalone source capture retained the CSD editor. The unchanged
+modal uses the matched Electron and GPUI comparison recorded under Phase 130.
+There was no new Electron capture or native Windows or Linux run.
+
+Three opt-in debug probes produced 180 parsed Score observations across
+dense, syzygyr and tapePiece. These check sample completeness only. The
+comparison uses the historical hidden-tab measurements for mixed revisions.
+All 12 parser tests and four desktop performance workflow tests passed.
+There are no new dependencies, licenses, assets, Node helpers or platform
+services.

@@ -410,6 +410,7 @@ pub(crate) fn run_if_requested() -> io::Result<bool> {
                 "ProjectMenu",
                 "Dialog",
                 "Notification",
+                "ReadOnly",
                 "Failed",
                 "Recovered",
                 "Detached",

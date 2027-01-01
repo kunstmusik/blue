@@ -299,8 +299,19 @@ mod tests {
 
     #[gpui::test]
     fn inspect_both_profiles_and_dismiss_without_publishing(cx: &mut TestAppContext) {
+        inspect_profiles(cx, true);
+    }
+
+    #[gpui::test]
+    fn read_only_projects_use_the_same_inspection_dialogs(cx: &mut TestAppContext) {
+        inspect_profiles(cx, false);
+    }
+
+    fn inspect_profiles(cx: &mut TestAppContext, editable: bool) {
         let xml = SINE.replace("<diskSampleRate>44100", "<diskSampleRate>32000");
-        let (_dir, _shell, mut view) = open_score(cx, &xml, true);
+        let (_dir, shell, mut view) = open_score(cx, &xml, editable);
+        let project = cx.read(|cx| shell.read(cx).script_project().unwrap());
+        let before = cx.read(|cx| project.read(cx).csd().unwrap());
         let current = std::rc::Rc::new(std::cell::RefCell::new(None));
         let capture = current.clone();
         let _observer = cx.update(|cx| {
@@ -338,6 +349,18 @@ mod tests {
             view.run_until_parked();
             view.update(|window, cx| assert!(!window.has_active_dialog(cx)));
             assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+            cx.read(|cx| {
+                assert_eq!(project.read(cx).csd().unwrap(), before);
+                assert_eq!(project.read(cx).history().is_some(), editable);
+                assert!(!shell.read(cx).player.read(cx).active());
+            });
+            assert!(view.debug_bounds("source-editor").is_none());
+            if !editable {
+                assert!(
+                    view.debug_bounds("project-properties-title-preview")
+                        .is_some()
+                );
+            }
         }
     }
 

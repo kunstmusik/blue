@@ -208,7 +208,8 @@ From an open document, **New Project** creates a separate window.
 You can launch Blue with several local paths or file URIs. Relative paths start
 in the caller’s working directory. Supply runtime options for one project at a time.
 Opening a positional `.blue` path from the command line remains read-only unless you add
-`--edit-project`. The File menu opens projects for editing without allowing any scripts.
+`--edit-project`. The default layout shows Project Properties for read-only projects
+and Score for editable projects. The File menu opens projects for editing without allowing any scripts.
 
 To generate the full project's disk CSD without opening a window, use
 `Blue --compile piece.blue --output piece.csd` or `Blue -c piece.blue -o piece.csd`.
@@ -317,7 +318,7 @@ browser. It is disabled when Blue knows no page for that word. Set the manual
 address under **Settings → General**. It accepts `https:` and `file:`
 addresses. The default is `https://csound.com/manual`.
 
-Use **Project → Generate CSD to Screen** (Cmd/Ctrl+Shift+G) for the disk profile or **Generate Realtime CSD to Screen** for playback settings. Both open a read-only result. Resolve pending editor drafts when prompted. **Render to Disk and Play** (Shift+F9) starts the Audio Player after a successful render. **Render to Disk and Open** runs the Render and Open Command from **Settings → Disk Render**, or reveals the completed file in the system file manager when none is set.
+Use **Project → Generate CSD to Screen** (Cmd/Ctrl+Shift+G) for the disk profile or **Generate Realtime CSD to Screen** for playback settings. Both open a read-only dialog. Press Escape to return to the project. Resolve pending editor drafts when prompted. **Render to Disk and Play** (Shift+F9) starts the Audio Player after a successful render. **Render to Disk and Open** runs the Render and Open Command from **Settings → Disk Render**, or reveals the completed file in the system file manager when none is set.
 
 Use **Project → Generate CSD to File** (Cmd/Ctrl+G) to save the disk CSD.
 **File → Render to Disk** (Cmd/Ctrl+Shift+F9) runs Blue Engine on a snapshot
@@ -590,8 +591,7 @@ pixels per beat. Very long scores and negative start positions use a bounded
 scale. Hold **Alt** (Option on macOS) and scroll over the timeline to zoom
 around the pointer. At the project root, **Ruler** also offers **Zoom Score In**
 and **Zoom Score Out**. Scroll normally for later beats or other layers.
-Local zoom leaves the saved project and application zoom unchanged. Choose **Window → Editors → Generated CSD** for a read-only preview.
-Read-only projects open directly in that tab.
+Local zoom leaves the saved project and application zoom unchanged. Choose **Project → Generate Realtime CSD to Screen** to inspect the current playback code.
 
 The Score shows authored source material. Pattern rows show steps that trigger
 their source objects. Tracks show placed clips with waveform previews for
@@ -815,7 +815,7 @@ invalid input before changing rolls or saving. Base frequency must be
 positive and transposition must be a whole number. A template that would
 turn an explicit note override into an inherited value on reload is rejected.
 Instrument IDs and templates preserve tabs and line breaks when you edit
-or paste text. Check **Generated CSD** after editing an instrument or
+or paste text. Use **Project → Generate Realtime CSD to Screen** after editing an instrument or
 template.
 
 #### Additional Fields
@@ -1254,7 +1254,7 @@ of a small pane when zoomed in.
 For a GenericInstrument, choose **Instrument**, **Global Orc**, **Global Sco**
 or **Comments**. The **UDO** tab edits this instrument’s embedded opcodes.
 In `samples/Untitled.blue`, change `aTone poscil aEnv, p4` to `aTone poscil aEnv, p4 * 0.5`
-and apply. **Generated CSD** shows the updated body and the next playback
+and apply. **Project → Generate Realtime CSD to Screen** shows the updated body. The next playback
 sounds an octave lower. Editing does not replace code in a running engine.
 
 Choose **+ Add → Python Instrument** or **JavaScript Instrument** to author
@@ -1976,8 +1976,7 @@ pnpm rust:ui --java-jar "$PWD/packages/blue-java/target/distribution/blue-java.j
 
 Omit `--edit-project` for a read-only project. Jython and Clojure scripts have your user permissions, including filesystem and network access. This option is never saved. The [Java runtime](../../rust/README.md#trusted-java-projects) is separate from the app bundle.
 
-In this mode the generated tab waits for **Play**. Apply pending edits
-first to include them. Play compiles the committed snapshot in the background
+Apply pending edits before generating CSD or playing the project. Play compiles the committed snapshot in the background
 and starts an owned engine session with the prepared Score and controls.
 Stop, committing a change, undo, redo or closing the app cancels pending
 generation. A failed attempt leaves a diagnostic in the project and

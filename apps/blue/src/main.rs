@@ -84,7 +84,6 @@ gpui::actions!(
         ShowTables,
         ShowGlobalOrchestra,
         ShowGlobalScore,
-        ShowGenerated,
         ShowSource,
         ShowProjectProperties,
         ShowBlueLive,

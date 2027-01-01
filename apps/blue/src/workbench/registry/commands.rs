@@ -82,7 +82,7 @@ fn window_commands<'a>(
             .into_iter()
             .find(|key| action.partial_eq(&*key.action()))
             .unwrap();
-        if matches!(key, PanelKey::Generated | PanelKey::Source) {
+        if key == PanelKey::Source {
             return None;
         }
         assert_eq!(name, key.title());

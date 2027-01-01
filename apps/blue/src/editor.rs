@@ -11,8 +11,7 @@ use gpui_kit::{
 
 pub struct Source {
     pub name: String,
-    readonly: bool,
-    original: Option<SharedString>,
+    original: SharedString,
     closing: bool,
     pub editor: Entity<EditorState>,
     tree: Option<tree_sitter::Tree>,
@@ -47,8 +46,7 @@ impl Source {
         let cursor = cx.observe(&editor, |_, _, cx| cx.notify());
         Self {
             name,
-            readonly: false,
-            original: Some(editor.read(cx).value()),
+            original: editor.read(cx).value(),
             closing: false,
             editor,
             tree,
@@ -57,41 +55,12 @@ impl Source {
         }
     }
 
-    pub fn generated(csd: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut source = Self::new("Generated realtime CSD".into(), csd.into(), window, cx);
-        source.readonly = true;
-        source.original = None;
-        source
-            .editor
-            .update(cx, |editor, cx| editor.set_selected_range(0..0, cx));
-        source
-    }
-
-    pub(crate) fn refresh_generated(
-        &mut self,
-        text: SharedString,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        debug_assert!(self.readonly);
-        // set_value suppresses InputEvent::Change, including the inspector update.
-        self.tree = csound::inspect(&text);
-        self.issue = self.tree.as_ref().and_then(csound::recovery_line);
-        self.editor
-            .update(cx, |editor, cx| editor.set_value(text, window, cx));
-        cx.notify();
-    }
-
     pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.closing {
             return false;
         }
         let text = self.editor.read(cx).value();
-        if self
-            .original
-            .as_ref()
-            .is_none_or(|original| original == &text)
-        {
+        if self.original == text {
             return true;
         }
         self.closing = true;
@@ -163,7 +132,6 @@ impl Render for Source {
                     .overflow_hidden()
                     .child(
                         Editor::new(&self.editor)
-                            .readonly(self.readonly)
                             .aria_label("Csound source")
                             .bordered(false)
                             .h(relative(1.))
@@ -201,15 +169,10 @@ impl Render for Source {
                             ),
                     )
                     .child(format!(
-                        "Ln {}, Col {}     ·     {}     ·     {}",
+                        "Ln {}, Col {}     ·     {}     ·     In memory",
                         pos.line + 1,
                         pos.character + 1,
                         self.name,
-                        if self.readonly {
-                            "Read only"
-                        } else {
-                            "In memory"
-                        }
                     ))
             }))
     }

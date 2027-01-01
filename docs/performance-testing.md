@@ -475,7 +475,12 @@ study and action within each pair. Times are in microseconds and include
 simulated frame work in the total. See the [Score study](../openspec/specs/rust-development/evidence.md#phase-358e-optimized-score-comparison)
 for the pinned inputs and limitations.
 
-The Windows job also passes `--panel-order` to compare range edits with
+Current builds measure Score edits, Undo and Redo without a dockable CSD editor.
+The comparison driver pairs these samples with historical Score samples where
+the generated editor was hidden. For mixed revisions the CSV includes command
+and total times, omitting the old pane refresh interval.
+
+The pinned historical Windows job also passes `--panel-order` to compare range edits with
 Generated CSD visible, with and without preceding Score edits. Use only disposable
 pinned checkouts for this mode. It temporarily instruments the identical ignored
 Rust test in each checkout before building. Both conditions start by opening

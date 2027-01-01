@@ -23,7 +23,6 @@ impl Frame {
                 {
                     owner.update(cx, |workbench, cx| {
                         workbench.score_panel_layout_changed(cx);
-                        workbench.show_pending_generation(window, cx);
                     });
                 }
             }),

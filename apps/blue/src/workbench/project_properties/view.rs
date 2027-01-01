@@ -36,6 +36,24 @@ impl Render for ProjectProperties {
             .text_color(rgb(palette::FOREGROUND))
             .blue_text(TextRole::Body);
         let Some(values) = &self.values else {
+            let diagnostics = self.project.read(cx).diagnostics();
+            if !diagnostics.is_empty() {
+                return panel.child(
+                    div()
+                        .id("project-error")
+                        .debug_selector(|| "project-error".into())
+                        .size_full()
+                        .overflow_y_scroll()
+                        .p_4()
+                        .text_color(rgb(palette::DANGER))
+                        .child("Project properties unavailable")
+                        .children(
+                            diagnostics
+                                .iter()
+                                .map(|message| div().pt_3().child(message.clone())),
+                        ),
+                );
+            }
             return panel
                 .items_center()
                 .justify_center()
@@ -116,6 +134,10 @@ impl Render for ProjectProperties {
                             .min_w_0()
                             .overflow_y_scroll()
                             .when(wide, |fields| fields.px(unit(20.)).py(unit(20.)))
+                            .when_some(
+                                self.project.read(cx).preparation_notice(),
+                                |fields, message| fields.child(div().p_2().child(message)),
+                            )
                             .child(content)
                             // The textbox scrolls its own text. Move the outer form on
                             // caret movement or reflow so manual scrolling still works.

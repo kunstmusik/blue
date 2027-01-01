@@ -3,6 +3,7 @@
 import csv
 import hashlib
 import importlib.util
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,7 +16,7 @@ spec = importlib.util.spec_from_file_location(
 driver = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(driver)
 
-# generated_test.rs omits three warmups for each Generated CSD panel state.
+# Historical probes omitted three warmups for each Generated CSD panel state.
 ROWS = [
     f"{study} visible={visible} step={step} {action} bytes=Some({1000 + step}) "
     "command_us=12 pane_us=3 total_us=21"
@@ -24,6 +25,81 @@ ROWS = [
     for step in range(4, 24)
     for action in ("edit", "undo", "redo")
 ]
+
+
+SCORE_ROWS = [
+    row.replace(" visible=false", "").replace(" pane_us=3", "")
+    for row in ROWS if " visible=false" in row
+]
+
+
+class ScoreOnlyTests(unittest.TestCase):
+    def test_score_requires_complete_consistent_observations(self):
+        samples = driver.parse_samples("\r\n".join(SCORE_ROWS), driver.SCORE_KEYS)
+        self.assertEqual(len(samples), 180)
+        self.assertEqual(samples["dense", "false", 4, "edit"], (1004, 12, None, 21))
+        for invalid in (SCORE_ROWS[1:], SCORE_ROWS + SCORE_ROWS[:1], ROWS, SCORE_ROWS + ROWS,
+                        [SCORE_ROWS[0].replace("Some(1004)", "None"), *SCORE_ROWS[1:]],
+                        [SCORE_ROWS[0].replace("total_us=21", "total_us=11"), *SCORE_ROWS[1:]]):
+            with self.subTest(count=len(invalid)), self.assertRaises(ValueError):
+                driver.parse_samples("\n".join(invalid), driver.SCORE_KEYS)
+        with self.assertRaises(ValueError):
+            driver.parse_samples("\n".join(SCORE_ROWS), driver.KEYS)
+
+    def test_compare_pre_retirement_or_current_score_to_current_score(self):
+        marker = "dense_range_history_builds_only_nearby_controls_and_reveals_editable_bars"
+        for historical in (True, False):
+            with self.subTest(historical=historical), tempfile.TemporaryDirectory() as temp:
+                roots = [Path(temp) / name for name in ("before", "after")]
+                for root in roots:
+                    source = root / "apps/blue/src/workbench"
+                    (source / "timeline/tests").mkdir(parents=True)
+                    (source / "timeline/tests/redraw.rs").write_text("fn " + marker + "()")
+                    (source / "generated_test.rs").write_text(
+                        "{name} visible={visible}" if historical and root == roots[0]
+                        else "{name} step={step} {action}"
+                    )
+
+                def run(args, stdout, stderr, **kwargs):
+                    for case in driver.CASES:
+                        stdout.write(f"test {case} ... ok\n".encode())
+                    rows = SCORE_ROWS
+                    if historical and args[0] == "before":
+                        rows = [r.replace("Some(1004)", "Some(42)") if " visible=true" in r
+                                else r.replace("command_us=12", "command_us=10") for r in ROWS]
+                    stderr.write("\n".join(rows).encode())
+
+                with patch.dict(os.environ, RUNNER_TEMP=temp), \
+                        patch.object(driver, "platform"), \
+                        patch.object(driver, "build", lambda src, key, *_: key), \
+                        patch.object(driver.subprocess, "check_output", return_value=marker + ": test"), \
+                        patch.object(driver.subprocess, "run", run), patch("builtins.print"):
+                    driver.main(*roots)
+                with (Path(temp) / "score-comparison/results.csv").open() as stream:
+                    records = list(csv.DictReader(stream))
+                self.assertEqual(len(records), 180)
+                first = records[0]
+                self.assertNotIn("generated_visible", first)
+                self.assertNotIn("after-1_pane_us", first)
+                self.assertEqual(first["before-1_command_us"], "10" if historical else "12")
+                self.assertEqual(first["after-1_command_us"], "12")
+                self.assertEqual(first["before-2_total_us"], "21")
+
+    def test_panel_order_still_rejects_optimized_binary_for_baseline(self):
+        marker = "dense_range_history_builds_only_nearby_controls_and_reveals_editable_bars: test"
+        with patch.object(driver.subprocess, "check_output", return_value=marker), \
+                patch.object(driver.subprocess, "run") as run, \
+                self.assertRaisesRegex(RuntimeError, "wrong Score test binary"):
+            driver.measure("binary", Path("."), "before-1", Path("."))
+        run.assert_not_called()
+
+    def test_mixed_comparison_rejects_changed_score_bytes(self):
+        baseline = driver.parse_samples("\n".join(ROWS))
+        current = driver.parse_samples("\n".join(SCORE_ROWS), driver.SCORE_KEYS)
+        current["dense", "false", 4, "edit"] = (123, 12, None, 21)
+        with tempfile.TemporaryDirectory() as folder, self.assertRaisesRegex(ValueError, "byte counts"):
+            driver.write_csv(Path(folder) / "out.csv", {"before": baseline, "after": current},
+                             driver.SCORE_KEYS)
 
 
 class ScoreComparisonTests(unittest.TestCase):

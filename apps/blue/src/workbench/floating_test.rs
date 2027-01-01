@@ -547,12 +547,11 @@ fn layout_commands_cannot_orphan_a_child_selection_prompt(cx: &mut TestAppContex
 #[gpui::test]
 fn floating_a_whole_editor_group_and_reset_reuses_each_pane(cx: &mut TestAppContext) {
     let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
-    main.dispatch_action(crate::ShowGenerated);
+    main.dispatch_action(crate::ShowTables);
     main.run_until_parked();
     main.dispatch_action(crate::ShowScore);
     main.run_until_parked();
-    let ids =
-        cx.read(|cx| [PanelKey::Score, PanelKey::Generated].map(|key| panel(&shell, key, cx)));
+    let ids = cx.read(|cx| [PanelKey::Score, PanelKey::Tables].map(|key| panel(&shell, key, cx)));
     float(&shell, &mut main, ids[0], true);
     let mut child = detached(&shell, ids[0], cx);
     detached(&shell, ids[1], cx);
@@ -567,7 +566,7 @@ fn floating_a_whole_editor_group_and_reset_reuses_each_pane(cx: &mut TestAppCont
             s.frames.host(ids[0]).unwrap().1,
         )
     });
-    main.dispatch_action(crate::ShowGenerated);
+    main.dispatch_action(crate::ShowTables);
     main.run_until_parked();
     for zoomed in [true, false] {
         child.dispatch_action(crate::ToggleGroupZoom);
@@ -594,7 +593,7 @@ fn floating_a_whole_editor_group_and_reset_reuses_each_pane(cx: &mut TestAppCont
         assert!(locate(s.area.read(cx), ids[0]).is_some());
         assert!(locate(s.area.read(cx), ids[1]).is_none());
     });
-    main.dispatch_action(crate::ShowGenerated);
+    main.dispatch_action(crate::ShowTables);
     main.run_until_parked();
     cx.read(|cx| {
         assert_eq!(project.read(cx).editor_revision(), revision);

@@ -28,6 +28,7 @@ pub(super) enum Sample {
     ProjectMenu(bool),
     Notification,
     Detached,
+    ReadOnly,
     Failed,
     Recovered,
 }
@@ -39,11 +40,7 @@ pub(super) fn samples(extended: bool, percent: u16) -> impl Iterator<Item = Samp
             PanelKey::ALL
                 .into_iter()
                 .filter(move |key| {
-                    extended
-                        || !matches!(
-                            key,
-                            PanelKey::Source | PanelKey::Generated | PanelKey::LibraryItem
-                        )
+                    extended || !matches!(key, PanelKey::Source | PanelKey::LibraryItem)
                 })
                 .map(Panel),
         )
@@ -53,6 +50,7 @@ pub(super) fn samples(extended: bool, percent: u16) -> impl Iterator<Item = Samp
                 Popup,
                 Notification,
                 Detached,
+                ReadOnly,
                 Failed,
                 Recovered,
                 ProjectMenu(percent >= 200),
@@ -92,6 +90,7 @@ impl Sample {
             Self::Popup => ("Popup", "output-dock-menu"),
             Self::Notification => ("Notification", "long-fallback"),
             Self::Detached => ("Detached", "float-output"),
+            Self::ReadOnly => ("ReadOnly", "project-properties"),
             Self::Failed => ("Failed", "invalid-xml"),
             Self::Recovered => ("Recovered", "recovered-session-120-bpm"),
         }
@@ -135,6 +134,7 @@ impl Sample {
                 return Ok((welcome.into(), None));
             }
             Self::Panel(PanelKey::Source) => crate::csd_demo(),
+            Self::ReadOnly => ProjectEditor::open(fixture.to_owned(), false).into(),
             Self::Failed => {
                 let path = fixture.with_file_name("invalid.blue");
                 fs::write(&path, "<blueData>")?;

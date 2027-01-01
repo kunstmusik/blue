@@ -593,7 +593,7 @@ fn playhead_tracks_the_visible_score_host(cx: &mut TestAppContext) {
     };
     progress(&mut main, Some(0.25));
     assert!(main.debug_bounds("timeline-playhead").is_some());
-    main.dispatch_action(crate::ShowGenerated);
+    main.dispatch_action(crate::ShowTables);
     main.run_until_parked();
     assert!(main.debug_bounds("timeline-playhead").is_none());
     main.dispatch_action(crate::ShowScore);

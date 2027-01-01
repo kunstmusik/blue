@@ -166,6 +166,23 @@ fn script_menu_matches_interpreter_order_and_targets() {
 }
 
 #[test]
+fn project_menu_keeps_both_csd_inspections() {
+    let menus = super::application();
+    let project = menus
+        .iter()
+        .find(|menu| menu.name == super::PROJECT_MENU)
+        .unwrap();
+    assert!(project.items.iter().any(|item| matches!(item,
+        gpui::MenuItem::Action { name, action, .. }
+        if name == "Generate CSD to Screen" && action.as_any().is::<crate::ShowDiskCsd>()
+    )));
+    assert!(project.items.iter().any(|item| matches!(item,
+        gpui::MenuItem::Action { name, action, .. }
+        if name == "Generate Realtime CSD to Screen" && action.as_any().is::<crate::ShowRealtimeCsd>()
+    )));
+}
+
+#[test]
 fn window_menu_has_only_registered_commands() {
     let menus = super::application();
     let window = menus.iter().find(|menu| menu.name == "Window").unwrap();
@@ -182,7 +199,6 @@ fn window_menu_has_only_registered_commands() {
                 PanelKey::ProjectProperties,
                 PanelKey::BlueLive,
                 PanelKey::Clips,
-                PanelKey::Generated,
                 PanelKey::Source,
             ][..],
         ),
@@ -243,13 +259,13 @@ fn window_menu_has_only_registered_commands() {
 }
 
 #[gpui::test]
-fn orchestra_shortcut_from_generated_editor(cx: &mut TestAppContext) {
+fn orchestra_shortcut_from_tables_editor(cx: &mut TestAppContext) {
     let (_dir, _shell, mut view) =
         crate::test_support::open_score(cx, crate::test_support::SINE, true);
     assert!(view.debug_bounds("orchestra").is_none());
-    view.dispatch_action(crate::ShowGenerated);
+    view.dispatch_action(crate::ShowTables);
     view.run_until_parked();
-    let source = view.debug_bounds("source-editor").unwrap();
+    let source = view.debug_bounds("project-code-tables").unwrap();
     view.simulate_click(source.center(), Modifiers::default());
     view.run_until_parked();
     let editor = view.update(|window, cx| window.focused(cx).unwrap());
@@ -261,7 +277,7 @@ fn orchestra_shortcut_from_generated_editor(cx: &mut TestAppContext) {
     });
     view.run_until_parked();
     assert!(view.debug_bounds("orchestra").is_some());
-    assert!(view.debug_bounds("source-editor").is_none());
+    assert!(view.debug_bounds("project-code-tables").is_none());
     view.update(|window, _| assert!(!editor.is_focused(window)));
 }
 

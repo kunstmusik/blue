@@ -120,6 +120,7 @@ fn recovery_messages_are_local_and_failed_loads_do_not_advertise_warnings(cx: &m
     assert!(!failed.diagnostics().is_empty());
     assert!(failed.load_warnings().is_empty());
     let (_, mut failed) = open(cx, Input::from(failed));
+    assert!(failed.debug_bounds("project-error").is_some());
     assert!(failed.debug_bounds("view-project-messages").is_none());
     click(&mut recovered, "view-project-messages");
     click(&mut recovered, "copy-project-messages");
