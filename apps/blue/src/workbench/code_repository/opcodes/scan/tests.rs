@@ -120,3 +120,29 @@ fn listings_are_kept_per_path_and_failures_are_not_repeated(cx: &mut TestAppCont
     }
     assert!(shows("focus_op", cx));
 }
+
+#[gpui::test]
+fn text_selection_hooks_survive_discarding_a_new_editor_on_close(cx: &mut TestAppContext) {
+    use gpui_kit::component::input::InputState;
+    crate::test_support::init(cx);
+    cx.update(|cx| install_with(|_, _| Ok(Vec::new()), cx));
+    let closing = cx.add_empty_window();
+    closing.update(|window, cx| {
+        let _editor = cx.new(|cx| EditorState::new(window, cx));
+        window.remove_window();
+    });
+    cx.run_until_parked();
+
+    let (input, view) =
+        cx.add_window_view(|window, cx| InputState::new(window, cx).default_value("Blue"));
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    view.update(|window, cx| {
+        input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.set_selected_range(1..3, cx);
+        })
+    });
+    view.run_until_parked();
+    view.update(|_, cx| assert_eq!(input.read(cx).decorations()[0].range, 1..3));
+}

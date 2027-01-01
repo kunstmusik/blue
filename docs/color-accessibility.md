@@ -36,6 +36,14 @@ All governed application-owned UI must satisfy WCAG 2.2 AA minimum contrast rati
 | **Large Text**                         | **3:1**            | **>= 3.25:1**          | Only the Large Title role (26 px) qualifies under Blue's typography catalog.                                                                                                        |
 | **Non-Text Information** (WCAG 1.4.11) | **3:1**            | **>= 3.25:1**          | Essential component boundaries (active/resting borders for inputs, buttons, sliders), graphical objects, active states, and author-supplied focus rings.                            |
 
+### Desktop text selection
+
+Use opaque Cobalt (`#3870C5`) with white (`#FFFFFF`) for selected text in fields,
+multiline notes, source editors and Output. White on Cobalt measures 4.89:1.
+Cobalt against the dark field (`#0A0F1A`) measures 3.92:1. Keep the field focus
+ring visible. Restore syntax and diagnostic colors when the selection clears.
+Rows, objects and other non-text selections have their own palette roles.
+
 ### Compositing and Directionality
 
 - **Alpha Compositing**: Any color containing an alpha channel (e.g. `rgba(...)`) must be mathematically composited against its declared background layer before calculating relative luminance.

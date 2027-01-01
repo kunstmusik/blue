@@ -51,7 +51,7 @@ fn install_inner(lister: Lister, cx: &mut App) {
         result: None,
         cancelled: Arc::default(),
     });
-    cx.observe_new::<EditorState>(|_, _, cx| {
+    crate::lifecycle::observe_new::<EditorState>(cx, |_, cx| {
         cx.subscribe_self(|editor: &mut EditorState, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Focus)
                 && editor.language_name().as_ref() == csound::LANGUAGE
@@ -60,8 +60,7 @@ fn install_inner(lister: Lister, cx: &mut App) {
             }
         })
         .detach();
-    })
-    .detach();
+    });
 }
 
 fn paths(preferences: &RuntimePreferences) -> (String, String) {

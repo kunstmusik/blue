@@ -10,6 +10,7 @@ pub(crate) use button::{
 mod contrast;
 #[cfg(test)]
 pub(crate) mod probe;
+pub(crate) mod text_selection;
 mod transient;
 #[cfg(test)]
 pub(crate) use transient::dialog_title_width;
@@ -286,6 +287,7 @@ pub(crate) mod palette {
     pub(crate) const MENU_SHADOW: u32 = 0x0307124d;
     pub(crate) const MENU_OUTLINE: u32 = 0xbccfff0a;
     pub(crate) const READOUT: u32 = 0x0d0d1ad9;
+    pub(crate) const TEXT_SELECTION: u32 = 0x3870c5;
     pub(crate) const SELECTION: u32 = 0x6b9ee833;
     pub(crate) const SELECTION_EDGE: u32 = 0x6b9ee866;
     pub(crate) const DIVIDER: u32 = 0x0f346066;
@@ -316,6 +318,7 @@ pub(crate) fn apply_theme(cx: &mut App) {
         t.foreground = rgb(palette::FOREGROUND).into();
         t.muted_foreground = rgb(palette::CONTROL_MUTED).into();
         t.border = rgb(palette::BORDER).into();
+        t.selection = rgb(palette::TEXT_SELECTION).into();
         t.ring = rgb(palette::CONTROL_FOCUS).into();
         // Kit uses input as a border color, including on default buttons.
         t.input = rgb(palette::CONTROL_EDGE).into();

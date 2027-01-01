@@ -878,3 +878,42 @@ fn project_audio_mode_tracks_toolbar_without_publishing_other_drafts(cx: &mut Te
         AlwaysOn
     );
 }
+
+#[gpui::test]
+fn text_selection_follows_author_focus_and_replacement(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    let (mut view, settings) = open(cx);
+    let author = cx.read(|cx| settings.read(cx).author.clone());
+    click(&mut view, "settings-author");
+    view.update(|window, cx| {
+        author.update(cx, |field, cx| {
+            field.set_value("Test 名", window, cx);
+            field.set_selected_range(5..8, cx);
+        })
+    });
+    view.run_until_parked();
+    let check = |selected: bool| {
+        cx.read(|cx| {
+            let field = author.read(cx);
+            assert_eq!(field.selected_range(), 5..8);
+            assert_eq!(field.decorations().len(), usize::from(selected));
+            if selected {
+                assert_eq!(field.decorations()[0].range, 5..8);
+                assert_eq!(field.decorations()[0].style.color, Some(gpui::white()));
+            }
+        })
+    };
+    check(true);
+    view.simulate_keystrokes("tab");
+    view.run_until_parked();
+    check(false);
+    view.update(|window, cx| author.update(cx, |input, cx| input.focus(window, cx)));
+    view.run_until_parked();
+    check(true);
+    view.simulate_keystrokes("x");
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(author.read(cx).value().as_ref(), "Test x");
+        assert!(author.read(cx).decorations().is_empty());
+    });
+}

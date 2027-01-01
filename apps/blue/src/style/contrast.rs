@@ -325,3 +325,26 @@ fn dialog_actions_and_focus_contrast() {
         INDICATOR,
     );
 }
+
+#[gpui::test]
+fn text_selection_contrast(cx: &mut TestAppContext) {
+    crate::test_support::init(cx);
+    cx.read(|cx| {
+        let theme = Theme::global(cx);
+        let cobalt = theme.selection.to_rgb();
+        assert_eq!(theme.selection, rgb(0x3870c5).into());
+        assert_eq!(theme.tokens.selection.color, theme.selection);
+        let ink = super::text_selection::foreground().color.unwrap().to_rgb();
+        check("selected text", ink, cobalt, TEXT);
+        for background in [
+            p::FIELD_BACKGROUND,
+            p::CANVAS,
+            p::ACTIVE_LINE,
+            p::CODE_BACKGROUND,
+            p::BACKGROUND,
+            p::SURFACE,
+        ] {
+            check("text selection", cobalt, rgb(background), INDICATOR);
+        }
+    });
+}

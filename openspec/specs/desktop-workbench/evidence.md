@@ -6,6 +6,40 @@ For current behavior, see the [workbench requirements](spec.md) and the [user gu
 - **Playback and editing** — [Progress and generated views](#phase-232-score-progress-and-generated-views), [engine and preference failures](#phase-234-engine-and-preference-failures)
 - **Presentation** — [Fonts and icon](#desktop-fonts-and-app-icon), [paired visual checks](visual-audit.md), [Output log and Score controls](#phase-235-output-and-score-controls)
 
+## Desktop text selection
+
+On macOS at 100% app zoom and 2× display scale, compared Project Defaults in
+the historical Electron renderer and the Rust desktop from the working tree
+based on `f908f5dff`. Used disposable settings, no project, and the same
+selected “Test Author” draft with Secondary Ruler and Snap enabled. Requested
+900 × 768 and 1200 × 900 windows. The active GPUI content captures reported
+one extra logical pixel of height. The author field stayed first and kept
+its size, inset and focus ring. The Rust view deliberately uses Cobalt and
+white in place of the browser’s muted selection, and readable ruler and snap
+labels in place of enum values.
+
+The inactive offscreen GPUI capture showed focus without a painted selection.
+A temporary active-window probe captured the GPUI render target on macOS.
+Both author captures and a partial multiline Python selection contained
+opaque `#3870C5`. The selected code was white and syntax colors continued
+outside the selection. These captures check rendering, not physical input,
+OS window chrome or Windows and Linux presentation. No probe is shipped.
+
+Tests cover Unicode replacement, blur and refocus, secondary ranges, repeated
+editor notifications, Find across identical replacements and window activation,
+Markdown source mapping, Output paint and copying, and closing a window with
+a pending editor creation and the opcode scanner installed. Review identified
+a GPUI 0.3 limitation. The creation hooks pause until queued effects drain on
+window close. An input created in another window in that same update can miss
+the white foreground and keep its original ink on Cobalt. A new field after
+the close batch and existing attached input observers remain covered.
+
+The local factory catalog test saw untracked examples. Left those files alone.
+A source archive of the same revision with identical desktop sources and
+tracked examples passed `pnpm rust:ui:verify` with 3,056 passing and 300 ignored,
+including both Clippy configurations and the locked build. The macOS debug
+linker warned about the compact unwind table size.
+
 # Desktop fonts and app icon
 
 ## Source and ownership

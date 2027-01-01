@@ -1,7 +1,8 @@
 //! The initial window batch owns startup. Only a terminal signal bypasses
 //! normal interactive Quit. Service cleanup belongs to GPUI quit observers.
 use crate::controls;
-use gpui_kit::{AnyWindowHandle, App};
+use gpui_kit::{AnyWindowHandle, App, Context};
+use std::{cell::Cell, rc::Rc};
 
 #[cfg(unix)]
 pub(super) mod signals;
@@ -20,6 +21,27 @@ pub(super) fn install(cx: &mut App) {
     cx.on_app_quit(controls::shutdown).detach();
     #[cfg(unix)]
     signals::observe(cx);
+}
+
+/// GPUI 0.3 can deliver an entity creation effect after it removed the
+/// creating window in the same update. Its dispatcher unwraps the missing
+/// window before invoking the callback. Retire creation hooks while those
+/// effects drain. Subscriptions on existing views stay attached.
+pub(crate) fn observe_new<T: 'static>(cx: &App, init: fn(&mut T, &mut Context<T>)) {
+    let subscribe = move |cx: &App| cx.observe_new::<T>(move |view, _, cx| init(view, cx));
+    let mut hook = Rc::new(Cell::new(Some(subscribe(cx))));
+    cx.on_window_closed(move |cx, _| {
+        // Closing another window in this batch supersedes the pending restart.
+        hook.take();
+        hook = Rc::default();
+        let pending = Rc::downgrade(&hook);
+        cx.defer(move |cx| {
+            if let Some(hook) = pending.upgrade() {
+                hook.set(Some(subscribe(cx)));
+            }
+        });
+    })
+    .detach();
 }
 
 #[derive(Default)]

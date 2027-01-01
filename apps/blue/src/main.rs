@@ -431,6 +431,7 @@ fn configure(cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
     fonts::install(cx);
     style::apply_theme(cx);
+    style::text_selection::install(cx);
     bind_actions(cx);
 }
 

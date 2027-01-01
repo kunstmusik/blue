@@ -212,6 +212,16 @@ fn output_selects_each_stream_and_copies_only_the_active_range(cx: &mut TestAppC
         (Stream::Syntax, 0, 6, "Syntax"),
     ] {
         drag(view, &output, stream, start, end);
+        view.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let fill = gpui::rgb(crate::style::palette::TEXT_SELECTION).into();
+            assert!(
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.background.as_solid() == Some(fill))
+            );
+        });
         assert_eq!(copy(view), expected);
     }
     view.update(|_, cx| output.update(cx, |out, cx| out.show_project_messages(true, cx)));

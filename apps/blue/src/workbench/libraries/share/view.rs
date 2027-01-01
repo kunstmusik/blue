@@ -516,7 +516,9 @@ impl ShareDialog {
                         .gap(unit(4.))
                         .child("Password")
                         .child(
+                            // Kit skips text decorations on masked inputs. Keep bullets legible on Cobalt.
                             Input::new(&self.password)
+                                .text_color(rgb(palette::BRIGHT))
                                 .aria_label("Password")
                                 .disabled(disabled)
                                 .blue_text(TextRole::Body),

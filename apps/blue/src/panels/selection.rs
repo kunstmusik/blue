@@ -79,8 +79,8 @@ impl Output {
             (
                 range.clone(),
                 HighlightStyle {
-                    background_color: Some(rgba(palette::SELECTION).into()),
-                    ..Default::default()
+                    background_color: Some(rgb(palette::TEXT_SELECTION).into()),
+                    ..crate::style::text_selection::foreground()
                 },
             )
         }));
