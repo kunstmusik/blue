@@ -4529,7 +4529,13 @@ At 100%, Escape cancelled the CSD save sheet. Reopening it and accepting the def
 
 At 100%, both disk and realtime on-screen commands opened a Generated CSD dialog. The accessible text area named Generated CSD preview contained both tags. No Generated CSD tab appeared. Escape dismissed the disk preview and Close dismissed the realtime preview. At 300%, the disk preview title and close icon fit and Escape worked. Undo and Redo stayed disabled, and the project still matched the fixture byte for byte. No audio playback or project script ran.
 
-In Settings, the macOS accessibility tree showed a heading named MCP followed by two heading nodes without names. The [secondary heading helper](../../../apps/blue/src/settings/controls.rs) supplies visible text without an explicit accessible label for “Credentials and Client Configuration” and “Permissions for the Active Project”. The same helper renders “Supported OSC Messages”, which was not inspected on macOS. Check spoken output separately. MCP stayed disabled and no settings were applied.
+In Settings, the macOS accessibility tree showed a heading named MCP followed by two heading nodes without names. The [secondary heading helper](../../../apps/blue/src/settings/controls.rs) supplied visible text without an explicit accessible label. The same helper rendered the OSC subheading, which was not inspected in that first run. MCP stayed disabled and no settings were applied.
+
+### Settings service headings
+
+On macOS arm64 with `26abfc78f` plus the Settings fix, the shared level-two heading uses its visible text as its explicit accessible name. This changes accessibility metadata only. The [local controls comparison](#phase-126-local-controls) documents the historical visual reference. The [rendered Settings test](../../../apps/blue/src/settings/tests.rs) failed before the fix because it found zero headings named Credentials and Client Configuration. After the fix, `pnpm rust:ui:test control_service_subheadings_have_accessible_names` found exactly one level-two heading for each of the three labels.
+
+Computer Use opened the rebuilt debug application with a disposable profile and the sine fixture. The native accessibility tree reported MCP followed by “Credentials and Client Configuration” and “Permissions for the Active Project”. OSC exposed “Supported OSC Messages”. Switching pages and repeating the check after two zoom-in shortcuts preserved the names. Both enable checkboxes stayed off and Apply stayed disabled. Closing Settings returned to the clean project. This checks native accessibility metadata. VoiceOver speech remains unverified.
 
 ## Phase 405 Linux decision prompts and Output
 

@@ -14,6 +14,12 @@ Application dialogs SHALL render ordinary content at Body 13/16 and major titles
 - **WHEN** a form uses Kit's plain title for accessibility
 - **THEN** the outer dialog has that name and the form displays the title once without duplicating a content heading
 
+#### Scenario: Identify service sections in Settings
+
+- **WHEN** Settings displays the MCP or OSC page
+- **THEN** each service subheading exposes its visible text as its accessible name on a single level-two heading
+- **AND** inspecting those headings requires no running service or project permission
+
 #### Scenario: Change temporary content
 
 - **WHEN** a user encounters a loading or error message, drag preview, tooltip, notification, completion or dropdown

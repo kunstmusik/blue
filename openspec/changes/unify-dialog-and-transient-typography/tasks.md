@@ -21,7 +21,7 @@
 - [ ] 1.5 Resolve the Kit plain-title constraint without losing the dialog name. Supply missing dialog names where headings are content. Exercise screen reader output, long forms, managed tooltips and completion matches and documentation on an unmodified runtime.
 
 - [x] 1.5a Inspect the Kit 1.2 name constraint and cover the migrated plain-title forms separately from the nested removal alert and assistive technology.
-  - Follow up under 1.5 on the [two unnamed MCP headings](../../specs/desktop-workbench/evidence.md#native-macos-export-and-preview-checks) and the shared OSC heading.
+- [x] 1.5b Give the two MCP headings and the shared OSC heading explicit names. [Verify level and name](../../specs/desktop-workbench/evidence.md#settings-service-headings) in the rendered accessibility tree and check the native Mac result with services disabled.
 - [x] 1.6 Pair the converter at two window sizes and four zoom levels. Check command capture coverage for all 26 panel IDs and distinguish scroll reachability from initial visibility.
 
 ## Delivery

@@ -561,6 +561,7 @@ fn heading(text: &'static str) -> Stateful<Div> {
         .id(text)
         .role(accesskit::Role::Heading)
         .aria_level(2)
+        .aria_label(text)
         .font_weight(FontWeight::SEMIBOLD)
         .blue_text(TextRole::Title3)
         .text_color(rgb(palette::EMPHASIS))

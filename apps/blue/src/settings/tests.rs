@@ -151,6 +151,23 @@ fn service_port_validation_matches_the_bind_ranges() {
 }
 
 #[gpui::test]
+fn control_service_subheadings_have_accessible_names(cx: &mut TestAppContext) {
+    use crate::style::probe::assert_heading;
+
+    crate::test_support::init(cx);
+    let (mut view, _) = open(cx);
+    view.simulate_resize(size(px(1100.), px(2000.)));
+    view.simulate_accessibility_activation();
+
+    click(&mut view, "settings-mcp");
+    assert_heading(&mut view, "Credentials and Client Configuration");
+    assert_heading(&mut view, "Permissions for the Active Project");
+
+    click(&mut view, "settings-osc");
+    assert_heading(&mut view, "Supported OSC Messages");
+}
+
+#[gpui::test]
 fn service_fields_reject_invalid_ports_without_changing_settings(cx: &mut TestAppContext) {
     crate::test_support::init(cx);
     let saved = cx.read(current);
