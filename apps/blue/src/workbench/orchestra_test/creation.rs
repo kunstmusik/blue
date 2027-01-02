@@ -234,7 +234,12 @@ fn pending_code_and_redo_survive_rejected_conversion(cx: &mut TestAppContext) {
     edit(&mut view, &project, AUTHORED);
     menu(&mut view, "instrument-0");
     click(&mut view, "orchestra-convert-bsb");
-    assert!(cx.pending_prompt().unwrap().1.contains("Apply or discard"));
+    assert!(
+        cx.pending_prompt()
+            .unwrap()
+            .1
+            .contains("Finish editing the project text")
+    );
     cx.simulate_prompt_answer("OK");
     view.run_until_parked();
     cx.read(|cx| {

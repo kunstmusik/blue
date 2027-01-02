@@ -4,7 +4,7 @@ This document is the canonical design and architecture authority for confirmatio
 
 ## Rust desktop decisions
 
-[Blue’s prompt adapter](../apps/blue/src/prompt.rs) presents Cancel, Discard and Apply for Settings close, switching with pending project text and Track instrument close. A project save decision uses Cancel, Don't Save and Save. Native button positions may vary. The caller receives a semantic decision, checks the original owner and draft, then acts. Missing or unknown replies cancel.
+[Blue’s prompt adapter](../apps/blue/src/prompt.rs) presents Cancel, Discard and Apply when closing Settings. Switching project editors and closing a Track instrument automatically keep valid text in project history. Correct any invalid field before continuing. A project save decision uses Cancel, Don't Save and Save. Native button positions may vary. The caller receives a semantic decision, checks the original owner and draft, then acts. Missing or unknown replies cancel.
 
 On Windows the first native button is Cancel and Escape maps to its cancellation ID. On Linux the in-window prompt selects Cancel. On macOS GPUI 0.3.0 assigns the last non-cancel choice after the first button as initial responder, so Apply or Save goes last. Preserve explicit Cancel roles.
 

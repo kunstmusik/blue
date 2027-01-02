@@ -314,14 +314,14 @@ fn a_cancelled_project_prompt_revokes_note_copy_and_menu_even_with_a_pending_dra
     click(&mut view, FIRST);
     let roll = cx.read(|cx| editor(&shell, cx));
     let original = cx.read(|cx| binding(&project, cx));
-    view.dispatch_action(crate::ShowProjectProperties);
-    view.run_until_parked();
-    replace_field(
-        &mut view,
-        "project-properties-title",
-        "Unsaved project title",
-    );
-    view.dispatch_action(crate::ShowScore);
+    // Stage an edit from a different input without moving local focus.
+    view.update(|window, cx| {
+        let title = project.read(cx).draft.as_ref().unwrap().title.clone();
+        title.update(cx, |e, cx| {
+            e.set_value("Pending title", window, cx);
+            cx.emit(gpui_kit::component::input::InputEvent::Change);
+        });
+    });
     view.run_until_parked();
     let note = press_note(&mut view, &roll, 0, Modifiers::default());
 

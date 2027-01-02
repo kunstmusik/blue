@@ -878,10 +878,14 @@ fn read_only_and_pending_drafts_block_resize_and_preserve_cursor_policy(cx: &mut
     // Pending project draft makes the PianoRoll read-only (selection allowed, no resize).
     let (_dir, ro_shell, ro_project, mut ro_view) = setup_active(cx, &fixture());
     click(&mut ro_view, FIRST);
-    ro_view.dispatch_action(crate::ShowProjectProperties);
-    ro_view.run_until_parked();
-    replace_field(&mut ro_view, "project-properties-title", "Draft Title");
-    ro_view.dispatch_action(crate::ShowScore);
+    // Stage an edit from a different input without moving local focus.
+    ro_view.update(|window, cx| {
+        let title = ro_project.read(cx).draft.as_ref().unwrap().title.clone();
+        title.update(cx, |e, cx| {
+            e.set_value("Pending title", window, cx);
+            cx.emit(gpui_kit::component::input::InputEvent::Change);
+        });
+    });
     ro_view.run_until_parked();
     let ro_roll = cx.read(|cx| editor(&ro_shell, cx));
     let ro_initial = cx.read(|cx| binding(&ro_project, cx));

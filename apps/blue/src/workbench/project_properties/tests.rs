@@ -132,23 +132,26 @@ fn invalid_property_stays_local_and_corrected_field_saves_and_replays(cx: &mut T
 }
 
 #[gpui::test]
-fn title_in_information_prevents_a_second_draft_until_saved(cx: &mut TestAppContext) {
+fn title_to_author_in_one_click_keeps_two_undoable_edits(cx: &mut TestAppContext) {
     let (dir, pane, project, mut window) = open(cx);
-    let before = cx.read(|cx| project.read(cx).project_properties().unwrap().title);
+    let before = cx.read(|cx| project.read(cx).project_properties().unwrap());
     click(&mut window, "project-properties-title");
     window.update(|window, cx| {
         let title = project.read(cx).draft.as_ref().unwrap().title.clone();
         title.update(cx, |input, cx| {
-            input.set_value("A new project title", window, cx)
+            input.focus(window, cx);
+            input.set_selected_range(0..before.title.len(), cx);
         });
     });
-    click(&mut window, "project-properties-author");
-    cx.read(|cx| assert!(pane.read(cx).draft_id().is_none()));
-    assert!(window.debug_bounds("project-properties-error").is_some());
-    window.dispatch_action(crate::SaveProject);
+    window.simulate_input("A new project title");
     window.run_until_parked();
-    cx.read(|cx| {
+    assert!(cx.read(|cx| project.read(cx).pending(cx)));
+    click(&mut window, "project-properties-author");
+    assert!(!cx.has_pending_prompt());
+    assert!(window.debug_bounds("project-properties-error").is_none());
+    window.update(|window, cx| {
         let project = project.read(cx);
+        assert!(!project.pending(cx));
         assert_eq!(
             project.project_properties().unwrap().title,
             "A new project title"
@@ -157,28 +160,47 @@ fn title_in_information_prevents_a_second_draft_until_saved(cx: &mut TestAppCont
             project.history().unwrap().undo_label(),
             Some("Rename project")
         );
+        let author = pane.read(cx).draft.as_ref().unwrap();
+        assert_eq!(author.field, Text::Author);
+        assert!(author.input.focus_handle(cx).is_focused(window));
+        let author = author.input.clone();
+        author.update(cx, |input, cx| {
+            input.set_selected_range(0..before.author.len(), cx)
+        });
     });
+    window.simulate_input("Composer");
+    window.dispatch_action(crate::SaveProject);
+    window.run_until_parked();
     let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
-    assert_eq!(
-        reopened.project_properties().unwrap().title,
-        "A new project title"
-    );
+    let saved = reopened.project_properties().unwrap();
+    assert_eq!(saved.title, "A new project title");
+    assert_eq!(saved.author, "Composer");
 
     window.dispatch_action(crate::UndoProject);
     window.run_until_parked();
     cx.read(|cx| {
         let project = project.read(cx);
-        assert_eq!(project.project_properties().unwrap().title, before);
+        let values = project.project_properties().unwrap();
+        assert_eq!(values.title, saved.title);
+        assert_eq!(values.author, before.author);
         assert!(project.history().unwrap().dirty());
     });
-    window.dispatch_action(crate::RedoProject);
+    window.dispatch_action(crate::UndoProject);
     window.run_until_parked();
     cx.read(|cx| {
         let project = project.read(cx);
-        assert_eq!(
-            project.project_properties().unwrap().title,
-            "A new project title"
-        );
+        assert_eq!(project.project_properties().unwrap().title, before.title);
+        assert!(project.history().unwrap().dirty());
+    });
+    for _ in 0..2 {
+        window.dispatch_action(crate::RedoProject);
+        window.run_until_parked();
+    }
+    cx.read(|cx| {
+        let project = project.read(cx);
+        let values = project.project_properties().unwrap();
+        assert_eq!(values.title, saved.title);
+        assert_eq!(values.author, saved.author);
         assert!(!project.history().unwrap().dirty());
     });
     click(&mut window, "project-property-section-Realtime");

@@ -415,7 +415,7 @@ fn refused_preset_cut_keeps_the_previously_copied_entry(cx: &mut TestAppContext)
         cx.pending_prompt()
             .unwrap()
             .1
-            .contains("pending project edits")
+            .contains("Finish editing the project text")
     );
     cx.simulate_prompt_answer("OK");
     view.run_until_parked();

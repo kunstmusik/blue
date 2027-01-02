@@ -845,33 +845,10 @@ fn nested_score_selection_tracks_layout_and_protects_edits(cx: &mut TestAppConte
         });
         cx.run_until_parked();
     };
-    let answer = |cx: &mut VisualTestContext, choice: &str| {
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer(choice);
-        cx.run_until_parked();
-    };
-    edit(cx, "draft");
-    click_timeline(cx, "timeline-back");
-    click_first_phrase(cx);
-    answer(cx, "Cancel");
-    cx.update(|window, cx| {
-        assert!(score(cx).focus_handle(cx).is_focused(window));
-        assert_eq!(score(cx).read(cx).value().as_ref(), "draft");
-        assert!(preview.read(cx).history().unwrap().undo_label().is_none());
-    });
-    click_first_phrase(cx);
-    edit(cx, "later");
-    answer(cx, "Discard");
-    cx.update(|_, cx| assert_eq!(score(cx).read(cx).value().as_ref(), "later"));
-    click_first_phrase(cx);
-    answer(cx, "Discard");
-    open_nested_timeline(cx);
-    click_first_phrase(cx);
-    cx.update(|_, cx| assert_eq!(score(cx).read(cx).value().as_ref(), "i1 0 2 550 0.2"));
     edit(cx, "i1 0 2 660 0.2");
     click_timeline(cx, "timeline-back");
     click_first_phrase(cx);
-    answer(cx, "Apply");
+    assert!(!cx.has_pending_prompt());
     cx.update(|window, cx| {
         assert_eq!(score(cx).read(cx).value().as_ref(), "i1 0 2 440 0.2");
         let generated = preview.read(cx).csd().unwrap();

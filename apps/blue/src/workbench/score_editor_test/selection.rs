@@ -125,7 +125,7 @@ fn cut_and_paste_keep_selection_on_their_history_steps(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn pending_text_blocks_cut_and_a_cancelled_group_switch(cx: &mut TestAppContext) {
+fn pending_text_rejects_a_prepared_cut_and_commits_before_a_group_switch(cx: &mut TestAppContext) {
     let (_dir, shell, project, mut view) = setup(cx, &sibling_layers(), true);
     let ids = cx.read(|cx| {
         document(&project, cx)
@@ -144,14 +144,13 @@ fn pending_text_blocks_cut_and_a_cancelled_group_switch(cx: &mut TestAppContext)
     posting(&shell, &mut view, |cx| {
         cx.emit(SelectScores(vec![ids[1].clone()]))
     });
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Cancel");
-    view.run_until_parked();
+    assert!(!cx.has_pending_prompt());
     cx.read(|cx| {
         let editor = project.read(cx);
-        assert_eq!(editor.score_selection(), ids);
-        assert_eq!(editor.draft.as_ref().unwrap().score, buffer);
-        assert!(editor.pending(cx));
-        assert!(!editor.history().unwrap().dirty());
+        assert_eq!(editor.score_selection(), &ids[1..]);
+        assert_ne!(editor.draft.as_ref().unwrap().score, buffer);
+        assert!(!editor.pending(cx));
+        assert!(editor.history().unwrap().dirty());
+        assert_eq!(document(&project, cx).score_targets()[0].text, "draft");
     });
 }

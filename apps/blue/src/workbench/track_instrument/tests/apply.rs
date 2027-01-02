@@ -369,8 +369,7 @@ fn closing_apply_preserves_other_composition_and_waits_for_explicit_audio_apply(
     main.run_until_parked();
     child.dispatch_action(crate::CloseWindow);
     child.run_until_parked();
-    child.simulate_prompt_answer("Apply");
-    child.run_until_parked();
+    assert!(!child.has_pending_prompt());
     assert!(editor(&study, cx).is_none());
     let applied = xml(&study, cx);
     assert!(applied.contains("outs 0, 0") && applied.contains("same history step"));

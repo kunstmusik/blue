@@ -25,7 +25,7 @@ fn open(cx: &mut TestAppContext) -> (Entity<ScoreObjectProperties>, VisualTestCo
     crate::test_support::init(cx);
     let mut properties = None;
     let handle = cx.open_window(size(px(310.), px(570.)), |window, cx| {
-        let view = cx.new(|cx| ScoreObjectProperties::new(window, cx));
+        let view = cx.new(|cx| ScoreObjectProperties::new(None, window, cx));
         properties = Some(view.clone());
         Root::new(view, window, cx)
     });

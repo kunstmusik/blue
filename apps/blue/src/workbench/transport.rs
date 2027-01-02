@@ -641,6 +641,7 @@ impl Workbench {
         }
         if self.offline.is_some()
             || self.player.read(cx).active()
+            || !self.settle_project_text(window, cx)
             || !self.settle_editor_drafts(window, cx)
         {
             return;
@@ -668,6 +669,7 @@ impl Workbench {
     pub(super) fn start_project_audio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.offline.is_some()
             || self.player.read(cx).active()
+            || !self.settle_project_text(window, cx)
             || !self.settle_editor_drafts(window, cx)
         {
             return;
@@ -681,7 +683,7 @@ impl Workbench {
         };
         if editor.pending(cx) || self.competing_project_draft(cx) {
             super::files::alert(
-                "Apply pending edits before starting Project Audio.",
+                "Finish editing the current field before starting Project Audio.",
                 window,
                 cx,
             );

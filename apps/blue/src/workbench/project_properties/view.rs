@@ -460,16 +460,21 @@ impl ProjectProperties {
                 ),
                 Row::Check(field) => {
                     let scope = scope.cloned();
+                    let view = cx.weak_entity();
                     let checkbox = Checkbox::new(field.id())
                         .debug_selector(move || field.id().into())
                         .accessibility_label(field.label())
                         .checked(field.checked(values))
                         .disabled(scope.is_none())
-                        .on_click(cx.listener(move |this, checked, window, cx| {
-                            if let Some(scope) = &scope {
-                                this.submit(field.edit(*checked), scope, window, cx);
+                        .on_click(move |checked, window, cx| {
+                            if let Some((pane, scope)) =
+                                Self::prepare_control(&view, scope.as_ref(), window, cx)
+                            {
+                                pane.update(cx, |this, cx| {
+                                    this.submit(field.edit(*checked), &scope, window, cx)
+                                });
                             }
-                        }));
+                        });
                     field_row(wide, field.label(), checkbox)
                 }
             }))
@@ -520,6 +525,7 @@ impl ProjectProperties {
             );
         }
         let scope = scope.cloned();
+        let view = cx.weak_entity();
         let empty = value.is_empty();
         let text = if empty { field.placeholder() } else { value };
         box_view.child(
@@ -538,6 +544,11 @@ impl ProjectProperties {
                     palette::FOREGROUND
                 }))
                 .disabled(scope.is_none())
+                // A title blur can advance the revision between press and
+                // click. Keep it focused until prepare_control has settled it.
+                .when(self.draft.is_none(), |button| {
+                    button.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                })
                 .child(
                     // Kit centers its inner label and forces nowrap. Give that
                     // label a full-height viewport so text starts at the top.
@@ -559,11 +570,13 @@ impl ProjectProperties {
                                 .child(text.to_owned()),
                         ),
                 )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if let Some(scope) = &scope {
-                        this.start_field(field, scope, window, cx);
+                .on_click(move |_, window, cx| {
+                    if let Some((pane, scope)) =
+                        Self::prepare_control(&view, scope.as_ref(), window, cx)
+                    {
+                        pane.update(cx, |this, cx| this.start_field(field, &scope, window, cx));
                     }
-                })),
+                }),
         )
     }
 
@@ -690,6 +703,7 @@ impl ProjectProperties {
         cx: &Context<Self>,
     ) -> Button {
         let scope = scope.cloned();
+        let view = cx.weak_entity();
         let selector = id.to_owned();
         Button::new(SharedString::from(id.to_owned()))
             .debug_selector(move || selector.clone())
@@ -697,15 +711,20 @@ impl ProjectProperties {
             .h(unit(26.))
             .blue_label(label)
             .disabled(action.is_none() || scope.is_none())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some((scope, edit)) = scope.as_ref().zip(
-                    action
-                        .zip(this.values.as_ref())
-                        .and_then(|(action, values)| action.edit(values)),
-                ) {
-                    this.submit(edit, scope, window, cx);
+            .on_click(move |_, window, cx| {
+                if let Some((pane, scope)) =
+                    Self::prepare_control(&view, scope.as_ref(), window, cx)
+                {
+                    pane.update(cx, |this, cx| {
+                        if let Some(edit) = action
+                            .zip(this.values.as_ref())
+                            .and_then(|(action, values)| action.edit(values))
+                        {
+                            this.submit(edit, &scope, window, cx);
+                        }
+                    });
                 }
-            }))
+            })
     }
 }
 

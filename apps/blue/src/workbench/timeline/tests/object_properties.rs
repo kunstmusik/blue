@@ -61,46 +61,37 @@ fn detached_inspector_commits_on_local_blur_and_preserves_conflicting_drafts(
     main.dispatch_action(crate::ShowProjectProperties);
     main.run_until_parked();
     let original_duration = cx.read(properties).duration;
-    for (field, value) in [(NAME, "Held name"), (DURATION, "0")] {
-        let original_name = cx.read(properties).name;
-        replace_field(&mut child, field, value);
-        assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
-        replace_field(
-            &mut main,
-            "project-properties-title",
-            "Unsaved project title",
-        );
-        assert!(cx.read(|cx| editor.read(cx).pending(cx)));
-        assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
-        assert!(child.debug_bounds("score-properties-suspended").is_some());
+    replace_field(&mut child, NAME, "Held name");
+    replace_field(
+        &mut main,
+        "project-properties-title",
+        "Unsaved project title",
+    );
+    assert_eq!(cx.read(properties).name, "Held name");
+    assert!(!cx.read(|cx| shell.read(cx).property_draft(cx)));
+    main.dispatch_action(crate::SaveProject);
+    main.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(!cx.read(|cx| editor.read(cx).history().unwrap().dirty()));
+    main.dispatch_action(crate::UndoProject);
+    main.run_until_parked();
+    assert_eq!(cx.read(properties).name, "Held name");
+    main.dispatch_action(crate::UndoProject);
+    main.run_until_parked();
+    assert_eq!(cx.read(properties).name, "Committed on blur");
 
-        child.simulate_keystrokes("enter");
-        child.run_until_parked();
-        assert_eq!(cx.read(properties).name, original_name);
-        assert_eq!(cx.read(properties).duration, original_duration);
-        assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
-
-        main.dispatch_action(crate::DiscardProject);
-        main.run_until_parked();
-        assert!(!cx.read(|cx| editor.read(cx).pending(cx)));
-        assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
-        assert!(child.debug_bounds("score-properties-suspended").is_none());
-
-        click(&mut child, field);
-        child.simulate_keystrokes("enter");
-        child.run_until_parked();
-        if field == NAME {
-            assert_eq!(cx.read(properties).name, value);
-            assert!(!cx.read(|cx| shell.read(cx).property_draft(cx)));
-        } else {
-            assert_eq!(cx.read(properties).duration, original_duration);
-            assert!(child.debug_bounds(ERROR).is_some());
-            assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
-            child.simulate_keystrokes("escape");
-            child.run_until_parked();
-            assert!(!cx.read(|cx| shell.read(cx).property_draft(cx)));
-        }
-    }
+    replace_field(&mut child, DURATION, "0");
+    replace_field(&mut main, "project-properties-title", "Another title");
+    assert!(cx.read(|cx| editor.read(cx).pending(cx)));
+    assert!(child.debug_bounds("score-properties-suspended").is_some());
+    child.simulate_keystrokes("enter");
+    child.run_until_parked();
+    assert_eq!(cx.read(properties).duration, original_duration);
+    assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
+    child.simulate_keystrokes("escape");
+    child.run_until_parked();
+    assert!(!cx.read(|cx| shell.read(cx).property_draft(cx)));
+    assert!(cx.read(|cx| editor.read(cx).pending(cx)));
 }
 
 #[gpui::test]
@@ -490,4 +481,52 @@ fn cancelled_open_keeps_the_detached_property_draft(cx: &mut TestAppContext) {
             .unwrap();
         assert_eq!(properties.name, "Keep this name");
     });
+}
+
+#[gpui::test]
+fn phrase_typing_keeps_properties_editable_and_records_separate_history(cx: &mut TestAppContext) {
+    let (_dir, _shell, editor, mut view) = setup(cx, crate::test_support::SINE);
+    click(&mut view, FIRST);
+    view.dispatch_action(crate::ShowProperties);
+    view.run_until_parked();
+    assert!(view.debug_bounds(DURATION).is_some());
+    click(&mut view, FIRST);
+    let phrase = |cx: &App| {
+        editor
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .score_targets()[0]
+            .clone()
+    };
+    let original = cx.read(phrase);
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    view.simulate_input("i1 0 2 441 0.2");
+    view.run_until_parked();
+    assert!(view.debug_bounds(DURATION).is_some());
+    replace_field(&mut view, NAME, "Updated phrase");
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    assert!(!view.has_pending_prompt());
+    assert_eq!(cx.read(phrase).name, "Updated phrase");
+    assert_eq!(cx.read(phrase).text, "i1 0 2 441 0.2");
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(phrase).name, original.name);
+    assert_eq!(cx.read(phrase).text, "i1 0 2 441 0.2");
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(phrase).text, original.text);
+    assert!(!cx.read(|cx| editor.read(cx).history().unwrap().dirty()));
+    for _ in 0..2 {
+        view.dispatch_action(crate::RedoProject);
+        view.run_until_parked();
+    }
+    assert_eq!(cx.read(phrase).name, "Updated phrase");
+    assert_eq!(cx.read(phrase).text, "i1 0 2 441 0.2");
 }

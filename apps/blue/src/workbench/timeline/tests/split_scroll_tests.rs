@@ -376,11 +376,15 @@ fn rendered_read_only_tempo_header_keeps_the_accessible_disabled_checkbox(cx: &m
     use crate::style::{TextRole, palette, probe::Probe};
     // Read-only files have no Score pane. A pending draft locks the visible controls.
     let (_dir, _shell, project, mut view) = setup(cx, crate::test_support::SINE);
-    view.dispatch_action(crate::ShowProjectProperties);
-    view.run_until_parked();
-    replace_field(&mut view, "project-properties-title", "Pending title");
     let probe = Probe::start();
-    view.dispatch_action(crate::ShowScore);
+    // Stage an edit from a different input without moving local focus.
+    view.update(|window, cx| {
+        let title = project.read(cx).draft.as_ref().unwrap().title.clone();
+        title.update(cx, |e, cx| {
+            e.set_value("Pending title", window, cx);
+            cx.emit(gpui_kit::component::input::InputEvent::Change);
+        });
+    });
     view.run_until_parked();
     assert!(!cx.read(|cx| project.read(cx).can_set_range(cx)));
     let before = check_timing_header(&mut view, false);

@@ -3,7 +3,16 @@ pub(super) mod discard;
 use super::{
     Command, EditOwner, PanelKey, Playback, ProjectEditor, ProjectOperation, Workbench, files,
 };
-use gpui_kit::*;
+use crate::project::TextChanged;
+use gpui_kit::{component::WindowExt, *};
+
+pub(super) struct TextGroup {
+    source: EntityId,
+    revision: u64,
+    prompt_epoch: Option<u64>,
+    frame: AnyWindowHandle,
+    _timer: Task<()>,
+}
 
 const MANAGER_PENDING: &str = "Finish the Score Manager rename or press Escape in its field first.";
 
@@ -12,7 +21,6 @@ const MANAGER_PENDING: &str = "Finish the Score Manager rename or press Escape i
 pub(super) fn warn_if_composing(message: &str, window: &mut Window, cx: &mut App) -> bool {
     use crate::style::{BlueTypography, TextRole};
     use gpui_kit::component::{
-        WindowExt,
         input::AnyInputState,
         notification::{Notification, NotificationType},
     };
@@ -50,6 +58,114 @@ pub(super) fn report_draft_error(message: &str, window: &mut Window, cx: &mut Ap
 }
 
 impl Workbench {
+    // Main-frame subscriptions validate that root before calling us. A
+    // detached input must still belong to this project when an event runs.
+    pub(super) fn check_text_frame(
+        &self,
+        frame: AnyWindowHandle,
+        window: &Window,
+        cx: &mut App,
+        check: impl FnOnce(&Window) -> bool,
+    ) -> bool {
+        if frame == window.window_handle() {
+            return check(window);
+        }
+        frame
+            .update(cx, |_, host, cx| {
+                (self.frames.owns_content(host, cx) || self.owns_track_window(host, cx))
+                    && check(host)
+            })
+            .unwrap_or(false)
+    }
+
+    // Keep one timer for the whole shared draft. The editor paints and
+    // groups local undo immediately. Rebuild project projections only once
+    // the composer pauses, leaves this input or invokes a dependent command.
+    pub(super) fn project_text_changed(
+        &mut self,
+        project: &Entity<ProjectEditor>,
+        change: &TextChanged,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.retired
+            || !matches!(&self.playback, Playback::Project(current) if current == project)
+            || project.read(cx).editor_revision() != change.revision
+        {
+            return;
+        }
+        let source = change.source.entity_id();
+        if change.blurred {
+            if self.text_group.as_ref().is_some_and(|group| {
+                group.source == source
+                    && group.revision == change.revision
+                    && group.prompt_epoch == project.read(cx).prompt_epoch()
+                    && cx.active_window() == Some(group.frame)
+                    && self.check_text_frame(group.frame, window, cx, |_| true)
+            }) {
+                self.text_group.take();
+                self.finish_text_group(window, cx);
+            }
+            return;
+        }
+        self.text_group.take();
+        let Some(frame) = cx.active_window() else {
+            return;
+        };
+        let focus = change.source.focus_handle(cx);
+        if !self.check_text_frame(frame, window, cx, |host| focus.is_focused(host)) {
+            return;
+        }
+        let project = project.clone();
+        let revision = change.revision;
+        let epoch = project.read(cx).prompt_epoch();
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(500));
+        self.text_group = Some(TextGroup {
+            source,
+            revision,
+            prompt_epoch: epoch,
+            frame,
+            _timer: cx.spawn_in(window, async move |weak, cx| {
+                timer.await;
+                _ = weak.update_in(cx, |owner, window, cx| {
+                    if !Self::owns_window(window, cx)
+                        || !matches!(&owner.playback, Playback::Project(current) if *current == project)
+                        || project.read(cx).editor_revision() != revision
+                        || project.read(cx).prompt_epoch() != epoch
+                        || cx.active_window() != Some(frame)
+                        || !owner.check_text_frame(frame, window, cx, |host| focus.is_focused(host))
+                    {
+                        return;
+                    }
+                    owner.text_group.take();
+                    owner.finish_text_group(window, cx);
+                });
+            }),
+        });
+    }
+
+    fn finish_text_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Playback::Project(project) = &self.playback else {
+            return;
+        };
+        let editor = project.read(cx);
+        if self.retired
+            || !editor.can_prepare_edit()
+            || !editor.pending(cx)
+            || editor.project_code_composing(cx)
+            || self.competing_project_draft(cx)
+            || self.timeline_renaming(cx)
+            || self.frame_prompt_active(cx)
+            || window.has_active_prompt()
+            || self.project_has_modal(window, cx)
+        {
+            return;
+        }
+        self.run_project_command(Command::SettleText, window, cx);
+    }
+
     fn live_dirty(&self, cx: &App) -> bool {
         self.blue_live
             .as_ref()
@@ -123,6 +239,15 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.settle_project_text_with(Command::Apply, window, cx)
+    }
+
+    fn settle_project_text_with(
+        &mut self,
+        command: Command<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Playback::Project(project) = &self.playback else {
             return true;
         };
@@ -144,7 +269,18 @@ impl Workbench {
             );
             return false;
         }
-        self.run_project_command(Command::Apply, window, cx)
+        let reversible = matches!(command, Command::SettleText);
+        let success = self.run_project_command(command, window, cx);
+        // Automatic settlement stays quiet while typing. A failed Undo
+        // needs an explanation, without offering to clear history.
+        if reversible
+            && !success
+            && let Playback::Project(project) = &self.playback
+        {
+            let message = project.read(cx).message.clone();
+            report_draft_error(&message, window, cx);
+        }
+        success
     }
 
     // Take a snapshot outside Timeline's update so the document command can
@@ -246,12 +382,19 @@ impl Workbench {
         if self.opcode_draft(cx) || self.performance_dirty(cx) || self.auxiliary_draft(cx) {
             return (false, false);
         }
-        let Some(history) = project
-            .filter(|p| !p.pending(cx))
-            .and_then(ProjectEditor::history)
-        else {
+        let Some(history) = project.and_then(ProjectEditor::history) else {
             return (false, false);
         };
+        if let Some(editor) = project
+            && editor.pending(cx)
+        {
+            return (
+                editor.can_prepare_edit()
+                    && !editor.project_code_composing(cx)
+                    && !self.redo_blocked_by_draft(cx),
+                false,
+            );
+        }
         let blocks_redo = self.redo_blocked_by_draft(cx);
         let can_undo = blocks_redo || history.undo_label().is_some();
         let can_redo = !blocks_redo && history.redo_label().is_some();
@@ -368,7 +511,8 @@ impl Workbench {
         }
         // Publishing an editor draft would drop the redo branch before we
         // could replay it. Leave both intact for an explicit choice.
-        if (matches!(cmd, Command::Redo) && self.redo_blocked_by_draft(cx))
+        if (matches!(cmd, Command::Redo)
+            && (self.redo_blocked_by_draft(cx) || preview.read(cx).pending(cx)))
             || (matches!(cmd, Command::Undo)
                 && (self.opcode_draft(cx)
                     || self.performance_dirty(cx)
@@ -434,6 +578,13 @@ impl Workbench {
                 | Command::Apply
                 | Command::Discard
         ) && !self.settle_timeline_edits(window, cx)
+        {
+            return false;
+        }
+        // Undo may only publish a group it can immediately reverse. In
+        // particular, never redeem an outstanding Apply permission from Play.
+        if matches!(cmd, Command::Undo)
+            && !self.settle_project_text_with(Command::SettleText, window, cx)
         {
             return false;
         }
@@ -511,9 +662,9 @@ impl Workbench {
         if !p.prompt_active() && p.pending(cx) {
             files::alert(
                 if self.arrangement_dirty(cx) {
-                    "Two edits are pending. Click the edited instrument field and press Escape to cancel that edit. To keep the instrument edit and discard pending project text, choose Edit → Discard Draft."
+                    "Project text and an instrument field both have edits. Press Escape in the instrument field to cancel that edit before continuing."
                 } else {
-                    "Apply or discard pending project edits first."
+                    "Finish editing the project text before changing this field."
                 },
                 window,
                 cx,

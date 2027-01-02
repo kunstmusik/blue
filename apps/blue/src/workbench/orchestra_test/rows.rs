@@ -530,7 +530,12 @@ fn another_buffer_changing_before_blur_leaves_both_edits_recoverable(cx: &mut Te
     view.run_until_parked();
     view.simulate_keystrokes("enter");
     view.run_until_parked();
-    assert!(cx.pending_prompt().unwrap().1.contains("Discard Draft"));
+    assert!(
+        cx.pending_prompt()
+            .unwrap()
+            .1
+            .contains("Press Escape in the instrument field")
+    );
     cx.simulate_prompt_answer("OK");
     view.run_until_parked();
     assert!(cx.pending_prompt().is_none());
@@ -584,12 +589,63 @@ fn a_context_action_cannot_remove_the_assignment_that_moved_under_it(cx: &mut Te
 }
 
 #[gpui::test]
+fn leaving_focused_code_commits_before_the_next_structural_edit(cx: &mut TestAppContext) {
+    let (_dir, _shell, project, mut view) = setup(cx);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    let before = cx.read(|cx| project.read(cx).instruments()[0].clone());
+    view.update(|window, cx| {
+        let body = project
+            .read(cx)
+            .draft
+            .as_ref()
+            .unwrap()
+            .body
+            .clone()
+            .unwrap();
+        body.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.set_selected_range(0..input.text().len(), cx);
+        });
+    });
+    view.run_until_parked();
+    view.simulate_input("; edited body");
+    view.run_until_parked();
+    assert!(cx.read(|cx| project.read(cx).pending(cx)));
+    view.update(|window, cx| window.blur(cx));
+    view.run_until_parked();
+    cx.read(|cx| {
+        let p = project.read(cx);
+        assert!(!p.pending(cx));
+        assert_eq!(p.instruments()[0].text.as_deref(), Some("; edited body"));
+        assert!(p.history().unwrap().dirty());
+    });
+    click(&mut view, "instrument-use-0");
+    assert!(!cx.has_pending_prompt());
+    assert!(!cx.read(|cx| project.read(cx).instruments()[0].enabled));
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let p = project.read(cx);
+        assert!(p.instruments()[0].enabled);
+        assert_eq!(p.instruments()[0].text.as_deref(), Some("; edited body"));
+    });
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let p = project.read(cx);
+        assert_eq!(p.instruments()[0], before);
+        assert!(!p.history().unwrap().dirty());
+    });
+}
+
+#[gpui::test]
 fn pending_code_blocks_structural_edits_without_discarding_text(cx: &mut TestAppContext) {
     let (_dir, _shell, p, mut view) = setup(cx);
     edit(&mut view, &p, "; unfinished");
     click(&mut view, "instrument-use-0");
     if let Some((_, message, ..)) = cx.pending_prompt() {
-        assert!(message.contains("Apply"));
+        assert!(message.contains("Finish editing the project text"));
         cx.simulate_prompt_answer("OK");
         view.run_until_parked();
     }

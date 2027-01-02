@@ -10,7 +10,6 @@ use super::{
     orchestra::{BeginField, FinishField},
 };
 use crate::project::{Command, ProjectEditor};
-use crate::prompt::Decision;
 use blue_data::project::{LayerEdit, ProjectOperation};
 use blue_host::libraries::LibraryType;
 use gpui_kit::{
@@ -99,8 +98,6 @@ fn release(view: &Entity<Orchestra>, cx: &mut App) {
 }
 
 const FINISH_FIELD: &str = "Finish the pending edit or press Escape in its field first.";
-
-const PENDING_CLOSE: &str = "Apply adds only this Track instrument’s text to the project. Discard drops only this instrument’s edits. Other drafts stay open.";
 
 fn window_title(name: &str) -> String {
     let name = if name.is_empty() {
@@ -423,7 +420,7 @@ impl Workbench {
             .map(|(track, slot)| (track.clone(), slot.view.clone()))
     }
 
-    // Starting a prompt advances the project epoch even on Cancel. Leave
+    // Closing one editor must leave
     // revision-bound drafts in other frames with their original owner.
     fn allow_track_close(&self, window: &mut Window, cx: &mut App) -> bool {
         if self.project_has_modal(window, cx) {
@@ -438,82 +435,33 @@ impl Workbench {
     }
 
     /// The window's own close button or shortcut, once its fields are
-    /// settled. Text not yet applied is kept until the user decides about it.
+    /// settled. Record this editor’s text before releasing its window.
     pub(super) fn close_track_window(
         &mut self,
         handle: AnyWindowHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((track, view)) = self.track_editor_in(handle) else {
+        let Some((track, _)) = self.track_editor_in(handle) else {
             return;
         };
         let Playback::Project(project) = &self.playback else {
             return;
         };
-        let project = project.clone();
-        if !project.read(cx).track_instrument_pending(&track, cx) {
-            self.close_track_editor(&track, cx);
-            self.update_edited(window, cx);
+        if project.read(cx).track_instrument_pending(&track, cx)
+            && (project.read(cx).prompt_active()
+                || !self.allow_track_close(window, cx)
+                || !self.run_prepared_project_command(
+                    Command::ApplyTrack(&track),
+                    super::EditOwner::TrackText,
+                    window,
+                    cx,
+                ))
+        {
             return;
         }
-        if !self.allow_track_close(window, cx) {
-            return;
-        }
-        let Some(snapshot) = project.update(cx, |p, cx| p.begin_prompt(cx)) else {
-            return;
-        };
-        let main = self.main_window;
-        let source = view.entity_id();
-        let Ok(answer) = handle.update(cx, |_, win, cx| {
-            crate::prompt::Pending::Apply.ask(
-                "Close with pending instrument edits?",
-                PENDING_CLOSE,
-                win,
-                cx,
-            )
-        }) else {
-            project.update(cx, |p, cx| p.finish_prompt(snapshot, cx));
-            return;
-        };
-        // The project owns the prompt even if its native window disappears.
-        // Release it on every reply, then check the original frame and editor.
-        cx.spawn(async move |owner, cx| {
-            let answer = answer.await;
-            cx.update(|cx| {
-                if !project.update(cx, |p, cx| p.finish_prompt(snapshot, cx))
-                    || answer == Decision::Cancel
-                {
-                    return;
-                }
-                frames::with_main(&owner, main, cx, |this, window, cx| {
-                    if !matches!(&this.playback, Playback::Project(active) if active == &project)
-                        || this
-                            .track_instrument_view(&track)
-                            .is_none_or(|view| view.entity_id() != source)
-                        || !handle
-                            .update(cx, |_, win, cx| this.owns_track_instrument(&track, win, cx))
-                            .unwrap_or(false)
-                        || !this.allow_track_close(window, cx)
-                    {
-                        return;
-                    }
-                    if answer == Decision::Commit
-                        && !this.run_prepared_project_command(
-                            Command::ApplyTrack(&track),
-                            super::EditOwner::TrackText,
-                            window,
-                            cx,
-                        )
-                    {
-                        return;
-                    }
-                    this.close_track_editor(&track, cx);
-                    this.update_edited(window, cx);
-                });
-            })
-        })
-        .detach();
+        self.close_track_editor(&track, cx);
+        self.update_edited(window, cx);
     }
 
     /// Close editors whose Track or instrument is gone, and rebuild one whose

@@ -146,55 +146,30 @@ fn nested_selection_guards_drafts_and_edits_only_the_clicked_target(cx: &mut Tes
     let inner = view.debug_bounds(FIRST).unwrap();
     assert_eq!(first.left(), inner.left());
     click(&mut view, FIRST);
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Cancel");
-    view.run_until_parked();
-    view.update(|window, cx| {
-        assert!(
-            p.read(cx)
-                .draft
-                .as_ref()
-                .unwrap()
-                .score
-                .focus_handle(cx)
-                .is_focused(window)
-        );
-    });
-    cx.read(|cx| {
-        assert_eq!(selected(cx), targets[0].id);
-        let p = p.read(cx);
-        assert!(p.pending(cx));
-        assert!(p.history().unwrap().undo_label().is_none());
-        assert!(
-            p.draft
-                .as_ref()
-                .unwrap()
-                .score
-                .read(cx)
-                .value()
-                .contains("330")
-        );
-    });
-    click(&mut view, FIRST);
-    cx.simulate_prompt_answer("Discard");
-    view.run_until_parked();
+    assert!(!cx.has_pending_prompt());
     assert_eq!(cx.read(selected), targets[1].id);
     edit(&mut view, &p, "i1 0 2 660 0.2");
     click(&mut view, "timeline-back");
     click(&mut view, FIRST);
-    cx.simulate_prompt_answer("Apply");
+    assert!(!cx.has_pending_prompt());
     view.run_until_parked();
     cx.read(|cx| {
         assert_eq!(selected(cx), targets[0].id);
         let p = p.read(cx);
         let history = p.history().unwrap();
         let after = history.document().score_targets();
-        assert_eq!(after[0], targets[0]);
+        assert!(after[0].text.contains("330"));
         assert_eq!(after[1].id, targets[1].id);
         assert!(after[1].text.contains("660"));
         assert_eq!(history.undo_label(), Some("Edit GenericScore text"));
         assert!(p.csd().unwrap().contains("660"));
         assert!(!shell.read(cx).player.read(cx).active());
+    });
+    view.dispatch_action(crate::UndoProject);
+    cx.read(|cx| {
+        let after = p.read(cx).history().unwrap().document().score_targets();
+        assert_eq!(after[1], targets[1]);
+        assert!(after[0].text.contains("330"));
     });
     view.dispatch_action(crate::UndoProject);
     cx.read(|cx| {
@@ -204,11 +179,12 @@ fn nested_selection_guards_drafts_and_edits_only_the_clicked_target(cx: &mut Tes
         )
     });
     view.dispatch_action(crate::RedoProject);
+    view.dispatch_action(crate::RedoProject);
     view.dispatch_action(crate::SaveProject);
     view.run_until_parked();
     let saved = ProjectEditor::open(dir.path().join("score.blue"), true);
     let after = saved.history().unwrap().document().score_targets();
-    assert_eq!(after[0].text, targets[0].text);
+    assert!(after[0].text.contains("330"));
     assert!(after[1].text.contains("660"));
     assert!(view.debug_bounds(FIRST).is_some());
 }
@@ -412,13 +388,14 @@ fn overlapping_poly_objects_open_one_level_per_double_click(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn cancelling_a_pick_keeps_the_inspector_hidden(cx: &mut TestAppContext) {
+fn invalid_text_keeps_the_inspector_hidden_on_rejected_pick(cx: &mut TestAppContext) {
     let (_dir, shell, p, mut view) = setup(cx, TARGETS);
-    edit(&mut view, &p, "i1 0 2 660 0.2");
+    edit(&mut view, &p, "bad\0text");
     let area = cx.read(|cx| shell.read(cx).area.clone());
     open_group(&mut view, SECOND);
     click(&mut view, FIRST);
-    cx.simulate_prompt_answer("Cancel");
+    assert!(cx.pending_prompt().unwrap().1.contains("XML"));
+    cx.simulate_prompt_answer("OK");
     view.run_until_parked();
     assert!(!cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Right)));
     assert!(cx.read(|cx| p.read(cx).pending(cx)));

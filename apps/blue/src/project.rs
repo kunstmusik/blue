@@ -28,7 +28,7 @@ use blue_data::project::{
     MarkerState, PianoNoteClipboard, ProjectOperation, ScoreTarget, ScriptKind, Transport,
 };
 use draft::{Draft, InstrumentTabs};
-pub(crate) use draft::{InstrumentTab, Selection, Target};
+pub(crate) use draft::{InstrumentTab, Selection, Target, TextChanged};
 use gpui_kit::*;
 use session::{Edit, Publication, Save};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +36,8 @@ use std::path::{Path, PathBuf};
 
 pub enum Command<'a> {
     Apply,
+    /// An idle typing group must never open a modal or replace the input.
+    SettleText,
     ApplyTrack(&'a str),
     Operation(Box<ProjectOperation>, &'static str),
     Undo,
@@ -675,7 +677,12 @@ impl ProjectEditor {
             return false;
         }
         let request = history_reset::Request::for_command(&cmd);
-        let permission = self.take_reset(&request, window, cx);
+        let idle = matches!(cmd, Command::SettleText);
+        let permission = if idle {
+            None
+        } else {
+            self.take_reset(&request, window, cx)
+        };
         let Some(draft) = &self.draft else {
             return false;
         };
@@ -693,7 +700,7 @@ impl ProjectEditor {
             return false;
         }
         if matches!(cmd, Command::Undo | Command::Redo) && self.pending(cx) {
-            self.message = "Apply or discard the draft first.".into();
+            self.message = "Finish editing the project text before moving through history.".into();
             return false;
         }
         let save = match cmd {
@@ -1030,6 +1037,7 @@ impl ProjectEditor {
                         draft.base.revision = document.revision();
                     }
                 }
+                _ if idle => self.refresh_text_draft(window, cx),
                 _ => self.reset_draft(window, cx),
             }
         }

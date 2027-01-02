@@ -7,7 +7,6 @@ pub(crate) use instrument::InstrumentTab;
 pub(super) use instrument::InstrumentTabs;
 
 use super::{ProjectEditor, ScoreTarget};
-use crate::prompt::Decision;
 use blue_data::project::{
     EditError, ProjectCodeField, ProjectCodePatch, ProjectEdit, ProjectOperation, ProjectPatch,
     StructureChange,
@@ -47,11 +46,19 @@ pub(crate) enum Target {
 
 pub(crate) struct Selection {
     pub target: Target,
-    pub apply: bool,
+    pub origin: Option<AnyWindowHandle>,
     revision: u64,
     values: Option<Values>,
 }
 impl EventEmitter<Selection> for ProjectEditor {}
+
+#[derive(Clone)]
+pub(crate) struct TextChanged {
+    pub source: Entity<EditorState>,
+    pub revision: u64,
+    pub blurred: bool,
+}
+impl EventEmitter<TextChanged> for ProjectEditor {}
 
 pub(crate) struct Draft {
     pub(super) base: ProjectPatch,
@@ -131,16 +138,17 @@ fn score_buffer(
     previous: Option<&Draft>,
     score_id: Option<&str>,
     original: &str,
+    typing: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<EditorState> {
-    // A committed score must release the old draft handle. Carry the
-    // visible selection and scroll forward only for that same phrase.
+    // Only an idle commit may retain the active typing session across a
+    // changed baseline. Other commits carry the selection and scroll forward.
     let current = previous.filter(|d| {
         d.base.target.as_deref() == score_id && d.score.read(cx).value().as_ref() == original
     });
     match current {
-        Some(d) if d.base.edit.score_text.as_deref() == Some(original) => d.score.clone(),
+        Some(d) if typing || d.base.edit.score_text.as_deref() == Some(original) => d.score.clone(),
         Some(d) => {
             let old = d.score.read(cx);
             let selection = old.selections();
@@ -158,7 +166,11 @@ fn score_buffer(
 
 impl ProjectEditor {
     pub fn reset_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.build_draft(None, None, window, cx);
+        self.build_draft(None, None, false, window, cx);
+    }
+
+    pub(super) fn refresh_text_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.build_draft(None, None, true, window, cx);
     }
 
     pub(super) fn reset_replaced_instrument(
@@ -167,7 +179,7 @@ impl ProjectEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.build_draft(None, Some(target), window, cx);
+        self.build_draft(None, Some(target), false, window, cx);
     }
 
     pub(crate) fn project_code_editor(
@@ -191,6 +203,7 @@ impl ProjectEditor {
         &mut self,
         next: Option<&Target>,
         replaced_instrument: Option<&str>,
+        typing: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -229,7 +242,7 @@ impl ProjectEditor {
         let previous = self.draft.as_deref();
         let title = previous
             .filter(|draft| {
-                draft.base.edit.title.as_deref() == Some(title_text)
+                (typing || draft.base.edit.title.as_deref() == Some(title_text))
                     && draft.title.read(cx).value().as_ref() == title_text
             })
             .map(|draft| draft.title.clone())
@@ -242,7 +255,7 @@ impl ProjectEditor {
                         .default_value(title_text.to_owned())
                 })
             });
-        let score = score_buffer(previous, score_id, original, window, cx);
+        let score = score_buffer(previous, score_id, original, typing, window, cx);
         let code = CodeDraft::new(
             previous.map(|draft| &draft.code),
             h.document(),
@@ -319,7 +332,7 @@ impl ProjectEditor {
         if previous.is_some_and(|previous| previous.always_on.is_some()) != builder {
             self.instrument_tabs.reset_content(builder);
         }
-        if let Some(previous) = previous {
+        if !typing && let Some(previous) = previous {
             // A retained buffer can still show suggestions for a renamed UDO,
             // including when its frame did not dispatch the project command.
             previous
@@ -367,12 +380,15 @@ impl ProjectEditor {
 
     fn watch_buffer(editor: &Entity<EditorState>, cx: &mut Context<Self>) -> Subscription {
         cx.subscribe(editor, |this, source, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change)
-                && this
+            if !matches!(event, InputEvent::Change | InputEvent::Blur)
+                || !this
                     .draft
                     .as_ref()
                     .is_some_and(|draft| draft.editors().any(|editor| editor == &source))
             {
+                return;
+            }
+            if matches!(event, InputEvent::Change) {
                 // Keep prompt replies revision-bound even while the draft
                 // stays dirty. The buffer paints its own intermediate text.
                 this.revision += 1;
@@ -384,6 +400,11 @@ impl ProjectEditor {
                     cx.notify();
                 }
             }
+            cx.emit(TextChanged {
+                source,
+                revision: this.revision,
+                blurred: matches!(event, InputEvent::Blur),
+            });
         })
     }
 
@@ -640,7 +661,7 @@ impl ProjectEditor {
     fn selection(&self, target: Target, cx: &App) -> Selection {
         Selection {
             target,
-            apply: false,
+            origin: None,
             revision: self.revision,
             values: self.draft_values(cx),
         }
@@ -679,15 +700,14 @@ impl ProjectEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_select(target, cx) {
+        // Only Workbench may publish pending text. A direct or stale
+        // selection must never drop buffers for the current target.
+        if !self.can_select(target, cx) || (!self.matches_target(target) && self.pending(cx)) {
             return;
         }
         if let Target::TrackClip(id) = target {
             if self.matches_target(target) {
                 return;
-            }
-            if self.pending(cx) {
-                self.reset_draft(window, cx);
             }
             self.inspection = None;
             self.session.selected.clear();
@@ -710,9 +730,6 @@ impl ProjectEditor {
                 return;
             }
             let Some(inspection) = next else { return };
-            if self.pending(cx) {
-                self.reset_draft(window, cx);
-            }
             self.session.selected.clear();
             self.inspection = Some(inspection);
             self.revision += 1;
@@ -730,10 +747,6 @@ impl ProjectEditor {
             };
             if self.matches_target(target) && self.session.selected == selected {
                 return;
-            }
-            // Only a confirmed discard may reset the previous text buffer.
-            if self.pending(cx) {
-                self.reset_draft(window, cx);
             }
             self.inspection = self.inspect(key, None);
             self.session.selected = selected;
@@ -762,7 +775,7 @@ impl ProjectEditor {
             self.inspection = None;
         }
         if !self.matches_target(target) {
-            self.build_draft(Some(target), None, window, cx);
+            self.build_draft(Some(target), None, false, window, cx);
         }
         if let Target::Instrument(id) = target
             && self.selected_instrument() == Some(id.as_str())
@@ -789,54 +802,12 @@ impl ProjectEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_select(&target, cx) {
-            return;
+        if self.can_select(&target, cx) {
+            cx.emit(Selection {
+                origin: Some(window.window_handle()),
+                ..self.selection(target, cx)
+            });
         }
-        let same = self.matches_target(&target);
-        let selection = self.selection(target, cx);
-        if same || !self.pending(cx) {
-            cx.emit(selection);
-            return;
-        }
-        let snapshot = self.begin_prompt(cx).unwrap();
-        let project = cx.weak_entity();
-        let owner = crate::window_content_id(window, cx);
-        let focus = window.focused(cx);
-        let answer = crate::prompt::Pending::Apply.ask(
-            "Switch with pending project edits?",
-            "Apply or discard all pending project text before switching.",
-            window,
-            cx,
-        );
-        window
-            .spawn(cx, async move |cx| {
-                let answer = answer.await;
-                // A detached frame may disappear while the shared project lives on.
-                if !matches!(
-                    project.update(cx, |p, cx| p.finish_prompt(snapshot, cx)),
-                    Ok(true)
-                ) {
-                    return;
-                }
-                let _ = cx.update(|window, cx| {
-                    if owner != crate::window_content_id(window, cx) {
-                        return;
-                    }
-                    let _ = project.update(cx, |_, cx| match answer {
-                        Decision::Commit => cx.emit(Selection {
-                            apply: true,
-                            ..selection
-                        }),
-                        Decision::Discard => cx.emit(selection),
-                        Decision::Cancel => {
-                            if let Some(focus) = focus {
-                                window.focus(&focus, cx);
-                            }
-                        }
-                    });
-                });
-            })
-            .detach();
     }
 
     pub(super) fn restore_edited_selection(
@@ -907,7 +878,7 @@ impl ProjectEditor {
             .cloned()
             .or(previous_editor)
             .map(Target::Score);
-        self.build_draft(primary.as_ref(), None, window, cx);
+        self.build_draft(primary.as_ref(), None, false, window, cx);
         cx.notify();
     }
 
@@ -930,7 +901,7 @@ impl ProjectEditor {
             }
             StructureChange::Added { target } => {
                 let target = Target::Score(target.clone());
-                self.build_draft(Some(&target), None, window, cx);
+                self.build_draft(Some(&target), None, false, window, cx);
                 cx.emit(self.selection(target, cx));
             }
             StructureChange::Removed { .. }

@@ -1057,9 +1057,8 @@ for the result before applying a second edit. **Failed** stays with the
 refused text. Dismissing the explanation leaves the badge visible.
 **Next Play** means this pass cannot take the change.
 
-Replacing the instrument updates that window. When closing with pending text,
-**Cancel** keeps editing, **Discard** drops this Track’s draft, and **Apply**
-adds only the closing Track's instrument text to the project as one undoable edit.
+Replacing the instrument updates that window. Closing the editor automatically
+adds any remaining valid Track instrument text to project history.
 Other code drafts stay open. Finish a conflicting field or dialog first.
 **Save** still gathers the project's pending edits. Closing a Track does
 not send its code to a running engine. Use **Apply to Audio** before
@@ -1753,12 +1752,15 @@ Profile and enablement changes are undoable and saved in the project.
 A running pass goes on with the old settings and says so. The next **Play**
 has the new ones. See the [engine requirements](#play-audio) if readings are unavailable.
 
-### Apply and save
+### Edit and save
 
-Switching tabs keeps your edits. Choosing a different score or instrument
-with pending work offers **Apply**, **Discard** and **Cancel**. The choice
-covers the title, score and instrument together. Cancel keeps the current draft.
-**Edit → Apply Project Edits** commits the changes in one history entry and refreshes the preview.
+Edit a phrase, instrument or project code directly. Blue groups continuous
+typing into an undoable change after half a second of inactivity or when
+you leave the field. You can edit Score Object Properties while working on
+the phrase. Switching targets, saving and starting a new Play use the latest
+valid text immediately. Complete any marked input or correct invalid values
+before continuing. Only Save writes the project file.
+
 A change that a running pass cannot take is heard on the next Play. For live
 instrument replacement, open the
 [scheduled Piano Roll study](../../rust/fixtures/scheduled-piano-roll.blue)
@@ -1766,7 +1768,7 @@ and start Play. In Orchestra, change the oscillator frequency from `p4`
 to `p4 + 550`. Click **Apply to Audio** (the circular arrow) or press
 Cmd/Ctrl+Shift+Enter in the instrument body. Blue commits that draft to
 the project and asks the running performer to change future attacks.
-Held notes keep their sound. Project Apply, Save, Undo and Redo alone
+Held notes keep their sound. Save, Undo and Redo alone
 leave the sounding instrument unchanged. You can save first and apply later.
 
 **Modified** means the visible code differs from the version confirmed for
@@ -1797,17 +1799,16 @@ future notes. Changing the knob, its binding or automation in the designer
 may require a new Play. Finish competing drafts, text composition or code
 completion before applying.
 
-When Java is enabled, the next Play regenerates the CSD. **Edit → Discard Draft** restores the last committed
-values. **Edit → Undo** and **Redo** operate on the focused text buffer
+When Java is enabled, the next Play regenerates the CSD. **Edit → Undo** and **Redo** operate on the focused text buffer
 or the owning project. An empty local input history protects the project.
-Applying several project text buffers together makes one history entry.
+Blue records text buffers settled together as one history entry.
 **Save** applies pending edits and writes the project. It refuses symlinks,
 read-only files and detected external changes. Failed saves retain history.
 Closing with unsaved work asks for confirmation.
 
 To check the copy above, select **2 · Sine Phrase** and change 550 to 660.
-Click the first row, cancel and check that the second editor still has 660.
-Switch again and apply. Verify the first row still has 440. Undo and redo
+Click the first row and verify it still has 440. Switch back to check that
+the second editor still has 660. Undo and redo
 should restore 550 and 660 in the generated CSD. Save and reopen the copy
 to verify both rows. With audio available, play the project and check the
 second tone changes after replay. A running pass keeps the old score text.
@@ -1818,7 +1819,7 @@ There are no fixed pixel dimensions or new hairlines in the selector.
 The headless selection test changes the theme baseline from 14 to 18 px
 and clicks the rendered row centers without adjusting editor zoom.
 
-On macOS use Cmd+Enter to apply, Cmd+S to save, Cmd+Z to undo and
+On macOS use Cmd+S to save, Cmd+Z to undo and
 Cmd+Shift+Z to redo. Elsewhere substitute Ctrl for Cmd. Windows also
 accepts Ctrl+Y for Redo.
 

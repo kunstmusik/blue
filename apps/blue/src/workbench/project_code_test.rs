@@ -102,16 +102,24 @@ fn project_code_shortcuts_edit_three_fields_and_restore_the_savepoint(cx: &mut T
                     .is_focused(window)
             )
         });
-        enter(&mut view, &project, field, text);
+        let editor = cx.read(|cx| input(&project, field, cx));
+        view.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        view.simulate_input(text);
+        view.run_until_parked();
+        view.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        view.run_until_parked();
+        view.update(|window, cx| {
+            assert_eq!(input(&project, field, cx), editor);
+            assert!(editor.focus_handle(cx).is_focused(window));
+            assert_eq!(canonical(project.read(cx), field), text);
+            assert!(project.read(cx).history().unwrap().dirty());
+        });
     }
-    cx.read(|cx| {
-        let project = project.read(cx);
-        assert!(project.pending(cx));
-        assert!(!project.history().unwrap().dirty());
-        for ((_, field, _, _), text) in FIELDS.iter().zip(&initial) {
-            assert_eq!(canonical(project, *field), text);
-        }
-    });
 
     view.dispatch_action(crate::SaveProject);
     view.run_until_parked();
@@ -131,23 +139,24 @@ fn project_code_shortcuts_edit_three_fields_and_restore_the_savepoint(cx: &mut T
         assert_eq!(project.csd(), reloaded.csd());
     });
 
-    cx.read(|cx| {
-        assert_eq!(
-            project.read(cx).history().unwrap().undo_label(),
-            Some("Edit project drafts")
-        );
-    });
-    view.dispatch_action(crate::UndoProject);
-    view.run_until_parked();
-    cx.read(|cx| {
-        let project = project.read(cx);
-        for ((_, field, _, _), text) in FIELDS.iter().zip(&initial) {
-            assert_eq!(canonical(project, *field), text);
-        }
-        assert!(project.history().unwrap().dirty());
-    });
-    view.dispatch_action(crate::RedoProject);
-    view.run_until_parked();
+    for ((_, field, _, _), original) in FIELDS.iter().zip(&initial).rev() {
+        cx.read(|cx| {
+            assert_eq!(
+                project.read(cx).history().unwrap().undo_label(),
+                Some(field.label())
+            );
+        });
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(canonical(project.read(cx), *field), original);
+            assert!(project.read(cx).history().unwrap().dirty());
+        });
+    }
+    for _ in FIELDS {
+        view.dispatch_action(crate::RedoProject);
+        view.run_until_parked();
+    }
     cx.read(|cx| {
         let project = project.read(cx);
         for (_, field, _, text) in FIELDS {
@@ -379,6 +388,7 @@ fn focused_editor_evaluation_uses_the_ready_owner_and_never_applies_a_draft(
     assert!(port.take_test_evaluation().is_none());
     view.dispatch_action(crate::ShowGlobalScore);
     view.run_until_parked();
+    let before_score = cx.read(|cx| project.read(cx).document().unwrap().revision());
     let score = enter(&mut view, &project, GlobalScore, "i1 0 1\ni2 1 2");
     view.update(|window, cx| {
         score.focus_handle(cx).focus(window, cx);
@@ -400,5 +410,14 @@ fn focused_editor_evaluation_uses_the_ready_owner_and_never_applies_a_draft(
     view.simulate_keystrokes(evaluate);
     view.run_until_parked();
     assert!(port.take_test_evaluation().is_none());
-    assert!(cx.read(|cx| !project.read(cx).history().unwrap().dirty()));
+    view.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert!(score.read(cx).is_composing());
+        assert_eq!(
+            project.read(cx).document().unwrap().revision(),
+            before_score
+        );
+    });
 }

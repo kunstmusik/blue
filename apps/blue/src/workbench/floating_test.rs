@@ -514,7 +514,7 @@ fn reading_the_workbench_in_a_child_cannot_redirect_score_selection(cx: &mut Tes
 }
 
 #[gpui::test]
-fn layout_commands_cannot_orphan_a_child_selection_prompt(cx: &mut TestAppContext) {
+fn child_selection_commits_the_previous_phrase_before_layout_reset(cx: &mut TestAppContext) {
     let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
     let id = cx.read(|cx| panel(&shell, PanelKey::Score, cx));
     float(&shell, &mut main, id, false);
@@ -531,17 +531,19 @@ fn layout_commands_cannot_orphan_a_child_selection_prompt(cx: &mut TestAppContex
     main.run_until_parked();
     super::docking_test::open_nested_timeline(&mut child);
     super::docking_test::click_first_phrase(&mut child);
-    assert!(cx.has_pending_prompt());
-    main.dispatch_action(crate::ResetLayout);
-    main.run_until_parked();
-    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
-    cx.simulate_prompt_answer("Cancel");
-    child.run_until_parked();
-    assert!(!cx.read(|cx| project.read(cx).prompt_active()));
+    assert!(!cx.has_pending_prompt());
     main.dispatch_action(crate::ResetLayout);
     main.run_until_parked();
     assert_eq!(cx.read(|cx| cx.windows().len()), 1);
-    assert!(cx.read(|cx| project.read(cx).pending(cx)));
+    cx.read(|cx| {
+        let editor = project.read(cx);
+        assert!(!editor.pending(cx));
+        assert_eq!(
+            editor.document().unwrap().score_targets()[0].text,
+            "keep my edit"
+        );
+        assert!(editor.history().unwrap().dirty());
+    });
 }
 
 #[gpui::test]
@@ -990,7 +992,7 @@ fn project_navigation_wraps_across_main_windows_from_a_detached_panel(cx: &mut T
 }
 
 #[gpui::test]
-fn detached_switch_releases_prompt_when_its_window_disappears(cx: &mut TestAppContext) {
+fn detached_switch_keeps_edits_after_its_window_disappears(cx: &mut TestAppContext) {
     use crate::project::Target;
     let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
     let project = current_editor(&mut main);
@@ -1000,9 +1002,12 @@ fn detached_switch_releases_prompt_when_its_window_disappears(cx: &mut TestAppCo
     float(&shell, &mut main, id, false);
     let mut child = detached(&shell, id, cx);
     let text = "i1 0 1 610";
-    let target = child.update(|window, cx| {
+    child.update(|window, cx| {
         let draft = project.read(cx).draft.as_ref().unwrap().score.clone();
         draft.update(cx, |e, cx| e.set_value(text, window, cx));
+    });
+    child.run_until_parked();
+    let target = child.update(|window, cx| {
         project.update(cx, |p, cx| {
             let next = p
                 .document()
@@ -1016,29 +1021,13 @@ fn detached_switch_releases_prompt_when_its_window_disappears(cx: &mut TestAppCo
         })
     });
     child.run_until_parked();
-    assert!(cx.has_pending_prompt());
-    child.update(|window, _| window.remove_window());
+    assert!(!cx.has_pending_prompt());
+    child.simulate_close();
     cx.run_until_parked();
-    cx.simulate_prompt_answer("Discard");
-    cx.run_until_parked();
-    main.update(|window, cx| {
-        project.update(cx, |p, cx| {
-            assert!(!p.prompt_active());
-            assert!(p.pending(cx));
-            assert_ne!(p.selected_score(), Some(target.as_str()));
-            assert_eq!(
-                p.draft.as_ref().unwrap().score.read(cx).value().as_ref(),
-                text
-            );
-            p.request_switch(Target::Score(target.clone()), window, cx);
-        })
-    });
-    main.run_until_parked();
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Discard");
-    main.run_until_parked();
     cx.read(|cx| {
-        assert_eq!(project.read(cx).selected_score(), Some(target.as_str()));
-        assert!(!project.read(cx).pending(cx));
+        let editor = project.read(cx);
+        assert_eq!(editor.selected_score(), Some(target.as_str()));
+        assert!(!editor.pending(cx));
+        assert_eq!(editor.document().unwrap().score_targets()[0].text, text);
     });
 }

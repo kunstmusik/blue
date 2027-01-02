@@ -358,6 +358,43 @@ impl ProjectProperties {
         cx.notify();
     }
 
+    // Run outside the form borrow. Publishing project text checks this
+    // pane for competing edits and can synchronously change the document.
+    // Only the control that initiated settlement may use the new scope.
+    fn prepare_control(
+        view: &WeakEntity<Self>,
+        scope: Option<&Scope>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<(Entity<Self>, Scope)> {
+        let view = view.upgrade()?;
+        let scope = scope?;
+        let pane = view.read(cx);
+        if !scope.current(pane, window, cx) || pane.dirty(cx) {
+            return None;
+        }
+        let project = pane.project.read(cx);
+        if !project.pending(cx) && !project.project_code_composing(cx) {
+            return Some((view, scope.clone()));
+        }
+        let owner = pane.owner.upgrade()?;
+        if !owner.update(cx, |owner, cx| {
+            owner.project_properties.as_ref() == Some(&view)
+                && owner.settle_project_text(window, cx)
+        }) {
+            return None;
+        }
+        let scope = view.update(cx, |pane, cx| {
+            // The project observer runs later. Advance its baseline now so
+            // it cannot drop a newly focused, still-pristine input.
+            let project = pane.project.read(cx);
+            pane.stamp = Stamp::new(project);
+            pane.values = project.project_properties();
+            pane.scope(window, cx)
+        })?;
+        Some((view, scope))
+    }
+
     fn start_field(
         &mut self,
         field: Text,
@@ -366,13 +403,6 @@ impl ProjectProperties {
         cx: &mut Context<Self>,
     ) {
         if !scope.current(self, window, cx) || self.dirty(cx) {
-            return;
-        }
-        if self.project.read(cx).pending(cx) {
-            self.report(
-                "Apply or discard the pending project edit before changing another setting.".into(),
-                cx,
-            );
             return;
         }
         let Some(original) = self
@@ -466,13 +496,6 @@ impl ProjectProperties {
         cx: &mut Context<Self>,
     ) {
         if self.dirty(cx) || !scope.current(self, window, cx) {
-            return;
-        }
-        if self.project.read(cx).pending(cx) {
-            self.report(
-                "Apply or discard the pending project edit before changing another setting.".into(),
-                cx,
-            );
             return;
         }
         let Some(history) = self.project.read(cx).history() else {
@@ -607,8 +630,7 @@ impl Workbench {
         if project.pending(cx) {
             view.update(cx, |view, cx| {
                 view.report(
-                    "Apply or discard the pending project edit before changing another setting."
-                        .into(),
+                    "Project text changed while this field was being edited. Copy the field value or press Escape to cancel the field edit.".into(),
                     cx,
                 );
             });

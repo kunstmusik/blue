@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 pub(super) const PROJECT_DRAFT_MESSAGE: &str =
-    "Discard the project text draft or cancel this property edit.";
+    "Finish the project text edit or press Escape in the property field.";
 
 pub(super) struct PropertiesBinding {
     pub(super) properties: ObjectProperties,
@@ -157,6 +157,7 @@ struct ColorDraft {
 }
 
 pub(super) struct ScoreObjectProperties {
+    owner: Option<WeakEntity<super::Workbench>>,
     pub(super) roll_error: bool,
     pub(super) processors: Option<Inline>,
     host: AnyWindowHandle,
@@ -177,7 +178,11 @@ pub(super) struct ScoreObjectProperties {
 impl EventEmitter<ProjectOperation> for ScoreObjectProperties {}
 
 impl ScoreObjectProperties {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        owner: Option<WeakEntity<super::Workbench>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let view = cx.weak_entity();
         let own_window = window.window_handle();
         let escape = cx.intercept_keystrokes(move |event, window, cx| {
@@ -198,6 +203,7 @@ impl ScoreObjectProperties {
         });
         let activation = Self::watch_activation(window, cx);
         Self {
+            owner,
             host: own_window,
             suspended: false,
             binding: None,
@@ -251,17 +257,15 @@ impl ScoreObjectProperties {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Another window can edit project text while this input keeps focus.
-        // Preserve the draft only for the same canonical property binding.
-        let binding = binding.filter(|next| {
-            !project_draft_pending
-                || (self.has_draft()
-                    && self
-                        .binding
-                        .as_ref()
-                        .is_some_and(|old| old.same_revision(next)))
-        });
-        let suspended = project_draft_pending && binding.is_some();
+        // Only a genuinely concurrent property edit in another frame
+        // needs suspension. A text edit alone must leave the form usable.
+        let suspended = project_draft_pending
+            && self.has_draft()
+            && self
+                .binding
+                .as_ref()
+                .zip(binding.as_ref())
+                .is_some_and(|(old, new)| old.same_revision(new));
         if suspended != self.suspended {
             self.suspended = suspended;
             self.color = None;
@@ -381,9 +385,7 @@ impl ScoreObjectProperties {
             self.input(field).restore(window, cx);
         }
         self.clear_activity();
-        if self.suspended {
-            self.set_projection(None, true, window, cx);
-        }
+        self.suspended = false;
         cx.notify();
     }
 

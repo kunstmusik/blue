@@ -98,14 +98,7 @@ fn pattern_selection_protects_pending_text_and_cancels_incomplete_paint(cx: &mut
     click(&mut view, FIRST);
     edit(&mut view, &project, "i1 0 2 330 0.2");
     click(&mut view, PATTERN);
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Cancel");
-    view.run_until_parked();
-    assert!(cx.read(|cx| project.read(cx).pending(cx)));
-    assert!(view.debug_bounds(GRID).is_none());
-    click(&mut view, PATTERN);
-    cx.simulate_prompt_answer("Apply");
-    view.run_until_parked();
+    assert!(!cx.has_pending_prompt());
     let current = |cx: &App| project.read(cx).inspected_pattern().unwrap();
     let before = cx.read(current);
     assert_eq!(

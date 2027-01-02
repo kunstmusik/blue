@@ -200,7 +200,10 @@ fn submitting_a_field_with_pending_score_text_leaves_both_edits_recoverable(
     view.simulate_keystrokes("enter");
     view.run_until_parked();
     let (_, message) = cx.pending_prompt().unwrap();
-    assert!(message.contains("Discard Draft"), "{message}");
+    assert!(
+        message.contains("Press Escape in the instrument field"),
+        "{message}"
+    );
     cx.simulate_prompt_answer("OK");
     view.run_until_parked();
 

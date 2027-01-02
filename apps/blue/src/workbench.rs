@@ -315,6 +315,7 @@ pub struct Workbench {
     offline: Option<Arc<offline::Job>>,
     active_inspection: Option<(Arc<std::sync::atomic::AtomicBool>, [bool; 4])>,
     audio_recovered: Option<(u64, Task<()>)>,
+    text_group: Option<drafts::TextGroup>,
     /// What the last tool edit could not apply to the running pass.
     tool_notice: Option<&'static str>,
     focus: FocusHandle,
@@ -591,6 +592,12 @@ impl Workbench {
                         &mut subscriptions,
                         window,
                         cx,
+                    ));
+                    subscriptions.push(Self::subscribe_main(
+                        cx,
+                        &preview,
+                        window,
+                        Self::project_text_changed,
                     ));
                     subscriptions.push(Self::subscribe_main(
                         cx,
@@ -915,6 +922,7 @@ impl Workbench {
             offline: None,
             active_inspection: None,
             audio_recovered: None,
+            text_group: None,
             tool_notice: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -959,6 +967,7 @@ impl Workbench {
         if std::mem::replace(&mut self.retired, true) {
             return;
         }
+        self.text_group.take();
         midi::retire(owner, cx);
         crate::controls::retire(owner, cx);
         self.player.update(cx, |player, _| player.stop());
@@ -1161,18 +1170,15 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         if !self.owns_project_window(window, cx)
+            || selection
+                .origin
+                .is_some_and(|frame| !self.check_text_frame(frame, window, cx, |_| true))
             || !project.read(cx).selection_is_current(selection, cx)
         {
             return;
         }
-        if !self.settle_editor_drafts(window, cx) {
+        if !self.settle_editor_drafts(window, cx) || !self.settle_project_text(window, cx) {
             return;
-        }
-        if selection.apply {
-            self.project_command(Command::Apply, window, cx);
-            if project.read(cx).pending(cx) {
-                return;
-            }
         }
         if matches!(
             selection.target,
@@ -1304,6 +1310,7 @@ impl Workbench {
         // The roll form owns validation feedback. Stale transport gestures
         // are ignored silently, as before.
         let alert_on_error = match &cmd {
+            Command::SettleText => false,
             Command::Apply | Command::ApplyTrack(_) | Command::Save | Command::SaveAs(_) => true,
             Command::Operation(operation, _) => match operation.as_ref() {
                 ProjectOperation::PianoRoll(_)
@@ -1782,7 +1789,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Result<(u64, u64), String> {
         if self.join_blocked(cx) {
-            return Err("Apply or discard pending project edits before joining the Score.".into());
+            return Err("Finish editing the project before joining the Score.".into());
         }
         let Playback::Project(project) = &self.playback else {
             return Err("No project is open.".into());
@@ -2221,6 +2228,7 @@ impl Render for Workbench {
         let checks = self.playback_checks(cx);
         let is_project = p.is_some();
         let body = frame_actions::project_key_bindings(div(), can_undo, can_redo, window, cx);
+        let body = Self::settle_detached_properties_on_input(body, cx.weak_entity());
         let area = self.area.read(cx);
         // Panels take their own files. Elsewhere only a project opens.
         file_drop::follow_external_drags(file_drop::on_files(

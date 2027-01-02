@@ -106,7 +106,7 @@ fn timeline_picks_replace_output(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn hidden_editor_waits_for_discard_before_switching(cx: &mut TestAppContext) {
+fn switching_commits_the_hidden_editor_and_reveals_the_new_phrase(cx: &mut TestAppContext) {
     let (_dir, shell, p, mut view) = setup(cx, TARGETS, true);
     view.dispatch_action(crate::ShowScoreEditor);
     view.run_until_parked();
@@ -120,20 +120,12 @@ fn hidden_editor_waits_for_discard_before_switching(cx: &mut TestAppContext) {
     });
     view.run_until_parked();
     open_nested_group(&mut view);
-    for answer in ["Cancel", "Discard"] {
-        click(&mut view, FIRST);
-        assert!(cx.has_pending_prompt());
-        assert!(!cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
-        cx.simulate_prompt_answer(answer);
-        view.run_until_parked();
-        if answer == "Cancel" {
-            cx.read(|cx| {
-                assert!(!area.read(cx).is_dock_open(DockPlacement::Bottom));
-                assert_eq!(p.read(cx).draft.as_ref().unwrap().score, score);
-                assert_eq!(score.read(cx).value().as_ref(), "draft");
-            });
-        }
-    }
+    click(&mut view, FIRST);
+    assert!(!cx.has_pending_prompt());
+    cx.read(|cx| {
+        assert_eq!(document(&p, cx).score_targets()[0].text, "draft");
+        assert!(p.read(cx).history().unwrap().dirty());
+    });
     assert!(cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Bottom)));
     assert_editor(&mut view, &p, "i1 0 2 550 0.2");
 }
@@ -463,7 +455,7 @@ fn removing_another_phrase_keeps_the_selected_nested_editor(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn duplicate_cannot_replace_a_draft_and_late_switch_cannot_apply_it(cx: &mut TestAppContext) {
+fn prepared_duplicate_and_stale_selection_cannot_replace_a_newer_edit(cx: &mut TestAppContext) {
     let (_dir, shell, project, mut view) = setup(cx, TARGETS, true);
     let original = cx.read(|cx| document(&project, cx).score_targets().remove(0));
     let duplicate = || StructureEdit::Duplicate {
@@ -483,15 +475,18 @@ fn duplicate_cannot_replace_a_draft_and_late_switch_cannot_apply_it(cx: &mut Tes
         &mut view,
     );
     assert_editor_text_is_uncommitted(cx, &project, &original.id, &original.text);
-    pick_nested_phrase(&mut view);
-    assert!(cx.has_pending_prompt());
     view.update(|window, cx| {
+        let next = document(&project, cx).score_targets()[1].id.clone();
+        project.update(cx, |p, cx| {
+            p.request_switch(crate::project::Target::Score(next), window, cx)
+        });
+        // The selection event has not reached Workbench yet.
         score.update(cx, |editor, cx| {
             editor.set_value("i1 0 2 770 0.2", window, cx)
         });
     });
-    cx.simulate_prompt_answer("Apply");
     view.run_until_parked();
+    assert!(!cx.has_pending_prompt());
     assert_editor_text_is_uncommitted(cx, &project, &original.id, &original.text);
 
     history_command(&shell, Command::Discard, &mut view);
@@ -545,6 +540,141 @@ fn assert_editor_text_is_uncommitted(
         assert_eq!(targets.len(), 2);
         assert_eq!(targets[0].text, original);
     });
+}
+
+#[gpui::test]
+fn typing_a_phrase_groups_history_without_replacing_the_editor(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let (_dir, shell, project, mut view) = setup(cx, TARGETS, true);
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
+    let editor = cx.read(|cx| project.read(cx).draft.as_ref().unwrap().score.clone());
+    let before = view.update(|window, cx| {
+        editor.update(cx, |e, cx| {
+            e.focus(window, cx);
+            e.set_selected_range(7..10, cx);
+        });
+        project.read(cx).generation_revision()
+    });
+    for digit in ["6", "6", "0"] {
+        view.simulate_input(digit);
+        view.run_until_parked();
+        view.executor().advance_clock(Duration::from_millis(200));
+        view.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(project.read(cx).generation_revision(), before);
+            assert!(!project.read(cx).history().unwrap().dirty());
+        });
+    }
+    view.executor().advance_clock(Duration::from_millis(350));
+    view.run_until_parked();
+    view.update(|window, cx| {
+        let state = project.read(cx);
+        assert_eq!(state.draft.as_ref().unwrap().score, editor);
+        assert!(editor.focus_handle(cx).is_focused(window));
+        assert_eq!(editor.read(cx).selections(), vec![(10..10, false)]);
+        assert!(!state.pending(cx));
+        assert_eq!(
+            document(&project, cx).score_targets()[0].text,
+            "i1 0 2 660 0.2"
+        );
+        assert!(state.history().unwrap().dirty());
+        assert!(state.generation_revision() > before);
+    });
+    history_command(&shell, Command::Undo, &mut view);
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    history_command(&shell, Command::Redo, &mut view);
+    assert_editor(&mut view, &project, "i1 0 2 660 0.2");
+}
+
+#[gpui::test]
+fn project_undo_before_idle_keeps_the_redo_branch_and_invalidates_the_timer(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, _shell, project, mut view) = setup(cx, TARGETS, true);
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
+    view.update(|window, cx| {
+        let editor = project.read(cx).draft.as_ref().unwrap().score.clone();
+        editor.update(cx, |e, cx| {
+            e.focus(window, cx);
+            e.set_selected_range(7..10, cx);
+        });
+    });
+    view.simulate_input("880");
+    view.run_until_parked();
+    assert!(cx.read(|cx| project.read(cx).pending(cx)));
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    view.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    view.run_until_parked();
+    cx.read(|cx| {
+        let history = project.read(cx).history().unwrap();
+        assert!(!history.dirty());
+        assert!(history.redo_label().is_some());
+    });
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_editor(&mut view, &project, "i1 0 2 880 0.2");
+}
+
+#[gpui::test]
+fn undo_never_requests_or_uses_permission_to_clear_history(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, TARGETS, true);
+    let edit = |view: &mut VisualTestContext, text: &str| {
+        view.update(|window, cx| {
+            let editor = project.read(cx).draft.as_ref().unwrap().score.clone();
+            editor.update(cx, |e, cx| e.set_value(text.to_owned(), window, cx));
+        });
+        view.run_until_parked();
+    };
+    for phrase in ["i1 0 2 660 0.2", "i1 0 2 880 0.2"] {
+        edit(&mut view, phrase);
+        history_command(&shell, Command::Apply, &mut view);
+    }
+    history_command(&shell, Command::Undo, &mut view);
+    view.update(|_, cx| project.update(cx, |p, _| p.set_test_history_limit(256)));
+    let before = cx.read(|cx| project.read(cx).history().unwrap().position());
+    assert_eq!((before.cursor, before.len), (1, 2));
+    let phrase = format!("i1 0 2 770 0.2 ; {}", "notes ".repeat(1024));
+    edit(&mut view, &phrase);
+
+    for allow_play in [false, true] {
+        if allow_play {
+            view.dispatch_action(crate::ToggleCsd);
+            view.run_until_parked();
+            assert!(
+                cx.pending_prompt()
+                    .unwrap()
+                    .0
+                    .contains("reset undo history")
+            );
+            cx.simulate_prompt_answer("Allow Once");
+            view.run_until_parked();
+        }
+        view.dispatch_action(crate::UndoProject);
+        view.run_until_parked();
+        let (title, detail) = cx.pending_prompt().unwrap();
+        assert_eq!(title, "Project Warning");
+        assert!(detail.contains("exceeds this project's undo limit"));
+        cx.simulate_prompt_answer("OK");
+        view.run_until_parked();
+        cx.read(|cx| {
+            let state = project.read(cx);
+            assert!(state.pending(cx));
+            assert_eq!(
+                state.draft.as_ref().unwrap().score.read(cx).text(),
+                phrase.as_str()
+            );
+            assert!(state.history().unwrap().position() == before);
+            assert_eq!(
+                document(&project, cx).score_targets()[0].text,
+                "i1 0 2 660 0.2"
+            );
+            assert!(!shell.read(cx).player.read(cx).active());
+        });
+    }
 }
 
 #[gpui::test]

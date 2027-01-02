@@ -199,42 +199,18 @@ fn second_instrument_and_score_share_one_undo_and_savepoint(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn switch_answers_are_bound_to_the_current_body_and_protect_scripts(cx: &mut TestAppContext) {
+fn switching_retains_each_body_and_protects_scripts(cx: &mut TestAppContext) {
     let (_dir, shell, p, mut view) = setup(cx);
-    let original = cx.read(|cx| p.read(cx).draft.as_ref().unwrap().body.clone().unwrap());
-    edit(&mut view, &p, "; first");
+    edit(&mut view, &p, BODY);
     view.dispatch_action(zoom::ZoomIn);
     view.dispatch_action(crate::ResetLayout);
     view.run_until_parked();
     show(&mut view, &shell);
     click(&mut view, "instrument-1");
-    cx.simulate_prompt_answer("Cancel");
-    view.run_until_parked();
-    assert_eq!(
-        cx.read(|cx| p.read(cx).draft.as_ref().unwrap().body.clone().unwrap()),
-        original
-    );
-    click(&mut view, "instrument-1");
-    edit(&mut view, &p, BODY);
-    cx.simulate_prompt_answer("Discard");
-    view.run_until_parked();
-    cx.read(|cx| {
-        let preview = p.read(cx);
-        assert_eq!(
-            preview.selected_instrument(),
-            Some(preview.instruments()[0].id.as_str())
-        );
-        assert_eq!(original.read(cx).value().as_ref(), BODY);
-        assert!(preview.pending(cx));
-        assert!(!preview.history().unwrap().dirty());
-    });
-    click(&mut view, "instrument-1");
-    cx.simulate_prompt_answer("Apply");
-    view.run_until_parked();
-    edit(&mut view, &p, "; discarded");
+    assert!(!cx.has_pending_prompt());
+    edit(&mut view, &p, "; second 220");
     click(&mut view, "instrument-2");
-    cx.simulate_prompt_answer("Discard");
-    view.run_until_parked();
+    assert!(!cx.has_pending_prompt());
     assert!(view.debug_bounds("instrument-body").is_none());
     assert!(view.debug_bounds("python-instrument-source").is_some());
     cx.read(|cx| {
@@ -292,8 +268,6 @@ fn invalid_body_blocks_switch_without_touching_the_run_or_file(cx: &mut TestAppC
     assert!(!cx.read(|cx| area.read(cx).is_dock_open(DockPlacement::Right)));
     edit(&mut view, &p, "bad\0text");
     click(&mut view, "instrument-1");
-    cx.simulate_prompt_answer("Apply");
-    view.run_until_parked();
     assert!(!token.load(Ordering::Acquire));
     assert!(cx.pending_prompt().unwrap().1.contains("XML"));
     cx.simulate_prompt_answer("OK");

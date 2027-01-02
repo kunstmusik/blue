@@ -151,7 +151,12 @@ fn replace_rejects_a_competing_draft_and_replays_in_place(cx: &mut TestAppContex
     edit(&mut view, &project, "out 0, 0");
     menu(&mut view, "instrument-0");
     click(&mut view, "orchestra-replace-generic");
-    assert!(cx.pending_prompt().unwrap().1.contains("Apply or discard"));
+    assert!(
+        cx.pending_prompt()
+            .unwrap()
+            .1
+            .contains("Finish editing the project text")
+    );
     cx.simulate_prompt_answer("OK");
     view.run_until_parked();
     cx.read(|cx| {

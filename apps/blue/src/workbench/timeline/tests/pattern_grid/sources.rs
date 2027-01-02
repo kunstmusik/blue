@@ -124,13 +124,8 @@ fn embedded_pattern_switch_and_late_edit_require_the_original_row(cx: &mut TestA
         view.run_until_parked();
     };
     request(&mut view);
-    cx.simulate_prompt_answer("Cancel");
-    view.run_until_parked();
-    assert!(cx.read(|cx| project.read(cx).pending(cx)));
-    assert!(view.debug_bounds(GRID).is_none());
-    request(&mut view);
-    cx.simulate_prompt_answer("Discard");
-    view.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(!cx.read(|cx| project.read(cx).pending(cx)));
     let binding = |cx: &App| project.read(cx).inspected_pattern().unwrap();
     let second = cx.read(binding);
     let panel = cx.read(|cx| shell.read(cx).score_panel().unwrap().pattern.clone());
@@ -182,6 +177,9 @@ fn embedded_pattern_switch_and_late_edit_require_the_original_row(cx: &mut TestA
     assert_eq!(restored.grid, second.grid);
     late(&mut view);
     assert_eq!(cx.read(binding), restored);
+    assert!(cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
     assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
 }
 

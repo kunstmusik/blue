@@ -101,7 +101,7 @@ fn builder_draft_switches_applies_and_restores_all_fields(cx: &mut TestAppContex
         cx.pending_prompt()
             .unwrap()
             .1
-            .contains("pending project edits")
+            .contains("Finish editing the project text")
     );
     cx.simulate_prompt_answer("OK");
     view.run_until_parked();
@@ -117,15 +117,7 @@ fn builder_draft_switches_applies_and_restores_all_fields(cx: &mut TestAppContex
     });
 
     click(&mut view, "instrument-1");
-    cx.simulate_prompt_answer("Cancel");
-    view.run_until_parked();
-    assert_eq!(
-        cx.read(|cx| project.read(cx).instrument_tab()),
-        InstrumentTab::Interface
-    );
-    click(&mut view, "instrument-1");
-    cx.simulate_prompt_answer("Apply");
-    view.run_until_parked();
+    assert!(!cx.has_pending_prompt());
     let edited = cx.read(|cx| {
         let project = project.read(cx);
         let history = project.history().unwrap();
@@ -166,7 +158,13 @@ fn builder_draft_switches_applies_and_restores_all_fields(cx: &mut TestAppContex
     );
     click(&mut view, "orchestra-tab-interface");
     click(&mut view, "instrument-1");
-    cx.simulate_prompt_answer("Discard");
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(
+        cx.read(|cx| project.read(cx).instruments()[0].always_on.clone())
+            .as_deref(),
+        Some("kDiscard init 1")
+    );
+    view.dispatch_action(crate::UndoProject);
     view.run_until_parked();
     cx.read(|cx| {
         let project = project.read(cx);

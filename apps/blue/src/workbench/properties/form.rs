@@ -82,6 +82,32 @@ impl Render for ScoreObjectProperties {
             .bg(rgb(palette::BACKGROUND))
             .text_color(rgb(palette::FOREGROUND))
             .blue_text(TextRole::Body);
+        // Flush shared editor text before a new field captures its revision.
+        // Do this outside the inspector borrow: settlement refreshes this view.
+        let panel = panel.when_some(
+            self.owner.clone().filter(|_| !self.suspended),
+            |panel, owner| {
+                let host = self.host;
+                let prepare = move |window: &mut Window, cx: &mut App| {
+                    if window.window_handle() != host
+                        || !owner
+                            .update(cx, |shell, cx| shell.settle_project_text(window, cx))
+                            .unwrap_or(false)
+                    {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                };
+                let pointer = prepare.clone();
+                panel
+                    .capture_any_mouse_down(move |_, window, cx| pointer(window, cx))
+                    .capture_key_down(move |event, window, cx| {
+                        if event.keystroke.key != "escape" {
+                            prepare(window, cx);
+                        }
+                    })
+            },
+        );
         let chain = || self.processors.as_ref().map(|inline| inline.draft.clone());
         let Some(binding) = &self.binding else {
             if let Some(chain) = chain() {

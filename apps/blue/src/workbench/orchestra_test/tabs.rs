@@ -108,46 +108,13 @@ fn hidden_text_and_score_apply_together_and_round_trip(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn a_hidden_comment_vetoes_switch_and_late_discard(cx: &mut TestAppContext) {
+fn switching_keeps_a_hidden_comment(cx: &mut TestAppContext) {
     let (_dir, _shell, project, mut view) = setup(cx);
     click(&mut view, "orchestra-tab-comments");
-    edit_page(&mut view, &project, InstrumentTab::Comments, "pending");
+    edit_page(&mut view, &project, InstrumentTab::Comments, "newer");
     click(&mut view, "orchestra-tab-editor");
     click(&mut view, "instrument-1");
-    cx.simulate_prompt_answer("Cancel");
-    view.run_until_parked();
-    assert!(cx.read(|cx| project.read(cx).pending(cx)));
-    click(&mut view, "instrument-1");
-    view.update(|w, cx| {
-        let hidden = project
-            .read(cx)
-            .instrument_editor(InstrumentTab::Comments)
-            .unwrap()
-            .clone();
-        hidden.update(cx, |e, cx| e.set_value("newer", w, cx));
-    });
-    cx.simulate_prompt_answer("Discard");
-    view.run_until_parked();
-    cx.read(|cx| {
-        let p = project.read(cx);
-        assert!(p.pending(cx));
-        assert_eq!(
-            p.selected_instrument(),
-            Some(p.instruments()[0].id.as_str())
-        );
-        assert_eq!(
-            p.instrument_editor(InstrumentTab::Comments)
-                .unwrap()
-                .read(cx)
-                .value()
-                .as_ref(),
-            "newer"
-        );
-        assert!(!p.history().unwrap().dirty());
-    });
-    click(&mut view, "instrument-1");
-    cx.simulate_prompt_answer("Apply");
-    view.run_until_parked();
+    assert!(!cx.has_pending_prompt());
     cx.read(|cx| {
         let p = project.read(cx);
         assert_eq!(

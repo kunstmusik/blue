@@ -4,8 +4,8 @@
 
 ## 2. Phase 427 — Shared project editors
 
-- [ ] 2.1 ProjectEditor and Workbench — group edits and settle across target changes, save, close, playback and history.
-- [ ] 2.2 Score properties — retain editing and guard concurrent and invalid updates. Verify selection and undo.
+- [x] 2.1 ProjectEditor and Workbench — group edits and settle across target changes, save, close, playback and history.
+- [x] 2.2 Score properties — retain editing and guard concurrent and invalid updates. Verify selection and undo.
 
 ## 3. Phase 428 — Inline editing and commands
 

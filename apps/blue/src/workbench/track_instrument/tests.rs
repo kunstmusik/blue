@@ -284,7 +284,7 @@ fn text_applies_to_the_track_as_one_step_and_survives_reopening(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn closing_with_unapplied_text_asks_first(cx: &mut TestAppContext) {
+fn closing_commits_only_the_current_track_without_a_prompt(cx: &mut TestAppContext) {
     let (study, mut view) = study(cx);
     create(&study, &mut view, TrackInstrumentKind::Generic);
     let other = sibling(&study, &mut view, TrackInstrumentKind::Generic);
@@ -314,44 +314,20 @@ fn closing_with_unapplied_text_asks_first(cx: &mut TestAppContext) {
     });
     let created = xml(&study, cx);
     let before = windows(cx);
-    for (answer, applied) in [("Cancel", false), ("Discard", false), ("Apply", true)] {
-        // After Cancel the window and its text are still there.
-        let mut child = match editor(&study, cx) {
-            Some(child) => child,
-            None => open(&study, &mut view),
-        };
-        if text(&study, cx, InstrumentTab::Body) != "outs 0, 0" {
-            type_body(&mut child, "outs 0, 0");
-        }
-        child.dispatch_action(crate::CloseWindow);
-        child.run_until_parked();
-        child.simulate_prompt_answer(answer);
-        child.run_until_parked();
-        assert_eq!(
-            windows(cx),
-            before + usize::from(answer == "Cancel"),
-            "{answer}"
-        );
-        assert_eq!(xml(&study, cx) != created, applied, "{answer}");
-        cx.read(|cx| {
-            let project = study.project.read(cx);
-            assert!(project.pending(cx));
-            assert_eq!(
-                project.track_instrument_pending(&study.track, cx),
-                answer == "Cancel"
-            );
-            if answer == "Cancel" {
-                let first = project
-                    .editor_of(&study.track, InstrumentTab::Body)
-                    .unwrap();
-                assert_eq!(first.read(cx).text().to_string(), "outs 0, 0");
-            }
-            assert!(project.track_instrument_pending(&other, cx));
-            let second = project.editor_of(&other, InstrumentTab::Body).unwrap();
-            assert_eq!(second, &retained);
-            assert_eq!(second.read(cx).text().to_string(), "outs 1, 1");
-        });
-    }
+    let mut child = open(&study, &mut view);
+    type_body(&mut child, "outs 0, 0");
+    child.dispatch_action(crate::CloseWindow);
+    child.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(windows(cx), before);
+    cx.read(|cx| {
+        let project = study.project.read(cx);
+        assert!(!project.track_instrument_pending(&study.track, cx));
+        assert!(project.track_instrument_pending(&other, cx));
+        let second = project.editor_of(&other, InstrumentTab::Body).unwrap();
+        assert_eq!(second, &retained);
+        assert_eq!(second.read(cx).text().to_string(), "outs 1, 1");
+    });
     let applied = xml(&study, cx);
     assert!(applied.contains("outs 0, 0") && !applied.contains("outs 1, 1"));
     second.update(|window, cx| {
@@ -682,18 +658,6 @@ fn undo_and_discard_keep_the_caret_in_a_track_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_close_question_says_what_apply_takes(cx: &mut TestAppContext) {
-    let (study, mut view) = study(cx);
-    create(&study, &mut view, TrackInstrumentKind::Generic);
-    let mut child = draft_body(&study, &mut view);
-    child.dispatch_action(crate::CloseWindow);
-    child.run_until_parked();
-    let (_, detail) = child.pending_prompt().unwrap();
-    assert!(detail.contains("only this Track instrument"), "{detail}");
-    assert!(detail.contains("Other drafts stay open"), "{detail}");
-}
-
-#[gpui::test]
 fn a_clean_window_closes_beside_an_invalid_udo_draft_elsewhere(cx: &mut TestAppContext) {
     let (study, mut view) = study(cx);
     create(&study, &mut view, TrackInstrumentKind::Generic);
@@ -969,8 +933,6 @@ fn invalid_track_close_keeps_the_window_draft_and_redo(cx: &mut TestAppContext) 
     });
     child.dispatch_action(crate::CloseWindow);
     child.run_until_parked();
-    child.simulate_prompt_answer("Apply");
-    child.run_until_parked();
     assert!(view.has_pending_prompt());
     assert!(editor(&study, cx).is_some());
     assert_eq!(xml(&study, cx), before);
@@ -983,58 +945,20 @@ fn invalid_track_close_keeps_the_window_draft_and_redo(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn obsolete_close_cannot_discard_a_restored_track_draft(cx: &mut TestAppContext) {
-    use crate::project::Command;
+fn closing_and_reopening_does_not_drop_a_new_edit(cx: &mut TestAppContext) {
     let (study, mut view) = study(cx);
     create(&study, &mut view, TrackInstrumentKind::Generic);
-    create(&study, &mut view, TrackInstrumentKind::Generic);
-    undo(&mut view);
     let mut child = draft_body(&study, &mut view);
+    let previous = text(&study, cx, InstrumentTab::Body);
     child.dispatch_action(crate::CloseWindow);
     child.run_until_parked();
-    during_prompt(&study, &mut view, Command::Discard);
-    during_prompt(&study, &mut view, Command::Redo);
-    during_prompt(&study, &mut view, Command::Undo);
-    type_body(&mut child, "outs 0, 0");
-    let before = xml(&study, cx);
-    child.simulate_prompt_answer("Discard");
-    child.run_until_parked();
-    assert!(editor(&study, cx).is_some());
-    assert_eq!(xml(&study, cx), before);
-    assert_eq!(text(&study, cx, InstrumentTab::Body), "outs 0, 0");
-    cx.read(|cx| {
-        let project = study.project.read(cx);
-        assert!(!project.prompt_active());
-        assert!(project.history().unwrap().redo_label().is_some());
-    });
-}
-
-#[gpui::test]
-fn an_old_close_reply_releases_the_prompt_without_closing_the_reopened_editor(
-    cx: &mut TestAppContext,
-) {
-    let (study, mut view) = study(cx);
-    create(&study, &mut view, TrackInstrumentKind::Generic);
-    let saved = xml(&study, cx);
-    let mut child = draft_body(&study, &mut view);
-    child.dispatch_action(crate::CloseWindow);
-    child.run_until_parked();
-    assert!(cx.has_pending_prompt());
-    // Simulate loss of the frame while the native answer is outstanding.
-    view.update(|_, cx| {
-        study
-            .shell
-            .update(cx, |shell, cx| shell.close_track_editor(&study.track, cx));
-    });
-    view.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(editor(&study, cx).is_none());
     let mut reopened = open(&study, &mut view);
+    assert_eq!(text(&study, cx, InstrumentTab::Body), previous);
     type_body(&mut reopened, "outs 1, 1");
-    cx.simulate_prompt_answer("Apply");
     reopened.run_until_parked();
-    assert!(!cx.read(|cx| study.project.read(cx).prompt_active()));
-    assert!(editor(&study, cx).is_some());
     assert_eq!(text(&study, cx, InstrumentTab::Body), "outs 1, 1");
-    assert_eq!(xml(&study, cx), saved);
 }
 
 mod apply;

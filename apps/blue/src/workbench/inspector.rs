@@ -7,7 +7,10 @@ use super::{
 };
 use crate::project::ProjectEditor;
 use blue_data::project::NoteProcessorTarget;
-use gpui_kit::{component::dock::PanelId, *};
+use gpui_kit::{
+    component::{WindowExt, dock::PanelId},
+    *,
+};
 
 pub(super) struct PaneActivity(pub bool);
 impl EventEmitter<PaneActivity> for Pane {}
@@ -42,7 +45,8 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Workbench>,
     ) -> Self {
-        let view = cx.new(|cx| ScoreObjectProperties::new(window, cx));
+        let owner = cx.weak_entity();
+        let view = cx.new(|cx| ScoreObjectProperties::new(Some(owner), window, cx));
         let tab = pane(
             super::PanelKey::Properties,
             view.clone(),
@@ -217,6 +221,43 @@ impl Workbench {
                 }
             });
         }
+    }
+
+    // Kit blur is local to a window. Settle a valid field in another
+    // window before the next editor starts accepting text. Invalid fields
+    // remain available for correction in their original inspector.
+    pub(super) fn settle_detached_properties_on_input(body: Div, owner: WeakEntity<Self>) -> Div {
+        let prepare = move |window: &mut Window, cx: &mut App| {
+            if window.has_active_prompt() || window.has_active_dialog(cx) {
+                return;
+            }
+            let Some(owner) = owner.upgrade() else { return };
+            let shell = owner.read(cx);
+            if shell.retired
+                || !shell.inspector().is_some_and(|i| {
+                    let view = i.view.read(cx);
+                    i.active
+                        && !view.is_hosted_in(window)
+                        && view.has_draft()
+                        && !view.is_suspended()
+                        && matches!(view.prepare_draft(cx), Ok(Some(_)))
+                })
+            {
+                return;
+            }
+            owner.update(cx, |shell, cx| {
+                if shell.owns_project_window(window, cx) {
+                    shell.finish_properties(window, cx, false);
+                }
+            });
+        };
+        let pointer = prepare.clone();
+        body.capture_any_mouse_down(move |_, window, cx| pointer(window, cx))
+            .capture_key_down(move |event, window, cx| {
+                if event.keystroke.key != "escape" && window.has_focused_input(cx) {
+                    prepare(window, cx);
+                }
+            })
     }
 
     pub(super) fn property_draft(&self, cx: &App) -> bool {

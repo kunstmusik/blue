@@ -33,6 +33,7 @@ impl Workbench {
         if !self.can_export_project(cx)
             || !self.owns_project_window(window, cx)
             || window.has_active_dialog(cx)
+            || !self.settle_project_text(window, cx)
             || !self.settle_timeline_edits(window, cx)
         {
             return;
@@ -48,7 +49,7 @@ impl Workbench {
             || self.opcode_draft(cx)
         {
             files::alert(
-                "Apply or discard pending edits before generating the project.",
+                "Finish editing the current field before generating the project.",
                 window,
                 cx,
             );

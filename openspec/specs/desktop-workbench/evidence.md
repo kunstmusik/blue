@@ -4575,3 +4575,27 @@ passed 3,058 tests with 300 ignored. The new private UDO test failed to
 insert its fixture. After fixing the XML setup its focused rerun passed.
 OpenSpec and whitespace checks passed. These are simulated UI and engine
 checks. Native capture and audible comparisons remain separate.
+
+### Phase 427 — Project text across views
+
+The Workbench owns one cancellable half-second timer for shared project
+buffers. Input identity, focus, project revision, owning frame and prompt
+epoch guard the callback. Blur and dependent commands settle earlier.
+Automatic edits and Undo cannot grant or spend permission to reset history.
+Invalid or composing input remains available for correction.
+
+A simulated GPUI edit of Sine Phrase followed immediately by a rename
+kept its fields visible, recorded two history entries and restored the
+original document after two undos. The Title to Author test covers
+one-click transfer, save, reopen, undo and redo. Independent review found
+a conflicting detached property and an oversized Undo consuming an earlier
+confirmation. Both reproductions now pass, including a valid detached rename
+followed by a title edit and Save. A Track closes with its own changes while
+unrelated marked input survives. Project Audio and generated CSD settle
+ordinary project text before preparing snapshots.
+
+On macOS arm64 the desktop suite excluding the extra-local-example catalog
+passed 3,060 cases with 300 ignored. Two simulated pending-input cases
+needed the change event suppressed by programmatic field setup. All three
+affected Piano Roll and tempo tests passed after the fixture correction.
+A real display and keyboard comparison remains open.

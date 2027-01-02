@@ -533,7 +533,7 @@ impl Workbench {
             return;
         };
         let project = project.clone();
-        if !self.settle_timeline_edits(window, cx) {
+        if !self.settle_project_text(window, cx) || !self.settle_timeline_edits(window, cx) {
             return;
         }
         if !self.permit_scripts(
@@ -549,7 +549,7 @@ impl Workbench {
         let editor = project.read(cx);
         if editor.pending(cx) {
             files::alert(
-                "Apply or discard pending edits before generating the project.",
+                "Finish editing the current field before generating the project.",
                 window,
                 cx,
             );

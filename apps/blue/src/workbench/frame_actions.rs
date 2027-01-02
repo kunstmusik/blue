@@ -270,6 +270,7 @@ impl FrameRoute {
         window: &mut Window,
         cx: &mut App,
     ) -> Div {
+        body = Workbench::settle_detached_properties_on_input(body, owner.downgrade());
         let owner = owner.read(cx);
         let project = match &owner.playback {
             Playback::Project(project) => Some(project.read(cx)),

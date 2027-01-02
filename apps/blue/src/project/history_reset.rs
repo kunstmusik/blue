@@ -22,7 +22,8 @@ impl Request {
             Command::Operation(..) => Some(Self::Operation),
             Command::Save => Some(Self::Save),
             Command::SaveAs(path) => Some(Self::SaveAs((*path).to_owned())),
-            // Tools must not open or consume a user confirmation.
+            // Idle edits and tools must not open a user confirmation.
+            Command::SettleText => None,
             Command::Tool(_) | Command::Undo | Command::Redo | Command::Discard => None,
         }
     }
