@@ -10,6 +10,7 @@ use std::{fs, path::Path};
 
 use crate::test_support::UNTITLED as START;
 
+mod load_failures;
 mod opening;
 
 fn answer(view: &mut VisualTestContext, button: &str) {

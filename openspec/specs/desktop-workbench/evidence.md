@@ -4423,6 +4423,15 @@ The same [CI run](https://github.com/kunstmusik/blue/actions/runs/52703503898) e
 
 Project Defaults and Markers distinguish display labels from persisted tokens. The Score editor leaves the authored name alone and displays the type as Generic Score. Menus retain action identities, picker titles and shortcuts. Permission actions use Withdraw. Python reinitialization identifies Jython, and Files is an intentional short rail caption for File Manager. The Subchannels category already had a display mapping and a test for authored names. Transcript headers prefix each line in Python, JavaScript or Clojure, including CRLF and Unicode separators. The bounded display projection keeps the prefix intact at truncation. Focused checks passed 211 tests with one opt-in engine case ignored. All 16 console tests passed after the multiline review correction. Matched captures remain open.
 
+### Malformed project warnings
+
+The [Open and Revert tests](../../../apps/blue/src/workbench/files_test/load_failures.rs) use temporary files and the rendered GPUI fallback on Apple silicon. Each checks the dialog name and focused OK button in the simulated accessibility tree. A scoped text probe checks the operation, full filename and line 2 XML diagnostic in the rendered detail. The detail must intersect its viewport and the entire OK button must fit within the choices area. The tests passed with these outcomes.
+
+- Open at 500×380 with one zoom increase stopped on Project Recovery Warning. Return acknowledged the warning and opened the next valid file cleanly in the same window. The test supplies the picker response.
+- Revert started on Cancel. Tab and Return requested Revert, and Space acknowledged Project Warning. The same project retained the pending score, dirty history, revision and Undo and Redo labels. The malformed file remained unchanged.
+
+These checks exercise the fallback even on macOS. Native prompts, keyboard delivery, screen readers and screenshot comparisons remain separate. The probe reuses the existing test infrastructure without changing release layout or dependencies.
+
 ## Phase 386 Layout recovery diagnostics
 
 Rejected panel and shared window layouts stay intact on disk across automatic saves and quit. Recovery uses a notice from the owning workbench. Resetting from another window clears or narrows that notice without overwriting unrelated profiles. Review identified stale notices and clipping at maximum zoom. At 1280×720 and 300% the original notice content measured 1,344 units for layouts and 1,008 for recovered floating panels. Both instructions now fit at full Body size, with room for the card inset. All 45 focused tests passed. The final integrated run passed 3,026 with 288 opt-in cases ignored. Native display comparisons remain open.

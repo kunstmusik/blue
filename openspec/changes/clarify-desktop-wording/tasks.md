@@ -3,6 +3,7 @@
 - [x] 1.1 Separate display choices and counts from project values and names.
 - [x] 1.2 Align command and prompt text and console transcript comments.
 - [x] 1.3 Exercise display values, action bindings and preserved technical values.
+- [x] 1.4 Exercise malformed Open and Revert through [rendered fallback prompts](../../specs/desktop-workbench/evidence.md#malformed-project-warnings), including keyboard dismissal, draft preservation and batch continuation.
 
 Focused GPUI checks on Apple silicon passed 211 tests, including chooser commands, serialized defaults, marker labels, authored names, count grammar, transcript comments and the existing Subchannel regression. One opt-in engine and WAV case remained ignored. Native menu and system prompt verification remains open.
 

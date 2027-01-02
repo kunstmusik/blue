@@ -446,7 +446,10 @@ impl Render for PromptView {
                                     .debug_selector(|| "prompt-detail".into())
                                     .mt(unit(8.))
                                     .text_color(rgb(palette::MUTED))
-                                    .child(crate::style::observed("prompt-detail", detail))
+                                    .child(crate::style::observed(
+                                        "prompt-detail",
+                                        crate::style::measured(detail),
+                                    ))
                             })),
                     )
                     .child(
