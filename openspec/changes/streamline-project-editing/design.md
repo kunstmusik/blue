@@ -11,3 +11,24 @@ At 67496ee60, packages/blue-app/src/renderer/components/workbench/panels/orchest
 ## Constitution and license review
 
 Original changes under GPL-3.0-or-later within apps/blue. No new assets, runtime, build or packaging dependencies, inventory changes, Node helpers, host services or copied reference implementation. Existing native execution and grants, portable history, XML, project saves, player ownership and audio publication contracts remain in force. Exercise the desktop on macOS and document other platform and physical test limits.
+
+## Keyboard history after phrase editing
+
+On 7f0307a09fff, the inspector retained focus after Return and the input
+guard swallowed Undo. Refocusing the score text could instead replay an
+already published keystroke locally and schedule it as a fresh change.
+Kit owns uncommitted typing. On publication the retained score input
+resets its local history while keeping selection and scroll. A local
+Undo back to baseline can leave Redo behind, so remember local input
+activity through the next draft rebuild. A clean score or property
+field may continue into project history only for an adjacent single
+record affecting that same placement. Identify it from the typed
+inverse, including the displaced fields, without parsing display labels.
+Other local inputs, composition, competing drafts and dialogs stay isolated.
+The model predicate adds no serialized fields or dependencies. It is
+original GPL-3.0-or-later code in the existing portable crate.
+
+The manual test also showed a redundant underline on the active Score
+mode. Keep its existing text role, weight, selected fill, pressed state
+and keyboard focus ring. The historical ScoreToolbar uses a selected
+background and brighter text. Other tab edge indicators are unchanged.

@@ -236,6 +236,21 @@ impl ScoreObjectProperties {
         self.host == window.window_handle()
     }
 
+    pub(super) fn focused_field(&self, window: &Window, cx: &App) -> Option<&PropertiesBinding> {
+        if !self.is_hosted_in(window) || self.suspended || self.color.is_some() || self.has_draft()
+        {
+            return None;
+        }
+        let field = self
+            .inputs
+            .as_ref()?
+            .iter()
+            .find(|field| field.state.focus_handle(cx).is_focused(window))?;
+        let input = field.state.read(cx);
+        (input.is_editable() && !input.is_composing() && input.value().as_ref() == field.canonical)
+            .then_some(self.binding.as_ref()?)
+    }
+
     pub(super) fn set_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.host != window.window_handle() {
             self.host = window.window_handle();

@@ -363,6 +363,17 @@ impl ProjectHistory {
         self.redo.last().map(|s| s.label)
     }
 
+    pub(crate) fn next_edits_object(
+        &self,
+        redo: bool,
+        key: &blue_data::project::PlacementKey,
+    ) -> bool {
+        let steps = if redo { &self.redo } else { &self.undo };
+        steps.last().is_some_and(|step| {
+            matches!(step.inverse.as_slice(), [record] if record.edits_only_score_object(key))
+        })
+    }
+
     pub(crate) fn position(&self) -> HistoryPosition {
         HistoryPosition {
             revision: self.document.revision(),
@@ -777,6 +788,26 @@ mod tests {
             },
         )
     }
+    #[test]
+    fn focused_object_history_stops_at_unrelated_and_combined_edits() {
+        let mut h = opened();
+        let patch = base(&h);
+        let key = h
+            .document()
+            .score_placement_key(patch.target.as_ref().unwrap())
+            .unwrap();
+        for (title, text) in [
+            ("Title only", patch.edit.score_text.unwrap()),
+            ("Title and phrase", "i1 0 2 441 0.2".to_string()),
+        ] {
+            h.commit(&base(&h), title.into(), text, None, None).unwrap();
+            assert!(!h.next_edits_object(false, &key));
+            h.travel(false).unwrap();
+            assert!(!h.next_edits_object(true, &key));
+            h.travel(true).unwrap();
+        }
+    }
+
     #[test]
     fn stale_and_replaced_drafts_do_not_branch_history() {
         let mut h = opened();

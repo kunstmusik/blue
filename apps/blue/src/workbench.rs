@@ -2267,7 +2267,14 @@ impl Render for Workbench {
         let (can_undo, can_redo) = self.history_actions(p, cx);
         let checks = self.playback_checks(cx);
         let is_project = p.is_some();
-        let body = frame_actions::project_key_bindings(div(), can_undo, can_redo, window, cx);
+        let body = frame_actions::project_key_bindings(
+            div(),
+            Some(cx.weak_entity()),
+            can_undo,
+            can_redo,
+            window,
+            cx,
+        );
         let body = Self::settle_detached_properties_on_input(body, cx.weak_entity());
         let area = self.area.read(cx);
         // Panels take their own files. Elsewhere only a project opens.

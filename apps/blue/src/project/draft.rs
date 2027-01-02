@@ -63,6 +63,8 @@ impl EventEmitter<TextChanged> for ProjectEditor {}
 pub(crate) struct Draft {
     pub(super) base: ProjectPatch,
     announced_pending: bool,
+    // Undo can restore the exact baseline while leaving a local Redo.
+    score_local_history: bool,
     _subscriptions: Vec<Subscription>,
     pub(crate) title: Entity<EditorState>,
     pub(crate) score: Entity<EditorState>,
@@ -148,13 +150,27 @@ fn score_buffer(
         d.base.target.as_deref() == score_id && d.score.read(cx).value().as_ref() == original
     });
     match current {
-        Some(d) if typing || d.base.edit.score_text.as_deref() == Some(original) => d.score.clone(),
+        Some(d)
+            if !d.score_local_history && d.base.edit.score_text.as_deref() == Some(original) =>
+        {
+            d.score.clone()
+        }
         Some(d) => {
             let old = d.score.read(cx);
             let selection = old.selections();
             let offset = old.scroll_offset();
-            let editor = code_buffer(original, window, cx);
+            let editor = if typing {
+                d.score.clone()
+            } else {
+                code_buffer(original, window, cx)
+            };
             editor.update(cx, |e, cx| {
+                // The published group now belongs exclusively to ProjectHistory.
+                // Kit's silent reset retires the local undo stack without
+                // reporting another edit or moving focus to a new entity.
+                if typing {
+                    e.set_value(original.to_owned(), window, cx);
+                }
                 e.set_selections(selection, cx);
                 e.set_scroll_offset(offset, cx);
             });
@@ -315,6 +331,7 @@ impl ProjectEditor {
             instrument_id,
             tracks,
             announced_pending: false,
+            score_local_history: false,
             _subscriptions: Vec::new(),
         };
         draft._subscriptions = draft
@@ -392,6 +409,11 @@ impl ProjectEditor {
                 // Keep prompt replies revision-bound even while the draft
                 // stays dirty. The buffer paints its own intermediate text.
                 this.revision += 1;
+                if let Some(draft) = &mut this.draft
+                    && draft.score == source
+                {
+                    draft.score_local_history = true;
+                }
                 let pending = this.pending(cx);
                 if let Some(draft) = &mut this.draft
                     && draft.announced_pending != pending

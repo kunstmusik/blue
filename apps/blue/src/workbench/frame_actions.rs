@@ -183,23 +183,39 @@ pub(super) struct SimulateX11;
 impl Global for SimulateX11 {}
 
 /// Kit consumes edits in the focused buffer first, but bubbles an exhausted
-/// stack (also read-only inputs). Never turn that into a project edit. Resolve
+/// stack (also read-only inputs). Only a settled object editor may continue
+/// into project history for that same object. Resolve
 /// scope in the source window before forwarding to the owning workbench.
 pub(super) fn project_key_bindings(
     mut body: Div,
+    owner: Option<WeakEntity<Workbench>>,
     can_undo: bool,
     can_redo: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    fn dispatch(action: &dyn Action, window: &mut Window, cx: &mut App) {
-        if window.has_active_prompt()
-            || window.has_active_dialog(cx)
-            || window.has_focused_input(cx)
+    fn dispatch(
+        action: &dyn Action,
+        owner: Option<&WeakEntity<Workbench>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if window.has_active_prompt() || window.has_active_dialog(cx) {
+            return;
+        }
+        let in_input = window.has_focused_input(cx)
             || window
                 .context_stack()
                 .iter()
-                .any(|context| context.contains("Input"))
+                .any(|context| context.contains("Input"));
+        if in_input
+            && !owner.and_then(WeakEntity::upgrade).is_some_and(|owner| {
+                owner.read(cx).focused_object_history(
+                    action.as_any().is::<crate::RedoProject>(),
+                    window,
+                    cx,
+                )
+            })
         {
             return;
         }
@@ -208,12 +224,15 @@ pub(super) fn project_key_bindings(
         }
     }
     if can_undo {
-        body =
-            body.on_action(|_: &input::Undo, window, cx| dispatch(&crate::UndoProject, window, cx));
+        let owner = owner.clone();
+        body = body.on_action(move |_: &input::Undo, window, cx| {
+            dispatch(&crate::UndoProject, owner.as_ref(), window, cx)
+        });
     }
     if can_redo {
-        body =
-            body.on_action(|_: &input::Redo, window, cx| dispatch(&crate::RedoProject, window, cx));
+        body = body.on_action(move |_: &input::Redo, window, cx| {
+            dispatch(&crate::RedoProject, owner.as_ref(), window, cx)
+        });
     }
     // KeyBinding actions run before key-down listeners and omit is_held.
     // Resolve text focus in this frame, before forwarding to the owner.
@@ -257,7 +276,7 @@ pub(super) fn project_key_bindings(
             ..Default::default()
         };
         if !event.is_held && event.keystroke.modifiers == modifiers {
-            dispatch(&crate::ToggleFollow, window, cx);
+            dispatch(&crate::ToggleFollow, None, window, cx);
         }
     })
 }
@@ -286,7 +305,7 @@ impl FrameRoute {
             }
         });
         let actions = project_actions(owner, project, undo, redo, cx);
-        body = project_key_bindings(body, undo, redo, window, cx);
+        body = project_key_bindings(body, Some(self.owner.clone()), undo, redo, window, cx);
         for action in actions {
             let route = self.clone();
             body = body.on_boxed_action(&*action, move |action, window, cx| {
@@ -525,7 +544,7 @@ mod tests {
 
     impl Render for Fields {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            project_key_bindings(div(), true, true, window, cx)
+            project_key_bindings(div(), None, true, true, window, cx)
                 .on_action(|_: &crate::UndoProject, _, _| panic!("input undid project"))
                 .on_action(|_: &crate::RedoProject, _, _| panic!("input redid project"))
                 .child(Input::new(&self.search))

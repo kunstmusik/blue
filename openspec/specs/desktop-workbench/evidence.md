@@ -4664,3 +4664,50 @@ All nine opt-in audio cases passed together on the final test binary.
 Desktop verification passed formatting, both Clippy checks and the debug
 build. The test-only unused rfd and macOS debug linker unwind-size
 warnings remain. OpenSpec passed all 725 items and delivery validation.
+
+### Phase 427 follow-up — phrase history and Score modes
+
+Starting at 7f0307a09fff on macOS arm64, the simulated keyboard path
+reproduced two failures on rust/fixtures/sine.blue. After editing 440 to
+441 and renaming Sine Phrase to Sine Phrase 2, Return in Name left Undo
+blocked. Clicking back into the source let Undo remove the final digit,
+then the idle timer committed 44 as a third entry. Clicking the timeline
+block instead produced the intended history. Direct project action tests
+had bypassed input routing.
+
+Compared the dark historical Electron ScoreToolbar with GPUI Score on
+the same fixture at 1200×768 and 100% zoom, then 900×650 and 120% zoom,
+both at 2× display scale. The historical renderer isolated the toolbar.
+The automated GPUI capture included the transport, docks and timeline.
+In Score mode the selected fill and brighter label remain distinct at
+both sizes without an underline. Both toolbars keep the three labels
+and root selector on one line. GPUI retains its compact spacing and
+the ruler settings gear in the timeline header. Electron also showed
+Single Line and Multi Line without underlines. GPUI exercises these
+through the shared mode renderer and interaction tests. No separate
+native capture of those two active modes was made.
+
+The macOS GPUI keyboard tests now verify the exact two-entry history,
+savepoint, name, score text and editor buffer across both Undo and Redo
+with idle delays. They exercise Return in Name, a click in the source
+and a click on the block. Independent review identified the stale local
+Redo case. The test now also undoes a pending digit locally before
+undoing the rename, checks the rename takes priority on Redo, and asserts
+input focus. Separate checks cover unrelated and combined entries,
+search, read-only and composing inputs.
+
+Steven confirmed the shortcut retest on manual-check-undo.blue in the
+macOS arm64 debug build based on 7f0307a09fff plus these changes. After
+440 → 441 and the rename to Sine Phrase 2, two ⌘Z presses reversed the
+name then the frequency. Two ⇧⌘Z presses restored the edits in order.
+The individual focus paths above were tested in simulation. Physical
+Windows and Linux keyboard checks remain open.
+
+The wider run caught a floating Score editor with an unselected fallback
+phrase taking a saved history entry. Routing now also requires the
+current inspected placement. The original floating-window regression
+and the three keyboard paths passed in the same rerun. In this checkout
+3,077 desktop tests passed, 300 were ignored and the factory catalog
+inventory test was filtered because the local examples tree contains
+additional untracked compositions. All 1,566 blue-data integration tests
+passed. No file format, dependency, licensing or audio protocol changes.

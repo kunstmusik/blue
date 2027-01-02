@@ -218,6 +218,25 @@ pub struct UndoRecord {
 }
 
 impl UndoRecord {
+    /// True only for a single placement's properties or its score text.
+    /// A text patch can also carry a title or instrument change, or retain
+    /// a validation target even though it did not change the score.
+    pub fn edits_only_score_object(&self, key: &super::PlacementKey) -> bool {
+        match &self.operation {
+            UndoOperation::ObjectProperties { target, .. } => *target == key.to_opaque_id(),
+            UndoOperation::Text {
+                target: Some(target),
+                edit:
+                    ProjectEdit {
+                        title: None,
+                        score_text: Some(_),
+                        instrument: None,
+                    },
+            } => key.to_opaque_id().strip_prefix("placement:") == Some(target.as_str()),
+            _ => false,
+        }
+    }
+
     /// A text edit immediately following a specific admitted state. Matching
     /// revision counters alone would also admit edits from another branch.
     pub(super) fn edited_clip_after<'a>(

@@ -24,6 +24,12 @@ The desktop SHALL group ordinary text edits for undo and incorporate them into t
 - **WHEN** the composer edits a phrase and then changes its name or timing, selects another object or switches instruments
 - **THEN** Blue keeps both edits, provides undo and redo and requires no text draft decision
 
+#### Scenario: Keyboard history after renaming a phrase
+
+- **WHEN** the composer changes a phrase’s text, renames the same object, then uses the standard Undo and Redo shortcuts
+- **THEN** Undo restores the name followed by the text and Redo restores the text followed by the name
+- **AND** no local replay or idle callback appends a duplicate edit, and unrelated inputs keep their own history
+
 #### Scenario: Preserve a pending change
 
 - **WHEN** composition, invalid input or a stale target prevents settlement

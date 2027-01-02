@@ -530,3 +530,98 @@ fn phrase_typing_keeps_properties_editable_and_records_separate_history(cx: &mut
     assert_eq!(cx.read(phrase).name, "Updated phrase");
     assert_eq!(cx.read(phrase).text, "i1 0 2 441 0.2");
 }
+
+#[gpui::test]
+fn phrase_keys_after_return_in_name(cx: &mut TestAppContext) {
+    phrase_history_keys(cx, None);
+}
+
+#[gpui::test]
+fn phrase_keys_after_refocusing_score_text(cx: &mut TestAppContext) {
+    phrase_history_keys(cx, Some("project-score"));
+}
+
+#[gpui::test]
+fn phrase_keys_after_clicking_score_block(cx: &mut TestAppContext) {
+    phrase_history_keys(cx, Some(FIRST));
+}
+
+fn phrase_history_keys(cx: &mut TestAppContext, refocus: Option<&'static str>) {
+    let (_dir, _shell, editor, mut view) = setup(cx, crate::test_support::SINE);
+    view.update(|window, _| window.activate_window());
+    click(&mut view, FIRST);
+    view.dispatch_action(crate::ShowProperties);
+    view.run_until_parked();
+    click(&mut view, FIRST);
+    let (undo, redo) = if cfg!(target_os = "macos") {
+        ("cmd-z", "cmd-shift-z")
+    } else {
+        ("ctrl-z", "ctrl-shift-z")
+    };
+    view.simulate_keystrokes(
+        "right right right right right right right right right right backspace",
+    );
+    view.simulate_input("1");
+    view.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| editor.read(cx).history().unwrap().position().len),
+        1
+    );
+    replace_field(&mut view, NAME, "Sine Phrase 2");
+    let name_focus = view.update(|window, cx| window.focused(cx).unwrap());
+    let check = |name: &str, hz: u32, cursor: usize, view: &mut VisualTestContext| {
+        view.run_until_parked();
+        view.update(|window, cx| {
+            let project = editor.read(cx);
+            let history = project.history().unwrap();
+            let phrase = &history.document().score_targets()[0];
+            let buffer = &project.draft.as_ref().unwrap().score;
+            assert_eq!(phrase.name, name);
+            assert_eq!(phrase.text, format!("i1 0 2 {hz} 0.2"));
+            assert_eq!(buffer.read(cx).text(), phrase.text.as_str());
+            assert!(!project.pending(cx));
+            if refocus == Some("project-score") {
+                assert!(buffer.focus_handle(cx).is_focused(window));
+            } else if refocus.is_none() {
+                assert!(name_focus.is_focused(window));
+            }
+            assert_eq!(history.position().cursor, cursor);
+            assert_eq!(history.position().len, 2);
+            assert_eq!(history.dirty(), cursor != 0);
+        });
+    };
+
+    if let Some(id) = refocus {
+        click(&mut view, id);
+    } else {
+        view.simulate_keystrokes("enter");
+    }
+    check("Sine Phrase 2", 441, 2, &mut view);
+    if refocus == Some("project-score") {
+        // Local Undo should still work while typing. Its redo must not
+        // overtake a later project Undo, even if only the name changed.
+        view.simulate_input("9");
+        view.run_until_parked();
+        assert!(cx.read(|cx| editor.read(cx).pending(cx)));
+        view.simulate_keystrokes(undo);
+        check("Sine Phrase 2", 441, 2, &mut view);
+        view.simulate_keystrokes(undo);
+        check("Sine Phrase", 441, 1, &mut view);
+        view.simulate_keystrokes(redo);
+        check("Sine Phrase 2", 441, 2, &mut view);
+    }
+    for (keys, name, hz, cursor) in [
+        (undo, "Sine Phrase", 441, 1),
+        (undo, "Sine Phrase", 440, 0),
+        (redo, "Sine Phrase", 441, 1),
+        (redo, "Sine Phrase 2", 441, 2),
+    ] {
+        view.simulate_keystrokes(keys);
+        view.run_until_parked();
+        view.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        check(name, hz, cursor, &mut view);
+    }
+}

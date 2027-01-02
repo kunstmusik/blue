@@ -265,6 +265,50 @@ impl Workbench {
             .is_some_and(|i| i.active && i.view.read(cx).has_draft())
     }
 
+    // Kit has exhausted local history. Only let the clean field traverse
+    // consecutive edits of this object, never an unrelated project entry.
+    pub(super) fn focused_object_history(&self, redo: bool, window: &Window, cx: &App) -> bool {
+        let Playback::Project(project) = &self.playback else {
+            return false;
+        };
+        let editor = project.read(cx);
+        if !editor.can_set_range(cx)
+            || self.competing_project_draft(cx)
+            || self.timeline_renaming(cx)
+        {
+            return false;
+        }
+        let (Some(history), Some(key)) = (editor.history(), editor.inspected_placement()) else {
+            return false;
+        };
+        if !history.next_edits_object(redo, &key) {
+            return false;
+        }
+        let doc = history.document();
+        if let Some(draft) = &editor.draft
+            && draft.score.focus_handle(cx).is_focused(window)
+        {
+            let input = draft.score.read(cx);
+            // The editor can display a fallback phrase with no selection.
+            // Its empty local stack must not opt into project history.
+            return input.is_editable()
+                && !input.is_composing()
+                && editor
+                    .selected_score()
+                    .and_then(|id| doc.score_placement_key(id))
+                    == Some(key);
+        }
+        let Some(binding) = self
+            .inspector()
+            .filter(|i| i.active)
+            .and_then(|i| i.view.read(cx).focused_field(window, cx))
+        else {
+            return false;
+        };
+        binding.transport.patch.revision == doc.revision()
+            && binding.properties.id == key.to_opaque_id()
+    }
+
     pub(super) fn apply_property(
         &mut self,
         op: &ProjectOperation,
