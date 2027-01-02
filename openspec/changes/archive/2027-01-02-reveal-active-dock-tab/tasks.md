@@ -9,4 +9,4 @@
 - [x] 2.2 Licensing — Check the diff against the existing GPL scope, dependencies and notices.
 - [x] 2.3 Review — Independently review the integrated changes, including Node and helper responsibilities, resolve findings and rerun affected tests.
 - [x] 2.4 Evidence — Record outcomes and limitations in `openspec/specs/desktop-workbench/evidence.md`.
-- [ ] 2.5 Visual — Compare matched screenshots of Electron and GPUI for baseline styling and record the differences. Verify native GPUI at 300% against the reported failure.
+- [x] 2.5 Visual — Compare matched screenshots of Electron and GPUI for baseline styling and record the differences. Verify native GPUI at 300% against the reported failure.

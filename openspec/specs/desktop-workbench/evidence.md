@@ -3999,7 +3999,12 @@ On macOS arm64 at `fc6eb8384`, Computer Use opened all 26 panels in the dark sin
 
 Three [GPUI regressions](../../../apps/blue/src/workbench/dock_strip/tests.rs) failed before the fix. At 300% the selected label started at x = 2187 in an 840 × 920 test window. Repeating the Properties shortcut after scrolling its selected tab away failed in both main and floating windows. After including app scale and explicit panel requests in the strip's reveal decision, all eight strip tests passed. They check label bounds against the available space and preserve deliberate browsing across ordinary redraws. Independent review led to stronger checks at the scroll buttons.
 
-On Apple silicon, `pnpm rust:ui:verify` passed with 3,095 tests and 300 ignored, formatting, Clippy and the locked build. The run used a tracked-source snapshot of `fc6eb8384` with the five changed desktop source files, excluding local untracked examples. The linker warned about the large unwind section. The matched Electron comparison above covers 100% and 120% only. The native 300% retest remains open because Computer Use timed out opening the isolated build. Rapid zoom during a tab-click animation also remains unverified.
+On Apple silicon, `pnpm rust:ui:verify` passed with 3,095 tests and 300 ignored, formatting, Clippy and the locked build. The run used a tracked-source snapshot of `fc6eb8384` with the five changed desktop source files, excluding local untracked examples. The linker warned about the large unwind section.
+
+On January 2, 2027, Computer Use repeated the native check on macOS arm64 with the debug build made from `fc6eb8384` plus the desktop changes committed as `f82af32b5`. The startup log reports the pre-commit hash. The isolated sine project had all 26 panels open, 1200 × 801 content at 2× and the same three active panels as before. The earlier matched Electron and GPUI header comparisons above establish the 100% and 120% baseline. The 300% check compares native GPUI against its own reported failure.
+
+- At 300% the strip showed the selected beginning of Clojure REPL between the arrows. Only the beginning fits at this width. Three left-arrow clicks and Tab left File Manager in view while Clojure REPL stayed selected. Window → REPL → Clojure REPL restored the selected label without disturbing Score or Undo History.
+- At 120%, invoking the accessibility Click action on Python Console and immediately sending 18 zoom increments left the selected Python prefix visible at 300%. The capture confirms the settled result. Overlap with a tab-click animation remains unverified.
 
 ## Phase 331 Compose with automation and a recording
 
@@ -4515,6 +4520,16 @@ The [populated traversal report](visual-audit.md#phase-402-populated-traversal-a
 ## Phase 404 Permission and MIDI import comparisons
 
 The [offscreen comparison](../../../apps/blue/audit/dialogs.md#permissions-and-import-errors) on Apple silicon covered eight pairs and eight GPUI-only frames across 1200×900 and 900×768 at 100% zoom and 1× scale. Both renderers preserve an invalid instrument ID for correction. At 900 units GPUI keeps the entire template visible where the reference clips the last token. Script decisions and Settings without comparable historical states remain separate. Repeated captures agreed except for disposable path text. No script ran and no trust was granted. All 18 audit tests and 18 GPUI dialog captures passed. Native menus, keyboard, speech and other platforms and densities remain open.
+
+### Native macOS export and preview checks
+
+The [January 2 dock retest](#revealing-the-selected-tab-after-zoom) also exercised the Project menu with the disposable sine project. The native menu showed Generate CSD to File…, Edit Tempo Map… and Edit Time Signature Map… with an ellipsis.
+
+At 100%, Escape cancelled the CSD save sheet. Reopening it and accepting the default name in the disposable directory produced a 413-byte CSD with opening and closing CsoundSynthesizer tags. The visible Generate CSD to File title matched the accessibility dialog name. The title, Complete status, destination and Close button all fit. Escape dismissed the completed dialog.
+
+At 100%, both disk and realtime on-screen commands opened a Generated CSD dialog. The accessible text area named Generated CSD preview contained both tags. No Generated CSD tab appeared. Escape dismissed the disk preview and Close dismissed the realtime preview. At 300%, the disk preview title and close icon fit and Escape worked. Undo and Redo stayed disabled, and the project still matched the fixture byte for byte. No audio playback or project script ran.
+
+In Settings, the macOS accessibility tree showed a heading named MCP followed by two heading nodes without names. The [secondary heading helper](../../../apps/blue/src/settings/controls.rs) supplies visible text without an explicit accessible label for “Credentials and Client Configuration” and “Permissions for the Active Project”. The same helper renders “Supported OSC Messages”, which was not inspected on macOS. Check spoken output separately. MCP stayed disabled and no settings were applied.
 
 ## Phase 405 Linux decision prompts and Output
 

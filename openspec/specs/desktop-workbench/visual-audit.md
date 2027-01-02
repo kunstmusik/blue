@@ -174,4 +174,6 @@ Computer Use drove the local arm64 debug build at `fc6eb8384` on January 2, 2027
 - On a blank and a saved project at 120%, clicked Score, pressed Tab, Return, Tab and Space, then Shift-Tab twice and Return. Single Line, Multi Line and Score each became the sole selected mode in turn. Undo and Redo stayed disabled on the saved project.
 - At 300%, six Tabs from Score reached Ruler. Return opened its menu and Escape dismissed it. The focus outline touched the right boundary. The [hidden selected tab](evidence.md#revealing-the-selected-tab-after-zoom) illustrates why selection in the accessibility tree alone cannot establish visibility.
 
-These observations cover native menu and keyboard routing with automated input. Physical keys, VoiceOver announcements, comprehensive panel contents and the post-fix 300% appearance remain separate checks.
+On the [post-fix native build](evidence.md#revealing-the-selected-tab-after-zoom), repeated the Score mode sequence at 300% and 50% with all 26 panels open. The expected mode alone was selected at each step, Undo and Redo stayed disabled and the saved project stayed clean.
+
+These observations cover native menu and keyboard routing with automated input. Physical keys, VoiceOver announcements and comprehensive panel contents remain separate checks.

@@ -3,6 +3,7 @@
 - [x] 1.1 Record current Electron and pre-change GPUI captures and measurements in the design. Recheck source and role assignments.
 - [x] 1.2 Probe script and MCP permissions, render, freeze, export, forms, discard and Linux prompts. Verify visible and accessible titles and default and cancel actions.
 - [ ] 1.2f Inspect individual title glyphs on the remaining permission and export forms with a native display. Kit’s plain strings bypass the observed-label recorder.
+- [x] 1.2g Inspect [native macOS CSD export and previews](../../specs/desktop-workbench/evidence.md#native-macos-export-and-preview-checks) with the sine fixture. Verify the finished export title, dismissal and both preview commands.
 - [x] 1.2a Check [permission and offline dialog actions](design.md#phase-351-permission-and-offline-dialog-actions) in constrained simulated windows, including default refusal, cancellation and return to the invoking pane.
 - [x] 1.2b Check [Code Repository discard actions](design.md#code-repository-discard-actions) in the nested prompt at 200% zoom, including safe focus, Enter, Escape, pointer choices and draft preservation.
 - [x] 1.2c Check the [simulated Linux prompt](design.md#simulated-linux-prompt) with a long file path, including accessible focus, title and detail metrics, selected button bounds and keyboard cancellation.
@@ -20,6 +21,7 @@
 - [ ] 1.5 Resolve the Kit plain-title constraint without losing the dialog name. Supply missing dialog names where headings are content. Exercise screen reader output, long forms, managed tooltips and completion matches and documentation on an unmodified runtime.
 
 - [x] 1.5a Inspect the Kit 1.2 name constraint and cover the migrated plain-title forms separately from the nested removal alert and assistive technology.
+  - Follow up under 1.5 on the [two unnamed MCP headings](../../specs/desktop-workbench/evidence.md#native-macos-export-and-preview-checks) and the shared OSC heading.
 - [x] 1.6 Pair the converter at two window sizes and four zoom levels. Check command capture coverage for all 26 panel IDs and distinguish scroll reachability from initial visibility.
 
 ## Delivery

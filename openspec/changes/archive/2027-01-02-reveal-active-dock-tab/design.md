@@ -8,7 +8,7 @@ Make app zoom and panel commands reveal the current label. Preserve independent 
 
 ## Electron UI reference
 
-At fc6eb8384 see packages/blue-app/src/renderer/components/workbench/auxiliary-layout-dockview.ts and packages/blue-app/src/renderer/components/workbench/AuxiliaryTab.tsx. The [prior matched comparison](../../specs/desktop-workbench/evidence.md#overflowing-dock-tabs) covers the sine project at 100% and 120%. Retain the existing Callout labels, close icons, directional fades and chevrons, and trailing actions. This corrects the offset of Blue’s GPUI overflow strip. It does not port Dockview geometry. No matched Electron 300% capture is claimed.
+At fc6eb8384 see packages/blue-app/src/renderer/components/workbench/auxiliary-layout-dockview.ts and packages/blue-app/src/renderer/components/workbench/AuxiliaryTab.tsx. The prior matched comparison in openspec/specs/desktop-workbench/evidence.md under “Overflowing dock tabs” covers the sine project at 100% and 120%. Retain the existing Callout labels, close icons, directional fades and chevrons, and trailing actions. This corrects the offset of Blue’s GPUI overflow strip. It does not port Dockview geometry. No matched Electron 300% capture is claimed.
 
 ## Decisions
 

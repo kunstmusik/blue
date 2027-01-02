@@ -7884,6 +7884,12 @@ Horizontal dock groups in main and floating frames SHALL expose hidden tabs in e
 - **THEN** reveal the newly active or focused tab within the group without affecting another group or intercepting editor keys
 - **AND** subsequent manual browsing remains in place until a new reveal is requested
 
+#### Scenario: Reveal the current selection again
+
+- **WHEN** app zoom changes or the user explicitly requests the already selected panel with the Window menu or its shortcut
+- **THEN** the active label is brought into the visible tab strip at the new scale, showing its leading portion if it is wider than the available space
+- **AND** an explicit command affects only the requested group and subsequent ordinary redraws preserve manual browsing
+
 ### Requirement: First Track recording in a saved project
 
 The desktop SHALL offer explicit session folder consent when Add AudioClip is invoked on an eligible Track in a saved editable project without local audio access, even before the project has any audio references.
