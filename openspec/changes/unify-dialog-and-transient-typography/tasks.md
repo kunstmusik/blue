@@ -22,6 +22,7 @@
 
 - [x] 1.5a Inspect the Kit 1.2 name constraint and cover the migrated plain-title forms separately from the nested removal alert and assistive technology.
 - [x] 1.5b Give the two MCP headings and the shared OSC heading explicit names. [Verify level and name](../../specs/desktop-workbench/evidence.md#settings-service-headings) in the rendered accessibility tree and check the native Mac result with services disabled.
+- [x] 1.5c Expose the visible script and MCP permission messages to assistive technology. [Verify the last wrapped command argument and refusal at 300%](../../specs/desktop-workbench/evidence.md#permission-message-access-at-high-zoom).
 - [x] 1.6 Pair the converter at two window sizes and four zoom levels. Check command capture coverage for all 26 panel IDs and distinguish scroll reachability from initial visibility.
 
 ## Delivery

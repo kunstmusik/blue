@@ -9,6 +9,12 @@ Application dialogs SHALL render ordinary content at Body 13/16 and major titles
 - **WHEN** a long message wraps in a constrained window
 - **THEN** the dialog keeps its accessible name, title, complete message and reachable actions, and Escape retains the established cancel behavior
 
+#### Scenario: Inspect a permission request at high zoom
+
+- **WHEN** a script or MCP permission request is taller than the available dialog body
+- **THEN** each message exposes its displayed text to assistive technology and scrolling reaches the last wrapped line above the actions
+- **AND** refusal retains initial focus and Escape cancels the request
+
 #### Scenario: Retain an accessible modal name
 
 - **WHEN** a form uses Kit's plain title for accessibility

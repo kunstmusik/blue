@@ -382,6 +382,7 @@ fn body(text: &str) -> Value {
 #[gpui::test]
 fn nothing_happens_before_yes_and_each_choice_lasts_as_it_says(cx: &mut TestAppContext) {
     let mut f = fixture(cx, SINE);
+    f.view.simulate_accessibility_activation();
     f.view
         .simulate_resize(gpui::size(gpui::px(480.), gpui::px(420.)));
     f.view.run_until_parked();
@@ -394,6 +395,15 @@ fn nothing_happens_before_yes_and_each_choice_lasts_as_it_says(cx: &mut TestAppC
         .update(|window, _| probe.assert_dialog(window, "Allow MCP Client?", "permission-message"));
     probe.assert_permission_choices(&mut f.view, [DENY, ONCE, ALWAYS], "Allow Until MCP Stops");
     drop(probe);
+    let messages = f.asked();
+    assert_eq!(messages.len(), 2);
+    for message in messages {
+        assert_eq!(
+            crate::style::probe::named_nodes(&mut f.view, gpui::Role::Label, &message).len(),
+            1,
+            "{message}"
+        );
+    }
     assert_eq!(f.summary()["title"], title);
     assert_eq!(f.undo_label(), None);
     // Escape is Don't Allow, and so is Return on the focused button.

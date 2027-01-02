@@ -54,9 +54,13 @@ struct Fixture {
 }
 
 fn fixture(cx: &mut TestAppContext, xml: &str) -> Fixture {
+    named_fixture(cx, "scripts.blue", xml)
+}
+
+fn named_fixture(cx: &mut TestAppContext, name: &str, xml: &str) -> Fixture {
     init(cx);
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("scripts.blue");
+    let path = dir.path().join(name);
     fs::write(&path, xml).unwrap();
     // No test here may start a real engine.
     let mut defaults = crate::settings::Defaults::default();
@@ -1563,6 +1567,98 @@ fn external_xml(command: &str, text: &str) -> String {
         "<score>i1 0 2 440 0.2</score>",
         &format!("<commandLine>{command}</commandLine><text>{text}</text>"),
     )
+}
+
+#[gpui::test]
+fn external_command_remains_readable_at_the_end_of_a_zoomed_permission(cx: &mut TestAppContext) {
+    use gpui::{Role, ScrollDelta, ScrollEvent, point, px, size};
+
+    const COMMAND: &str = "/private/tmp/blue-zoom-test-only/absent-program $infile";
+    let mut f = named_fixture(cx, "Check-External.blue", &external_xml(COMMAND, ""));
+    f.view.simulate_resize(size(px(1200.), px(801.)));
+    f.view.simulate_scale_factor_change(2.);
+    f.view.simulate_accessibility_activation();
+    for _ in 0..20 {
+        f.view.dispatch_action(crate::zoom::ZoomIn);
+    }
+    f.view.run_until_parked();
+    f.view.update(|window, cx| {
+        assert_eq!(
+            crate::window_frame::content_size(window),
+            size(px(1200.), px(801.))
+        );
+        assert_eq!(crate::zoom::percent(cx), 300);
+    });
+
+    f.view.dispatch_action(crate::ShowDiskCsd);
+    f.view.run_until_parked();
+    assert!(f.asking());
+    let footer = f.view.debug_bounds("script-prompt-footer").unwrap();
+    // Kit separates the clipped body from the footer by the dialog's top padding.
+    let body_bottom = footer.top()
+        - f.view
+            .update(|w, _| crate::style::unit(16.).to_pixels(w.rem_size()));
+    let warning = f.view.debug_bounds("prompt-line-0").unwrap();
+    let initial = f.view.debug_bounds("prompt-line-3").unwrap();
+    let scroll_at = point(
+        warning.center().x,
+        warning.top() + (footer.top() - warning.top()) / 2.,
+    );
+    assert!(
+        initial.bottom() > body_bottom,
+        "initial command {initial:?}, footer {footer:?}"
+    );
+    f.view
+        .simulate_mouse_move(scroll_at, None, Modifiers::default());
+    let scroll_down = |view: &mut VisualTestContext| {
+        view.simulate_event(ScrollEvent {
+            position: scroll_at,
+            // A discrete wheel stops at the boundary without trackpad bounce.
+            delta: ScrollDelta::Lines(point(0., -4.)),
+            ..Default::default()
+        });
+        view.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    for _ in 0..8 {
+        scroll_down(&mut f.view);
+    }
+    let end = f.view.debug_bounds("prompt-line-3").unwrap();
+    scroll_down(&mut f.view);
+    assert_eq!(
+        f.view.debug_bounds("prompt-line-3"),
+        Some(end),
+        "scroll end"
+    );
+    assert!(
+        end.top() < initial.top(),
+        "initial {initial:?}, scrolled {end:?}"
+    );
+    assert_eq!(f.view.debug_bounds("script-prompt-footer"), Some(footer));
+    assert!(
+        end.top() >= warning.top() && end.bottom() <= body_bottom,
+        "complete command {end:?} inside the body between {warning:?} and {footer:?}",
+    );
+    assert_eq!(
+        crate::style::probe::named_nodes(&mut f.view, Role::Label, &format!("• {COMMAND}")).len(),
+        1,
+    );
+    assert_eq!(
+        crate::style::probe::named_nodes(
+            &mut f.view,
+            Role::Dialog,
+            "Allow Scripts in This Project?"
+        )
+        .len(),
+        1,
+    );
+
+    crate::test_support::press_key(&mut f.view, "escape");
+    assert!(!f.asking());
+    assert_eq!(f.grant(ScriptKind::External), None);
+    assert!(f.stored().is_empty());
+    assert!(f.view.debug_bounds("csd-inspection").is_none());
+    let messages = f.messages();
+    assert!(messages.contains("so nothing ran"), "{messages}");
 }
 
 fn edit_external(f: &mut Fixture, command: &str, text: &str, save: bool) {

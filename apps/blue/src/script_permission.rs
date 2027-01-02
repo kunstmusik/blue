@@ -754,36 +754,34 @@ pub(crate) fn choice_dialog(
                 escape(0, window, cx);
                 false
             })
-            .child(
+            // Kit scrolls the body above the fixed footer. An inner scroller
+            // can reach its limit while the final wrapped line is still clipped.
+            .children(lines.iter().enumerate().map(|(index, line)| {
                 div()
-                    .id("script-prompt-lines")
-                    .max_h(
-                        crate::style::unit(320.)
-                            .to_pixels(window.rem_size())
-                            .min(window.viewport_size().height * 0.55),
-                    )
-                    .overflow_y_scroll()
-                    .children(lines.iter().enumerate().map(|(index, line)| {
-                        div()
-                            .debug_selector(move || format!("prompt-line-{index}"))
-                            .pb(crate::style::unit(8.))
-                            .child(crate::style::observed("permission-message", line.clone()))
-                    })),
-            )
+                    .id(("permission-message", index))
+                    .role(Role::Label)
+                    .aria_label(line.clone())
+                    .flex_none()
+                    .debug_selector(move || format!("prompt-line-{index}"))
+                    .pb(crate::style::unit(8.))
+                    .child(crate::style::observed("permission-message", line.clone()))
+            }))
             .pb_0()
-            .footer(crate::style::inset_dialog_footer().children(
-                buttons.iter().zip(focus.iter()).enumerate().map(
-                    |(choice, (&(id, label, role), focus))| {
-                        let answer = answer.clone();
-                        let button = Button::new(id)
-                            .debug_selector(move || id.into())
-                            .blue_label(label)
-                            .track_focus(focus)
-                            .on_click(move |_, window, cx| answer(choice, window, cx));
-                        button.dialog_action(role, cx)
-                    },
-                ),
-            ))
+            .footer(
+                crate::style::inset_dialog_footer()
+                    .debug_selector(|| "script-prompt-footer".into())
+                    .children(buttons.iter().zip(focus.iter()).enumerate().map(
+                        |(choice, (&(id, label, role), focus))| {
+                            let answer = answer.clone();
+                            let button = Button::new(id)
+                                .debug_selector(move || id.into())
+                                .blue_label(label)
+                                .track_focus(focus)
+                                .on_click(move |_, window, cx| answer(choice, window, cx));
+                            button.dialog_action(role, cx)
+                        },
+                    )),
+            )
     });
     first.focus(window, cx);
     id
