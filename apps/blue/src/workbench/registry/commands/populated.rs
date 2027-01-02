@@ -3,8 +3,8 @@ use super::{PanelKey, assert_revealed};
 use crate::{style::probe::named_nodes, test_support, workbench::Playback, zoom};
 use blue_data::project::ProjectCodeField;
 use gpui_kit::{
-    self as gpui, Focusable, Keystroke, Modifiers, Role, TestAppContext, VisualTestContext, px,
-    size,
+    self as gpui, Action, Focusable, Keystroke, Modifiers, Role, TestAppContext, VisualTestContext,
+    component::dock::PanelId, px, size,
 };
 
 fn study() -> String {
@@ -97,6 +97,21 @@ fn check(cx: &mut TestAppContext, group: &'static str) {
     view.dispatch_action(zoom::ZoomIn);
     view.run_until_parked();
     assert_eq!(cx.read(zoom::percent), 120);
+    let revision = cx.read(|cx| project.read(cx).history().unwrap().document().revision());
+    let assert_clean_history = |cx: &gpui::App, key: PanelKey| {
+        assert!(matches!(
+            &shell.read(cx).playback,
+            Playback::Project(current) if current == &project
+        ));
+        let history = project.read(cx).history().unwrap();
+        assert_eq!(history.document().revision(), revision, "{key:?}");
+        assert!(!history.dirty(), "dirty after changing {key:?}");
+        assert_eq!(
+            (history.undo_label(), history.redo_label()),
+            (None, None),
+            "{key:?}"
+        );
+    };
     let menus = crate::menus::application();
     let items = super::window_commands(&menus, group).collect::<Vec<_>>();
     let shared = commands(group);
@@ -154,53 +169,13 @@ fn check(cx: &mut TestAppContext, group: &'static str) {
                     assert_eq!(keys[0].modifiers(), &expected.modifiers, "{id}");
                 }
             });
-            if let Some(binding) = key.shortcut() {
-                // Focus alone cannot tell if a repeat request was swallowed.
-                let resolved = std::rc::Rc::new(std::cell::Cell::new(false));
-                let observed = resolved.clone();
-                let expected = action.boxed_clone();
-                let _subscription = cx.update(|cx| {
-                    cx.observe_keystrokes(move |event, _, _| {
-                        observed.set(
-                            event
-                                .action
-                                .as_deref()
-                                .is_some_and(|a| a.partial_eq(&*expected)),
-                        );
-                    })
-                });
-                view.simulate_keystrokes(binding);
-                assert!(resolved.get(), "unresolved {id} from text={text}");
-            } else {
-                view.update(|window, cx| window.dispatch_action(action.boxed_clone(), cx));
-            }
+            request_panel(cx, &mut view, key, action, &format!("from text={text}"));
             assert_revealed(&shell, &pane, key, &mut view);
-            let tabs = named_nodes(&mut view, Role::Tab, key.title());
-            assert_eq!(tabs.len(), 1, "{id} from text={text}");
-            assert_eq!(tabs[0]["selected"], true, "{id} from text={text}");
+            assert_selected_tab(&mut view, key, &format!("from text={text}"));
         }
 
-        let (role, label, forward, reverse) = expected(key);
-        let nodes = named_nodes(&mut view, role, label);
-        assert_eq!(
-            nodes.len(),
-            if key == PanelKey::Markers { 2 } else { 1 },
-            "{key:?}: {label}"
-        );
-        match key {
-            PanelKey::Tables => assert_eq!(nodes[0]["value"], "f 1 0 1024 10 1"),
-            PanelKey::GlobalOrchestra => assert_eq!(nodes[0]["value"], "giLevel init 0.25"),
-            PanelKey::GlobalScore => assert_eq!(nodes[0]["value"], "f 0 5"),
-            PanelKey::ProjectProperties => assert_eq!(nodes[0]["value"], "Exchange study"),
-            PanelKey::ScratchPad => assert_eq!(nodes[0]["value"], "Pulse\nPhrase"),
-            PanelKey::Properties => assert_eq!(nodes[0]["value"], "4"),
-            PanelKey::Mixer => assert_eq!(nodes[0]["value"], "0.00 dB"),
-            PanelKey::AudioPlayer => {
-                assert_click(&mut view, "Enable Loop", false);
-                assert_click(&mut view, "Open", true);
-            }
-            _ => {}
-        }
+        let (_, _, forward, reverse) = expected(key);
+        assert_available_content(&mut view, key);
         if key == PanelKey::UndoHistory {
             cx.read(|cx| {
                 assert_eq!(
@@ -245,6 +220,56 @@ fn check(cx: &mut TestAppContext, group: &'static str) {
         }
         view.update(|window, cx| window.dispatch_action(key.action(), cx));
         assert_revealed(&shell, &pane, key, &mut view);
+
+        let panel = PanelId::from(pane.entity_id());
+        let area = cx.read(|cx| shell.read(cx).area.clone());
+        // GPUI's debug selectors require static names, two per registered tab.
+        let tab = view
+            .debug_bounds(format!("blue-tab-{}", key.title()).leak())
+            .unwrap();
+        view.simulate_mouse_move(tab.center(), None, Modifiers::default());
+        view.run_until_parked();
+        let close = view
+            .debug_bounds(format!("blue-close-tab-{}", key.title()).leak())
+            .unwrap_or_else(|| panic!("missing close button for {key:?}"));
+        view.simulate_click(close.center(), Modifiers::default());
+        view.run_until_parked();
+        cx.read(|cx| {
+            assert!(area.read(cx).panel(panel).is_none(), "not closed {key:?}");
+            assert!(
+                !shell.read(cx).active_panel(panel, cx),
+                "still active {key:?}"
+            );
+            assert_clean_history(cx, key);
+        });
+        assert!(
+            named_nodes(&mut view, Role::Tab, key.title()).is_empty(),
+            "closed tab {key:?}"
+        );
+
+        // Start the reopen command from a mounted editor after removing the
+        // pane that held focus. Score itself needs a different editor.
+        let source = if key == PanelKey::Score {
+            PanelKey::GlobalOrchestra
+        } else {
+            PanelKey::Score
+        };
+        view.update(|window, cx| {
+            shell.update(cx, |owner, cx| owner.activate_panel(source, window, cx))
+        });
+        let mounted = cx.read(|cx| shell.read(cx).pane_for(source, cx).unwrap());
+        assert_revealed(&shell, &mounted, source, &mut view);
+        view.update(|window, cx| {
+            assert!(
+                window.is_action_available(action, cx),
+                "disabled after closing {key:?}"
+            );
+        });
+        request_panel(cx, &mut view, key, action, "after close");
+        assert_revealed(&shell, &pane, key, &mut view);
+        assert_selected_tab(&mut view, key, "after reopen");
+        assert_available_content(&mut view, key);
+        cx.read(|cx| assert_clean_history(cx, key));
     }
     match group {
         "Editors" => check_overflow(
@@ -261,6 +286,65 @@ fn check(cx: &mut TestAppContext, group: &'static str) {
                 "blue-tab-Project SoundObjects",
             );
             check_scratch_history(&mut view);
+        }
+        _ => {}
+    }
+}
+
+fn request_panel(
+    cx: &mut TestAppContext,
+    view: &mut VisualTestContext,
+    key: PanelKey,
+    action: &dyn Action,
+    context: &str,
+) {
+    if let Some(binding) = key.shortcut() {
+        // Focus alone cannot tell if a repeat request was swallowed.
+        let resolved = std::rc::Rc::new(std::cell::Cell::new(false));
+        let observed = resolved.clone();
+        let expected = action.boxed_clone();
+        let _subscription = cx.update(|cx| {
+            cx.observe_keystrokes(move |event, _, _| {
+                observed.set(
+                    event
+                        .action
+                        .as_deref()
+                        .is_some_and(|a| a.partial_eq(&*expected)),
+                );
+            })
+        });
+        view.simulate_keystrokes(binding);
+        assert!(resolved.get(), "unresolved {key:?} {context}");
+    } else {
+        view.update(|window, cx| window.dispatch_action(action.boxed_clone(), cx));
+    }
+}
+
+fn assert_selected_tab(view: &mut VisualTestContext, key: PanelKey, context: &str) {
+    let tabs = named_nodes(view, Role::Tab, key.title());
+    assert_eq!(tabs.len(), 1, "{key:?} {context}");
+    assert_eq!(tabs[0]["selected"], true, "{key:?} {context}");
+}
+
+fn assert_available_content(view: &mut VisualTestContext, key: PanelKey) {
+    let (role, label, ..) = expected(key);
+    let nodes = named_nodes(view, role, label);
+    assert_eq!(
+        nodes.len(),
+        if key == PanelKey::Markers { 2 } else { 1 },
+        "{key:?}: {label}"
+    );
+    match key {
+        PanelKey::Tables => assert_eq!(nodes[0]["value"], "f 1 0 1024 10 1"),
+        PanelKey::GlobalOrchestra => assert_eq!(nodes[0]["value"], "giLevel init 0.25"),
+        PanelKey::GlobalScore => assert_eq!(nodes[0]["value"], "f 0 5"),
+        PanelKey::ProjectProperties => assert_eq!(nodes[0]["value"], "Exchange study"),
+        PanelKey::ScratchPad => assert_eq!(nodes[0]["value"], "Pulse\nPhrase"),
+        PanelKey::Properties => assert_eq!(nodes[0]["value"], "4"),
+        PanelKey::Mixer => assert_eq!(nodes[0]["value"], "0.00 dB"),
+        PanelKey::AudioPlayer => {
+            assert_click(view, "Enable Loop", false);
+            assert_click(view, "Open", true);
         }
         _ => {}
     }

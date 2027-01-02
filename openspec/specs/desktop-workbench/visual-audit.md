@@ -152,6 +152,12 @@ At the constrained audit size, Tab from Audio File Player, empty Undo History an
 
 The corrected macOS suite passed all 3,033 ordinary desktop tests with 294 ignored. A disposable Linux x64 source build passed all 19 focused populated command and prompt tests, including the complete Properties group. Check the full Windows and Linux suites on the next hosted run.
 
+### Reopening populated panels
+
+The [four populated command tests](../../../apps/blue/src/workbench/registry/commands/populated.rs) passed on Apple silicon at a simulated 900×650 and 120% app zoom. The test hovered over each of the 26 tabs and clicked its rendered close button. Its dock entry and accessible tab disappeared. After verifying focus in another editor, 16 simulated shortcuts and 10 directly dispatched Window actions each brought back the original pane in its owning window, focused, with one selected tab and one docked copy.
+
+The tests rechecked each panel's named content, including the seven values above and the Audio Player controls. The same project retained a clean, unchanged revision with empty Undo and Redo history across each close and reopen. Native menus, physical keys and display presentation remain unverified by this simulation.
+
 ## Phase 421 Zoomed shortcuts and repair
 
 At 900 × 650 the [populated command test](../../../apps/blue/src/workbench/registry/commands/populated.rs) uses the platform modifier with 6 and 1, cycles through 50%, 200%, 300% and Actual Size, and checks Tab and Shift-Tab. Re-entering Score must focus its canvas before the editor shortcut. Each return to Global Score checks its selected tab and the accessible editor value `f 0 5`.
