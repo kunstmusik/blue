@@ -1,5 +1,5 @@
 use crate::test_support::{SINE, open_score};
-use crate::workbench::Workbench;
+use crate::workbench::{PanelKey, Workbench};
 use gpui_kit::{
     self as gpui, Entity, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent,
     TestAppContext, VisualTestContext, component::dock::DockPlacement, point, px,
@@ -50,6 +50,137 @@ fn click(view: &mut VisualTestContext, selector: &'static str) {
     let position = view.debug_bounds(selector).unwrap().center();
     view.simulate_click(position, Modifiers::default());
     view.run_until_parked();
+}
+
+fn next_frame(view: &mut VisualTestContext) {
+    // The headless window has no platform frame loop for offset changes queued in prepaint.
+    view.update(|window, cx| window.simulate_next_frame(cx));
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn app_zoom_keeps_the_selected_bottom_tab_visible(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_score(cx, SINE, true);
+    view.simulate_resize(gpui::size(px(840.), px(920.)));
+    view.run_until_parked();
+    view.dispatch_action(crate::ShowOutput);
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.dispatch_action(crate::ShowVirtualKeyboard);
+    view.dispatch_action(crate::ShowJavaScriptConsole);
+    view.dispatch_action(crate::ShowPythonConsole);
+    view.dispatch_action(crate::ShowClojureConsole);
+    view.run_until_parked();
+    next_frame(&mut view);
+
+    for percent in [100, 300] {
+        if percent == 300 {
+            for _ in 0..20 {
+                view.dispatch_action(crate::zoom::ZoomIn);
+            }
+            view.run_until_parked();
+            next_frame(&mut view);
+        }
+        view.update(|_, cx| {
+            assert_eq!(crate::zoom::percent(cx), percent);
+            let shell = shell.read(cx);
+            let pane = shell.pane_for(PanelKey::ClojureConsole, cx).unwrap();
+            assert!(shell.active_panel(pane.entity_id().into(), cx));
+        });
+        let label = view.debug_bounds("blue-tab-label-Clojure REPL").unwrap();
+        let prefix = view.debug_bounds("dock-toggle-Bottom").unwrap();
+        let suffix = view.debug_bounds("dock-tab-bar-suffix").unwrap();
+        let same_row = |bounds: &gpui::Bounds<Pixels>| {
+            bounds.top() <= label.center().y && label.center().y <= bounds.bottom()
+        };
+        assert!(same_row(&suffix), "{prefix:?} {suffix:?} {label:?}");
+        let left = view.debug_bounds(LEFT).filter(same_row);
+        let right = view.debug_bounds(RIGHT).filter(same_row);
+        assert!(percent != 300 || left.is_some());
+        let start = left.map_or(prefix.right(), |edge| edge.right());
+        let end = right.map_or(suffix.left(), |edge| edge.left());
+        assert!(
+            label.left() >= start && label.right() <= end,
+            "Clojure REPL label {label:?} outside {start:?}..{end:?} at {percent}%"
+        );
+    }
+}
+
+fn group_with_hidden_selection(
+    cx: &mut TestAppContext,
+) -> (tempfile::TempDir, Entity<Workbench>, VisualTestContext) {
+    let (dir, shell, mut view) = right_group(cx);
+    view.dispatch_action(crate::ShowMarkers);
+    view.run_until_parked();
+    view.dispatch_action(crate::ShowScratchPad);
+    view.run_until_parked();
+    view.dispatch_action(crate::ShowProperties);
+    view.run_until_parked();
+    next_frame(&mut view);
+    (dir, shell, view)
+}
+
+fn hide_selected_tab_and_refresh(view: &mut VisualTestContext) -> gpui::Bounds<Pixels> {
+    let start = view.debug_bounds(FIRST).unwrap();
+    scroll(
+        view,
+        start.center(),
+        ScrollDelta::Pixels(point(px(-1000.), px(0.))),
+    );
+    let hidden = view.debug_bounds(FIRST).unwrap();
+    let edge = view.debug_bounds(LEFT).unwrap();
+    assert!(hidden.right() <= edge.left(), "{hidden:?} {edge:?}");
+    view.update(|window, _| window.refresh());
+    view.run_until_parked();
+    next_frame(view);
+    assert_eq!(view.debug_bounds(FIRST), Some(hidden));
+    assert_eq!(view.debug_bounds(LEFT), Some(edge));
+    start
+}
+
+#[gpui::test]
+fn window_shortcut_reveals_the_already_selected_tab(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = group_with_hidden_selection(cx);
+    width(&mut view, &shell, 250.);
+    let start = hide_selected_tab_and_refresh(&mut view);
+    view.update(|_, cx| {
+        let shell = shell.read(cx);
+        let pane = shell.pane_for(PanelKey::Properties, cx).unwrap();
+        assert!(shell.active_panel(pane.entity_id().into(), cx));
+    });
+    view.simulate_keystrokes(PanelKey::Properties.shortcut().unwrap());
+    view.run_until_parked();
+    next_frame(&mut view);
+    assert_eq!(view.debug_bounds(FIRST), Some(start));
+    assert!(view.debug_bounds(LEFT).is_none());
+}
+
+#[gpui::test]
+fn window_shortcut_reveals_the_already_selected_floating_tab(cx: &mut TestAppContext) {
+    use crate::workbench::locations::selected;
+    let (_dir, shell, mut main) = group_with_hidden_selection(cx);
+    let id = main.update(|window, cx| {
+        let id = shell
+            .read(cx)
+            .pane_for(PanelKey::Properties, cx)
+            .unwrap()
+            .entity_id()
+            .into();
+        shell.update(cx, |shell, cx| shell.float_panels(id, true, window, cx));
+        id
+    });
+    main.run_until_parked();
+    let (handle, area) = cx.read(|cx| shell.read(cx).frames.host(id).unwrap());
+    let mut child = VisualTestContext::from_window(handle, cx);
+    child.simulate_resize(gpui::size(px(300.), px(500.)));
+    child.run_until_parked();
+    next_frame(&mut child);
+    let start = hide_selected_tab_and_refresh(&mut child);
+    assert!(cx.read(|cx| selected(area.read(cx), id)));
+    main.simulate_keystrokes(PanelKey::Properties.shortcut().unwrap());
+    main.run_until_parked();
+    next_frame(&mut child);
+    assert_eq!(child.debug_bounds(FIRST), Some(start));
+    assert!(child.debug_bounds(LEFT).is_none());
 }
 
 #[gpui::test]

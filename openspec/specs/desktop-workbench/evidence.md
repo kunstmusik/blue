@@ -3991,6 +3991,14 @@ Independent review caught notification before dock registration, missing menu co
 
 On Apple silicon, `pnpm rust:ui:verify` passed with 2,913 tests, 275 ignored, both Clippy configurations and the linked desktop build. Cargo reported the platform-specific rfd dependency and a large test-binary unwind section. `pnpm lint` passed with 126 warnings and no errors. Strict OpenSpec checks, the Electron parity inventory check and whitespace checks passed.
 
+### Revealing the selected tab after zoom
+
+On macOS arm64 at `fc6eb8384`, Computer Use opened all 26 panels in the dark sine fixture at 1200 × 801 and 2× display scale. With Score focused, Undo History on the right and Clojure REPL below, increasing zoom from 120% to 300% left Output between the bottom scroll arrows. The body and selected accessibility tab still identified Clojure REPL. Selecting Clojure REPL again from Window left the label hidden.
+
+Three [GPUI regressions](../../../apps/blue/src/workbench/dock_strip/tests.rs) failed before the fix. At 300% the selected label started at x = 2187 in an 840 × 920 test window. Repeating the Properties shortcut after scrolling its selected tab away failed in both main and floating windows. After including app scale and explicit panel requests in the strip's reveal decision, all eight strip tests passed. They check label bounds against the available space and preserve deliberate browsing across ordinary redraws. Independent review led to stronger checks at the scroll buttons.
+
+On Apple silicon, `pnpm rust:ui:verify` passed with 3,095 tests and 300 ignored, formatting, Clippy and the locked build. The run used a tracked-source snapshot of `fc6eb8384` with the five changed desktop source files, excluding local untracked examples. The linker warned about the large unwind section. The matched Electron comparison above covers 100% and 120% only. The native 300% retest remains open because Computer Use timed out opening the isolated build. Rapid zoom during a tab-click animation also remains unverified.
+
 ## Phase 331 Compose with automation and a recording
 
 On macOS arm64 against `ef0444983` plus this change, a saved project with no audio references originally stopped at **Add AudioClip…** with an OK-only instruction to reopen with audio access. The normal open path offered no folder question for that project. The first import now requests explicit session access and continues the original placement. No project XML, script grant or engine change authorizes the folder.

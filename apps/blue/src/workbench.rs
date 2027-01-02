@@ -114,6 +114,7 @@ enum PaneFocus {
 
 struct Pane {
     owner: WeakEntity<Workbench>,
+    tab_reveal: u64,
     drag_origin: Option<NodeId>,
     floating: bool,
     key: PanelKey,
@@ -209,6 +210,7 @@ impl Pane {
     ) -> Self {
         Self {
             owner,
+            tab_reveal: 0,
             drag_origin: None,
             floating: false,
             key,
@@ -678,6 +680,7 @@ impl Workbench {
                 let owner = cx.weak_entity();
                 center.push(cx.new(|_| Pane {
                     owner,
+                    tab_reveal: 0,
                     drag_origin: None,
                     floating: false,
                     key: PanelKey::Source,

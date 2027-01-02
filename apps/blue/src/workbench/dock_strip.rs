@@ -138,11 +138,19 @@ impl TabGroupRenderer for Strip {
         {
             return self.kit.render_tab_bar(group, window, cx);
         }
-        let active = (panel.view().entity_id(), group.active_ix());
+        let view = panel.view();
+        let active = overflow::ActiveTab {
+            panel: view.entity_id(),
+            index: group.active_ix(),
+            rem_size: window.rem_size(),
+            request: view
+                .downcast::<super::Pane>()
+                .map_or(0, |pane| pane.read(cx).tab_reveal),
+        };
         let bar = tabs::tabs(group, &self.overflow, window, cx);
         let bar = toolbar::decorate(bar, group, panel, &self.area, window, cx);
         self.overflow
-            .wrap(bar, Some(active), group.panels().len())
+            .wrap(bar, active, group.panels().len())
             .into_any_element()
     }
 }

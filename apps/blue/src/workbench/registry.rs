@@ -526,7 +526,13 @@ impl Workbench {
         let Some(tab) = self.pane_by_id(id) else {
             return;
         };
-        let key = tab.read(cx).key;
+        // An explicit Window command also reveals a manually scrolled-away
+        // tab, even when both selection and keyboard focus stay the same.
+        let key = tab.update(cx, |pane, cx| {
+            pane.tab_reveal = pane.tab_reveal.wrapping_add(1);
+            cx.notify();
+            pane.key
+        });
         // Programmatic reveals (including an engine diagnostic) retain their
         // caller's focus. A Window command explicitly transfers the keyboard.
         let focus = match (key, &self.playback) {

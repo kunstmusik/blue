@@ -9,8 +9,17 @@ use std::{cell::Cell, rc::Rc};
 #[derive(Clone, Default)]
 pub(super) struct Overflow {
     handle: ScrollHandle,
-    active: Rc<Cell<Option<(EntityId, usize)>>>,
+    active: Rc<Cell<Option<ActiveTab>>>,
     count: Rc<Cell<usize>>,
+}
+
+// Only changes to these inputs should override manual tab browsing.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct ActiveTab {
+    pub panel: EntityId,
+    pub index: usize,
+    pub rem_size: Pixels,
+    pub request: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -23,7 +32,7 @@ impl Overflow {
     pub(super) fn wrap(
         &self,
         bar: TabBar,
-        active: Option<(EntityId, usize)>,
+        active: ActiveTab,
         count: usize,
     ) -> impl IntoElement + use<> {
         let strip = self.clone();
@@ -167,22 +176,15 @@ impl Overflow {
         self.scroll(target)
     }
 
-    fn edges(
-        &self,
-        active: Option<(EntityId, usize)>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Vec<AnyElement> {
+    fn edges(&self, active: ActiveTab, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
         let viewport = self.handle.bounds();
         if viewport.size.width <= px(0.) {
             return Vec::new();
         }
         let start = self.start();
         let end = self.end();
-        let changed = self.active.replace(active) != active;
-        if (changed && active.is_some_and(|(_, index)| self.reveal_tab(index, window)))
-            || self.scroll(start)
-        {
+        let changed = self.active.replace(Some(active)) != Some(active);
+        if (changed && self.reveal_tab(active.index, window)) || self.scroll(start) {
             // The handle has this frame's exact item bounds only after Kit's
             // prepaint. Invalidate once to lay out the row at its new offset.
             window.request_animation_frame();
