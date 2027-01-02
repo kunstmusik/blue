@@ -50,7 +50,7 @@
     "site:preview": "node scripts/docs-site-preview.mjs && http-server build/docs-site-preview -a 127.0.0.1 -p 8000 -c-1 -d false --no-dotfiles"
   },
   "devDependencies": {
-    "@fission-ai/openspec": "2.4.1",
+    "@fission-ai/openspec": "2.5.0",
     "@types/node": "^25.6.0",
     "http-server": "14.1.1",
     "parse5": "8.0.1",
