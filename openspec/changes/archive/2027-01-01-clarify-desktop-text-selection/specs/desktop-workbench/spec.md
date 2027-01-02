@@ -15,3 +15,9 @@ The Rust desktop SHALL use an opaque Cobalt (#3870C5) fill and white text for se
 - **WHEN** a selection spans syntax colors or part of an Output message
 - **THEN** the selected characters share the field selection colors
 - **AND** unselected content keeps its existing syntax or message styling
+
+#### Scenario: A second window closes during field creation
+
+- **WHEN** Blue creates an input in a surviving window during the same update that closes another window
+- **THEN** the focused input shows white selected text on Cobalt
+- **AND** focusing a new Csound editor still triggers opcode lookup

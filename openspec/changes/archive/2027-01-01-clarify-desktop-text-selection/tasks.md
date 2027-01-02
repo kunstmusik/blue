@@ -2,7 +2,7 @@
 
 - [x] 1.1 Apply Cobalt and white to selected field, editor and Output text. Preserve non-text selection and clipboard behavior.
 - [x] 1.2 Verify contrast, selection changes, source and Output. Exercise Default Author in the paired audit.
-- [ ] 1.3 Cover the remaining two-window case. Create a field in a surviving window during the same GPUI update that closes another window. Ensure the selected text gets white ink and editor focus still triggers opcode lookup.
+- [x] 1.3 Cover the remaining two-window case. Create a field in a surviving window during the same GPUI update that closes another window. Ensure the selected text gets white ink and editor focus still triggers opcode lookup.
 
 ## Delivery
 

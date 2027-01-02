@@ -1,7 +1,7 @@
 //! Kit paints the selection path below glyphs, without changing their ink.
 //! Use foreground-only decorations so syntax returns when selection ends.
 use super::palette;
-use crate::lifecycle::observe_new;
+use crate::lifecycle::{begin_observing, focused_input, is_observed, observe_new};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable, HighlightStyle,
     base::input::{
@@ -28,8 +28,35 @@ pub(crate) fn install(cx: &mut App) {
     fields::<InputMode>(cx);
     fields::<TextareaMode>(cx);
     observe_new::<EditorState>(cx, |editor, cx| {
+        observe_editor(editor, cx);
+    });
+    focused_input::install(cx);
+}
+
+struct SelectionInk;
+
+fn observe_editor(editor: &mut EditorState, cx: &mut Context<EditorState>) {
+    if begin_observing::<SelectionInk, _>(cx) {
         editor_ink(editor.create_decorations_collection(Vec::new(), cx), cx);
         find_ink(editor.create_decorations_collection(Vec::new(), cx), cx);
+    }
+}
+
+pub(crate) fn recover_editor(editor: &Entity<EditorState>, cx: &mut App) {
+    if !is_observed::<SelectionInk>(editor.entity_id(), cx) {
+        editor.update(cx, observe_editor);
+        refresh_after_attach(editor, cx);
+    }
+}
+
+fn refresh_after_attach<T: 'static>(input: &Entity<T>, cx: &mut App) {
+    // Focus and selection may already have changed before our observers were
+    // attached. Wait for GPUI to activate the new observers before repainting.
+    let input = input.downgrade();
+    cx.defer(move |cx| {
+        if let Some(input) = input.upgrade() {
+            cx.notify(input.entity_id());
+        }
     });
 }
 
@@ -161,11 +188,28 @@ fn sync_markdown(
 
 // Kit gives plain fields a single decoration layer. Blue reserves it for selection.
 fn fields<M: InputModeKind<Extras = TextareaExtras>>(cx: &App) {
-    observe_new::<InputBaseState<M>>(cx, |_, cx| {
+    observe_new::<InputBaseState<M>>(cx, observe_field::<M>);
+}
+
+fn observe_field<M: InputModeKind<Extras = TextareaExtras>>(
+    _: &mut InputBaseState<M>,
+    cx: &mut Context<InputBaseState<M>>,
+) {
+    if begin_observing::<SelectionInk, _>(cx) {
         observe(cx, |field, decorations, cx| {
             field.update(cx, |state, cx| state.set_decorations(decorations, cx));
         });
-    });
+    }
+}
+
+pub(crate) fn recover_field<M: InputModeKind<Extras = TextareaExtras>>(
+    field: Entity<InputBaseState<M>>,
+    cx: &mut App,
+) {
+    if !is_observed::<SelectionInk>(field.entity_id(), cx) {
+        field.update(cx, observe_field);
+        refresh_after_attach(&field, cx);
+    }
 }
 
 fn observe<M: InputModeKind>(

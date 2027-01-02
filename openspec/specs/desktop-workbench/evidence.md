@@ -30,9 +30,22 @@ editor notifications, Find across identical replacements and window activation,
 Markdown source mapping, Output paint and copying, and closing a window with
 a pending editor creation and the opcode scanner installed. Review identified
 a GPUI 0.3 limitation. The creation hooks pause until queued effects drain on
-window close. An input created in another window in that same update can miss
-the white foreground and keep its original ink on Cobalt. A new field after
-the close batch and existing attached input observers remain covered.
+window close. An input created in another window in that same update could
+miss the white foreground and keep its original ink on Cobalt.
+
+The follow-up based on `4a2e21139` restores missing observers on focus in
+the surviving Kit root. A simulated two-window test queued a Csound editor
+before closing the other window and created a selected author field after
+the close in the same update. It verified the exact white range decoration,
+clearing on blur and a deferred opcode lookup with a test catalog when the
+editor gained focus. Separate tests checked one registration per hook,
+cleanup on release and one lookup across repeated non-text redraws.
+
+The combined macOS arm64 desktop verification passed formatting, 3,090 tests
+with 300 ignored, both Clippy configurations and the debug build. It used
+the tracked examples and byte-identical desktop sources. The two-window test
+checks Kit state and selection decorations. It adds no native display or
+physical keyboard result to the earlier capture evidence.
 
 The local factory catalog test saw untracked examples. Left those files alone.
 A source archive of the same revision with identical desktop sources and

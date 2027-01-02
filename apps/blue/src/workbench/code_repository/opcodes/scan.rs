@@ -4,11 +4,12 @@ use super::menu::{self, Node, OpcodeCatalog};
 use crate::{
     csound,
     engine::runtime::{RuntimePreferences, list_opcodes},
+    lifecycle::{begin_observing, is_observed, observe_new},
     settings,
 };
 use blue_host::engine::audio_io::opcodes::Opcode;
 use gpui_kit::{
-    App, Global,
+    App, Context, Entity, Global,
     component::input::{EditorState, InputEvent},
 };
 use std::sync::{
@@ -51,7 +52,11 @@ fn install_inner(lister: Lister, cx: &mut App) {
         result: None,
         cancelled: Arc::default(),
     });
-    crate::lifecycle::observe_new::<EditorState>(cx, |_, cx| {
+    observe_new::<EditorState>(cx, observe_focus);
+}
+
+fn observe_focus(_: &mut EditorState, cx: &mut Context<EditorState>) {
+    if begin_observing::<Scan, _>(cx) {
         cx.subscribe_self(|editor: &mut EditorState, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Focus)
                 && editor.language_name().as_ref() == csound::LANGUAGE
@@ -60,7 +65,17 @@ fn install_inner(lister: Lister, cx: &mut App) {
             }
         })
         .detach();
-    });
+    }
+}
+
+pub(crate) fn recover_focus(editor: &Entity<EditorState>, cx: &mut App) {
+    if cx.has_global::<Scan>() && !is_observed::<Scan>(editor.entity_id(), cx) {
+        editor.update(cx, observe_focus);
+        // The editor is already focused when Kit makes it available here.
+        if editor.read(cx).language_name().as_ref() == csound::LANGUAGE {
+            request(cx);
+        }
+    }
 }
 
 fn paths(preferences: &RuntimePreferences) -> (String, String) {

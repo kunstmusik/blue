@@ -1,9 +1,15 @@
 //! The initial window batch owns startup. Only a terminal signal bypasses
 //! normal interactive Quit. Service cleanup belongs to GPUI quit observers.
 use crate::controls;
-use gpui_kit::{AnyWindowHandle, App, Context};
-use std::{cell::Cell, rc::Rc};
+use gpui_kit::{AnyWindowHandle, App, Context, EntityId, Global};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    marker::PhantomData,
+    rc::Rc,
+};
 
+pub(crate) mod focused_input;
 #[cfg(unix)]
 pub(super) mod signals;
 
@@ -44,6 +50,33 @@ pub(crate) fn observe_new<T: 'static>(cx: &App, init: fn(&mut T, &mut Context<T>
     .detach();
 }
 
+struct Observed<Tag>(RefCell<HashSet<EntityId>>, PhantomData<fn() -> Tag>);
+
+impl<Tag: 'static> Global for Observed<Tag> {}
+
+pub(crate) fn is_observed<Tag: 'static>(entity: EntityId, cx: &App) -> bool {
+    cx.try_global::<Observed<Tag>>()
+        .is_some_and(|observed| observed.0.borrow().contains(&entity))
+}
+
+/// Only one of creation and focus recovery may install a given entity hook.
+pub(crate) fn begin_observing<Tag: 'static, T: 'static>(cx: &mut Context<T>) -> bool {
+    if !cx.has_global::<Observed<Tag>>() {
+        cx.set_global(Observed::<Tag>(RefCell::default(), PhantomData));
+    }
+    let entity = cx.entity_id();
+    if !cx.global::<Observed<Tag>>().0.borrow_mut().insert(entity) {
+        return false;
+    }
+    cx.on_release(move |_, cx| {
+        if let Some(observed) = cx.try_global::<Observed<Tag>>() {
+            observed.0.borrow_mut().remove(&entity);
+        }
+    })
+    .detach();
+    true
+}
+
 #[derive(Default)]
 pub(super) struct Startup {
     opened: bool,
@@ -81,13 +114,35 @@ impl Startup {
 mod tests {
     use super::*;
     use crate::controls::{Service, start, status};
-    use gpui_kit::{self as gpui, TestAppContext};
+    use gpui_kit::{self as gpui, AppContext as _, TestAppContext};
 
     #[test]
     fn linux_desktop_rejects_invisible_windows() {
         assert!(require_display("headless").is_err());
         assert!(require_display("Wayland").is_ok());
         assert!(require_display("X11").is_ok());
+    }
+
+    #[gpui::test]
+    fn entity_hooks_are_registered_once_per_lifetime(cx: &mut TestAppContext) {
+        struct One;
+        struct Two;
+        let entity = cx.new(|cx| {
+            assert!(begin_observing::<One, _>(cx));
+            assert!(!begin_observing::<One, _>(cx));
+            assert!(begin_observing::<Two, _>(cx));
+        });
+        let id = entity.entity_id();
+        cx.read(|cx| {
+            assert!(is_observed::<One>(id, cx));
+            assert!(is_observed::<Two>(id, cx));
+        });
+        drop(entity);
+        cx.update(|cx| cx.defer(|_| {}));
+        cx.read(|cx| {
+            assert!(!is_observed::<One>(id, cx));
+            assert!(!is_observed::<Two>(id, cx));
+        });
     }
 
     fn failed() -> gpui::Result<AnyWindowHandle> {

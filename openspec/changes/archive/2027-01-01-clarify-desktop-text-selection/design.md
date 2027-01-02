@@ -16,7 +16,9 @@ Kit owns focus, byte ranges, composition, clipboard and editing. Give the theme 
 
 Bind foreground changes to the input lifetime and follow active selections to detached windows. Remove focus listeners when the range collapses. Keep Find matches in a separate layer because Kit uses the selection fill for those too. In Markdown help, map selected source to rendered text after paint and keep only a weak reference to the view in the deferred callback.
 
-GPUI 0.3 dispatches queued creation callbacks through the originating window. Closing that window in the same update can otherwise panic before Blue receives the callback. The selection and opcode scanner hooks share a lifecycle helper. On a close it drops the creation observers and defers their renewal until queued creation effects drain. A later close supersedes that restart. Existing editors retain their subscriptions. A field created in a different window during that brief interval can miss the foreground hook. The theme still provides the selection background.
+GPUI 0.3 dispatches queued creation callbacks through the originating window. Closing that window in the same update can otherwise panic before Blue receives the callback. The selection and opcode scanner hooks share a lifecycle helper. On a close it drops the creation observers and defers their renewal until queued creation effects drain. A later close supersedes that restart. Existing editors retain their subscriptions.
+
+Each Kit root watches active focus changes. After render it checks that the root and focused control are still current and attaches any missing selection and opcode observers to the focused input. This recovers inputs created in surviving windows while the creation observers were paused. Each hook registers once per entity and drops its registration on release. Cache the weak focus handle for non-text controls too so that redraws with unchanged focus skip the lookup.
 
 ## Risks / Trade-offs
 
