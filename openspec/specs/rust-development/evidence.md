@@ -1663,6 +1663,12 @@ Times below are microseconds across 20 measured attempts per row, including miss
 
 With neither wait the mouse-down update took 10375 µs on Linux and 9977.5 µs on Windows. Live lookup took 10 and 12 µs. In one update, median audio progress through request was 0.24 and 0.28 seconds respectively. The request now precedes most of the simulated UI work. In the single-update series the median interval from request to child reap was 1.65 ms on Linux and 3.56 ms on Windows. From the same request to observed desktop cleanup the medians were 51.45 and 46.36 ms respectively. No production input or engine behavior changed. The controls remain diagnostic failures, separate from the [ordinary Windows desktop suite](https://github.com/kunstmusik/blue/actions/runs/53030707879/job/164206139609).
 
+### Retry throughput validation
+
+The [driver](../../../scripts/performance/render-cancellation.py) checks each retry rate in a passing series against the verified 48 kHz frame count and retry-to-publication interval. The relative tolerance of `1e-12` permits floating-point rounding. It sets no performance threshold. All 184 [Phase 406 observations](phase406-cancellation.csv) with retained rates agreed when recomputed from their publication and retry timestamps. This arithmetic check does not reclassify cancellation misses.
+
+The [five deterministic tests](../../../scripts/performance/test_render_cancellation.py) exercise the ten series without an engine. Eighteen malformed or inconsistent disk and progress observations passed the old validator and now fail it. Zero elapsed time is rejected before division. The Ubuntu parity job runs these tests separately from opt-in measurements. Local verification passed all 39 workflow contract tests and 51 governance tests. This adds original verification code with the existing Python standard library and no distribution changes. Device measurements and matched-progress comparisons remain open.
+
 ## Phase 425 Installed first edit
 
 Use the [first-edit driver](../../../scripts/performance/linux-packaged-first-edit.py) on the [Phase 422 package and fixture](#phase-422-installed-beta-workload). This original GPL-3.0-or-later diagnostic reuses existing tools. It changes no app, dependencies, permissions or distribution. Keep timing opt-in. Run separately from compilation and other performance work.

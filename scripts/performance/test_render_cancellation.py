@@ -18,7 +18,11 @@ def series(name):
             release = "4" if name == "prelocated_64" or name in driver["DISPATCH"] else ""
             yield f"exchange-retirement,{prefix},{release},9,8,false"
         frames = 192001 if name == "at_progress" else 192064
-        yield f"exchange-{driver['TRIALS'][name]},{prefix},1,2,5,6,10,5,12,16,17,4,{frames},1.0"
+        duration = 100_000 + i
+        published = 12 + duration
+        speed = frames / 48_000 * 1_000_000 / duration
+        yield (f"exchange-{driver['TRIALS'][name]},{prefix},1,2,5,6,10,5,12,"
+               f"{published},{published + 1},{duration},{frames},{speed}")
 
 
 class CancellationEvidence(unittest.TestCase):
@@ -42,6 +46,28 @@ class CancellationEvidence(unittest.TestCase):
             samples = "\n".join(series(name))
             validate(name, result, samples)
             validate(name, result, samples.replace(",9,8,false", ",,8,false"))
+
+    def test_rejects_invalid_retry_throughput(self):
+        for name in ("and_render", "at_progress"):
+            result = f"test {driver['test_name'](name)} ... ok"
+            rows = list(series(name))
+            tag = f"exchange-{driver['TRIALS'][name]},measured,4,"
+            record = next(row for row in rows if row.startswith(tag))
+            prefix, speed = record.rsplit(",", 1)
+            for invalid in ("", "fast", "nan", "inf", "-inf", "1e400", "0",
+                            f"-{speed}", str(float(speed) * 1.000001)):
+                with self.subTest(name=name, speed=invalid):
+                    samples = "\n".join(rows).replace(record, f"{prefix},{invalid}", 1)
+                    with self.assertRaisesRegex(ValueError, "Invalid retry throughput at pair 4"):
+                        validate(name, result, samples)
+
+    def test_rejects_zero_retry_duration(self):
+        name = "and_render"
+        result = f"test {driver['test_name'](name)} ... ok"
+        samples = "\n".join(series(name)).replace(",12,100012,100013,100000,",
+                                                   ",12,12,100013,0,", 1)
+        with self.assertRaisesRegex(ValueError, "Invalid retry or timestamps at pair 0"):
+            validate(name, result, samples)
 
     def test_rejects_partial_or_contradictory_evidence(self):
         name = "prelocated_64"

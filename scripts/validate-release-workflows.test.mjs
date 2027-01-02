@@ -181,6 +181,7 @@ test('required checks cannot be dropped or made optional while keeping setup ste
     ['reference', 'pnpm test'],
     ['reference', 'pnpm lint'],
     ['parity', 'test_linux_packaged_*.py'],
+    ['parity', 'python3 -B scripts/performance/test_render_cancellation.py'],
     ['parity', 'pnpm rust:verify'],
     ['parity', 'pnpm rust:libraries:test'],
     ['physical-midi', 'physical-midi midi::'],

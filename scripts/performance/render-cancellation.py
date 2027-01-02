@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -69,6 +70,15 @@ def validate(name, result, samples):
                 or duration != published - retry or duration <= 0
                 or frames != (192001 if kind == "progress" else 192064)):
             raise ValueError(f"Invalid retry or timestamps at pair {i}")
+        try:
+            speed = float(row[-1])
+        except ValueError as error:
+            raise ValueError(f"Invalid retry throughput at pair {i}") from error
+        # The producer reports 48 kHz audio seconds per elapsed second as f64.
+        expected_speed = (frames * 1_000_000) / (48_000 * duration)
+        if not (math.isfinite(speed) and speed > 0
+                and math.isclose(speed, expected_speed, rel_tol=1e-12)):
+            raise ValueError(f"Invalid retry throughput at pair {i}")
         if kind == "disk":
             continue
         start, audio, before, through, click, sent, done = map(int, thresholds[i])

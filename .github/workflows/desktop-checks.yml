@@ -37,6 +37,8 @@ jobs:
         run: python3 -B -m unittest discover -s apps/blue/audit
       - name: Test Linux package drivers with simulated inputs
         run: python3 -B -m unittest discover -s scripts/performance -p 'test_linux_packaged_*.py'
+      - name: Validate synthetic render cancellation observations
+        run: python3 -B scripts/performance/test_render_cancellation.py
       - name: Validate current, proposed and archived specifications
         run: pnpm spec:check
         env:

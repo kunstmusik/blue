@@ -386,6 +386,7 @@ export function checkDesktopWorkflow(name, workflow) {
         [
           /^python3 -B -m unittest discover -s scripts\/performance -p 'test_linux_packaged_\*\.py'$/m,
         ],
+        [/^python3 -B scripts\/performance\/test_render_cancellation\.py$/m],
         [/^pnpm spec:check$/m],
         [/^pnpm test:governance$/m],
         [/^node scripts\/check-electron-parity\.mjs$/m],

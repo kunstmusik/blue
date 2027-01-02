@@ -469,7 +469,11 @@ study, even if the destination and retry checks pass. This measures test
 dispatch with no human dwell time.
 
 Run `python -B scripts/performance/test_render_cancellation.py` to test the
-observation checks without an engine.
+observation checks without an engine. The desktop checks run these synthetic
+cases on Ubuntu. For each retry in a passing series, the driver checks the reported speed against
+the rendered frame count at 48 kHz divided by the elapsed seconds from retry
+to publication. It rejects nonfinite, nonpositive or inconsistent rates.
+This checks the calculation and imposes no minimum render speed.
 
 Select `windows_score_comparison` to replace the debug matrix with a single
 Windows Server 2022 job. It builds two pinned revisions with the release profile,
