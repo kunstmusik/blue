@@ -8,6 +8,7 @@
 - [x] 2.2 Score properties — retain editing and guard concurrent and invalid updates. Verify selection and undo.
 - [x] 2.3 Reproduce and fix keyboard Undo and Redo across a settled phrase edit and rename, checking focus, idle work and unrelated history. Verify Score mode styling without text underlines.
 - [x] 2.4 Restore the Electron project titles, retain native edited state and automate the new, edited, cancelled close, history and saved transitions.
+- [ ] 2.5 Correct [focused Undo after idle settlement](../../specs/desktop-workbench/evidence.md#focused-undo-after-idle-settlement) in Title, Global Orchestra and Global Score. One Undo should restore clean state through idle and blur. One Redo should restore the edited value. Check Author as a control and preserve local undo for uncommitted typing.
 
 ## 3. Phase 428 — Inline editing and commands
 

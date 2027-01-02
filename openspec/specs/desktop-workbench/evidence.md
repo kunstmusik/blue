@@ -4386,7 +4386,7 @@ Each inactive line exposes a named action, while selected fields keep their own 
 
 ## Phase 382 Shared dialog presentation
 
-The shared frame uses the dialog surface, structural divider, eight-unit corners, a 16-unit inset and no entrance motion. Edge-to-edge layouts retain local insets, and close controls follow each dialog’s dismissal policy. Kit still needs plain titles for accessible dialog names. Custom headings use Title 2. Preserve the order of inline tools adjacent to edited values. The ruler test checks the painted frame, OK emphasis and button order. Review found destructive hover and press contrast could fail. A brighter foreground now passes 4.5:1 over composited rest, hover and press fills on the dialog, popover and panel surfaces. The integrated suite passed 3,025 tests with 288 ignored. Fresh screenshot comparisons and the existing Kit title work remain open.
+The shared frame uses the dialog surface, structural divider, eight-unit corners, a 16-unit inset and no entrance motion. Edge-to-edge layouts retain local insets, and close controls follow each dialog’s dismissal policy. Kit still needs plain titles for accessible dialog names. Custom headings use Title 2. Preserve the order of inline tools adjacent to edited values. The ruler test checks the painted frame, OK emphasis and button order. Review found destructive hover and press contrast could fail. A brighter foreground now passes 4.5:1 over composited rest, hover and press fills on the dialog, popover and panel surfaces. The integrated suite passed 3,025 tests with 288 ignored. At that point the ruler comparison and Kit title work were still open. The study below completes the ruler comparison.
 
 ### Dialog action review
 
@@ -4508,14 +4508,14 @@ macOS Accessibility drove native menus and the close button in isolated
 processes with separate profiles and disposable copies of sine.blue.
 The reported title and close button's `AXEdited` changed together.
 
-| Step | Title | Edited |
-| --- | --- | --- |
-| Open | `Blue - title-check.blue` | false |
-| Add Marker, then cancel the close sheet | `Blue - title-check.blue - [modified]` | true at both steps |
-| Undo | `Blue - title-check.blue` | false |
-| Redo | `Blue - title-check.blue - [modified]` | true |
-| File → Save | `Blue - title-check.blue` | false |
-| File → New Project, Add Marker, Undo | `Blue - New Project - [UNSAVED PROJECT]` throughout | false, true, false |
+| Step                                    | Title                                               | Edited             |
+| --------------------------------------- | --------------------------------------------------- | ------------------ |
+| Open                                    | `Blue - title-check.blue`                           | false              |
+| Add Marker, then cancel the close sheet | `Blue - title-check.blue - [modified]`              | true at both steps |
+| Undo                                    | `Blue - title-check.blue`                           | false              |
+| Redo                                    | `Blue - title-check.blue - [modified]`              | true               |
+| File → Save                             | `Blue - title-check.blue`                           | false              |
+| File → New Project, Add Marker, Undo    | `Blue - New Project - [UNSAVED PROJECT]` throughout | false, true, false |
 
 Cancel left the original bytes intact. File → Save wrote Marker 1.
 After Undo, choosing Don't Save on close left the saved bytes intact.
@@ -4812,3 +4812,37 @@ and the three keyboard paths passed in the same rerun. In this checkout
 inventory test was filtered because the local examples tree contains
 additional untracked compositions. All 1,566 blue-data integration tests
 passed. No file format, dependency, licensing or audio protocol changes.
+
+### Focused Undo after idle settlement
+
+On macOS arm64 with the debug build from `ef7654ac6`, Computer Use opened a
+disposable saved Sine project. Appending x to Title and waiting for Rename
+project in Undo History settled the edit. Cmd+Z in Title restored the text,
+but the window stayed modified and Redo was unavailable. After another idle
+interval, focusing the history tab and pressing Cmd+Z restored x. Only the
+following Undo returned to clean. This also reproduced without changing zoom.
+
+Global Orchestra and Global Score each reproduced the problem with a single
+comment marker. Author returned to clean after one focused Undo and stayed
+clean on blur. The earlier Sine Phrase result covers a different editor.
+These checks used no playback or script execution and did not save the edits.
+
+### Native Mac panel routing and Score controls
+
+In the same isolated session, all 26 Window commands selected the named tab
+(9 Editors, 9 Properties, 5 Output and 3 REPL). All 16 mapped shortcuts
+worked from Title and the Score canvas across 30 transitions, omitting each
+starting panel’s shortcut to itself. The document stayed clean. Score also
+reopened after closing its tab. Capture permission became unavailable during
+the remaining close and reopen checks. Other closed states, populated content
+and screen-reader announcements still require separate checks.
+
+At 100%, Tab, Return, Space and Shift+Tab moved between and activated the
+three Score modes. Root opened its menu. Snap, Auto and the Ruler marker
+toggle worked and three project Undos restored clean state. At 200% the
+overflowing strip scrolled Ruler into view and Return opened it. Its focus
+outline met the divider. Reverse traversal reached Single Line and Score.
+With Title selected, Cmd+=, Cmd+Shift+=, Cmd+minus and Cmd+0 preserved the
+selection as the isolated zoom setting went from 100 to 110, 120, 110 and
+100 percent. These were automated native inputs. Physical keyboard and
+display timing checks remain open.
