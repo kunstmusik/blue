@@ -8,6 +8,8 @@ For current behavior, see the [workbench requirements](spec.md) and the [user gu
 
 ## Desktop text selection
 
+See also the [native macOS selection check after closing another window](#native-macos-recovery-and-editing-retest).
+
 On macOS at 100% app zoom and 2× display scale, compared Project Defaults in
 the historical Electron renderer and the Rust desktop from the working tree
 based on `f908f5dff`. Used disposable settings, no project, and the same
@@ -4440,6 +4442,14 @@ The [Open and Revert tests](../../../apps/blue/src/workbench/files_test/load_fai
 
 These checks exercise the fallback even on macOS. Native prompts, keyboard delivery, screen readers and screenshot comparisons remain separate. The probe reuses the existing test infrastructure without changing release layout or dependencies.
 
+#### Native macOS recovery and editing retest
+
+In the [January 2 Computer Use session](visual-audit.md#native-macos-panel-retest) at `fc6eb8384`, native Open on one malformed file showed Project Recovery Warning with the full path, mismatched tag and line 2, column 8. Return dismissed OK and preserved the original project. Native batch continuation remains unverified.
+
+After a Title edit, replacing the disposable project's disk contents with the same malformed XML and choosing Revert with Tab and Return produced Project Warning with the operation, path and diagnostic. Space left this native warning open. Return dismissed it. The modified title, edited text, Undo label and malformed bytes survived. After restoring the original bytes, Undo, Redo and a fresh Revert succeeded and history cleared.
+
+In separate cases, appended `x` to Title or entered `;` in empty Global Orchestra, Global Score and Tables. After the named Undo command appeared, Cmd+Z restored the original value and clean title with Undo disabled and the corresponding Redo available. Shift+Cmd+Z reapplied one change. Undoing again and selecting Undo History left the project clean. After closing a read-only window, Cmd+A in the surviving editable project's Author field showed white text on cobalt. These checks did not exercise the same-update observer race or opcode lookup.
+
 ## Phase 386 Layout recovery diagnostics
 
 Rejected panel and shared window layouts stay intact on disk across automatic saves and quit. Recovery uses a notice from the owning workbench. Resetting from another window clears or narrows that notice without overwriting unrelated profiles. Review identified stale notices and clipping at maximum zoom. At 1280×720 and 300% the original notice content measured 1,344 units for layouts and 1,008 for recovered floating panels. Both instructions now fit at full Body size, with room for the card inset. All 45 focused tests passed. The final integrated run passed 3,026 with 288 opt-in cases ignored. Native display comparisons remain open.
@@ -4844,6 +4854,8 @@ additional untracked compositions. All 1,566 blue-data integration tests
 passed. No file format, dependency, licensing or audio protocol changes.
 
 ### Focused Undo after idle settlement
+
+See the [native macOS retest of four focused editors](#native-macos-recovery-and-editing-retest).
 
 On macOS arm64 with the debug build from `ef7654ac6`, Computer Use opened a
 disposable saved Sine project. Appending x to Title and waiting for Rename

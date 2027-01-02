@@ -165,3 +165,13 @@ At 900 × 650 the [populated command test](../../../apps/blue/src/workbench/regi
 The [Missing Audio case](../../../apps/blue/src/workbench/missing_audio/tests.rs) stages a replacement and presses Escape at 120%. Keep Editing has focus. After resizing to 480 × 720 and zooming to 200%, both named actions fit inside the decision in separate rows. Tab moves to Discard Changes. Escape closes only the decision and retains the staged replacement. The original pointer decisions still run at 900 × 650 and 100%.
 
 Seven targeted cases passed on Apple silicon. A clean checkout with the desktop changes passed 3,042 ordinary tests with 295 ignored. The GPUI harness simulated key input, pointer, layout and accessibility activation. It cannot establish native screen-reader announcements or physical keyboard and display behavior.
+
+## Native macOS panel retest
+
+Computer Use drove the local arm64 debug build at `fc6eb8384` on January 2, 2027. For the panel sweep, the dark window had a 1200 × 801 content area at 2× display scale and 120% app zoom. The [saved sine fixture](../../../rust/fixtures/sine.blue) used a disposable profile.
+
+- Closed each of 26 panels and checked its tab was absent before reopening it. All nine Editors, nine Properties, five Output and three REPL panels returned with one selected tab of the expected name. The 16 mapped shortcuts and ten remaining Window menu actions left the project clean. Some hover-only close buttons needed a second click. No scripts ran and playback stayed off.
+- On a blank and a saved project at 120%, clicked Score, pressed Tab, Return, Tab and Space, then Shift-Tab twice and Return. Single Line, Multi Line and Score each became the sole selected mode in turn. Undo and Redo stayed disabled on the saved project.
+- At 300%, six Tabs from Score reached Ruler. Return opened its menu and Escape dismissed it. The focus outline touched the right boundary. The [hidden selected tab](evidence.md#revealing-the-selected-tab-after-zoom) illustrates why selection in the accessibility tree alone cannot establish visibility.
+
+These observations cover native menu and keyboard routing with automated input. Physical keys, VoiceOver announcements, comprehensive panel contents and the post-fix 300% appearance remain separate checks.
