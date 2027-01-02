@@ -4537,6 +4537,58 @@ OpenSpec and whitespace checks passed. Native Windows, installed Linux,
 and matched Electron and GPUI screenshots remain unverified. The read-only
 preview keeps its explicit suffix. No platform or packaging dependency changed.
 
+## Compatibility warning toast
+
+On macOS arm64, compared the Rust debug build based on `5d9f5f082`
+with that revision's historical Electron renderer. The fixture was a copy
+of sine.blue with a redundant 960 PPQ declaration, titled Blue Projects
+Skill Example. The Electron comparison rendered the actual Sonner
+component with the listener's message and a stub action in Chromium.
+The listener and project load suites covered the actual Electron action
+and replacement behavior (125 tests). This was a component comparison,
+not a full Electron project launch.
+
+At 1200×801 content, 100% zoom, dark theme and 2× scale, the native Mac
+capture showed the Score tabs directly below the transport. The former
+28-point strip was gone. Both cards appeared at bottom right with a
+warning triangle, title, count and details location. Blue uses Kit's
+bordered popover, outlined icon, bold Headline and a separate Callout
+action below the Body. Sonner places a light button alongside wrapped
+text. The extra line in Blue leaves more width for the message and for
+zooming. Clean loads stay quiet. Computer Use confirmed automatic
+dismissal with Output still minimized, then reopened the same disposable
+project and activated View Messages. Output selected Project Messages (1).
+
+Independent review prompted the explicit bottom-right placement, a
+replacement test that keeps the old toast visible until Revert, and
+compact text for short windows. Eight focused checks passed, including
+identical clean and warned Score geometry through timeout, activation
+after the slide-in, an independent engine log, rejected stale actions
+and a clickable button at 480×360 and 300%. At 900×650 and 120%, the
+Electron capture was compared against simulated GPUI layout checks only.
+A matched native constrained capture and installed Linux and Windows
+checks remain unverified. Run the Linux packaged input check on private
+X11 to confirm the new direct Output path after the toast expires.
+
+Desktop tests passed (3,081 passed, 300 ignored). The factory catalog
+test was excluded because of a local untracked demo directory in examples.
+The debug package probe, formatting, both Clippy configurations and 73
+Python checks passed. No dependencies or project data changed.
+
+## macOS Project Messages copy
+
+On macOS arm64 at `5d9f5f082`, an isolated debug app opened a disposable
+project with a redundant PPQ declaration. Computer Use selected part of
+the P-PPQ warning and a range crossing a line break, then selected all
+with Cmd+A. After Cmd+C an AppKit text view received the exact expected
+15, 66 and 171 characters. An early external test helper failed to
+restore the original clipboard. The repeat used fresh pasteboard items
+and restored the test text. Use a disposable clipboard for these checks.
+
+The opt-in rolling Csound test passed with null audio and simulated
+input. Physical keyboard and pointer testing of a live engine log and
+Windows native clipboard testing remain separate.
+
 ## Desktop build identification
 
 On Apple silicon, starting from `5ad3bbf932ea`, a disposable Cargo fixture

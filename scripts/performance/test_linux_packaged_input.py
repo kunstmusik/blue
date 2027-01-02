@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 spec = importlib.util.spec_from_file_location(
     "probe", Path(__file__).with_name("linux-packaged-input.py"))
@@ -114,9 +114,13 @@ class InputTests(unittest.TestCase):
             self.assertEqual(keys.call_count, 2)
 
     def test_clipboard_requires_both_the_selected_range_and_the_complete_message(self):
+        def color(x, y):
+            return "e9b36e" if (x, y) == (100, 645) else "1a1a2e"
+
         for full in ["warning · P-PPQ", probe.WARNING + "\n", probe.WARNING]:
-            with (patch.object(probe, "click"), patch.object(probe, "X"),
-                  patch.object(probe, "screen", return_value=lambda x, y: "1a1a2e"),
+            events = Mock()
+            with (patch.object(probe, "click", events.click), patch.object(probe, "X", events.X),
+                  patch.object(probe, "screen", return_value=color),
                   patch.object(probe, "clipboard", side_effect=[None, "warning · P-PPQ", full]),
                   patch.object(probe, "wait",
                                lambda _, check, label: probe.require(check(), label))):
@@ -125,6 +129,28 @@ class InputTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, "complete project warning"):
                         probe.copy_warning(None)
+            self.assertEqual(events.mock_calls, [
+                call.X("key", "ctrl+shift+o"),
+                call.click(113, 620),
+                call.X("mousemove", "11", "647", "mousedown", "1", "mousemove", "129", "647",
+                       "sleep", "0.12", "mouseup", "1"),
+                call.X("key", "ctrl+c"),
+                call.X("key", "ctrl+a", "ctrl+c"),
+            ])
+
+    def test_copy_waits_for_project_messages_to_paint(self):
+        def engine_color(x, y):
+            return "6b9ee8" if (x, y) == (100, 645) else "1a1a2e"
+
+        with (patch.object(probe, "click"), patch.object(probe, "X") as keys,
+              patch.object(probe, "screen", return_value=engine_color),
+              patch.object(probe, "clipboard") as clipboard,
+              patch.object(probe, "wait",
+                           lambda _, check, label: probe.require(check(), label))):
+            with self.assertRaisesRegex(ValueError, "Project Messages text"):
+                probe.copy_warning(None)
+            keys.assert_called_once_with("key", "ctrl+shift+o")
+            clipboard.assert_not_called()
 
     def test_each_case_uses_an_isolated_project_and_collects_its_own_failure(self):
         paths = []

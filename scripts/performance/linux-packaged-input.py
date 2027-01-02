@@ -144,9 +144,19 @@ def clipboard():
     return result.stdout.decode() if result.returncode == 0 else None
 
 
+def warning_painted(color):
+    # The first line is gold, with antialiased pixels against the Output background.
+    pixels = (color(x, y) for y in range(640, 654) for x in range(11, 130))
+    return any("c0" <= pixel[:2] and "90" <= pixel[2:4] and pixel[4:] <= "90"
+               for pixel in pixels)
+
+
 def copy_warning(app):
-    click(205, 162)  # View Messages
-    wait(app, lambda: screen()(301, 620) == "1a1a2e", "Output header")
+    X("key", "ctrl+shift+o")
+    # The bottom dock keeps its extent when the Score above it changes height.
+    wait(app, lambda: screen()(301, 620) == "1a1a2e", "Output controls")
+    click(113, 620)  # Project Messages, beside Engine
+    wait(app, lambda: warning_painted(screen()), "Project Messages text")
     require(clipboard() is None, "expected a fresh private clipboard")
     X("mousemove", "11", "647", "mousedown", "1", "mousemove", "129", "647",
       "sleep", "0.12", "mouseup", "1")

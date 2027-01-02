@@ -5307,13 +5307,19 @@ The desktop SHALL support a dedicated noninteractive package probe that requires
 
 ### Requirement: Document-scoped project load messages
 
-The desktop SHALL show a nonmodal count of successful load compatibility warnings and offer View Messages to reveal a separately copyable Project Messages view in Output. It SHALL preserve these warnings for the loaded document independently of engine text, notices and generation diagnostics.
+The desktop SHALL show a single transient warning toast with the compatibility warning count on a successful load and offer View Messages to reveal a separately copyable Project Messages view in Output. It SHALL preserve these warnings for the loaded document independently of engine text, notices and generation diagnostics.
 
 #### Scenario: Migrated or recovered project
 
 - **WHEN** a project or accepted recovery copy loads with compatibility warnings
-- **THEN** the owning window displays the count without taking focus or opening a competing prompt
+- **THEN** the owning window displays the count without taking focus, resizing the workspace or opening Output automatically
 - **AND** View Messages reveals the warnings with their diagnostic details
+
+#### Scenario: Toast expires
+
+- **WHEN** the warning notification expires or is dismissed
+- **THEN** the Score stays in place and the warnings and their count remain available in Output
+- **AND** ordinary edits, zoom and layout changes do not repeat the notification
 
 #### Scenario: Independent logs
 

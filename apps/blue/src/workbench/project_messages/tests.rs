@@ -23,8 +23,84 @@ fn click(view: &mut VisualTestContext, button: &'static str) {
     view.run_until_parked();
 }
 
+fn warning_action(view: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+    // Wait for Kit's slide-in before hit testing the button.
+    view.executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    view.run_until_parked();
+    let action = view.debug_bounds("view-project-messages").unwrap();
+    let viewport = view.update(|w, _| w.viewport_size());
+    assert!(
+        action.left() >= px(0.)
+            && action.top() >= px(0.)
+            && action.right() <= viewport.width
+            && action.bottom() <= viewport.height,
+        "{action:?} outside {viewport:?}"
+    );
+    action
+}
+
 fn clipboard(cx: &TestAppContext) -> String {
     cx.read(|cx| cx.read_from_clipboard().unwrap().text().unwrap())
+}
+
+#[gpui::test]
+fn warning_toast_leaves_score_in_place_and_output_available_after_expiry(cx: &mut TestAppContext) {
+    use gpui::component::WindowExt;
+    let (_clean, _, mut clean) = open_score(cx, SINE, true);
+    let (_with_warning, _, mut view) =
+        crate::test_support::open_score_in_app(cx, &migrated(), true);
+    let layout = |view: &mut VisualTestContext| {
+        [
+            "score-toolbar",
+            "timeline-block-0-0-0",
+            "timeline-header-scroll",
+        ]
+        .map(|selector| {
+            view.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector}"))
+        })
+    };
+    assert!(clean.debug_bounds("project-load-warning").is_none());
+    assert_eq!(layout(&mut clean), layout(&mut view));
+    let before = layout(&mut view);
+    let action = warning_action(&mut view);
+    assert!(
+        action.left() > px(650.) && action.top() > px(460.),
+        "{action:?}"
+    );
+    assert!(view.debug_bounds("project-messages").is_none());
+    view.update(|w, cx| assert_eq!(w.notifications(cx).len(), 1));
+    view.executor()
+        .advance_clock(std::time::Duration::from_secs(7));
+    view.run_until_parked();
+    assert!(view.debug_bounds("project-load-warning").is_none());
+    assert_eq!(layout(&mut view), before);
+    view.dispatch_action(crate::AddMarker);
+    view.dispatch_action(crate::zoom::ZoomIn);
+    view.run_until_parked();
+    view.update(|w, cx| assert!(w.notifications(cx).is_empty()));
+    view.dispatch_action(crate::ShowOutput);
+    view.run_until_parked();
+    click(&mut view, "Project Messages");
+    click(&mut view, "copy-project-messages");
+    assert!(clipboard(cx).contains("P-PPQ"));
+}
+
+#[gpui::test]
+fn warning_fits_at_maximum_zoom_in_a_minimum_window(cx: &mut TestAppContext) {
+    let (_dir, _, mut view) = open_score(cx, &migrated(), true);
+    view.simulate_resize(size(px(480.), px(360.)));
+    for _ in 0..20 {
+        view.dispatch_action(crate::zoom::ZoomIn);
+    }
+    view.run_until_parked();
+    assert_eq!(cx.read(crate::zoom::percent), 300);
+    warning_action(&mut view);
+    let content = view.debug_bounds("project-load-warning").unwrap();
+    assert!(content.top() >= px(0.), "{content:?}");
+    click(&mut view, "view-project-messages");
+    assert!(view.debug_bounds("project-messages").is_some());
 }
 
 #[gpui::test]
@@ -36,6 +112,7 @@ fn duplicate_bsb_identity_repair_is_visible_in_project_messages(cx: &mut TestApp
     .replacen(r#"uniqueId="tone""#, r#"uniqueId="amount""#, 1);
     let (_dir, _shell, mut view) = open_score(cx, &xml, true);
     assert!(cx.pending_prompt().is_none());
+    warning_action(&mut view);
     click(&mut view, "view-project-messages");
     click(&mut view, "copy-project-messages");
     let text = clipboard(cx);
@@ -72,6 +149,7 @@ fn project_messages_keep_compatibility_warnings_separate_at_zoom(cx: &mut TestAp
     view.dispatch_action(crate::zoom::ZoomIn);
     view.dispatch_action(crate::zoom::ZoomIn);
     view.run_until_parked();
+    warning_action(&mut view);
     click(&mut view, "view-project-messages");
     assert!(view.debug_bounds("project-messages").is_some());
     assert!(view.debug_bounds("output-clear").is_none());
@@ -122,6 +200,7 @@ fn recovery_messages_are_local_and_failed_loads_do_not_advertise_warnings(cx: &m
     let (_, mut failed) = open(cx, Input::from(failed));
     assert!(failed.debug_bounds("project-error").is_some());
     assert!(failed.debug_bounds("view-project-messages").is_none());
+    warning_action(&mut recovered);
     click(&mut recovered, "view-project-messages");
     click(&mut recovered, "copy-project-messages");
     assert_eq!(clipboard(cx), warnings);
@@ -142,13 +221,20 @@ fn revert_replaces_messages_only_on_success_and_rejects_late_reveal(cx: &mut Tes
     assert!(cx.pending_prompt().unwrap().1.contains("Could not revert"));
     cx.simulate_prompt_answer("OK");
     view.run_until_parked();
-    click(&mut view, "view-project-messages");
+    // Leave the toast active so replacement must remove it, even when
+    // the old Workbench remains alive through another reference.
+    view.dispatch_action(crate::ShowOutput);
+    view.run_until_parked();
+    click(&mut view, "Project Messages");
     assert!(view.debug_bounds("project-messages").is_some());
+    assert!(view.debug_bounds("view-project-messages").is_some());
     std::fs::write(file, SINE).unwrap();
     view.dispatch_action(crate::RevertProject);
     view.run_until_parked();
     crate::prompt::answer_revert(&mut view, true);
-    view.update(|window, cx| old.update(cx, |s, cx| s.view_project_messages(window, cx)));
+    view.update(|window, cx| assert!(!old.update(cx, |s, cx| s.view_project_messages(window, cx))));
+    view.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
     view.run_until_parked();
     assert!(view.debug_bounds("view-project-messages").is_none());
     assert!(view.debug_bounds("project-messages").is_none());
@@ -172,8 +258,7 @@ fn rejected_mixer_edit_does_not_switch_the_output_view(cx: &mut TestAppContext) 
     view.run_until_parked();
     view.update(|window, cx| {
         shell.update(cx, |s, cx| {
-            assert!(s.load_warning_count(cx) > 0);
-            s.view_project_messages(window, cx);
+            assert!(!s.view_project_messages(window, cx));
             let pane = s.pane_for(PanelKey::Output, cx).unwrap();
             let output = pane
                 .read(cx)

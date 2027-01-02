@@ -267,7 +267,7 @@ fn project_opens_with_warnings_without_starting_audio(cx: &mut TestAppContext) {
     assert!(preview.csd().unwrap().contains("i1\t0.0\t2\t440\t0.2"));
     let (shell, cx) = open_input(cx, input);
     cx.run_until_parked();
-    assert!(cx.debug_bounds("project-diagnostics").is_some());
+    assert!(cx.debug_bounds("project-load-warning").is_some());
     assert!(cx.debug_bounds("syntax-status").is_none());
     cx.update(|window, cx| assert!(window.is_action_available(&crate::ToggleCsd, cx)));
     cx.update(|_, cx| assert_eq!(shell.read(cx).player.read(cx).status(), "Ready"));

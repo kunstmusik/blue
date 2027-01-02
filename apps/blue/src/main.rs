@@ -555,6 +555,7 @@ fn replace_document_content(next: AnyView, window: &mut Window, cx: &mut App) {
         retired
     });
     if let Ok(retired) = retired.downcast::<Workbench>() {
+        Workbench::dismiss_load_warning(window, cx);
         // Revert can replace the content from inside an update of the old Workbench.
         cx.defer(move |cx| {
             retired.update(cx, |retired, cx| {

@@ -63,11 +63,7 @@ impl Workbench {
                 px(0.)
             }
         };
-        let (body_height, rail) = dock_height_and_rail_size(
-            viewport,
-            rem,
-            self.project_message_height(viewport.height, rem, cx),
-        );
+        let (body_height, rail) = dock_height_and_rail_size(viewport, rem);
         let width = (viewport.width
             - rail_extent(DockPlacement::Left, rail.width)
             - rail_extent(DockPlacement::Right, rail.width))

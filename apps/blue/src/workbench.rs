@@ -945,6 +945,7 @@ impl Workbench {
             if Self::owns_window(window, cx)
                 && let Some(Some(root)) = window.root::<component::Root>()
             {
+                this.notify_load_warnings(window, cx);
                 // A first project is active even before its window has focus, and
                 // a project that replaces the active one takes its place.
                 let host = window.window_handle();
@@ -2527,7 +2528,6 @@ impl Render for Workbench {
             el.child(crate::menus::row_with_preview(window, cx, checks, preview))
         })
         .child(self.transport_bar(transport::Layout::new(window), cx))
-        .children(self.project_messages(window, cx))
         .child(
             self.rail_layout(
                 self.edge_drop_targets(
