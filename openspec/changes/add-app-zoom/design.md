@@ -4,6 +4,17 @@ Use the [Electron zoom specification](../../../specs/061-app-zooming/spec.md) at
 
 For remaining acceptance, capture the same project in both apps at matched scale, zoom and window size using the keyboard and display cases in [the evidence](evidence.md). Physical display and latency results are still pending.
 
+## Blue Live source at high zoom
+
+The [existing comparison](../../../apps/blue/audit/control-boundaries.md)
+covers idle Live Space at 100% and 120%. At 200%, preserve the grid,
+the Callout caption and two Body lines of editable source. Let the bottom
+inset shrink when the pane reaches its minimum, so scrolling to the end
+can expose the caption and source together. The outer pane still owns
+scrolling. No changes to the project, typing groups, playback, zoom
+settings or dependencies. This is an original GPL-3.0-or-later fix to
+the existing Rust layout.
+
 ## Context
 
 The [locked dependencies](../../../apps/blue/Cargo.lock) include gpui-kit 1.0.0 with default gpui-pre. The locked gpui 0.3.0 `src/window.rs` setter only assigns the window rem size. In gpui-component 1.0.0 `src/root.rs`, WindowStateHost::prepare writes it again from the theme font size. An override applied only once is overwritten during the next preparation. In `src/theme/mod.rs`, Theme::update synchronizes base tokens and requests a refresh across windows. GPUI `src/app.rs` queues that refresh. Measure completion at layout and paint. The pinned theme starts at 16 px for the UI and 13 px for monospace. Capture the active theme's actual values, including user overrides. GPUI's display scale override is test-only and device scale remains the platform's responsibility.

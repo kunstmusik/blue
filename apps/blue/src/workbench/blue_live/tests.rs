@@ -881,7 +881,10 @@ fn live_source_editor_fits_and_scrolls_at_high_zoom(cx: &mut TestAppContext) {
         let space = view.debug_bounds("blue-live-space").unwrap();
         let editor = view.debug_bounds("blue-live-score-editor").unwrap();
         assert!(
-            editor.is_contained_within(&space),
+            editor.left() >= space.left()
+                && editor.top() >= space.top()
+                && editor.right() <= space.right()
+                && editor.bottom() <= space.bottom(),
             "{editor:?} in {space:?}"
         );
         assert!(view.debug_bounds("blue-live-apply-text").is_none());
@@ -905,14 +908,48 @@ fn live_source_editor_fits_and_scrolls_at_high_zoom(cx: &mut TestAppContext) {
     }
     view.run_until_parked();
     assert_eq!(cx.read(zoom::percent), 200);
-    let space = view.debug_bounds("blue-live-space").unwrap();
-    view.simulate_event(gpui::ScrollEvent {
-        position: space.origin + point(px(2.), px(2.)),
-        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-2000.))),
-        ..Default::default()
-    });
-    view.run_until_parked();
+    let scroll = |view: &mut VisualTestContext, delta| {
+        let space = view.debug_bounds("blue-live-space").unwrap();
+        view.simulate_event(gpui::ScrollEvent {
+            position: space.origin + point(px(2.), px(2.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            ..Default::default()
+        });
+        view.run_until_parked();
+    };
+    scroll(&mut view, -2000.);
     check_editor(&mut view);
+    scroll(&mut view, 2000.);
+
+    // Exercise a viewport that fits the minimum editor with very little room
+    // left for padding, independently of the platform's window chrome.
+    let chrome = px(650.) - view.debug_bounds("blue-live-space").unwrap().size.height;
+    view.simulate_resize(size(px(900.), chrome + px(123.5)));
+    view.run_until_parked();
+    let space = view.debug_bounds("blue-live-space").unwrap();
+    assert!(
+        (px(122.5)..=px(124.5)).contains(&space.size.height),
+        "{space:?}"
+    );
+    assert!(
+        view.debug_bounds("blue-live-score-editor")
+            .unwrap()
+            .bottom()
+            > space.bottom()
+    );
+    scroll(&mut view, -2000.);
+    check_editor(&mut view);
+    cx.read(|cx| {
+        let live = panel.read(cx);
+        let input = live.score.as_ref().unwrap().input.read(cx);
+        let caret = input.prepaint_caret_geometry().unwrap();
+        let bounds = caret.input_bounds();
+        assert!(bounds.size.height >= caret.line_height() * 2., "{caret:?}");
+        assert!(
+            bounds.is_contained_within(&space),
+            "{bounds:?} in {space:?}"
+        );
+    });
 }
 
 #[gpui::test]

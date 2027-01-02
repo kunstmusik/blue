@@ -2,6 +2,31 @@
 
 Checked December 18, 2026 on macOS with the [locked GPUI app](../../../apps/blue/Cargo.lock). The [design](design.md) records the Electron reference and the GPUI 0.3.0 and GPUI Kit 1.0.0 sources. This change uses existing dependencies and assets under the [app's recorded licenses](../../../apps/blue/README.md#provenance).
 
+## Blue Live source at 200%
+
+In [Develop on ef7654ac6](https://github.com/kunstmusik/blue/actions/runs/53239073941),
+the [Linux](https://github.com/kunstmusik/blue/actions/runs/53239073941/job/164869868519)
+and [Windows](https://github.com/kunstmusik/blue/actions/runs/53239073941/job/164869868413)
+headless checks both measured a 122 px editor at y=428 inside a 123.5 px
+viewport starting at y=438.5. At the end of the scroll, 12 px of bottom
+padding displaced the first 10.5 px of the editor. A macOS simulation
+reproduced the same clipping with 124 px of available height.
+
+Keep the existing 1200×768 and 900×650 cases. The additional regression
+uses measured window chrome to leave 123.5 px of Live Space at 200%.
+It scrolls from outside the visible editor and checks all four edges.
+A coincident bottom edge is valid. GPUI's point containment excludes
+the bottom edge, so the test compares the rectangle boundaries directly.
+Independent review also called for verifying the actual source viewport
+against two rendered line heights. These are simulated layout checks.
+The earlier matched screenshots cover the idle grid, and a matched
+native 200% capture of the occupied editor remains unverified.
+
+All 38 Blue Live checks passed on macOS arm64 with the locked desktop
+toolchain. This includes the 50% script editor test and the short 200%
+case with the caption and the two-line source viewport both contained.
+The test uses the same prepaint measurements as the 50% case.
+
 ## Ownership and geometry
 
 - [App state](../../../apps/blue/src/zoom.rs) owns the validated percentage and the unscaled UI and monospace sizes. Install after theme initialization and before opening any roots. A command computes both sizes from the baselines. The theme observer adopts externally changed sizes and ignores its own updates. Kit prepares each window's rem from that theme on every frame. Device scale, host window bounds and native OS prompts remain platform-owned.

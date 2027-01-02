@@ -454,7 +454,12 @@ impl BlueLive {
         cx.notify();
     }
 
-    fn editor(&self, draft: &Draft, code: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn editor(
+        &self,
+        draft: &Draft,
+        code: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + Styled + use<> {
         let source = draft.input.entity_id();
         let stale = self.stale_source(draft, cx);
         let caption = if code {
@@ -612,27 +617,29 @@ impl BlueLive {
 
     pub(super) fn score_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         const PADDING: f32 = 6.;
-        // Yield space to the wrapped toolbar and minimum grid before scrolling
-        // Live Space. Keep the caption, two lines of source.
-        let scalable = 2. * PADDING
-            + TextRole::Callout.line_height()
-            + EDITOR_GAP
-            + 2. * TextRole::Body.line_height();
-        // The top rule, wrapper and Kit input borders and padding stay in pixels.
-        let fixed = px(1.) + (px(2.) + InputSize::default().input_py()) * 2.;
-        let minimum = unit(scalable).to_pixels(window.rem_size()) + fixed;
+        // Keep the caption and two source lines as the pane shrinks.
+        let scalable =
+            TextRole::Callout.line_height() + EDITOR_GAP + 2. * TextRole::Body.line_height();
+        // The wrapper and Kit input borders and padding stay in pixels.
+        let fixed = (px(2.) + InputSize::default().input_py()) * 2.;
+        let editor_minimum = unit(scalable).to_pixels(window.rem_size()) + fixed;
+        let pane_minimum = editor_minimum + unit(PADDING).to_pixels(window.rem_size()) + px(1.);
         self.score.as_ref().map(|draft| {
             div()
                 .flex()
                 .flex_col()
                 .h(unit(158.))
-                .min_h(minimum)
+                .min_h(pane_minimum)
                 .flex_initial()
                 .border_t_1()
                 .border_color(rgb(palette::SURFACE_EDGE))
                 .bg(rgb(palette::SURFACE))
-                .p(unit(PADDING))
-                .child(self.editor(draft, false, cx))
+                .px(unit(PADDING))
+                .pt(unit(PADDING))
+                .child(self.editor(draft, false, cx).min_h(editor_minimum))
+                // Yield the bottom inset so scrolling to the end can reveal
+                // the whole editor in a viewport as short as the editor itself.
+                .child(div().h(unit(PADDING)).min_h_0().flex_initial())
                 .into_any_element()
         })
     }
