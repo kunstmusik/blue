@@ -71,7 +71,7 @@ class SustainedTests(unittest.TestCase):
         app = Mock(pid=42)
         app.poll.return_value = None
         app.wait.return_value = 0
-        title = "sine.blue  —  Blue"
+        title = "Blue - sine.blue"
         marked, empty = project(True), project(False)
         presses = []
 
@@ -82,7 +82,8 @@ class SustainedTests(unittest.TestCase):
                 if args[0] == "ctrl+shift+w":
                     title = "Blue"
                 elif args[0] != "ctrl+q":
-                    title = "sine.blue *  —  Blue" if "*" not in title else "sine.blue  —  Blue"
+                    title = ("Blue - sine.blue" if title.endswith("[modified]")
+                             else "Blue - sine.blue - [modified]")
             return title if action == "getwindowname" else "42"
 
         globals_ = driver.WORKLOAD["trial"].__globals__

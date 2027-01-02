@@ -792,13 +792,11 @@ impl Workbench {
             let edited = self.competing_project_draft(cx)
                 || editor.pending(cx)
                 || editor.history().is_some_and(|h| h.dirty());
-            let title = (!cfg!(target_os = "macos")).then(|| editor.window_title(edited));
+            let title = editor.window_title(edited);
             let update = |window: &mut Window, cx: &mut App| {
                 window.set_window_edited(edited);
-                if let Some(title) = &title
-                    && crate::window_frame::title(window, cx).as_ref() != title.as_str()
-                {
-                    crate::window_frame::set_title(window, cx, title);
+                if crate::window_frame::title(window, cx).as_ref() != title.as_str() {
+                    crate::window_frame::set_title(window, cx, &title);
                 }
             };
             if window.window_handle() == self.main_window {

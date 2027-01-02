@@ -45,6 +45,7 @@ class ZoomTests(unittest.TestCase):
             digest = zoom.ROLLBACK["digest"](image)
             level = None
             launches = []
+            titles = []
 
             @contextmanager
             def opened(launcher, env, path):
@@ -82,13 +83,14 @@ class ZoomTests(unittest.TestCase):
             row = {"launches": []}
             with (patch.dict(os.environ, XDG_CONFIG_HOME=folder),
                   patch.object(Path, "cwd", return_value=root),
-                  patch.dict(zoom.ROLLBACK, opened=opened, focus=lambda *_: None),
+                  patch.dict(zoom.ROLLBACK, opened=opened, focus=lambda _, title: titles.append(title)),
                   patch.object(zoom, "X", key),
                   patch.object(zoom, "running_digest", lambda pid: zoom.ROLLBACK["digest"](image)),
                   patch.object(zoom, "flag_pixels", pixels),
                   patch.object(zoom.time, "sleep"),
                   patch.object(zoom.time, "monotonic", side_effect=range(10000))):
                 zoom.sequence(image, count, digest, row)
+            self.assertEqual(titles, ["Blue - sine.blue - [modified]", "Blue - sine.blue"])
             return launches, row
 
     def test_seed_is_excluded_and_reset_survives_restart(self):

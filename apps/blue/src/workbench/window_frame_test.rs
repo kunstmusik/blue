@@ -140,7 +140,7 @@ fn every_window_without_desktop_frames_has_one_title_bar(cx: &mut TestAppContext
     let (_dir, shell, mut main) = open_score(cx, STUDY, true);
     assert!(main.debug_bounds("window-title").is_none());
     let mut main = decorate(cx, main.window_handle());
-    assert_framed(&mut main, "score.blue  —  Blue");
+    assert_framed(&mut main, "Blue - score.blue");
     // Docks are sized for the space below the title bar.
     main.update(|window, cx| {
         let measured = shell.read(cx).geometry.unwrap().0;

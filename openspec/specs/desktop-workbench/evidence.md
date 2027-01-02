@@ -4488,6 +4488,55 @@ The [unmodified Debian payload](https://github.com/kunstmusik/blue/actions/runs/
 
 On Apple silicon, 14 prompt tests passed and the integrated suite passed 3,033 with 294 ignored. The Python suite includes five probe tests. Keep engine text, physical input, native sheets and non-X11 environments separate.
 
+### macOS project close keyboard check
+
+Steven added a marker in a disposable copy of sine.blue on an unlocked
+Apple silicon Mac. The debug build reported 7f0307a09fff and included
+the changes committed as ee9e06d72. Closing the window opened a native
+Save sheet with no visible default. Return on the first sheet and Space
+on a fresh sheet took no action. Escape after Space dismissed the sheet.
+The project remained open. The close button reported `AXEdited = true`
+while the title still read `close-check.blue  —  Blue`. Steven could not
+see a modified indicator. The original file still matched the fixture
+byte for byte and the recovery copy contained Marker 1. This confirms
+the edited state independently of the visibility of the native mark.
+
+### Project title and native edited state
+
+Apple silicon, debug build from ee9e06d7271a with the title changes.
+macOS Accessibility drove native menus and the close button in isolated
+processes with separate profiles and disposable copies of sine.blue.
+The reported title and close button's `AXEdited` changed together.
+
+| Step | Title | Edited |
+| --- | --- | --- |
+| Open | `Blue - title-check.blue` | false |
+| Add Marker, then cancel the close sheet | `Blue - title-check.blue - [modified]` | true at both steps |
+| Undo | `Blue - title-check.blue` | false |
+| Redo | `Blue - title-check.blue - [modified]` | true |
+| File → Save | `Blue - title-check.blue` | false |
+| File → New Project, Add Marker, Undo | `Blue - New Project - [UNSAVED PROJECT]` throughout | false, true, false |
+
+Cancel left the original bytes intact. File → Save wrote Marker 1.
+After Undo, choosing Don't Save on close left the saved bytes intact.
+On a fresh copy, choosing Save on close wrote exactly Marker 1. Both
+last-window closes exited with status 0 before the automation could
+query the retired windows. Process status and disk contents verified
+each outcome. These are automated observations, separate from the
+physical keyboard observations above.
+
+Seven focused desktop tests passed. The desktop suite passed 3,079 with
+300 ignored and one filtered out because an untracked local demo is
+outside the factory example catalog. The Electron title and save-state
+reference suites passed 20 tests. All 72 performance script tests passed,
+including the Linux rollback checks. Independent review identified the
+beta.8 replay instructions still pointing to the new driver. The guide
+now pins the old driver and its fixture, verified through argument parsing.
+Formatting, both desktop Clippy configurations, debug build, package probe,
+OpenSpec and whitespace checks passed. Native Windows, installed Linux,
+and matched Electron and GPUI screenshots remain unverified. The read-only
+preview keeps its explicit suffix. No platform or packaging dependency changed.
+
 ## Desktop build identification
 
 On Apple silicon, starting from `5ad3bbf932ea`, a disposable Cargo fixture

@@ -79,6 +79,35 @@ fn key(view: &mut VisualTestContext, suffix: &str) {
 }
 
 #[gpui::test]
+fn project_title_tracks_marker_through_cancelled_close_history_and_save(cx: &mut TestAppContext) {
+    let (_dir, _, mut view) = crate::test_support::open_score(cx, crate::test_support::SINE, true);
+    let clean = "Blue - score.blue";
+    let modified = "Blue - score.blue - [modified]";
+    assert_eq!(view.window_title().unwrap(), clean);
+    view.dispatch_action(crate::AddMarker);
+    view.run_until_parked();
+    assert_eq!(view.window_title().unwrap(), modified);
+    key(&mut view, "w");
+    answer(&mut view, "Cancel");
+    assert_eq!(view.window_title().unwrap(), modified);
+    key(&mut view, "z");
+    assert_eq!(view.window_title().unwrap(), clean);
+    key(&mut view, "shift-z");
+    assert_eq!(view.window_title().unwrap(), modified);
+    key(&mut view, "s");
+    assert_eq!(view.window_title().unwrap(), clean);
+}
+
+#[gpui::test]
+fn read_only_project_title_identifies_the_preview(cx: &mut TestAppContext) {
+    let (_dir, _, mut view) = crate::test_support::open_score(cx, crate::test_support::SINE, false);
+    assert_eq!(
+        view.window_title().unwrap(),
+        "Blue - score.blue  ·  Read only"
+    );
+}
+
+#[gpui::test]
 fn revert_confirms_and_preserves_edits_on_stale_or_failed_reload(cx: &mut TestAppContext) {
     init(cx);
     let dir = tempfile::tempdir().unwrap();
@@ -196,7 +225,10 @@ fn welcome_new_project_saves_and_reopens_blank(cx: &mut TestAppContext) {
     let shell = workbench(&mut view);
     let new_project = project(cx, &shell);
     cx.read(|cx| assert_blank_project(new_project.read(cx)));
-    assert!(view.window_title().unwrap().contains("Untitled"));
+    assert_eq!(
+        view.window_title().unwrap(),
+        "Blue - New Project - [UNSAVED PROJECT]"
+    );
     assert!(view.document_path().is_none());
 
     key(&mut view, "s");
@@ -205,7 +237,7 @@ fn welcome_new_project_saves_and_reopens_blank(cx: &mut TestAppContext) {
     cx.simulate_new_path_selection(|_| Some(file.clone()));
     view.run_until_parked();
     assert_eq!(view.document_path().as_ref(), Some(&file));
-    assert!(view.window_title().unwrap().contains("Blank study.blue"));
+    assert_eq!(view.window_title().unwrap(), "Blue - Blank study.blue");
     let saved = fs::read_to_string(&file).unwrap();
     assert!(saved.contains("<arrangement/>"));
     assert!(!saved.contains("Sine Melody"));
@@ -433,7 +465,10 @@ fn playable_sample_saves_from_the_focused_editor(cx: &mut TestAppContext) {
     let (project, mut view) = launch(cx);
     install_recents(cx, &dir.path().join("recents"));
     assert!(cx.read(|cx| recents::paths(cx).is_empty()));
-    assert!(view.window_title().unwrap().contains("Untitled"));
+    assert_eq!(
+        view.window_title().unwrap(),
+        "Blue - New Project - [UNSAVED PROJECT]"
+    );
     assert_eq!(view.document_path(), None);
     cx.read(|cx| {
         let p = project.read(cx);
@@ -450,7 +485,7 @@ fn playable_sample_saves_from_the_focused_editor(cx: &mut TestAppContext) {
     let file = dir.path().join("First study.blue");
     assert_eq!(view.document_path().as_ref(), Some(&file));
     cx.read(|cx| assert_eq!(recents::paths(cx), std::slice::from_ref(&file)));
-    assert!(view.window_title().unwrap().contains("First study.blue"));
+    assert_eq!(view.window_title().unwrap(), "Blue - First study.blue");
     let saved = fs::read_to_string(&file).unwrap();
     let check = |dirty: bool| {
         cx.read(|cx| {
@@ -999,7 +1034,10 @@ fn quit_from_welcome_stops_at_cancelled_project(cx: &mut TestAppContext) {
         assert_eq!(cx.windows().len(), 2);
         assert!(p.read(cx).pending(cx));
     });
-    assert!(editor.window_title().unwrap().contains("Untitled"));
+    assert_eq!(
+        editor.window_title().unwrap(),
+        "Blue - New Project - [UNSAVED PROJECT]"
+    );
 }
 
 #[gpui::test]

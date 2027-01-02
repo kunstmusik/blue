@@ -118,7 +118,10 @@ fn empty_welcome_has_inactive_transport_and_new_opens_in_place(cx: &mut TestAppC
 
     click(&mut view, "welcome-new");
     assert_project(cx, handle, &mut view, None);
-    assert!(view.window_title().unwrap().contains("Untitled"));
+    assert_eq!(
+        view.window_title().unwrap(),
+        "Blue - New Project - [UNSAVED PROJECT]"
+    );
     assert!(cx.read(|cx| recents::paths(cx).is_empty()));
     assert!(!storage.exists());
 }

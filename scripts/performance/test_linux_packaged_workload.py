@@ -95,6 +95,11 @@ class LinuxWorkloadTests(unittest.TestCase):
     def test_process_and_thread_stat_counters(self):
         self.assertEqual(driver.cpu_ticks("42 (Blue ) ) S 1 2 3 4 5 6 7 8 9 10 11 12 13"), 23)
 
+    def test_window_name_keeps_whitespace_inside_the_output_line(self):
+        result = driver.subprocess.CompletedProcess([], 0, " Blue - sine.blue \n", "")
+        with patch.object(driver.subprocess, "run", return_value=result):
+            self.assertEqual(driver.xdotool("getwindowname", "42"), " Blue - sine.blue ")
+
     def test_fresh_cache_for_each_pair_and_no_other_shared_profile(self):
         caches = []
 
@@ -145,17 +150,17 @@ class LinuxWorkloadTests(unittest.TestCase):
         for command, keys in (("undo", ["ctrl+z", "ctrl+shift+z"]), ("save", [])):
             with self.subTest(command=command):
                 pressed = []
-                title = "sine.blue  —  Blue"
+                title = "Blue - sine.blue"
 
                 def xdotool(action, *args, **kwargs):
                     nonlocal title
                     if action == "key":
                         pressed.append(args[0])
                         title = {
-                            "ctrl+m": "sine.blue *  —  Blue",
-                            "ctrl+shift+z": "sine.blue *  —  Blue",
+                            "ctrl+m": "Blue - sine.blue - [modified]",
+                            "ctrl+shift+z": "Blue - sine.blue - [modified]",
                             "ctrl+shift+w": "Blue",
-                        }.get(args[0], "sine.blue  —  Blue")
+                        }.get(args[0], "Blue - sine.blue")
                     return title if action == "getwindowname" else "42"
 
                 app = Mock(pid=42)

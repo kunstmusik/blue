@@ -129,8 +129,8 @@ class FirstEditTests(unittest.TestCase):
                 return "Blue"
             # Marker title arrives before the flag. Redo title arrives after.
             if key == "ctrl+m" or (key == "ctrl+shift+z" and counts[key] >= 3):
-                return "sine.blue *  —  Blue"
-            return "sine.blue  —  Blue"
+                return "Blue - sine.blue - [modified]"
+            return "Blue - sine.blue"
 
         app = Mock(pid=42)
         app.poll.return_value = None

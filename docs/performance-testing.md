@@ -17,9 +17,16 @@ Record revision, hardware, power and display settings, toolchains, workload, war
 
 Use a disposable Linux session with Xvfb, xdotool and software Vulkan. Inspect the populated `sine.blue` framebuffer at 1200×900 and 100% zoom before timing. Record its CRC32 and marker pixel count using the [workload probe](../scripts/performance/linux-packaged-workload.py) before and after Ctrl+M, then confirm Undo and Redo return the same respective frames. The [beta.8 values](../openspec/specs/rust-development/evidence.md#phase-425-installed-first-edit) apply only to that calibrated environment. The driver expects zero and 44 marker pixels.
 
+Use the driver from the same revision as the build under test. The current
+driver expects `Blue - sine.blue - [modified]` after an edit. To reproduce
+the beta.8 measurement with its older asterisk title, extract the Phase 425
+driver and fixture into a temporary directory.
+
 ```sh
+replay=$(mktemp -d)
+git archive 0b367410d scripts/performance rust/fixtures/sine.blue | tar -x -C "$replay"
 export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
-python3 -I scripts/performance/linux-packaged-first-edit.py /opt/blue-beta/Blue \
+python3 -I "$replay/scripts/performance/linux-packaged-first-edit.py" /opt/blue-beta/Blue \
   --blocks 4 --clean-crc32 2915074429 --marked-crc32 2413311760 >first.jsonl
 ```
 

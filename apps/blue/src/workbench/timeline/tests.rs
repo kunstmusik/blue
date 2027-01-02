@@ -1501,16 +1501,15 @@ fn fractional_spacing_respects_shared_endpoints_and_visible_markers() {
 #[gpui::test]
 fn ruler_commits_pending_text_and_preserves_saved_title_on_undo(cx: &mut TestAppContext) {
     let (_dir, _, project, mut view) = setup(cx, TARGETS);
-    let clean = cx.read(|cx| project.read(cx).window_title(false));
     edit(&mut view, &project, "i1 0 2 660 0.2");
     let check_title = |view: &mut VisualTestContext, dirty| {
+        let expected = if dirty {
+            "Blue - score.blue - [modified]"
+        } else {
+            "Blue - score.blue"
+        };
         view.update(|window, cx| {
-            let p = project.read(cx);
-            assert_ne!(p.window_title(true), clean);
-            assert_eq!(
-                crate::window_frame::title(window, cx).as_ref(),
-                p.window_title(dirty && !cfg!(target_os = "macos")).as_str()
-            );
+            assert_eq!(crate::window_frame::title(window, cx).as_ref(), expected);
         })
     };
     assert!(cx.read(|cx| project.read(cx).pending(cx)));

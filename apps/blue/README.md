@@ -1775,8 +1775,12 @@ leave the sounding instrument unchanged. You can save first and apply later.
 **Modified** means the visible code differs from the version confirmed for
 this instrument in the current session. There is no audio badge or action
 while audio is off, during the first load, for an instrument the engine has
-never received, or when the code matches. The file's unsaved indicator is
-independent. Save keeps any audio difference. A fresh Play uses your latest edits.
+never received, or when the code matches. The window title tracks file changes independently.
+A saved project shows `Blue - study.blue`. An edit adds ` - [modified]`
+until you save or return to the saved version. Before the first save,
+the title reads `Blue - New Project - [UNSAVED PROJECT]`. On macOS the
+close button also shows the native edited dot for pending changes.
+Save keeps any audio difference. A fresh Play uses your latest edits.
 **Applying** means Blue is waiting for the performer. With **Failed**,
 correct the code and try again. **Next Play** explains why the change
 requires a new performance. Reverting to the sounding code clears the

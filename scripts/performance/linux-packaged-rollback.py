@@ -50,14 +50,24 @@ def wait(app, condition, label):
         time.sleep(0.05)
 
 
-def focus(app, title):
+def focus(app, *titles):
     def visible():
         ids = X("search", "--onlyvisible", "--pid", str(app.pid), search=True).split()
-        if len(ids) == 1 and X("getwindowname", ids[0]) == title:
+        if len(ids) == 1 and X("getwindowname", ids[0]) in titles:
             X("windowfocus", "--sync", ids[0])
             return True
 
-    wait(app, visible, f"waiting for {title}")
+    wait(app, visible, f"waiting for {' or '.join(titles)}")
+
+
+def focus_project(app, project, *, modified=False, previous=False):
+    title = WORKLOAD["project_title"](project.name, modified=modified)
+    if previous:
+        # The rollback target may predate the title change.
+        marker = " *" if modified else ""
+        focus(app, title, f"{project.name}{marker}  —  Blue")
+    else:
+        focus(app, title)
 
 
 def profile(name, backup=None):
@@ -73,13 +83,13 @@ def profile(name, backup=None):
 
 
 @contextmanager
-def opened(launcher, env, project, media=False):
+def opened(launcher, env, project, media=False, *, previous=False):
     args = [launcher, "--edit-project"]
     if media:
         args.extend(["--audio-root", project.parent])
     app = subprocess.Popen([*args, project], cwd=project.parent, env=env, stdin=subprocess.DEVNULL)
     try:
-        focus(app, f"{project.name}  —  Blue")
+        focus_project(app, project, previous=previous)
         require(Path(f"/proc/{app.pid}/exe").samefile(WORKLOAD["executable"](launcher)),
                 "unexpected executable")
         yield app
@@ -115,7 +125,7 @@ def recovery(old, current, row):
     sibling = folder / "study.blue~"
     with opened(current, env, project, media=True) as app:
         X("key", "ctrl+m")
-        focus(app, "study.blue *  —  Blue")
+        focus_project(app, project, modified=True)
         wait(app, lambda: sibling.is_file() and any(private.glob("blue-recovery-*.snapshot")),
              "private and sibling autosaves")
         snapshot, = private.glob("blue-recovery-*.snapshot")
@@ -142,12 +152,12 @@ def recovery(old, current, row):
     shutil.copyfile(sibling, copy)
     shutil.copyfile(source, restored / source.name)
     env, _ = profile("previous")
-    with opened(old, env, copy, media=True) as app:
+    with opened(old, env, copy, media=True, previous=True) as app:
         # Prove the previous client accepted edits, then return to the savepoint.
         X("key", "ctrl+m")
-        focus(app, "recovered.blue *  —  Blue")
+        focus_project(app, copy, modified=True, previous=True)
         X("key", "ctrl+z")
-        focus(app, "recovered.blue  —  Blue")
+        focus_project(app, copy, previous=True)
         X("key", "ctrl+q")
         require(app.wait(timeout=12) == 0, "recovered project Quit")
     require(manifest(folder) == crash and snapshot.read_bytes() == data
@@ -244,8 +254,8 @@ def migration(old, current, project, layout, row):
         + LEGACY_ITEM + '</instrumentCategory></instrumentCategory></instrumentLibrary>')
     before = manifest(legacy)
     snapshots = []
-    for launcher in (current, old, current):
-        with opened(launcher, env, project) as app:
+    for launcher, previous in ((current, False), (old, True), (current, False)):
+        with opened(launcher, env, project, previous=previous) as app:
             database_open(app, config)
             wait(app, lambda: migration_complete(config), "completed migration")
         snapshots.append(migrated_snapshot(config))
@@ -259,7 +269,7 @@ def library(old, current, row):
     project = Path.cwd() / "sine.blue"
     env, config = profile("library")
     layout = config / "workbench-project.json"
-    with opened(old, env, project) as app:
+    with opened(old, env, project, previous=True) as app:
         X("key", "F4")
         wait(app, layout.is_file, "project layout")
         zoom(app, config, 110)
@@ -277,7 +287,7 @@ def library(old, current, row):
     row["stage"] = "migration"
     migration(old, current, project, layout, row)
     row["stage"] = "library"
-    with opened(old, env, project) as app:
+    with opened(old, env, project, previous=True) as app:
         database_open(app, config)
     db = config / DB
     add_folder(db, "base", 0)
@@ -317,7 +327,7 @@ os._exit(0)
     for name, backup, expected, level in (("downgrade", latest, upgraded, 120),
                                            ("restore", first, base, 110)):
         env, config = profile(name, backup)
-        with opened(old, env, project) as app:
+        with opened(old, env, project, previous=True) as app:
             database_open(app, config)
             zoom(app, config, level + 10)
             zoom(app, config, level, "ctrl+minus")

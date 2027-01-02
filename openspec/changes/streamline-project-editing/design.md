@@ -32,3 +32,15 @@ The manual test also showed a redundant underline on the active Score
 mode. Keep its existing text role, weight, selected fill, pressed state
 and keyboard focus ring. The historical ScoreToolbar uses a selected
 background and brighter text. Other tab edge indicators are unchanged.
+
+## Project window titles
+
+The macOS close test at ee9e06d72 showed an edited close button with no
+change to the filename in the title. Other desktops used an asterisk.
+Use the three exact project titles from the behavior of
+`packages/blue-app/src/shared/window-title.ts` on every desktop. Preserve
+the read-only suffix for previews, native document path and macOS dot.
+Derive a new project's title from its missing path, independently of
+whether its history has edits. Reuse the frame's existing title style.
+Keep the packaged Linux checks strict for the current build and account
+for older titles when exercising a previous version during rollback.

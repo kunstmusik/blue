@@ -45,3 +45,19 @@ The desktop SHALL group ordinary text edits for undo and incorporate them into t
 - **WHEN** a composer edits ordinary project content inline or closes a Track instrument
 - **THEN** valid edits remain in the project without an Apply or Discard prompt
 - **AND** true modal edits, independent library saves and unsaved file decisions retain their explicit controls
+
+## MODIFIED Requirements
+
+### Requirement: Project document identity in the main window
+
+The owning window SHALL show `Blue - <filename>` for a saved project and `Blue - <filename> - [modified]` for one with unsaved changes on every desktop. The filename SHALL include the extension. A project without a file SHALL show `Blue - New Project - [UNSAVED PROJECT]` until its first save. Read-only previews SHALL retain their read-only indication. Active editable project drafts and unsaved history SHALL drive the native document-edited flag independently of whether a path exists.
+
+#### Scenario: Cancel close after editing
+
+- **WHEN** the composer edits a saved project and cancels closing it
+- **THEN** the modified title and native edited indication remain in place
+
+#### Scenario: Returning to the saved version
+
+- **WHEN** all pending project inputs are settled and a save or history traversal returns a document to its clean state
+- **THEN** the edited indication clears, the title follows the current filename including a new Save As destination and updating the indicator adds no history action

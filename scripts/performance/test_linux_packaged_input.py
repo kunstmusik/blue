@@ -89,7 +89,7 @@ class InputTests(unittest.TestCase):
     def test_clean_title_cannot_hide_a_marker_and_dirty_requires_one(self):
         app = SimpleNamespace(pid=123)
         for dirty, count in [(False, 44), (True, 0)]:
-            title = probe.DIRTY if dirty else probe.CLEAN
+            title = "Blue - sine.blue - [modified]" if dirty else "Blue - sine.blue"
             def observe(_, check, label):
                 self.assertFalse(check())
                 self.assertFalse(check())

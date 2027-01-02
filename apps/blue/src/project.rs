@@ -338,27 +338,24 @@ impl ProjectEditor {
     }
 
     pub fn identify(&self, window: &mut Window, cx: &mut App) {
-        crate::window_frame::set_title(window, cx, &self.window_title(false));
+        let edited = self.history().is_some_and(|h| h.dirty());
+        crate::window_frame::set_title(window, cx, &self.window_title(edited));
         window.set_document_path(self.path());
+        window.set_window_edited(edited);
     }
 
     pub(crate) fn window_title(&self, edited: bool) -> String {
-        let name = self
-            .path()
-            .and_then(Path::file_name)
-            .map(|name| name.to_string_lossy())
-            .unwrap_or("Untitled".into());
-        let mode = if self.history().is_some() {
-            ""
-        } else {
+        let Some(name) = self.path().and_then(Path::file_name) else {
+            return "Blue - New Project - [UNSAVED PROJECT]".into();
+        };
+        let suffix = if self.history().is_none() {
             "  ·  Read only"
-        };
-        let mark = if edited && self.history().is_some() {
-            " *"
+        } else if edited {
+            " - [modified]"
         } else {
             ""
         };
-        format!("{name}{mark}{mode}  —  Blue")
+        format!("Blue - {}{suffix}", name.to_string_lossy())
     }
 
     pub(crate) fn with_javascript(mut self) -> Self {

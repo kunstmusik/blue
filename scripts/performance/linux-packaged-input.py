@@ -19,8 +19,8 @@ ZOOM = runpy.run_path(str(SCRIPT.with_name("linux-packaged-zoom.py")))
 R = ZOOM["ROLLBACK"]
 W = R["WORKLOAD"]
 X, require, wait = R["X"], R["require"], R["wait"]
-CLEAN = "sine.blue  —  Blue"
-DIRTY = "sine.blue *  —  Blue"
+CLEAN = W["project_title"](W["FIXTURE"].name)
+DIRTY = W["project_title"](W["FIXTURE"].name, modified=True)
 WARNING = ('warning · P-PPQ · /blueData/timeContext[1]/ppq[1] = "960"\n'
            'Historical PPQ 960 is redundant with the fixed tick resolution. '
            'Canonical save safely omits this redundant field.')

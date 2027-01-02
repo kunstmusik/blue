@@ -82,7 +82,13 @@ def xdotool(*args, search=False):
         return ""
     if result.returncode:
         raise RuntimeError(f"xdotool {args[0]} failed: {result.stderr.strip()}")
+    if args[0] == "getwindowname":
+        return result.stdout.removesuffix("\n")
     return result.stdout.strip()
+
+
+def project_title(filename, *, modified=False):
+    return f"Blue - {filename}" + (" - [modified]" if modified else "")
 
 
 def verify_save(project):
@@ -236,8 +242,8 @@ def measure(app, origin, row, binary, after_marker="undo", probe=False, *,
         sample(name)
         return window
 
-    clean = "sine.blue  —  Blue"
-    dirty = "sine.blue *  —  Blue"
+    clean = project_title(FIXTURE.name)
+    dirty = project_title(FIXTURE.name, modified=True)
     row["stage"] = "open"
     window = wait_title(clean)
     events["open"] = elapsed()

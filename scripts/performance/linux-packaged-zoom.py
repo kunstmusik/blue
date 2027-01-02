@@ -84,9 +84,9 @@ def sequence(launcher, count, digest, row):
             if not index:
                 row["stage"] = "seed marker"
                 X("key", "ctrl+m")
-                ROLLBACK["focus"](app, "sine.blue *  —  Blue")
+                ROLLBACK["focus"](app, WORKLOAD["project_title"](project.name, modified=True))
                 X("key", "ctrl+s")
-                ROLLBACK["focus"](app, "sine.blue  —  Blue")
+                ROLLBACK["focus"](app, WORKLOAD["project_title"](project.name))
                 WORKLOAD["verify_save"](ET.parse(project).getroot())
                 saved = project.read_bytes()
             row["stage"] = "restore"

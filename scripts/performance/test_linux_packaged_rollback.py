@@ -6,10 +6,38 @@ from pathlib import Path
 import runpy
 import sqlite3
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 
 driver = runpy.run_path(str(Path(__file__).with_name("linux-packaged-rollback.py")))
+
+
+class ProjectTitleTests(unittest.TestCase):
+    def test_only_rollback_target_can_display_a_legacy_title(self):
+        check = driver["focus_project"]
+        app = SimpleNamespace(pid=42)
+        project = Path("folder/Study copy.blue")
+        titles = ((False, "Blue - Study copy.blue", "Study copy.blue  —  Blue"),
+                  (True, "Blue - Study copy.blue - [modified]", "Study copy.blue *  —  Blue"))
+        for modified, title, legacy in titles:
+            for previous, observed, matches in ((False, title, True), (False, legacy, False),
+                                                (True, title, True), (True, legacy, True),
+                                                (True, legacy + " ", False)):
+                calls = []
+
+                def wait(_, condition, label):
+                    self.assertEqual(bool(condition()), matches, label)
+
+                def xdotool(action, *args, **kwargs):
+                    calls.append(action)
+                    return "12" if action == "search" else observed
+
+                with (self.subTest(observed=observed, previous=previous),
+                      patch.dict(check.__globals__, wait=wait, X=xdotool)):
+                    check(app, project, modified=modified, previous=previous)
+                    self.assertEqual("windowfocus" in calls, matches)
 
 
 class MigrationTests(unittest.TestCase):
