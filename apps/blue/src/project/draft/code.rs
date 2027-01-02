@@ -38,9 +38,14 @@ impl CodeDraft {
                 .project_code(field)
                 .expect("an editable project has all three project code fields");
             let input = previous
-                .map(|old| old.editor(field))
-                .filter(|input| input.read(cx).text() == original)
-                .cloned()
+                .map(|old| &old.0[field_index(field)])
+                .filter(|buffer| buffer.input.read(cx).text() == original)
+                .map(|buffer| {
+                    if buffer.original != original {
+                        super::reset_published_history(&buffer.input, original, window, cx);
+                    }
+                    buffer.input.clone()
+                })
                 .unwrap_or_else(|| {
                     let owner = owner.clone();
                     cx.new(|cx| {

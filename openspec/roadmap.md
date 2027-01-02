@@ -1204,7 +1204,7 @@ The [manual](../docs/manual/README.md) covers Rust setup, the first project, aud
 
 ### Phase 426 — Confirmed audio changes
 
-Show audio actions and differences only for content the active engine has confirmed. Keep unsaved project state independent and verify late replies and history in [ordinary project editing](changes/streamline-project-editing/tasks.md).
+Show audio actions and differences only for content the active engine has confirmed. Keep unsaved project state independent and verify late replies and history in [ordinary project editing](specs/desktop-workbench/evidence.md#focused-undo-after-idle-settlement).
 
 ### Phase 427 — Project editing across views
 

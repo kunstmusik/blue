@@ -183,8 +183,8 @@ pub(super) struct SimulateX11;
 impl Global for SimulateX11 {}
 
 /// Kit consumes edits in the focused buffer first, but bubbles an exhausted
-/// stack (also read-only inputs). Only a settled object editor may continue
-/// into project history for that same object. Resolve
+/// stack (also read-only inputs). Only a settled editor may continue
+/// into project history for that same field or object. Resolve
 /// scope in the source window before forwarding to the owning workbench.
 pub(super) fn project_key_bindings(
     mut body: Div,
@@ -210,7 +210,7 @@ pub(super) fn project_key_bindings(
                 .any(|context| context.contains("Input"));
         if in_input
             && !owner.and_then(WeakEntity::upgrade).is_some_and(|owner| {
-                owner.read(cx).focused_object_history(
+                owner.read(cx).focused_text_history(
                     action.as_any().is::<crate::RedoProject>(),
                     window,
                     cx,

@@ -136,6 +136,34 @@ fn code_buffer(text: &str, window: &mut Window, cx: &mut App) -> Entity<EditorSt
     cx.new(|cx| code_editor(window, cx).default_value(text.to_owned()))
 }
 
+// The published group now belongs exclusively to ProjectHistory. Kit's
+// silent reset clears both local stacks. Preserve the live input's focus,
+// selection and scroll, including in a detached pane.
+fn reset_published_history(
+    input: &Entity<EditorState>,
+    text: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    input.update(cx, |e, cx| {
+        let selection = e.selections();
+        let offset = e.scroll_offset();
+        // Kit treats even identical text as a whole-document replacement.
+        let folded = e
+            .display_map()
+            .folded_ranges()
+            .iter()
+            .map(|range| range.start_line)
+            .collect::<Vec<_>>();
+        e.set_value(text.to_owned(), window, cx);
+        if !folded.is_empty() {
+            e.set_initial_folded_lines(folded, cx);
+        }
+        e.set_selections(selection, cx);
+        e.set_scroll_offset(offset, cx);
+    });
+}
+
 fn score_buffer(
     previous: Option<&Draft>,
     score_id: Option<&str>,
@@ -155,22 +183,16 @@ fn score_buffer(
         {
             d.score.clone()
         }
+        Some(d) if typing => {
+            reset_published_history(&d.score, original, window, cx);
+            d.score.clone()
+        }
         Some(d) => {
             let old = d.score.read(cx);
             let selection = old.selections();
             let offset = old.scroll_offset();
-            let editor = if typing {
-                d.score.clone()
-            } else {
-                code_buffer(original, window, cx)
-            };
+            let editor = code_buffer(original, window, cx);
             editor.update(cx, |e, cx| {
-                // The published group now belongs exclusively to ProjectHistory.
-                // Kit's silent reset retires the local undo stack without
-                // reporting another edit or moving focus to a new entity.
-                if typing {
-                    e.set_value(original.to_owned(), window, cx);
-                }
                 e.set_selections(selection, cx);
                 e.set_scroll_offset(offset, cx);
             });
@@ -261,7 +283,12 @@ impl ProjectEditor {
                 (typing || draft.base.edit.title.as_deref() == Some(title_text))
                     && draft.title.read(cx).value().as_ref() == title_text
             })
-            .map(|draft| draft.title.clone())
+            .map(|draft| {
+                if draft.base.edit.title.as_deref() != Some(title_text) {
+                    reset_published_history(&draft.title, title_text, window, cx);
+                }
+                draft.title.clone()
+            })
             .unwrap_or_else(|| {
                 cx.new(|cx| {
                     EditorState::new(window, cx)

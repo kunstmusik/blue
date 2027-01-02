@@ -30,6 +30,12 @@ The desktop SHALL group ordinary text edits for undo and incorporate them into t
 - **THEN** Undo restores the name followed by the text and Redo restores the text followed by the name
 - **AND** no local replay or idle callback appends a duplicate edit, and unrelated inputs keep their own history
 
+#### Scenario: Undo a settled project field
+
+- **WHEN** the composer edits Title, Global Orchestra, Global Score or Tables in a clean project and pauses until the edit enters history
+- **THEN** one focused Undo restores the saved value and clean state through a further pause and blur, and Redo restores the edit
+- **AND** unpublished typing keeps its local history and a focused field cannot consume an unrelated or compound project step
+
 #### Scenario: Preserve a pending change
 
 - **WHEN** composition, invalid input or a stale target prevents settlement

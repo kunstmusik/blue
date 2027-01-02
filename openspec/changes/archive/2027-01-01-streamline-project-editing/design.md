@@ -33,6 +33,24 @@ mode. Keep its existing text role, weight, selected fill, pressed state
 and keyboard focus ring. The historical ScoreToolbar uses a selected
 background and brighter text. Other tab edge indicators are unchanged.
 
+## Focused project fields
+
+When a retained Title, Global Orchestra, Global Score or Tables input
+publishes a new baseline, retire Kit's local history and preserve the live
+selection, folded lines and scroll offset. Keep unpublished typing local.
+Record the single changed field before combining view invalidations. The
+focused input may traverse a project step only when that step belongs to
+this field alone. Preserve the scope on replay. A different editor or a
+compound step must use the existing project history controls.
+
+Do not reset a global code buffer while the composer is choosing a
+completion. The text group retries at the same half-second interval while
+the list stays open. Kit dismisses the menu before inserting a choice, so
+acting on dismissal could commit a partial word. Each retry checks the
+project, revision, prompt, window and focus again. Typing replaces the
+group and cancels its timer. Blur and explicit project commands retain
+their existing settlement rules.
+
 ## Project window titles
 
 The macOS close test at ee9e06d72 showed an edited close button with no

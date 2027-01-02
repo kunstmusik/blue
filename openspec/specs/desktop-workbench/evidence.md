@@ -4827,6 +4827,30 @@ comment marker. Author returned to clean after one focused Undo and stayed
 clean on blur. The earlier Sine Phrase result covers a different editor.
 These checks used no playback or script execution and did not save the edits.
 
+Follow-up on `4a2e21139` with the focused history fix, macOS arm64. The
+simulated keyboard regression first reproduced the duplicate entry in
+Title. On publication the retained field now gives up local Undo and Redo.
+The workbench checks the original single-field history scope before letting
+that input continue into project history. Title, Global Orchestra, Global
+Score and Tables returned to the savepoint after one focused Undo, restored
+the edit on Redo and stayed clean after a second Undo, idle and blur.
+Unpublished typing and Author kept their local Undo. Additional checks
+cover local Redo, unrelated and compound steps, detached keyboard replay
+and folding.
+
+An early fix reset the completion list. Publishing on dismissal instead
+could commit the prefix and the accepted suggestion as separate steps.
+The final Global Orchestra test chooses the second of two matches, waits
+through the idle deadline and presses Tab. Only the accepted text enters
+history. Escape on the next list settles the typed prefix. The retry is
+limited to the two global code inputs. Five composition tests also checked
+that instrument editing still settles on schedule.
+
+The combined editing and selection run passed 46 focused checks and 3,090
+desktop tests with 300 ignored in a copy with tracked examples. These tests
+use GPUI input dispatch and a simulated clock. Native retesting, including a
+physical key arriving exactly at the idle deadline, remains separate.
+
 ### Native Mac panel routing and Score controls
 
 In the same isolated session, all 26 Window commands selected the named tab

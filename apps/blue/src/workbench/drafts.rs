@@ -119,29 +119,53 @@ impl Workbench {
         let project = project.clone();
         let revision = change.revision;
         let epoch = project.read(cx).prompt_epoch();
-        let timer = cx
-            .background_executor()
-            .timer(std::time::Duration::from_millis(500));
+        use blue_data::project::ProjectCodeField::{GlobalOrchestra, GlobalScore};
+        let code = [GlobalOrchestra, GlobalScore]
+            .into_iter()
+            .find_map(|field| {
+                project
+                    .read(cx)
+                    .project_code_editor(field)
+                    .filter(|editor| **editor == change.source)
+                    .map(Entity::downgrade)
+            });
+        let interval = std::time::Duration::from_millis(500);
+        let mut timer = cx.background_executor().timer(interval);
         self.text_group = Some(TextGroup {
             source,
             revision,
             prompt_epoch: epoch,
             frame,
             _timer: cx.spawn_in(window, async move |weak, cx| {
-                timer.await;
-                _ = weak.update_in(cx, |owner, window, cx| {
-                    if !Self::owns_window(window, cx)
-                        || !matches!(&owner.playback, Playback::Project(current) if *current == project)
-                        || project.read(cx).editor_revision() != revision
-                        || project.read(cx).prompt_epoch() != epoch
-                        || cx.active_window() != Some(frame)
-                        || !owner.check_text_frame(frame, window, cx, |host| focus.is_focused(host))
-                    {
-                        return;
+                loop {
+                    timer.await;
+                    let waiting = weak.update_in(cx, |owner, window, cx| {
+                        if !Self::owns_window(window, cx)
+                            || !matches!(&owner.playback, Playback::Project(current) if *current == project)
+                            || project.read(cx).editor_revision() != revision
+                            || project.read(cx).prompt_epoch() != epoch
+                            || cx.active_window() != Some(frame)
+                            || !owner.check_text_frame(frame, window, cx, |host| focus.is_focused(host))
+                        {
+                            return false;
+                        }
+                        // Resetting local history would lose the highlighted
+                        // completion. Kit dismisses the menu before inserting
+                        // its choice, so avoid settling on the dismissal event.
+                        if code.as_ref().and_then(WeakEntity::upgrade)
+                            .is_some_and(|e| e.read(cx).completion_menu_state().open)
+                        {
+                            return true;
+                        }
+                        owner.text_group.take();
+                        owner.finish_text_group(window, cx);
+                        false
+                    });
+                    if !matches!(waiting, Ok(true)) {
+                        break;
                     }
-                    owner.text_group.take();
-                    owner.finish_text_group(window, cx);
-                });
+                    timer = cx.background_executor().timer(interval);
+                }
             }),
         });
     }
@@ -370,6 +394,35 @@ impl Workbench {
 
     fn redo_blocked_by_draft(&self, cx: &App) -> bool {
         self.competing_project_draft(cx) || self.timeline_renaming(cx)
+    }
+
+    // Kit has exhausted local history. Only the clean owner of the next
+    // project edit can continue into history from a focused text input.
+    pub(super) fn focused_text_history(&self, redo: bool, window: &Window, cx: &App) -> bool {
+        use crate::history::ProjectTextField;
+        let Playback::Project(project) = &self.playback else {
+            return false;
+        };
+        let editor = project.read(cx);
+        if !editor.can_set_range(cx)
+            || self.competing_project_draft(cx)
+            || self.timeline_renaming(cx)
+        {
+            return false;
+        }
+        let input = match editor
+            .history()
+            .and_then(|history| history.next_text_field(redo))
+        {
+            Some(ProjectTextField::Title) => editor.draft.as_ref().map(|draft| &draft.title),
+            Some(ProjectTextField::Code(field)) => editor.project_code_editor(field),
+            None => return self.focused_object_history(editor, redo, window, cx),
+        };
+        input.is_some_and(|input| {
+            input.focus_handle(cx).is_focused(window)
+                && input.read(cx).is_editable()
+                && !input.read(cx).is_composing()
+        })
     }
 
     pub(super) fn history_actions(

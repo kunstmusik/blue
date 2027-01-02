@@ -132,6 +132,32 @@ fn invalid_property_stays_local_and_corrected_field_saves_and_replays(cx: &mut T
 }
 
 #[gpui::test]
+fn author_keeps_undo_local_until_blur(cx: &mut TestAppContext) {
+    let (_dir, pane, project, mut view) = open(cx);
+    view.update(|window, _| window.activate_window());
+    click(&mut view, "project-properties-author");
+    view.simulate_input("x");
+    view.run_until_parked();
+    view.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    view.run_until_parked();
+    assert!(cx.read(|cx| pane.read(cx).dirty(cx)));
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    view.run_until_parked();
+    assert!(!cx.read(|cx| pane.read(cx).dirty(cx)));
+    click(&mut view, "project-properties-title");
+    cx.read(|cx| {
+        let history = project.read(cx).history().unwrap();
+        assert!(!history.dirty());
+        assert_eq!(history.position().len, 0);
+    });
+}
+
+#[gpui::test]
 fn title_to_author_in_one_click_keeps_two_undoable_edits(cx: &mut TestAppContext) {
     let (dir, pane, project, mut window) = open(cx);
     let before = cx.read(|cx| project.read(cx).project_properties().unwrap());

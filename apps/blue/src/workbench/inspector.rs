@@ -265,19 +265,13 @@ impl Workbench {
             .is_some_and(|i| i.active && i.view.read(cx).has_draft())
     }
 
-    // Kit has exhausted local history. Only let the clean field traverse
-    // consecutive edits of this object, never an unrelated project entry.
-    pub(super) fn focused_object_history(&self, redo: bool, window: &Window, cx: &App) -> bool {
-        let Playback::Project(project) = &self.playback else {
-            return false;
-        };
-        let editor = project.read(cx);
-        if !editor.can_set_range(cx)
-            || self.competing_project_draft(cx)
-            || self.timeline_renaming(cx)
-        {
-            return false;
-        }
+    pub(super) fn focused_object_history(
+        &self,
+        editor: &ProjectEditor,
+        redo: bool,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
         let (Some(history), Some(key)) = (editor.history(), editor.inspected_placement()) else {
             return false;
         };

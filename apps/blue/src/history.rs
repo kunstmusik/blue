@@ -5,8 +5,8 @@ pub(crate) use retention::Reset;
 use std::time::SystemTime;
 
 use blue_data::project::{
-    ChangeKind, EditError, HistoryState, InstrumentEdit, ProjectCodePatch, ProjectDocument,
-    ProjectEdit, ProjectOperation, ProjectPatch, SelectionChange, UndoRecord,
+    ChangeKind, EditError, HistoryState, InstrumentEdit, ProjectCodeField, ProjectCodePatch,
+    ProjectDocument, ProjectEdit, ProjectOperation, ProjectPatch, SelectionChange, UndoRecord,
 };
 
 /// Rejections before publication. File errors are a separate outcome because
@@ -209,12 +209,37 @@ fn change_label(kind: &ChangeKind, label: &'static str) -> &'static str {
     }
 }
 
+/// A project-wide buffer may only claim a step that changed it alone.
+/// Keep the original scope across replay, before combining view invalidations.
+#[derive(Clone, Copy)]
+pub(crate) enum ProjectTextField {
+    Title,
+    Code(ProjectCodeField),
+}
+
+impl ProjectTextField {
+    fn from_changes(changes: &[ChangeKind]) -> Option<Self> {
+        match changes {
+            [
+                ChangeKind::Text {
+                    title: true,
+                    score: false,
+                    instrument: false,
+                },
+            ] => Some(Self::Title),
+            [ChangeKind::ProjectCode(field)] => Some(Self::Code(*field)),
+            _ => None,
+        }
+    }
+}
+
 struct Step {
     bytes: usize,
     staged: bool,
     selection: Option<Box<ScoreSelection>>,
     /// Usually one. Compound drafts and tool edits keep records in application order.
     inverse: Vec<UndoRecord>,
+    text_field: Option<ProjectTextField>,
     label: &'static str,
     committed_at: SystemTime,
     entry_revision: u32,
@@ -361,6 +386,11 @@ impl ProjectHistory {
     }
     pub fn redo_label(&self) -> Option<&'static str> {
         self.redo.last().map(|s| s.label)
+    }
+
+    pub(crate) fn next_text_field(&self, redo: bool) -> Option<ProjectTextField> {
+        let steps = if redo { &self.redo } else { &self.undo };
+        steps.last()?.text_field
     }
 
     pub(crate) fn next_edits_object(
@@ -572,6 +602,7 @@ impl ProjectHistory {
             staged: direct.is_none(),
             selection,
             inverse: vec![change.inverse],
+            text_field: ProjectTextField::from_changes(std::slice::from_ref(&change.kind)),
             label,
             committed_at: SystemTime::now(),
             entry_revision: document.revision(),
@@ -645,6 +676,7 @@ impl ProjectHistory {
             staged: true,
             selection: None,
             inverse: inverse.into_boxed_slice().into_vec(),
+            text_field: ProjectTextField::from_changes(&kinds),
             label,
             committed_at: SystemTime::now(),
             entry_revision: document.revision(),
@@ -800,12 +832,42 @@ mod tests {
             ("Title only", patch.edit.score_text.unwrap()),
             ("Title and phrase", "i1 0 2 441 0.2".to_string()),
         ] {
+            let title_only = text == base(&h).edit.score_text.unwrap();
             h.commit(&base(&h), title.into(), text, None, None).unwrap();
             assert!(!h.next_edits_object(false, &key));
+            assert_eq!(
+                matches!(h.next_text_field(false), Some(ProjectTextField::Title)),
+                title_only
+            );
             h.travel(false).unwrap();
             assert!(!h.next_edits_object(true, &key));
+            assert_eq!(
+                matches!(h.next_text_field(true), Some(ProjectTextField::Title)),
+                title_only
+            );
             h.travel(true).unwrap();
         }
+    }
+
+    #[test]
+    fn focused_history_cannot_claim_a_combined_title_and_code_step() {
+        let mut h = opened();
+        let patch = base(&h);
+        let mut edit = patch.edit.clone();
+        edit.title = Some("New title".into());
+        let code = ProjectCodePatch {
+            document: patch.document.clone(),
+            revision: patch.revision,
+            field: ProjectCodeField::GlobalOrchestra,
+            text: "; extra".into(),
+        };
+        h.commit_drafts(&patch, edit, None, vec![code], vec![])
+            .unwrap();
+        assert_eq!(h.position().len, 1);
+        assert!(h.next_text_field(false).is_none());
+        h.travel(false).unwrap();
+        assert!(h.next_text_field(true).is_none());
+        assert!(!h.dirty());
     }
 
     #[test]

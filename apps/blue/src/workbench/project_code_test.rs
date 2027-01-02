@@ -75,6 +75,159 @@ fn canonical(project: &ProjectEditor, field: ProjectCodeField) -> &str {
 }
 
 #[gpui::test]
+fn focused_project_text_history_after_idle(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_score(cx, SINE, true);
+    view.update(|window, _| window.activate_window());
+    let project = cx.read(|cx| editor_for(&shell, cx));
+    let (undo, redo, select_all) = if cfg!(target_os = "macos") {
+        ("cmd-z", "cmd-shift-z", "cmd-a")
+    } else {
+        ("ctrl-z", "ctrl-shift-z", "ctrl-a")
+    };
+    let idle = |view: &mut VisualTestContext| {
+        view.run_until_parked();
+        view.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        view.run_until_parked();
+    };
+    for key in [
+        PanelKey::ProjectProperties,
+        PanelKey::GlobalOrchestra,
+        PanelKey::GlobalScore,
+        PanelKey::Tables,
+    ] {
+        view.simulate_keystrokes(key.shortcut().unwrap());
+        view.run_until_parked();
+        if key == PanelKey::ProjectProperties {
+            let point = view
+                .debug_bounds("project-properties-title")
+                .unwrap()
+                .center();
+            view.simulate_click(point, gpui::Modifiers::default());
+            view.run_until_parked();
+        }
+        let editor = |cx: &App| match key.project_code() {
+            Some(field) => input(&project, field, cx),
+            None => project.read(cx).draft.as_ref().unwrap().title.clone(),
+        };
+        let original = cx.read(|cx| editor(cx).read(cx).value().to_string());
+        let check = |view: &mut VisualTestContext, edited: bool| {
+            idle(view);
+            view.update(|window, cx| {
+                let buffer = editor(cx);
+                let project = project.read(cx);
+                let history = project.history().unwrap();
+                let expected = if edited {
+                    "; change"
+                } else {
+                    original.as_str()
+                };
+                let current = match key.project_code() {
+                    Some(field) => canonical(project, field),
+                    None => history.document().project().unwrap().view().title,
+                };
+                assert_eq!(current, expected, "{key:?}");
+                assert_eq!(buffer.read(cx).text(), expected);
+                assert!(buffer.focus_handle(cx).is_focused(window));
+                assert!(!project.pending(cx));
+                assert_eq!(history.position().len, 1);
+                assert_eq!(history.dirty(), edited);
+                assert_eq!(history.redo_label().is_some(), !edited);
+            });
+        };
+        view.simulate_keystrokes(select_all);
+        view.simulate_input("; change");
+        check(&mut view, true);
+        view.simulate_keystrokes(undo);
+        check(&mut view, false);
+        view.simulate_keystrokes(redo);
+        check(&mut view, true);
+        // A new local edit consumes the first Undo. The next one belongs
+        // to the project and must survive a subsequent blur and timer.
+        view.simulate_input("x");
+        view.simulate_keystrokes(undo);
+        view.simulate_keystrokes(redo);
+        cx.read(|cx| {
+            assert!(editor(cx).read(cx).value().contains('x'));
+            assert!(project.read(cx).pending(cx));
+        });
+        view.simulate_keystrokes(undo);
+        check(&mut view, true);
+        view.simulate_keystrokes(undo);
+        check(&mut view, false);
+        view.update(|window, cx| window.blur(cx));
+        idle(&mut view);
+        cx.read(|cx| {
+            let project = project.read(cx);
+            assert!(!project.pending(cx));
+            assert!(!project.history().unwrap().dirty());
+            assert!(project.history().unwrap().redo_label().is_some());
+        });
+    }
+}
+
+#[gpui::test]
+fn idle_code_publication_keeps_folds_and_respects_other_fields(cx: &mut TestAppContext) {
+    use gpui_kit::component::input::FoldRange;
+    let (_dir, shell, mut view) = open_score(cx, SINE, true);
+    let project = cx.read(|cx| editor_for(&shell, cx));
+    view.update(|window, _| window.activate_window());
+    view.dispatch_action(crate::ShowGlobalOrchestra);
+    view.run_until_parked();
+    let orc = enter(
+        &mut view,
+        &project,
+        GlobalOrchestra,
+        "instr 5\n; body\nendin\n",
+    );
+    let fold = FoldRange::new(0, 2);
+    view.update(|window, cx| {
+        orc.update(cx, |e, cx| {
+            e.set_cursor_position(Position::new(3, 0), window, cx);
+            e.apply_highlighter_fold_candidates(vec![fold], cx);
+            assert!(e.set_folded(0, true, cx));
+        });
+    });
+    view.simulate_input("; next");
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| orc.read(cx).display_map().folded_ranges().to_vec()),
+        vec![fold]
+    );
+    view.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    view.run_until_parked();
+    view.update(|_, cx| {
+        assert!(!project.read(cx).pending(cx));
+        orc.update(cx, |e, cx| {
+            e.apply_highlighter_fold_candidates(vec![fold], cx);
+            assert_eq!(e.display_map().folded_ranges(), &[fold]);
+        });
+    });
+    view.dispatch_action(crate::ShowGlobalScore);
+    view.run_until_parked();
+    view.update(|window, cx| {
+        assert!(
+            input(&project, GlobalScore, cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        )
+    });
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    view.run_until_parked();
+    cx.read(|cx| {
+        let history = project.read(cx).history().unwrap();
+        assert!(history.dirty());
+        assert!(history.redo_label().is_none());
+        assert!(canonical(project.read(cx), GlobalOrchestra).ends_with("; next"));
+    });
+}
+
+#[gpui::test]
 fn project_code_shortcuts_edit_three_fields_and_restore_the_savepoint(cx: &mut TestAppContext) {
     let (dir, shell, mut view) = open_score(cx, SINE, true);
     let project = cx.read(|cx| editor_for(&shell, cx));
@@ -259,6 +412,25 @@ fn floating_project_code_keeps_focus_and_scope_after_replay(cx: &mut TestAppCont
         );
     });
 
+    child.update(|window, _| window.activate_window());
+    child.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-shift-z"
+    } else {
+        "ctrl-shift-z"
+    });
+    child.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            canonical(project.read(cx), GlobalOrchestra),
+            "giGlobal init 21"
+        )
+    });
+    child.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    child.run_until_parked();
     other.dispatch_action(crate::ShowGlobalOrchestra);
     other.run_until_parked();
     cx.read(|cx| {
@@ -268,6 +440,69 @@ fn floating_project_code_keeps_focus_and_scope_after_replay(cx: &mut TestAppCont
         );
         assert!(!other_project.read(cx).history().unwrap().dirty());
         assert_eq!(shell.read(cx).frames.host(id).unwrap().0, host);
+    });
+}
+
+#[gpui::test]
+fn idle_orchestra_edit_keeps_open_completions(cx: &mut TestAppContext) {
+    let xml = include_str!("../../../../rust/fixtures/instrument-udos.blue");
+    let xml = xml.replacen("</opcodeList>", "<udo><style>CLASSIC</style><opcodeName>ToneGate</opcodeName><outTypes>a</outTypes><inTypes>a</inTypes></udo></opcodeList>", 1);
+    let (_dir, shell, mut view) = open_score(cx, &xml, true);
+    let project = cx.read(|cx| editor_for(&shell, cx));
+    view.update(|window, _| window.activate_window());
+    view.dispatch_action(crate::ShowGlobalOrchestra);
+    view.run_until_parked();
+    let editor = cx.read(|cx| input(&project, GlobalOrchestra, cx));
+    view.simulate_input("ToneGa");
+    view.update(|window, cx| editor.update(cx, |e, cx| e.show_completions(window, cx)));
+    view.run_until_parked();
+    let second = cx.read(|cx| {
+        editor.read(cx).completion_menu_state().items[1]
+            .label
+            .clone()
+    });
+    view.simulate_keystrokes("down");
+    view.run_until_parked();
+    view.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert!(project.read(cx).pending(cx));
+        assert!(editor.read(cx).completion_menu_state().open);
+    });
+    view.simulate_keystrokes("tab");
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert!(editor.read(cx).value().contains(&second));
+        assert!(project.read(cx).pending(cx));
+        assert_eq!(project.read(cx).history().unwrap().position().len, 0);
+    });
+    view.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(project.read(cx).history().unwrap().position().len, 1);
+        assert!(canonical(project.read(cx), GlobalOrchestra).contains(&second));
+    });
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    view.simulate_input("ToneGa");
+    view.run_until_parked();
+    view.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    view.run_until_parked();
+    assert!(cx.read(|cx| editor.read(cx).completion_menu_state().open));
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    view.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(canonical(project.read(cx), GlobalOrchestra), "ToneGa");
+        assert_eq!(project.read(cx).history().unwrap().position().len, 2);
     });
 }
 
