@@ -74,6 +74,10 @@ const NEXT_PLAY: &str = "track-apply-next-play";
 
 fn badge(child: &mut VisualTestContext, expected: Option<&str>) {
     child.run_until_parked();
+    assert_eq!(
+        child.debug_bounds("track-apply").is_some(),
+        expected.is_some()
+    );
     for selector in [MODIFIED, APPLYING, FAILED, NEXT_PLAY] {
         assert_eq!(
             child.debug_bounds(selector).is_some(),
@@ -146,7 +150,7 @@ fn track_apply_busy_and_refusal_belong_to_the_submitted_body(cx: &mut TestAppCon
     let token = cx.read(|cx| player.read(cx).test_track_token());
     let submitted = xml(&study, cx);
     type_body(&mut child, &initial);
-    badge(&mut child, Some(APPLYING));
+    badge(&mut child, None);
     shortcut(&mut child);
     assert_eq!(xml(&study, cx), submitted);
     type_body(&mut child, "outs 1, 1");
@@ -215,9 +219,8 @@ fn track_apply_distinguishes_an_ineligible_pass_from_stop_and_replay(cx: &mut Te
         cx.notify();
     });
     type_body(&mut child, "outs 0, 0");
-    badge(&mut child, Some(NEXT_PLAY));
+    badge(&mut child, None);
     shortcut(&mut child);
-    click(&mut child, "track-apply");
     assert_eq!(xml(&study, cx), original);
     player.update(cx, |player, cx| {
         player.stop();
@@ -239,7 +242,7 @@ fn track_apply_without_a_pass_leaves_the_draft_alone(cx: &mut TestAppContext) {
     let before = xml(&study, cx);
     let mut child = draft_body(&study, &mut main);
     shortcut(&mut child);
-    click(&mut child, "track-apply");
+    badge(&mut child, None);
     assert_eq!(xml(&study, cx), before);
     assert_eq!(text(&study, cx, InstrumentTab::Body), "outs 0, 0");
     assert_eq!(status(&study, cx), Status::Unavailable);
@@ -249,6 +252,7 @@ fn mark_body(
     study: &Study,
     child: &mut VisualTestContext,
 ) -> Entity<gpui_kit::component::input::EditorState> {
+    type_body(child, "outs 0, 0");
     click(child, "instrument-body");
     child.update(|window, cx| {
         let input = study
@@ -722,11 +726,11 @@ fn track_apply_sounds_only_on_later_notes_in_the_requesting_project(cx: &mut Tes
     }
 }
 
-/// Interrupt a queued Apply while paused, then confirm the saved body
-/// twice between attacks from a new editor.
+/// Interrupt a queued Apply while paused. Confirm the saved body from a
+/// new editor and check that the shortcut cannot resend it between attacks.
 #[gpui::test]
 #[ignore = "requires Blue Engine scheduled Orchestra and paced null capture"]
-fn track_apply_pause_close_then_reopen_and_confirm_twice(cx: &mut TestAppContext) {
+fn track_apply_pause_close_then_reopen_and_confirm_once(cx: &mut TestAppContext) {
     use crate::engine::OrdinaryPauseCommand::{Pause, Resume};
     use crate::workbench::docking_test::{
         click_transport,
@@ -789,9 +793,9 @@ fn track_apply_pause_close_then_reopen_and_confirm_twice(cx: &mut TestAppContext
     assert_eq!(status(&study, cx), Status::Applying);
     let revision = cx.read(|cx| study.project.read(cx).document().unwrap().revision());
     until(&mut main, |s, _, _| *s == Status::Applied);
-    click(&mut child, "track-apply");
-    assert_eq!(status(&study, cx), Status::Applying);
-    until(&mut main, |s, _, _| *s == Status::Applied);
+    badge(&mut child, None);
+    shortcut(&mut child);
+    assert_eq!(status(&study, cx), Status::Applied);
     assert!(cx.read(|cx| player.read(cx).elapsed().unwrap()) < 4.9);
     until(&mut main, |s, t, _| t > 5.2 && *s == Status::Applied);
     assert_eq!(

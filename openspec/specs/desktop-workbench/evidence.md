@@ -4558,3 +4558,20 @@ comparison uses the historical hidden-tab measurements for mixed revisions.
 All 12 parser tests and four desktop performance workflow tests passed.
 There are no new dependencies, licenses, assets, Node helpers or platform
 services.
+
+### Phase 426 — Confirmed audio feedback
+
+On macOS arm64, editing a project before the engine has confirmed a matching
+target gives no audio action. Orchestra, Track and Machine use their existing
+player receipts. Matching the sounding source hides the action, even after a
+save, a rejected retry or a pending change to a different version. Structural
+withdrawals still prevent applying. Private Machine UDO text waits for a
+validated source before showing an audio difference.
+
+Independent review caught structural restoration, a late Track receipt,
+non-audio UDO drafts and an inactive keyboard test. Addressed all four.
+The desktop test run excluding the factory catalog (extra local examples)
+passed 3,058 tests with 300 ignored. The new private UDO test failed to
+insert its fixture. After fixing the XML setup its focused rerun passed.
+OpenSpec and whitespace checks passed. These are simulated UI and engine
+checks. Native capture and audible comparisons remain separate.

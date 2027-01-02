@@ -66,22 +66,23 @@ impl Assignment {
                 "The instrument's fixed controls or dependencies changed.".into(),
             );
         }
+        let confirmed = self.sounding.as_ref().map_or(initial, |v| v.body.as_str());
+        // Returning to the confirmed text hides the action without
+        // cancelling the request for another version.
+        if confirmed == body {
+            return Status::Loaded;
+        }
         if let Some((rev, reason)) = &self.unsupported
             && *rev >= self.last_program_change
         {
             return Status::NextPlay(reason.clone());
         }
-        let confirmed = self.sounding.as_ref().map_or(initial, |v| v.body.as_str());
         if let Some(request) = &self.pending {
-            // Returning to the sounding text does not cancel the other request.
-            return if request.body == body || confirmed == body {
+            return if request.body == body {
                 Status::Applying
             } else {
                 Status::Modified
             };
-        }
-        if confirmed == body {
-            return Status::Loaded;
         }
         if let Some((failed, reason)) = &self.failed
             && failed == body
@@ -194,12 +195,7 @@ impl State {
     }
 
     fn assignment_status(&self, doc: &ProjectDocument, id: &str, body: &str) -> Status {
-        if self.fallback && self.document == doc.document_id() {
-            return Status::NextPlay(
-                "This pass is playing the prepared Score without live Orchestra support.".into(),
-            );
-        }
-        if !self.active || self.document != doc.document_id() {
+        if self.fallback || !self.active || self.document != doc.document_id() {
             return Status::Unavailable;
         }
         let shared = self.shared.as_ref().and_then(|bank| bank.select(id));
@@ -214,19 +210,17 @@ impl State {
                 .map(|p| (&self.assignment, p.authored_body())),
         };
         let Some((assignment, initial)) = selected.filter(|_| self.orchestra) else {
-            return Status::NextPlay(
-                "This instrument cannot be replaced in the running performance.".into(),
-            );
+            return Status::Unavailable;
         };
         if self.observed != doc.revision()
             || self.observed_state.as_ref() != Some(&doc.history_state())
         {
-            return Status::NextPlay(
-                "The performance has not observed this project revision.".into(),
-            );
+            return Status::Unavailable;
         }
+        // A voice being withdrawn or restored cannot admit a body edit.
+        // The structural request does not mean this body is being applied.
         if self.owner.pending.is_some() || assignment.dispatch.pending() {
-            return Status::Applying;
+            return Status::Unavailable;
         }
         if self.owner.retired || assignment.dispatch.waiting() {
             return Status::NextPlay(
@@ -538,29 +532,7 @@ impl Player {
             return Status::Unavailable;
         }
         let Some(schedule) = self.assignment_schedule() else {
-            // A transport snapshot or an elected, ready input-only pass
-            // establishes playback. Input readiness alone can precede voice
-            // admission, so a preparing launcher remains unavailable.
-            let running = match self.clips_status() {
-                Some(clips) => {
-                    clips.document == doc.document_id()
-                        && self.server.as_ref().is_some_and(|run| {
-                            run.accepts_publication()
-                                && (clips.state.is_some()
-                                    || clips.input.ready()
-                                        && run.schedule.as_ref().is_some_and(|queue| {
-                                            queue.lock().is_ok_and(|s| s.input_only)
-                                        }))
-                        })
-                }
-                None => self.position.is_some(),
-            };
-            if !running {
-                return Status::Unavailable;
-            }
-            return Status::NextPlay(
-                "Apply requires a compatible Score or Clip performance.".into(),
-            );
+            return Status::Unavailable;
         };
         match schedule.lock() {
             Ok(state) => state.assignment_status(doc, id, body),
@@ -659,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn a_declined_schedule_reports_next_play_only_for_its_running_fallback() {
+    fn a_declined_schedule_never_confirms_a_body() {
         let (mut player, doc, id, body) = start();
         let plan = doc.prepare_live_orchestra().unwrap();
         let schedule = Schedule::new(doc.document_id(), doc.revision(), false, Some(plan));
@@ -669,10 +641,10 @@ mod tests {
             Status::Unavailable
         );
         schedule.fallback_to_prepared().unwrap();
-        assert!(matches!(
+        assert_eq!(
             player.orchestra_apply_status(&doc, &id, &body),
-            Status::NextPlay(_)
-        ));
+            Status::Unavailable
+        );
         assert!(player.orchestra_apply_run().is_none());
         player.stop();
         assert_eq!(
@@ -797,6 +769,10 @@ mod tests {
             Some((doc.revision(), "Score changed".into()));
         retitle(&mut player, &mut doc);
         assert_eq!(
+            player.orchestra_apply_status(&doc, &id, &initial),
+            Status::Loaded
+        );
+        assert_eq!(
             player.orchestra_apply_status(&doc, &id, &body),
             Status::NextPlay("Score changed".into())
         );
@@ -899,7 +875,7 @@ mod tests {
         assert!(player.orchestra_apply_busy());
         assert_eq!(
             player.orchestra_apply_status(&doc, &id, &initial),
-            Status::Applying
+            Status::Loaded
         );
         player.finish_test_assignment(Ok(1));
         assert!(!player.orchestra_apply_busy());
@@ -1034,16 +1010,16 @@ mod tests {
         player.reconcile(Some((&doc, LiveEdit::Compiled)));
         assert_ne!(token.load(Ordering::Acquire), old_revision);
         assert_eq!(player.test_pending_edits(), 0);
-        assert!(matches!(
+        assert_eq!(
             player.orchestra_apply_status(&doc, &id, &body),
-            Status::NextPlay(_)
-        ));
+            Status::Unavailable
+        );
         player.set_test_pass(0.5);
         assert!(player.orchestra_apply_run().is_none());
-        assert!(matches!(
+        assert_eq!(
             player.orchestra_apply_status(&doc, &id, &initial),
-            Status::NextPlay(_)
-        ));
+            Status::Unavailable
+        );
     }
 
     #[test]

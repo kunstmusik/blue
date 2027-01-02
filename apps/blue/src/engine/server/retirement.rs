@@ -270,9 +270,28 @@ fn machine_apply_compilation_is_cancelled_on_worker_success_and_failure() {
         .find(|target| target.kind == blue_data::project::ObjectPropertiesKind::Machine)
         .unwrap()
         .id;
+    use blue_data::project::{
+        MachineEdit, MachineTextChange, MachineTextField, ProjectOperation, SoundObjectEdit,
+    };
+    let startup = document.clone();
+    let patch = document.sound_object_patch(
+        target.clone(),
+        SoundObjectEdit::Machine {
+            edit: MachineEdit::SetTexts {
+                changes: vec![MachineTextChange {
+                    field: MachineTextField::InstrumentText,
+                    value: "outs 0, 0".into(),
+                }],
+            },
+        },
+    );
+    document
+        .submit(ProjectOperation::SoundObject(patch))
+        .unwrap()
+        .unwrap();
     for failed in [false, true] {
         let mut player = Player::default();
-        player.enable_apply_test(&document);
+        player.enable_apply_test(&startup);
         let old = player.begin_machine_apply(&document, &target).unwrap();
         let cancel = Arc::new(AtomicBool::new(false));
         player.register_machine_apply_cancel(old.request(), cancel.clone(), [false; 4]);
@@ -313,7 +332,7 @@ fn machine_apply_compilation_is_cancelled_on_worker_success_and_failure() {
         assert!(cancel.load(Ordering::Acquire));
         assert!(player.machine_apply_cancels.is_empty());
 
-        player.enable_apply_test(&document);
+        player.enable_apply_test(&startup);
         let fresh = player.begin_machine_apply(&document, &target).unwrap();
         let pending = Arc::new(AtomicBool::new(false));
         player.register_machine_apply_cancel(fresh.request(), pending.clone(), [false; 4]);

@@ -671,7 +671,7 @@ Machine knobs, presets, undo, redo and automation curves are heard while Play ru
 
 In the Machine editor, **Modified** compares your instrument draft with the version in use. **Applying** follows the version you sent. Keep editing while you wait. A newer draft shows **Modified** and you can send it once the earlier request finishes. **Failed** identifies a rejected change. **Next Play** means you need to start a new pass to hear it. Dismissing a message keeps its status visible. Saving the project and undoing edits leave the current sound in place.
 
-**Apply to Audio** in the Machine header sends changed instrument code and private UDOs to the running pass without stopping it. It first commits an open code draft. Sounding notes finish with the old code and the next note uses the new code. It is enabled for Audio and Both Machines that sound in a running ordinary pass. A dot marks pending changes, a spinner the work, and a check an applied instrument. Undo makes the Machine pending again. Code that the engine rejects, or that fails to start in a trial, leaves the old instrument sounding and shows the reason. Added or removed controls, project or global code, tables, project UDOs, audio settings, mixer channels, renumbered instruments, held or turned-off Score notes, `ihold`, macros other than Csound’s own constants, preprocessor directives, other global variables, and code that defines instruments or opcodes, starts other instruments at initialization, runs external commands or writes files need Stop and Play, and the message says so. The trial start runs other initialization once more, including writes to global variables, channels and tables. After an instrument has been applied, Csound errors, also from other instruments, no longer end that run and remain in the console. If the engine does not answer in ten seconds, the instrument is shown as unconfirmed until it answers or the pass ends. The message can be dismissed and shown again. Shared-clock, launcher and Project Audio passes do not take replacements.
+**Apply to Audio** in the Machine header sends changed instrument code and private UDOs to the running pass without stopping it. It first commits an open code draft. Sounding notes finish with the old code and the next note uses the new code. It is enabled for Audio and Both Machines that sound in a running ordinary pass. A dot marks pending changes and a spinner shows work in progress. Restoring the sounding code clears the indicator. Code that the engine rejects, or that fails to start in a trial, leaves the old instrument sounding and shows the reason. Added or removed controls, project or global code, tables, project UDOs, audio settings, mixer channels, renumbered instruments, held or turned-off Score notes, `ihold`, macros other than Csound’s own constants, preprocessor directives, other global variables, and code that defines instruments or opcodes, starts other instruments at initialization, runs external commands or writes files need Stop and Play, and the message says so. The trial start runs other initialization once more, including writes to global variables, channels and tables. After an instrument has been applied, Csound errors, also from other instruments, no longer end that run and remain in the console. If the engine does not answer in ten seconds, the instrument is shown as unconfirmed until it answers or the pass ends. The message can be dismissed and shown again. Shared-clock, launcher and Project Audio passes do not take replacements.
 
 A project with a pattern row that holds a Machine with controls does not play, with either output. A Both-output Machine with controls also cannot be repeated, and its enabled curves cannot sit inside an Instance or a transformed PolyObject. Powered Project Audio does not play a Score that contains Machines. **Test** previews score text without starting playback. Scripted scores require the corresponding trusted runtime. Escape during Test preserves the text draft.
 
@@ -1049,7 +1049,7 @@ Mute, Solo, automation, resizing and keyboard layer navigation leave
 the MIDI target alone. A held note releases on its original instrument.
 
 Double-click the instrument button to edit the Track in a separate window.
-During ordinary Play with a single GenericInstrument Track, one direct PianoRoll, fixed tempo, no Orchestra assignments and the mixer off, use **Apply to Audio** or press Cmd/Ctrl+Shift+Enter in the instrument body. Confirmed edits affect later notes. Held notes keep their original voice. If Blue refuses the change, correct the code and try again. The button is unavailable on unsupported passes. Use Play again for other project changes.
+During ordinary Play with a single GenericInstrument Track, one direct PianoRoll, fixed tempo, no Orchestra assignments and the mixer off, use **Apply to Audio** or press Cmd/Ctrl+Shift+Enter in the instrument body. Confirmed edits affect later notes. Held notes keep their original voice. If Blue refuses the change, correct the code and try again. The button appears only when the active pass has a confirmed Track version and the code differs. Use Play again for other project changes.
 
 **Modified** compares the draft in this window to the version playing.
 **Applying** belongs to the submitted text. You can keep typing, but wait
@@ -1769,7 +1769,11 @@ the project and asks the running performer to change future attacks.
 Held notes keep their sound. Project Apply, Save, Undo and Redo alone
 leave the sounding instrument unchanged. You can save first and apply later.
 
-**Modified** means the visible code differs from the confirmed version.
+**Modified** means the visible code differs from the version confirmed for
+this instrument in the current session. There is no audio badge or action
+while audio is off, during the first load, for an instrument the engine has
+never received, or when the code matches. The file's unsaved indicator is
+independent. Save keeps any audio difference. A fresh Play uses your latest edits.
 **Applying** means Blue is waiting for the performer. With **Failed**,
 correct the code and try again. **Next Play** explains why the change
 requires a new performance. Reverting to the sounding code clears the
@@ -1782,7 +1786,7 @@ pending. Leave panning off, use direct oscillator outputs and keep the
 note fields each instrument needs. After Stop, launching a Scene from a
 powered project uses the committed sources. Blue starts a fresh session
 if any committed body still differs from its sounding version.
-Input-only playback shows **Next Play**.
+Input-only playback cannot take a live replacement.
 
 This works for a scheduled Score with one eligible numeric GenericInstrument
 or fixed-control BlueSynthBuilder assignment and the mixer off. A direct

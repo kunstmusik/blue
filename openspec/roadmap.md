@@ -1202,6 +1202,18 @@ The [manual](../docs/manual/README.md) covers Rust setup, the first project, aud
 
 [Twenty launches](specs/rust-development/evidence.md#installed-linux-measurements) separated the first title from Score and marker frames on the published Linux beta. An empty Mesa cache delayed the first marker even after the Score appeared. Waiting to accept input increased median launch-to-marker time. Repeat with native graphics under the [installed composition plan](changes/measure-desktop-composition-workloads/tasks.md).
 
+### Phase 426 — Confirmed audio changes
+
+Show audio actions and differences only for content the active engine has confirmed. Keep unsaved project state independent and verify late replies and history in [ordinary project editing](changes/streamline-project-editing/tasks.md).
+
+### Phase 427 — Project editing across views
+
+Group typing into project history and keep Score Object Properties editable. Settle ordinary text before switching targets, saving or starting a performance. Protect incomplete input and stale targets.
+
+### Phase 428 — Inline editing and commands
+
+Use the same editing rules for inline SoundObject and Blue Live fields. Remove ordinary draft decisions and retain explicit modal, library and live audio actions.
+
 ### Platform checks
 
 The [physical MIDI track](specs/rust-development/platforms.md#physical-midi-input) runs separately. Test the new application-wide midir service in installed Apple silicon, Linux and Windows builds. Check held keys, device loss, Rescan, rapid replacement and driver overruns with real hardware.

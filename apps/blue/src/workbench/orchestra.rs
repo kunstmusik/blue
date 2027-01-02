@@ -284,7 +284,10 @@ impl Orchestra {
     }
 
     fn shows_apply(&self, item: &InstrumentTarget, active: InstrumentTab) -> bool {
-        self.track.is_none() && active == InstrumentTab::Body && apply::supported(item)
+        self.track.is_none()
+            && active == InstrumentTab::Body
+            && apply::supported(item)
+            && self.apply.as_ref().is_some_and(apply::Apply::visible)
     }
 
     fn editor(

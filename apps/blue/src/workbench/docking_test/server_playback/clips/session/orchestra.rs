@@ -165,7 +165,7 @@ fn clip_first_apply_keeps_the_held_voice_and_changes_the_next_attack(cx: &mut Te
         }
     }
     assert!(cx.debug_bounds("orchestra-apply-modified").is_none());
-    assert!(cx.debug_bounds("orchestra-apply-audio").is_some());
+    assert!(cx.debug_bounds("orchestra-apply-audio").is_none());
     check_mix(cx, &witness, 2250.);
 
     cx.dispatch_action(crate::ShowClips);

@@ -62,10 +62,7 @@ pub(super) enum Request {
 impl EventEmitter<Request> for Orchestra {}
 
 fn enabled(status: &Status) -> bool {
-    matches!(
-        status,
-        Status::Current | Status::Pending | Status::Applied | Status::Failed(_)
-    )
+    matches!(status, Status::Pending | Status::Failed(_))
 }
 
 impl Apply {
@@ -314,13 +311,9 @@ impl Orchestra {
                 palette::PRIMARY,
                 "Waiting for the audio engine.",
             ),
-            Status::Unavailable => (
-                "",
-                "",
-                palette::MUTED,
-                "Project audio status is unavailable.",
-            ),
-            Status::Current => ("", "", palette::MUTED, "Current"),
+            Status::Unavailable | Status::Current | Status::CurrentBusy | Status::Applied => {
+                return panel.child(tabs);
+            }
             Status::Pending | Status::PendingBusy => (
                 "Modified",
                 "track-apply-modified",
@@ -331,7 +324,6 @@ impl Orchestra {
                     "Apply the edited body to future notes."
                 },
             ),
-            Status::Applied => ("", "", palette::MUTED, "Applied"),
             Status::Failed(reason) => (
                 "Failed",
                 "track-apply-failed",
@@ -597,7 +589,16 @@ impl Workbench {
                                 &slot.view == view
                                     && slot.revision == doc.track_instrument_revision(&track)
                             })
-                            && enabled(&player.track_apply_status(doc, &track))
+                            && text.as_deref().is_some_and(|visible| {
+                                let Some(committed) =
+                                    doc.track_instrument_target(&track).and_then(|t| t.text)
+                                else {
+                                    return false;
+                                };
+                                let (status, busy) =
+                                    player.track_draft_status(doc, &track, &committed, visible);
+                                !busy && enabled(&status)
+                            })
                     };
                     if window.has_active_dialog(cx)
                         || project.read(cx).prompt_epoch() != *prompt

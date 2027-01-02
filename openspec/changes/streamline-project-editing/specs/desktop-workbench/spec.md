@@ -1,0 +1,41 @@
+## ADDED Requirements
+
+### Requirement: Audio feedback follows confirmed content
+
+The desktop SHALL distinguish unsaved project changes from differences against the same target last confirmed by the active engine. It SHALL hide idle audio actions and badges without a confirmed target or when content matches. A supported live code replacement MUST remain explicit.
+
+#### Scenario: First compilation or missing target
+
+- **WHEN** audio is off, the first load is pending, the engine has never seen this object or the owning session ends
+- **THEN** no object modification badge or Apply to Audio control is presented for it
+
+#### Scenario: Edit and restore
+
+- **WHEN** a confirmed target changes
+- **THEN** supported changes can be submitted explicitly and a matching receipt updates the baseline
+- **AND** saving alone cannot acknowledge a change, undo to confirmed content clears the difference and stale replies cannot acknowledge later edits
+
+### Requirement: Ordinary project edits belong to the project
+
+The desktop SHALL group ordinary text edits for undo and incorporate them into the project without requiring a separate Apply command. The selected object's properties SHALL remain available for editing while its score text changes.
+
+#### Scenario: Edit across views
+
+- **WHEN** the composer edits a phrase and then changes its name or timing, selects another object or switches instruments
+- **THEN** Blue keeps both edits, provides undo and redo and requires no text draft decision
+
+#### Scenario: Preserve a pending change
+
+- **WHEN** composition, invalid input or a stale target prevents settlement
+- **THEN** Blue protects the input and prevents the conflicting change from overwriting another object
+
+#### Scenario: Save and play
+
+- **WHEN** the composer saves or starts a fresh ordinary performance immediately after typing
+- **THEN** Blue uses the latest valid edits without requiring Apply, and only a successful save establishes the file savepoint
+
+#### Scenario: Explicit decisions
+
+- **WHEN** a composer edits ordinary project content inline or closes a Track instrument
+- **THEN** valid edits remain in the project without an Apply or Discard prompt
+- **AND** true modal edits, independent library saves and unsaved file decisions retain their explicit controls

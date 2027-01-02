@@ -112,7 +112,6 @@ fn audio_status(status: &MachineApplyStatus) -> Option<&'static str> {
         MachineApplyStatus::PendingBusy => Some("Modified. Wait for the previous Apply to finish."),
         MachineApplyStatus::Failed(_) => Some("Instrument failed to apply"),
         MachineApplyStatus::NeedsPlay(_) => Some("Instrument changes need the next Play"),
-        MachineApplyStatus::Applied => Some("Instrument applied"),
         _ => None,
     }
 }
@@ -323,7 +322,15 @@ impl SoundObjectEditor {
                 },
                 cx,
             ));
-        let audio = self.machine_apply_status(cx);
+        let audio = self.machine_apply_status(cx).filter(|status| {
+            !matches!(
+                status,
+                MachineApplyStatus::Current
+                    | MachineApplyStatus::CurrentBusy
+                    | MachineApplyStatus::Applied
+                    | MachineApplyStatus::Unavailable
+            )
+        });
         let audio_message = audio.as_ref().and_then(audio_message).map(str::to_owned);
         let expanded = audio_message.is_some() && audio_message != state.dismissed_audio;
         if let Some(status) = &audio {
@@ -399,11 +406,6 @@ impl SoundObjectEditor {
     ) -> Div {
         let text = audio_status(status);
         let available = can_apply(status);
-        let title = if *status == MachineApplyStatus::Unavailable {
-            Some("Start a compatible playback pass that includes this Machine.")
-        } else {
-            text
-        };
         let badge = match status {
             MachineApplyStatus::Pending | MachineApplyStatus::PendingBusy => {
                 Some(("Modified", "machine-audio-modified", palette::PRIMARY))
@@ -430,15 +432,9 @@ impl SoundObjectEditor {
                     .bg(cx.theme().primary)
                     .into_any_element(),
             ),
-            MachineApplyStatus::Applied => Some(
-                Icon::new(IconName::Check)
-                    .size(unit(12.))
-                    .text_color(cx.theme().success)
-                    .into_any_element(),
-            ),
             _ => None,
         };
-        div()
+        let row = div()
             .flex()
             .items_center()
             .gap(unit(4.))
@@ -452,80 +448,79 @@ impl SoundObjectEditor {
                         .child(label),
                 )
             })
-            .child(
-                div()
-                    .capture_key_down(cx.listener(|editor, event: &KeyDownEvent, window, cx| {
-                        if event.is_held {
-                            return;
-                        }
-                        match event.keystroke.key.as_str() {
-                            "enter" => editor.capture_machine_apply(
-                                Some(KeyboardButton::Enter),
-                                window,
-                                cx,
-                            ),
-                            "space" => editor.capture_machine_apply(
-                                Some(KeyboardButton::Space),
-                                window,
-                                cx,
-                            ),
-                            _ => {}
-                        }
-                    }))
-                    .capture_any_mouse_down(cx.listener(
-                        |editor, event: &MouseDownEvent, window, cx| {
-                            if event.button == MouseButton::Left {
-                                editor.capture_machine_apply(None, window, cx);
-                            }
-                        },
-                    ))
-                    .child(
-                        Button::new("machine-apply-audio")
-                            .outline()
-                            .compact()
-                            .h(unit(22.))
-                            .px(unit(6.))
-                            .py_0()
-                            .debug_selector(|| "machine-apply-audio".into())
-                            .track_focus(&self.apply_audio_focus)
-                            .accessibility_label("Apply to Audio")
-                            .when_some(title, |button, title| button.tooltip(title))
-                            .disabled(scope.is_none() || !available)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(unit(6.))
-                                    .children(mark)
-                                    .child(crate::style::control_text("Apply to Audio")),
-                            )
-                            .on_click(cx.listener(|editor, event: &ClickEvent, window, cx| {
-                                let key = match event {
-                                    ClickEvent::Keyboard(event) => Some(event.button),
-                                    ClickEvent::Mouse(_) => None,
-                                    ClickEvent::Touch(_) => return,
-                                };
-                                if let Some((pressed, scope, request)) =
-                                    editor.machine.as_mut().and_then(|state| state.press.take())
-                                    && key == pressed
-                                    && editor.machine_scope_current(&scope, window, cx)
-                                    && editor.machine_apply_current(&request, cx)
-                                    && !window.has_active_dialog(cx)
-                                {
-                                    if let Some(state) = &mut editor.machine {
-                                        state.dismissed_audio = None;
-                                    }
-                                    cx.emit(Request::Machine(scope, Action::ApplyAudio(request)));
-                                }
-                            })),
-                    ),
-            )
             .children(text.map(|text| {
                 LiveRegion::new("machine-audio-status", text)
                     .absolute()
                     .size_0()
                     .overflow_hidden()
-            }))
+            }));
+        if matches!(status, MachineApplyStatus::NeedsPlay(_)) {
+            return row;
+        }
+        row.child(
+            div()
+                .capture_key_down(cx.listener(|editor, event: &KeyDownEvent, window, cx| {
+                    if event.is_held {
+                        return;
+                    }
+                    match event.keystroke.key.as_str() {
+                        "enter" => {
+                            editor.capture_machine_apply(Some(KeyboardButton::Enter), window, cx)
+                        }
+                        "space" => {
+                            editor.capture_machine_apply(Some(KeyboardButton::Space), window, cx)
+                        }
+                        _ => {}
+                    }
+                }))
+                .capture_any_mouse_down(cx.listener(
+                    |editor, event: &MouseDownEvent, window, cx| {
+                        if event.button == MouseButton::Left {
+                            editor.capture_machine_apply(None, window, cx);
+                        }
+                    },
+                ))
+                .child(
+                    Button::new("machine-apply-audio")
+                        .outline()
+                        .compact()
+                        .h(unit(22.))
+                        .px(unit(6.))
+                        .py_0()
+                        .debug_selector(|| "machine-apply-audio".into())
+                        .track_focus(&self.apply_audio_focus)
+                        .accessibility_label("Apply to Audio")
+                        .when_some(text, |button, title| button.tooltip(title))
+                        .disabled(scope.is_none() || !available)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(unit(6.))
+                                .children(mark)
+                                .child(crate::style::control_text("Apply to Audio")),
+                        )
+                        .on_click(cx.listener(|editor, event: &ClickEvent, window, cx| {
+                            let key = match event {
+                                ClickEvent::Keyboard(event) => Some(event.button),
+                                ClickEvent::Mouse(_) => None,
+                                ClickEvent::Touch(_) => return,
+                            };
+                            if let Some((pressed, scope, request)) =
+                                editor.machine.as_mut().and_then(|state| state.press.take())
+                                && key == pressed
+                                && editor.machine_scope_current(&scope, window, cx)
+                                && editor.machine_apply_current(&request, cx)
+                                && !window.has_active_dialog(cx)
+                            {
+                                if let Some(state) = &mut editor.machine {
+                                    state.dismissed_audio = None;
+                                }
+                                cx.emit(Request::Machine(scope, Action::ApplyAudio(request)));
+                            }
+                        })),
+                ),
+        )
     }
 
     pub(super) fn edit_code_control(

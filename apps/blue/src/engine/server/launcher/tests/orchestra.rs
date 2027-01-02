@@ -15,7 +15,7 @@ fn only_definite_voice_refusal_can_retry_the_original_insert_bank() {
 }
 
 #[test]
-fn a_confirmed_clip_without_a_voice_waits_for_next_play_only_while_running() {
+fn a_confirmed_clip_without_a_voice_has_no_audio_action() {
     let doc = dry_shared_project();
     let target = doc.instrument_targets().remove(0);
     let status = |p: &Player| p.orchestra_apply_status(&doc, &target.id, "draft");
@@ -40,7 +40,7 @@ fn a_confirmed_clip_without_a_voice_waits_for_next_play_only_while_running() {
             1,
         );
         assert!(player.elapsed().is_none());
-        assert!(matches!(status(&player), Status::NextPlay(_)));
+        assert_eq!(status(&player), Status::Unavailable);
         assert!(player.orchestra_apply_run().is_none());
         player.stop();
         assert_eq!(status(&player), Status::Unavailable);
@@ -357,7 +357,7 @@ fn undo_to_the_sounding_body_keeps_an_independent_next_play_notice() {
 }
 
 #[test]
-fn a_powered_input_only_pass_reports_next_play_even_without_a_transport_poll() {
+fn a_powered_input_only_pass_does_not_confirm_orchestra_voices() {
     for edit_before_decision in [true, false] {
         let mut doc = dry_shared_project();
         let schedule = Schedule::launcher(&doc, false);
@@ -384,7 +384,7 @@ fn a_powered_input_only_pass_reports_next_play_even_without_a_transport_poll() {
             commit_body(&mut player, &mut doc, &target.id, &body);
         }
         player.refresh_messages();
-        assert!(matches!(status(&player, &doc), Status::NextPlay(_)));
+        assert_eq!(status(&player, &doc), Status::Unavailable);
         assert!(player.orchestra_apply_run().is_none());
         assert!(player.messages().contains(crate::engine::live::DEFERRED));
         assert!(player.out_of_date(None));
@@ -645,6 +645,11 @@ fn undo_supersedes_a_shared_withdrawal_even_if_its_receipt_lands_late() {
         let retire = queue.pop_test_owner(7, false);
         let undo = doc.replay(&change.inverse).unwrap();
         dispatch_owner(&mut player, &doc, &undo);
+        let target = doc.instrument_targets().remove(1);
+        assert_eq!(
+            player.orchestra_apply_status(&doc, &target.id, target.text.as_deref().unwrap()),
+            Status::Unavailable
+        );
         retire(
             if adopted {
                 Ok(Some(1))

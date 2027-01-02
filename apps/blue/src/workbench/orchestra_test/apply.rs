@@ -80,7 +80,10 @@ fn shortcut(view: &mut VisualTestContext) {
 
 fn badge(view: &mut VisualTestContext, expected: Option<&str>) {
     view.run_until_parked();
-    assert!(view.debug_bounds(ACTION).is_some());
+    assert_eq!(
+        view.debug_bounds(ACTION).is_some(),
+        expected.is_some() && expected != Some(NEXT)
+    );
     for id in [MODIFIED, APPLYING, FAILED, NEXT] {
         assert_eq!(
             view.debug_bounds(id).is_some(),
@@ -241,7 +244,7 @@ fn changing_assignment_and_reopening_the_panel_cannot_retarget_a_receipt(cx: &mu
         badge(&mut view, Some(APPLYING));
         let revision = cx.read(|cx| study.project.read(cx).document().unwrap().revision());
         click(&mut view, "instrument-1");
-        badge(&mut view, Some(NEXT));
+        badge(&mut view, None);
         let tab = view.debug_bounds("blue-tab-Orchestra").unwrap();
         view.simulate_mouse_move(tab.center(), None, Modifiers::default());
         view.run_until_parked();
@@ -257,7 +260,7 @@ fn changing_assignment_and_reopening_the_panel_cannot_retarget_a_receipt(cx: &mu
             cx.notify();
         });
         show(&mut view, &study.shell);
-        badge(&mut view, Some(NEXT));
+        badge(&mut view, None);
         click(&mut view, "instrument-0");
         badge(&mut view, (!accepted).then_some(FAILED));
         cx.read(|cx| {
@@ -308,7 +311,6 @@ fn a_press_cannot_follow_changed_text_or_a_replayed_pass(cx: &mut TestAppContext
         cx.notify();
     });
     badge(&mut view, None);
-    click(&mut view, ACTION);
     shortcut(&mut view);
     assert!(cx.read(|cx| study.project.read(cx).pending(cx)));
 }
@@ -532,7 +534,6 @@ fn literal_builder_apply_belongs_to_code_and_a_changed_literal_requires_replay(
     badge(&mut view, None);
     change_gain(&study, &mut view);
     badge(&mut view, Some(NEXT));
-    click(&mut view, ACTION);
     assert_eq!(cx.read(|cx| study.player.read(cx).test_pending_edits()), 0);
 }
 
@@ -683,9 +684,8 @@ fn plain_schedule_fallback_keeps_immediate_controls_but_defers_source(cx: &mut T
         &study.project,
         "aTone poscil 0.12 * <gain>, 660\nouts aTone, aTone",
     );
-    badge(&mut view, Some(NEXT));
+    badge(&mut view, None);
     shortcut(&mut view);
-    click(&mut view, ACTION);
     cx.read(|cx| {
         assert!(study.project.read(cx).pending(cx));
         assert_eq!(study.player.read(cx).test_pending_edits(), 0);
@@ -748,7 +748,6 @@ fn local_undo_and_another_window_cannot_publish_a_sibling_body(cx: &mut TestAppC
     });
     edit(&mut sibling, &other, BODY);
     shortcut(&mut sibling);
-    click(&mut sibling, ACTION);
     badge(&mut sibling, None);
     badge(&mut main, Some(MODIFIED));
     cx.read(|cx| {

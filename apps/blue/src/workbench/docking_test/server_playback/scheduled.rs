@@ -715,7 +715,7 @@ fn apply_and_travel(cx: &mut TestAppContext, fixture: &str, voice: Voice) {
     );
     wait(cx, &applied, 0., 7.);
     check(cx, 5, &replacement, false);
-    assert!(cx.debug_bounds("orchestra-apply-audio").is_some());
+    assert!(cx.debug_bounds("orchestra-apply-audio").is_none());
     for state in [
         "orchestra-apply-modified",
         "orchestra-apply-applying",

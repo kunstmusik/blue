@@ -42,6 +42,12 @@ pub(super) struct Apply {
     press: Option<(Option<KeyboardButton>, Request)>,
 }
 
+impl Apply {
+    pub(super) fn visible(&self) -> bool {
+        !matches!(self.status, Status::Unavailable | Status::Loaded)
+    }
+}
+
 struct Request {
     window: AnyWindowHandle,
     root: EntityId,
@@ -315,7 +321,7 @@ impl Orchestra {
                         .text_color(rgb(color))
                         .child(badge)
                 }))
-                .child(action),
+                .children((!matches!(apply.status, Status::NextPlay(_))).then_some(action)),
         );
         if matches!(apply.status, Status::NextPlay(_) | Status::Failed(_)) {
             panel = panel.child(

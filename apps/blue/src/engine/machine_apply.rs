@@ -32,6 +32,8 @@ pub(crate) enum MachineApplyStatus {
     Unavailable,
     /// The pass has the committed code.
     Current,
+    /// The editor returned to the confirmed code while a request is in flight.
+    CurrentBusy,
     Pending,
     /// Another version is compiling or awaiting its receipt.
     PendingBusy,
@@ -150,15 +152,21 @@ impl Player {
         }) else {
             return Status::Unavailable;
         };
-        match live.applies.0.get(target).map(|(_, phase)| phase) {
-            Some(Phase::Compiling(submitted))
-                if submitted.as_ref() != source && !source.matches(&live.plan) =>
-            {
+        let phase = live.applies.0.get(target).map(|(_, phase)| phase);
+        if source.matches(&live.plan) {
+            return match phase {
+                Some(Phase::Compiling(_) | Phase::Sending(_) | Phase::Delayed(_)) => {
+                    Status::CurrentBusy
+                }
+                Some(Phase::Applied) => Status::Applied,
+                _ => Status::Current,
+            };
+        }
+        match phase {
+            Some(Phase::Compiling(submitted)) if submitted.as_ref() != source => {
                 return Status::PendingBusy;
             }
-            Some(Phase::Sending(plan) | Phase::Delayed(plan))
-                if !source.matches(plan) && !source.matches(&live.plan) =>
-            {
+            Some(Phase::Sending(plan) | Phase::Delayed(plan)) if !source.matches(plan) => {
                 return Status::PendingBusy;
             }
             Some(Phase::Compiling(_) | Phase::Sending(_)) => return Status::Applying,
@@ -171,13 +179,7 @@ impl Player {
             }
             _ => {}
         }
-        if !source.matches(&live.plan) {
-            Status::Pending
-        } else if matches!(live.applies.0.get(target), Some((_, Phase::Applied))) {
-            Status::Applied
-        } else {
-            Status::Current
-        }
+        Status::Pending
     }
 
     /// Ask for `target`'s committed code to be sent. `None` when no pass can
@@ -187,12 +189,9 @@ impl Player {
         document: &ProjectDocument,
         target: &str,
     ) -> Option<MachineTicket> {
-        if matches!(
+        if !matches!(
             self.machine_apply_status(document, target),
-            MachineApplyStatus::Unavailable
-                | MachineApplyStatus::PendingBusy
-                | MachineApplyStatus::Applying
-                | MachineApplyStatus::Delayed(_)
+            MachineApplyStatus::Pending | MachineApplyStatus::Failed(_)
         ) {
             return None;
         }
@@ -707,6 +706,7 @@ mod tests {
     fn an_applied_edit_is_pending_again_once_it_is_taken_back() {
         let mut pass = Pass::new();
         assert_eq!(pass.status(), Status::Current);
+        assert!(pass.begin().is_none());
         pass.code(&BODY.replace("440", "660"));
         assert_eq!(pass.status(), Status::Pending);
         // The notice for the edit offers Apply.
@@ -722,6 +722,7 @@ mod tests {
         assert!(sent.contains("660"), "{sent}");
         assert!(pass.player.reply_test_machine("RESULT 0").is_none());
         assert_eq!(pass.status(), Status::Applied);
+        assert!(pass.begin().is_none());
 
         pass.code(BODY);
         assert_eq!(pass.status(), Status::Pending);
@@ -738,7 +739,7 @@ mod tests {
         pass.code(&BODY.replace("440", "660"));
         let (ticket, _) = pass.begin().unwrap();
         pass.code(BODY);
-        assert_eq!(pass.status(), Status::Applying);
+        assert_eq!(pass.status(), Status::CurrentBusy);
         assert!(pass.begin().is_none());
         pass.code(&BODY.replace("440", "880"));
         assert_eq!(pass.status(), Status::PendingBusy);

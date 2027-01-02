@@ -161,15 +161,16 @@ impl Editor {
 #[gpui::test]
 fn apply_to_audio_commits_the_draft_and_follows_the_pass(cx: &mut TestAppContext) {
     let mut editor = Editor::open(cx, &machine_project());
-    // Without a running pass the button is disabled and keeps the draft.
+    // Without a running pass the button is absent and keeps the draft.
     editor.draft("660");
     assert_eq!(editor.status(), Some(Status::Unavailable));
-    editor.click("machine-apply-audio");
-    assert!(editor.dirty(), "a disabled button commits nothing");
+    assert!(!editor.shows("machine-apply-audio"));
+    assert!(editor.dirty());
     editor.click("machine-cancel");
 
     editor.start_pass();
     assert_eq!(editor.status(), Some(Status::Current));
+    assert!(!editor.shows("machine-apply-audio"));
     editor.draft("660");
     editor.click("machine-apply-audio");
     assert!(!editor.dirty());
@@ -177,6 +178,7 @@ fn apply_to_audio_commits_the_draft_and_follows_the_pass(cx: &mut TestAppContext
     let sent = editor.reply("RESULT 0").unwrap();
     assert!(sent.contains("660"), "{sent}");
     assert_eq!(editor.status(), Some(Status::Applied));
+    assert!(!editor.shows("machine-apply-audio"));
 
     editor.undo();
     assert_eq!(editor.status(), Some(Status::Pending));
@@ -243,9 +245,9 @@ fn machine_apply_separates_a_new_draft_from_the_previous_request(cx: &mut TestAp
     editor.click("machine-apply-audio");
     assert!(editor.shows("machine-audio-applying"));
     editor.field_text(MachineTextField::InstrumentText, &original);
-    assert!(editor.shows("machine-audio-applying"));
+    assert!(!editor.shows("machine-audio-applying"));
     assert!(!editor.shows("machine-audio-modified"));
-    editor.click("machine-apply-audio");
+    assert!(!editor.shows("machine-apply-audio"));
     let latest = original.replace("440", "880");
     editor.field_text(MachineTextField::InstrumentText, &latest);
     assert_eq!(editor.status(), Some(Status::PendingBusy));
@@ -259,10 +261,12 @@ fn machine_apply_separates_a_new_draft_from_the_previous_request(cx: &mut TestAp
     assert!(editor.reply("RESULT 0").is_none());
     editor.field_text(MachineTextField::InstrumentText, &submitted);
     assert_eq!(editor.status(), Some(Status::Applied));
+    assert!(!editor.shows("machine-apply-audio"));
     editor.undo();
     assert!(editor.shows("machine-audio-modified"));
     editor.field_text(MachineTextField::InstrumentText, &submitted);
     assert_eq!(editor.status(), Some(Status::Applied));
+    assert!(!editor.shows("machine-apply-audio"));
     assert!(!editor.shows("machine-audio-modified"));
     assert!(editor.dirty());
 }
@@ -285,6 +289,7 @@ fn machine_apply_failure_applies_only_to_the_rejected_text(cx: &mut TestAppConte
     assert!(editor.shows("machine-audio-failed"));
     editor.field_text(MachineTextField::InstrumentText, &original);
     assert_eq!(editor.status(), Some(Status::Current));
+    assert!(!editor.shows("machine-apply-audio"));
     assert!(!editor.shows("machine-audio-failed"));
     assert!(editor.reply("RESULT 0").is_none());
 }
@@ -296,12 +301,57 @@ fn machine_apply_both_tracks_shared_code_but_not_notes_or_comments(cx: &mut Test
     editor.field_text(MachineTextField::Comment, "remember");
     editor.field_text(MachineTextField::NoteText, "i<MACHINE_ID> 0 1");
     assert_eq!(editor.status(), Some(Status::Current));
+    assert!(!editor.shows("machine-apply-audio"));
     editor.click("machine-cancel");
     editor.field_text(MachineTextField::GlobalOrc, "giExtra = 1");
     assert_eq!(editor.status(), Some(Status::Pending));
     editor.click("machine-apply-audio");
     assert!(editor.shows("machine-audio-next-play"));
+    assert!(!editor.shows("machine-apply-audio"));
     assert!(editor.reply("RESULT 0").is_none());
+}
+
+#[gpui::test]
+fn machine_apply_ignores_private_opcode_comments_and_reverted_code(cx: &mut TestAppContext) {
+    let xml = machine_project().replace(
+        "</instrument>\n        <scoreGeneration",
+        r#"<opcodeList><udo><style>CLASSIC</style><opcodeName>LocalGain</opcodeName><outTypes>k</outTypes>
+              <inTypes>k</inTypes><codeBody>kIn xin
+xout kIn</codeBody><comments/></udo></opcodeList></instrument>
+          <scoreGeneration"#,
+    );
+    let mut editor = Editor::open(cx, &xml);
+    editor.start_pass();
+    editor.click("machine-tab-udo");
+    if editor.shows("machine-edit-code") && !editor.shows("opcode-add") {
+        editor.click("machine-edit-code");
+    }
+    editor.click("opcode-row-0");
+    let pane = editor.object_editor();
+    let edit = |editor: &mut Editor, value: &'static str| {
+        editor.view.update(|window, cx| {
+            let mount = pane
+                .read(cx)
+                .machine
+                .as_ref()
+                .unwrap()
+                .opcodes
+                .as_ref()
+                .unwrap();
+            let input = mount.panel.read(cx).editor().unwrap();
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        });
+        editor.view.run_until_parked();
+        assert!(!editor.shows("machine-audio-modified"));
+        assert!(!editor.shows("machine-apply-audio"));
+    };
+    edit(&mut editor, "kIn xin\nxout kIn * 2");
+    assert!(editor.dirty());
+    edit(&mut editor, "kIn xin\nxout kIn");
+    assert!(!editor.dirty());
+    editor.click("opcode-comments-tab");
+    edit(&mut editor, "comment only");
+    assert!(editor.dirty());
 }
 
 #[gpui::test]
@@ -391,10 +441,18 @@ fn machine_apply_held_keys_cannot_retarget_another_placement(cx: &mut TestAppCon
             assert_eq!(editor.status(), Some(Status::Pending));
             assert!(editor.reply("RESULT 0").is_none());
         }
-        editor.click("machine-cancel");
+        editor.click("machine-apply");
+        assert!(!editor.dirty());
+        assert_eq!(editor.status(), Some(Status::Pending));
+        assert!(editor.shows("machine-apply-audio"));
         editor.view.update(|window, cx| focus.focus(window, cx));
         editor.view.run_until_parked();
         editor.view.simulate_event(down(false));
+        assert!(
+            editor
+                .view
+                .update(|_, cx| view.read(cx).machine.as_ref().unwrap().press.is_some())
+        );
         editor.click("timeline-block-0-0-1");
         let modified = editor.body().replace("550", "880");
         assert!(modified.contains("880"));

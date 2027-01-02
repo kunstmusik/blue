@@ -91,14 +91,7 @@ pub(in crate::workbench) struct AudioPress {
 
 fn can_apply(status: &crate::engine::MachineApplyStatus) -> bool {
     use crate::engine::MachineApplyStatus as Status;
-    matches!(
-        status,
-        Status::Current
-            | Status::Applied
-            | Status::Pending
-            | Status::Failed(_)
-            | Status::NeedsPlay(_)
-    )
+    matches!(status, Status::Pending | Status::Failed(_))
 }
 
 pub(super) struct State {
@@ -190,25 +183,21 @@ impl SoundObjectEditor {
         {
             return Some(Status::Unavailable);
         }
-        let source = state.audio_source.as_ref()?;
-        let status = self
-            .player
-            .read(cx)
-            .machine_source_status(document, &binding.target, source);
-        // A private opcode draft has not passed the opcode editor's own
-        // validation. Do not claim its code is already sounding.
+        // Private UDO drafts include comments and IME preedit. Compare
+        // rendered opcode definitions only once the editor commits them.
         if state
             .opcodes
             .as_ref()
             .is_some_and(|m| m.panel.read(cx).dirty(cx))
         {
-            return Some(match status {
-                Status::Unavailable => Status::Unavailable,
-                Status::Applying | Status::Delayed(_) | Status::PendingBusy => Status::PendingBusy,
-                _ => Status::Pending,
-            });
+            return Some(Status::Unavailable);
         }
-        Some(status)
+        let source = state.audio_source.as_ref()?;
+        Some(
+            self.player
+                .read(cx)
+                .machine_source_status(document, &binding.target, source),
+        )
     }
 
     // Cache the pure comparison on field changes. A playback tick, cursor

@@ -31,6 +31,14 @@ impl State {
                 })
     }
 
+    fn sounding_track_body(&self) -> Option<&str> {
+        self.track
+            .sounding
+            .as_ref()
+            .map(|(_, s)| s.as_str())
+            .or_else(|| self.plan.as_ref().map(|p| p.authored_body()))
+    }
+
     pub(super) fn cancel_track(&mut self) {
         self.track.queued = None;
         if let Some(token) = self.track.desired.take() {
@@ -164,6 +172,7 @@ impl Player {
         state.plan.as_ref()?.track_owner()?;
         state.active.then(|| run.token())
     }
+    #[cfg(test)]
     pub(crate) fn track_apply_status(&self, doc: &ProjectDocument, track: &str) -> Status {
         let Some(body) = doc.track_instrument_target(track).and_then(|t| t.text) else {
             return Status::Unavailable;
@@ -184,79 +193,38 @@ impl Player {
         let Some(run) = self.publication_run() else {
             return unavailable;
         };
-        let prepared = || {
-            (
-                Status::NeedsPlay(
-                    "Track replacement requires a compatible scheduled Score.".into(),
-                ),
-                false,
-            )
-        };
         let Some(schedule) = &run.schedule else {
-            if self
-                .live
-                .as_ref()
-                .is_some_and(|live| live.plan.document == doc.document_id())
-            {
-                return prepared();
-            }
             return unavailable;
         };
         let Ok(state) = schedule.lock() else {
             return unavailable;
         };
-        if state.document != doc.document_id() {
+        if state.fallback || !state.track_matches(doc, track) {
             return unavailable;
         }
-        if state.fallback {
-            return prepared();
-        }
-        if !state.active
-            || state.observed != doc.revision()
-            || state
-                .observed_state
-                .as_ref()
-                .is_some_and(|branch| branch != &doc.history_state())
-        {
-            return unavailable;
-        }
-        if !state.track_matches(doc, track) {
-            return (
-                Status::NeedsPlay(
-                    "This Track instrument cannot be replaced in the running performance.".into(),
-                ),
-                false,
-            );
-        }
-        let sounding = state
+        let busy = state.track.desired.is_some();
+        let receipt = state
             .track
-            .sounding
+            .receipt
             .as_ref()
-            .map(|(_, s)| s.as_str())
-            .or_else(|| state.plan.as_ref().map(|p| p.authored_body()));
-        // Observing a new committed revision cancels the old request and
-        // receipt. The visible editor may have changed independently.
-        if state.track.desired.is_some() {
-            return (
-                if visible == committed || Some(visible) == sounding {
-                    Status::Applying
-                } else {
-                    Status::Pending
-                },
-                true,
-            );
-        }
-        if visible == committed
-            && let Some((revision, status)) = &state.track.receipt
-            && *revision == doc.revision()
-        {
-            return (status.clone(), false);
-        }
-        if Some(visible) == sounding {
-            (Status::Current, false)
+            .filter(|(revision, _)| visible == committed && *revision == doc.revision())
+            .map(|(_, status)| status);
+        // A cancelled request can still land before its retry is rejected.
+        // Only the actual sounding version determines whether to offer Apply.
+        let status = if state.sounding_track_body() == Some(visible) {
+            if matches!(receipt, Some(Status::Applied)) {
+                Status::Applied
+            } else {
+                Status::Current
+            }
+        } else if busy && visible == committed {
+            Status::Applying
+        } else if let Some(Status::Failed(reason)) = receipt {
+            Status::Failed(reason.clone())
         } else {
-            (Status::Pending, false)
-        }
+            Status::Pending
+        };
+        (status, busy)
     }
 
     pub(crate) fn apply_track_body(&mut self, doc: &ProjectDocument, track: &str) {
@@ -266,7 +234,14 @@ impl Player {
         let Ok(mut state) = schedule.lock() else {
             return;
         };
-        if !state.track_matches(doc, track) || state.track.desired.is_some() {
+        if state.fallback
+            || !state.track_matches(doc, track)
+            || state.track.desired.is_some()
+            || doc
+                .track_instrument_target(track)
+                .and_then(|t| t.text)
+                .is_none_or(|body| state.sounding_track_body() == Some(body.as_str()))
+        {
             return;
         }
         state.track.receipt = None;
@@ -377,10 +352,66 @@ mod tests {
         (player, doc, track)
     }
 
+    fn edit(branch: &mut ProjectDocument, track: &str, text: &str) {
+        use blue_data::project::{InstrumentEdit, ProjectEdit, ProjectOperation};
+        let patch = branch.patch(
+            None,
+            ProjectEdit {
+                instrument: Some(InstrumentEdit {
+                    target: track.to_owned(),
+                    text: text.into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        branch
+            .submit(ProjectOperation::Text(patch))
+            .unwrap()
+            .unwrap();
+    }
+
+    fn changed() -> (Player, ProjectDocument, String) {
+        let (player, mut doc, track) = scheduled();
+        edit(&mut doc, &track, "outs 0, 0");
+        player
+            .track_schedule()
+            .unwrap()
+            .catch_up(&doc, LiveEdit::Orchestra);
+        (player, doc, track)
+    }
+
+    #[test]
+    fn track_apply_late_success_outweighs_a_failed_retry_of_the_same_body() {
+        let (mut player, doc, track) = changed();
+        let schedule = player.track_schedule().unwrap().clone();
+        player.apply_track_body(&doc, &track);
+        let old = player.test_track_token();
+        schedule.lock().unwrap().track.queued.take().unwrap();
+        player.cancel_track_apply(&track);
+        player.apply_track_body(&doc, &track);
+        let retry = player.test_track_token();
+        let receipt = OrchestraApplied::Applied {
+            request: 1,
+            revision: 1,
+            frame: 42,
+            order: 0,
+        };
+        schedule
+            .lock()
+            .unwrap()
+            .complete_track(&old, "outs 0, 0".into(), Ok((receipt, 0)), &player.log)
+            .unwrap();
+        player.reject_test_track_apply(&retry, "rejected retry");
+        assert_eq!(player.track_apply_status(&doc, &track), Status::Current);
+        player.apply_track_body(&doc, &track);
+        assert!(schedule.lock().unwrap().track.desired.is_none());
+    }
+
     #[test]
     fn track_apply_stop_revokes_queued_and_in_flight_tokens() {
         for taken in [false, true] {
-            let (mut player, doc, track) = scheduled();
+            let (mut player, doc, track) = changed();
             let schedule = player.track_schedule().unwrap().clone();
             player.apply_track_body(&doc, &track);
             let token = player.test_track_token();
@@ -396,7 +427,7 @@ mod tests {
     }
 
     #[test]
-    fn track_apply_declined_schedule_reports_next_play_until_stop() {
+    fn track_apply_declined_schedule_never_confirms_a_body() {
         let (mut player, doc, track) = scheduled();
         let schedule = Schedule::new(
             doc.document_id(),
@@ -407,10 +438,7 @@ mod tests {
         player.server.as_mut().unwrap().schedule = Some(schedule.clone());
         assert_eq!(player.track_apply_status(&doc, &track), Status::Unavailable);
         schedule.fallback_to_prepared().unwrap();
-        assert!(matches!(
-            player.track_apply_status(&doc, &track),
-            Status::NeedsPlay(_)
-        ));
+        assert_eq!(player.track_apply_status(&doc, &track), Status::Unavailable);
         assert!(player.track_apply_run().is_none());
         player.stop();
         assert_eq!(player.track_apply_status(&doc, &track), Status::Unavailable);
@@ -436,25 +464,10 @@ mod tests {
 
     #[test]
     fn track_apply_cannot_follow_a_history_fork_at_the_same_revision() {
-        use blue_data::project::{InstrumentEdit, ProjectEdit, ProjectOperation};
         let (mut player, mut doc, track) = scheduled();
         let mut fork = doc.clone();
         for (branch, text) in [(&mut doc, "outs 0, 0"), (&mut fork, "outs 1, 1")] {
-            let patch = branch.patch(
-                None,
-                ProjectEdit {
-                    instrument: Some(InstrumentEdit {
-                        target: track.clone(),
-                        text: text.into(),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-            );
-            branch
-                .submit(ProjectOperation::Text(patch))
-                .unwrap()
-                .unwrap();
+            edit(branch, &track, text);
         }
         let schedule = player.track_schedule().unwrap().clone();
         schedule.catch_up(&doc, LiveEdit::Orchestra);

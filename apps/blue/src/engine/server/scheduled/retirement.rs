@@ -322,6 +322,11 @@ mod tests {
         let (token, rev) = pop(&schedule, false);
         let on = doc.replay(&off.inverse).unwrap();
         dispatch(&mut player, &doc, &on);
+        let target = doc.instrument_targets().remove(0);
+        assert_eq!(
+            player.orchestra_apply_status(&doc, &target.id, target.text.as_deref().unwrap()),
+            crate::engine::OrchestraApplyStatus::Unavailable
+        );
         assert_ne!(token.load(Ordering::Acquire), rev);
         schedule
             .lock()
