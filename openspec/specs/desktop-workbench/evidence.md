@@ -4449,7 +4449,11 @@ These checks exercise the fallback even on macOS. Native prompts, keyboard deliv
 
 #### Native macOS recovery and editing retest
 
-In the [January 2 Computer Use session](visual-audit.md#native-macos-panel-retest) at `fc6eb8384`, native Open on one malformed file showed Project Recovery Warning with the full path, mismatched tag and line 2, column 8. Return dismissed OK and preserved the original project. Native batch continuation remains unverified.
+In the [January 2 Computer Use session](visual-audit.md#native-macos-panel-retest) at `fc6eb8384`, native Open on one malformed file showed Project Recovery Warning with the full path, mismatched tag and line 2, column 8. Return dismissed OK and preserved the original project.
+
+With the Settings changes in `eae9009e8`, Computer Use selected A-broken.blue and B-good.blue together in the macOS Open sheet. The warning named the malformed first file and line 2, column 8. Clicking OK advanced to the second file. Open in New Window loaded the disposable sine copy with the expected title and disabled Undo and Redo. Closing it returned to the original clean project.
+
+On the same Mac with the permission message fix, a temporary Title edit survived zooming from 100% to 300%. In six fresh Revert prompts, Return, Space, Tab then Escape, Tab twice then Return, Shift+Tab twice then Space and Shift+Tab then Escape each preserved the edited text, modified indicator and Undo Rename project. Shift+Tab then Return explicitly reverted the title and disabled Undo and Redo. The project still matched the sine fixture byte for byte after quitting at 100%. These were Computer Use keystrokes. Physical keyboard delivery and screen reader announcements remain separate.
 
 After a Title edit, replacing the disposable project's disk contents with the same malformed XML and choosing Revert with Tab and Return produced Project Warning with the operation, path and diagnostic. Space left this native warning open. Return dismissed it. The modified title, edited text, Undo label and malformed bytes survived. After restoring the original bytes, Undo, Redo and a fresh Revert succeeded and history cleared.
 
