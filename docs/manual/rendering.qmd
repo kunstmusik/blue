@@ -7,8 +7,8 @@ try a short render.
 ## Inspect the generated CSD
 
 Use **Project → Generate CSD to Screen** to inspect the disk version or
-**Generate Realtime CSD to Screen** for the realtime version. Apply pending
-drafts when prompted. Check instrument IDs and event times here, then edit
+**Generate Realtime CSD to Screen** for the realtime version.
+Check instrument IDs and event times here, then edit
 the project to make corrections. **Project → Generate CSD to File…** saves
 the disk version to a new `.csd` file.
 
@@ -20,6 +20,8 @@ regardless of selection, enable **Project Properties → Disk Render →
 Render Entire Project**.
 
 Choose **Project → Render/Stop Project** (**F9**) to start or stop playback.
+Starting Play includes valid edits immediately, even if you just typed them.
+If an incomplete field blocks playback, correct it and try again.
 Use **Project → Toggle Loop Rendering** for repeated playback. On a shared
 transport, use **Pause** and **Resume** to continue the same performance.
 If playback is silent, check **Window → Output → Output**, then the audio
@@ -46,7 +48,7 @@ Turn off manual power separately to release the device.
 
 ## Render an audio file
 
-1. Apply pending edits. Choose **File → Render to Disk** to render a snapshot
+1. Choose **File → Render to Disk** to render a snapshot
    of the project. You can leave **Project Audio** off.
 2. Choose a **new filename**. Blue leaves existing files untouched. To
    choose a destination each time, enable **Ask on Render** in **Project

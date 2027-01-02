@@ -380,6 +380,11 @@ fn script_test_retires_previous_draft_and_does_not_commit_current_draft(cx: &mut
     assert!(old.ticket.load(Ordering::Acquire));
     click(&mut view, "score-script-process-on-load");
     let (job, current) = begin_script_test(&mut view, &shell);
+    // Leave the granted worker pending while the editor's idle timer fires.
+    view.executor()
+        .advance_clock(std::time::Duration::from_millis(550));
+    view.run_until_parked();
+    assert!(!current.ticket.load(Ordering::Acquire));
     let Some(ScriptRuntime::Java(config)) = &job.runtime else {
         panic!("expected a Java Test");
     };
@@ -775,7 +780,7 @@ fn external_uncommitted_draft_refuses_without_prompt_or_execution(cx: &mut TestA
         click(&mut view, "external-score-test");
         assert!(
             preview_text(&mut view, &shell)
-                .contains("Apply changes to this External object before testing it.")
+                .contains("Return to the edited field and pause or save the project, then test the External object again.")
         );
         assert!(!marker.exists(), "uncommitted draft must never execute");
     }

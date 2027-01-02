@@ -1,8 +1,8 @@
-use super::{controls::button, *};
+use super::*;
 use crate::style::{BlueTypography, TextRole};
 use gpui_kit::component::{
-    Disableable, Size as InputSize,
-    input::{Editor, EditorState},
+    Size as InputSize,
+    input::{Editor, EditorState, InputEvent},
 };
 
 const EDITOR_GAP: f32 = 4.;
@@ -19,26 +19,32 @@ pub(super) struct Draft {
     document: String,
     base: String,
     pub(super) input: Entity<EditorState>,
-    _observe: Subscription,
+    _events: Subscription,
+    timer: Option<Task<()>>,
+    generation: u64,
+    revision: u32,
     evaluation: Option<crate::workbench::evaluation::Pending>,
 }
 
 impl Draft {
     fn new(
         kind: Kind,
-        doc: &str,
+        view: &Projection,
         text: String,
         window: &mut Window,
         cx: &mut Context<BlueLive>,
     ) -> Self {
         let input = Self::input(&kind, &text, window, cx);
-        let observe = cx.observe(&input, |_, _, cx| cx.notify());
+        let events = Self::listen(&input, window, cx);
         Self {
             kind,
-            document: doc.into(),
+            document: view.data.document.clone(),
+            revision: view.data.revision,
             base: text,
             input,
-            _observe: observe,
+            _events: events,
+            timer: None,
+            generation: 0,
             evaluation: None,
         }
     }
@@ -54,6 +60,7 @@ impl Draft {
         cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
                 .line_number(true)
+                .undo_group_interval(Duration::from_millis(500))
                 .soft_wrap(false)
                 .default_value(text.to_owned());
             let language = match kind {
@@ -88,14 +95,86 @@ impl Draft {
     }
 
     pub(super) fn dirty(&self, cx: &App) -> bool {
-        *self.input.read(cx).text() != self.base
+        self.input.read(cx).is_composing() || *self.input.read(cx).text() != self.base
     }
 
     pub(super) fn remount(&mut self, window: &mut Window, cx: &mut Context<BlueLive>) {
         let text = self.input.read(cx).text().to_string();
         self.evaluation = None;
         self.input = Self::input(&self.kind, &text, window, cx);
-        self._observe = cx.observe(&self.input, |_, _, cx| cx.notify());
+        self.timer = None;
+        self._events = Self::listen(&self.input, window, cx);
+    }
+
+    fn listen(
+        input: &Entity<EditorState>,
+        window: &Window,
+        cx: &mut Context<BlueLive>,
+    ) -> Subscription {
+        crate::workbench::listeners::listen(cx, input, window, |live, input, event, window, cx| {
+            if !matches!(
+                event,
+                InputEvent::Change | InputEvent::Blur | InputEvent::Focus
+            ) {
+                return;
+            }
+            let Some(scope) = live.scope(window, cx) else {
+                return;
+            };
+            let target = live.target.clone();
+            let code = live.code_tab;
+            let Some(draft) = live.draft_mut(code).filter(|d| d.input == *input) else {
+                return;
+            };
+            draft.timer = None;
+            // A deferred blur can arrive after another edit in the same input.
+            draft.generation = draft.generation.wrapping_add(1);
+            let generation = draft.generation;
+            cx.notify();
+            let blur = matches!(event, InputEvent::Blur);
+            if !draft.dirty(cx)
+                || input.read(cx).is_composing()
+                || cx.active_window() != Some(scope.window)
+                || input.focus_handle(cx).is_focused(window) == blur
+            {
+                return;
+            }
+            let source = input.entity_id();
+            let settle = move |panel: Entity<BlueLive>, window: &mut Window, cx: &mut App| {
+                let live = panel.read(cx);
+                if live.current(&scope, window, cx)
+                    && cx.active_window() == Some(scope.window)
+                    && live.target == target
+                    && live.code_tab == code
+                    && !live.project.read(cx).prompt_active()
+                    && live.draft(code).is_some_and(|draft| {
+                        draft.input.entity_id() == source
+                            && draft.generation == generation
+                            && draft.input.focus_handle(cx).is_focused(window) != blur
+                    })
+                {
+                    BlueLive::settle_from_host(&panel, Settlement::Automatic, window, cx);
+                }
+            };
+            if blur {
+                let weak = cx.weak_entity();
+                window.defer(cx, move |window, cx| {
+                    if let Some(panel) = weak.upgrade() {
+                        settle(panel, window, cx);
+                    }
+                });
+            } else {
+                let timer = cx.background_executor().timer(Duration::from_millis(500));
+                draft.timer = Some(cx.spawn_in(window, async move |weak, cx| {
+                    timer.await;
+                    _ = cx.update(|window, cx| {
+                        if let Some(panel) = weak.upgrade() {
+                            settle(panel, window, cx);
+                        }
+                    });
+                }));
+            }
+        })
     }
 
     fn canonical<'a>(&self, projection: &'a Projection) -> Option<&'a str> {
@@ -162,6 +241,7 @@ impl BlueLive {
                     .as_mut()
                     .filter(|draft| draft.document == view.data.document)
                 {
+                    draft.revision = view.data.revision;
                     if draft.base != view.data.live_code_text {
                         draft.base.clone_from(&view.data.live_code_text);
                         let next = draft.base.clone();
@@ -172,7 +252,7 @@ impl BlueLive {
                 } else {
                     self.code = Some(Draft::new(
                         Kind::LiveCode,
-                        &view.data.document,
+                        view,
                         view.data.live_code_text.clone(),
                         window,
                         cx,
@@ -180,6 +260,7 @@ impl BlueLive {
                 }
             }
             if let Some(draft) = self.score.as_mut().filter(|draft| !draft.dirty(cx)) {
+                draft.revision = view.data.revision;
                 if let Some(value) = draft.canonical(view) {
                     if value != draft.base {
                         draft.base = value.into();
@@ -195,13 +276,7 @@ impl BlueLive {
         }
     }
 
-    pub(super) fn open_score(
-        &mut self,
-        scope: Scope,
-        id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn open_score(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.score.as_ref().is_some_and(|draft| draft.dirty(cx)) {
             if !self
                 .score
@@ -209,7 +284,7 @@ impl BlueLive {
                 .is_some_and(|draft| matches!(&draft.kind, Kind::Score(current) | Kind::Script(current, _) if current == &id))
             {
                 self.report(
-                    "Apply or revert the open Live source draft before editing another cell.",
+                    "Finish the open Live source edit before editing another cell.",
                     cx,
                 );
                 return;
@@ -237,7 +312,7 @@ impl BlueLive {
             } else {
                 return;
             };
-            self.score = Some(Draft::new(kind, &scope.document, text, window, cx));
+            self.score = Some(Draft::new(kind, view, text, window, cx));
         }
         self.focus_score(window, cx);
         cx.notify();
@@ -249,57 +324,77 @@ impl BlueLive {
         }
     }
 
-    fn apply_text(&mut self, code: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(scope) = self.scope(window, cx) else {
-            return;
+    pub(super) fn settle_from_host(
+        panel: &Entity<Self>,
+        settlement: Settlement,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let live = panel.read(cx);
+        if !live.draft(live.code_tab).is_some_and(|d| d.dirty(cx)) {
+            return true;
+        }
+        let Some(owner) = live.owner.upgrade() else {
+            return false;
         };
-        let Some(draft) = self.draft(code) else {
-            return;
+        let main = live.main;
+        let settle = |window: &mut Window, cx: &mut App| {
+            owner.update(cx, |shell, cx| {
+                shell.blue_live.as_ref() == Some(panel)
+                    && shell.publish_live_text(settlement, window, cx)
+            })
         };
-        if draft.input.read(cx).is_composing() {
-            return;
+        // Automatic publication checks sibling windows for modals. Keep the
+        // host as the issuing frame so that check never re-enters it.
+        if matches!(settlement, Settlement::Automatic) || window.window_handle() == main {
+            settle(window, cx)
+        } else {
+            main.update(cx, |_, window, cx| settle(window, cx))
+                .unwrap_or(false)
         }
-        let Some(view) = self.projection.as_ref() else {
-            return;
-        };
-        if draft.canonical(view) != Some(draft.base.as_str())
-            || view.data.revision != scope.revision
-        {
-            self.report(
-                "This Live source changed. Copy your draft or revert to the current project text.",
-                cx,
-            );
-            return;
-        }
-        let text = draft.input.read(cx).text().to_string();
-        if text == draft.base {
-            return;
-        }
-        let edit = draft.edit(text.clone());
-        if self.apply(&scope, edit, window, cx)
-            && let Some(draft) = self.draft_mut(code)
-        {
-            draft.base = text;
-        }
-        cx.notify();
     }
 
-    fn revert_text(&mut self, code: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.owns_frame(window, cx) {
-            return;
+    pub(super) fn prepare_text(
+        &self,
+        cx: &App,
+    ) -> Result<Option<(EntityId, String, BlueLiveEdit)>, &'static str> {
+        let Some(draft) = self.draft(self.code_tab).filter(|d| d.dirty(cx)) else {
+            return Ok(None);
+        };
+        if draft.input.read(cx).is_composing() {
+            return Err("Finish composing the Blue Live text first.");
         }
-        if code {
-            self.code = None;
-            self.sync_code(window, cx);
-            if let Some(draft) = &self.code {
-                draft.input.focus_handle(cx).focus(window, cx);
-            }
-        } else {
-            self.score = None;
-            self.focus.focus(window, cx);
+        let stale =
+            "This Live source changed. Copy your edits before choosing Reload project text.";
+        let view = self.projection.as_ref().ok_or(stale)?;
+        let doc = document(&self.project, cx).ok_or(stale)?;
+        if draft.canonical(view) != Some(draft.base.as_str())
+            || doc.document_id() != draft.document
+            || doc.revision() != draft.revision
+            || view.data.revision != draft.revision
+            || !matches!(&draft.kind, Kind::LiveCode)
+                && !matches!((&draft.kind, &self.target), (Kind::Score(id) | Kind::Script(id, _), Some(Target::Cell(target))) if id == target)
+        {
+            return Err(stale);
         }
-        self.notice = None;
-        cx.notify();
+        let text = draft.input.read(cx).text().to_string();
+        Ok(Some((
+            draft.input.entity_id(),
+            text.clone(),
+            draft.edit(text),
+        )))
+    }
+
+    pub(super) fn finish_text(&mut self, source: EntityId, text: String, cx: &mut Context<Self>) {
+        if let Some(draft) = self.draft_mut(self.code_tab)
+            && draft.input.entity_id() == source
+            && *draft.input.read(cx).text() == text
+        {
+            draft.base = text;
+            draft.timer = None;
+            self.notice = None;
+            cx.notify();
+        }
     }
 
     fn draft(&self, code: bool) -> Option<&Draft> {
@@ -318,10 +413,52 @@ impl BlueLive {
         }
     }
 
+    fn stale_source(&self, draft: &Draft, cx: &App) -> bool {
+        self.projection.as_ref().is_some_and(|view| {
+            draft.revision != view.data.revision || draft.document != view.data.document
+        }) && draft.dirty(cx)
+    }
+
+    fn reload_source(&mut self, source: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.draft(self.code_tab) else {
+            return;
+        };
+        if draft.input.entity_id() != source
+            || !self.owns_frame(window, cx)
+            || self.project.read(cx).prompt_active()
+            || draft.input.read(cx).is_composing()
+            || !self.stale_source(draft, cx)
+        {
+            return;
+        }
+        let same_cell = self
+            .projection
+            .as_ref()
+            .and_then(|view| draft.canonical(view))
+            .is_some();
+        self.notice = None;
+        if self.code_tab {
+            self.code = None;
+            self.sync_code(window, cx);
+            if let Some(draft) = &self.code {
+                draft.input.focus_handle(cx).focus(window, cx);
+            }
+        } else {
+            self.score = None;
+            if same_cell && let Some(id) = self.selected_id() {
+                self.open_score(id, window, cx);
+            } else {
+                self.focus.focus(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
     fn editor(&self, draft: &Draft, code: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let dirty = draft.dirty(cx);
+        let source = draft.input.entity_id();
+        let stale = self.stale_source(draft, cx);
         let caption = if code {
-            "Use Cmd/Ctrl+Enter to evaluate in Project Audio. Apply saves the draft."
+            "Use Cmd/Ctrl+Enter to evaluate in Project Audio."
         } else {
             match &draft.kind {
                 Kind::Script(..) => "Live script source",
@@ -348,6 +485,15 @@ impl BlueLive {
             .flex_1()
             .gap(unit(EDITOR_GAP))
             .child(div().blue_text(TextRole::Callout).child(caption))
+            .when(stale, |editor| {
+                editor.child(
+                    controls::button("blue-live-reload", "Reload project text").on_click(
+                        cx.listener(move |live, _, window, cx| {
+                            live.reload_source(source, window, cx);
+                        }),
+                    ),
+                )
+            })
             .child(
                 div()
                     .min_h_0()
@@ -372,33 +518,11 @@ impl BlueLive {
                         }
                     }),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(unit(6.))
-                    .child(
-                        button("blue-live-apply-text", "Apply")
-                            .disabled(!dirty)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.apply_text(code, window, cx)
-                            })),
-                    )
-                    .child(
-                        button(
-                            "blue-live-revert-text",
-                            if code { "Revert" } else { "Close" },
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| this.revert_text(code, window, cx),
-                        )),
-                    )
-                    .when(code, |bar| {
-                        bar.when_some(self.notice.clone(), |bar, notice| {
-                            bar.child(div().text_color(rgb(palette::DANGER)).child(notice))
-                        })
-                    }),
-            )
+            .when(code, |bar| {
+                bar.when_some(self.notice.clone(), |bar, notice| {
+                    bar.child(div().text_color(rgb(palette::DANGER)).child(notice))
+                })
+            })
     }
 
     pub(super) fn code_view(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -489,12 +613,11 @@ impl BlueLive {
     pub(super) fn score_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         const PADDING: f32 = 6.;
         // Yield space to the wrapped toolbar and minimum grid before scrolling
-        // Live Space. Keep the caption, two lines of source and actions.
+        // Live Space. Keep the caption, two lines of source.
         let scalable = 2. * PADDING
             + TextRole::Callout.line_height()
-            + 2. * EDITOR_GAP
-            + 2. * TextRole::Body.line_height()
-            + controls::BUTTON_HEIGHT;
+            + EDITOR_GAP
+            + 2. * TextRole::Body.line_height();
         // The top rule, wrapper and Kit input borders and padding stay in pixels.
         let fixed = px(1.) + (px(2.) + InputSize::default().input_py()) * 2.;
         let minimum = unit(scalable).to_pixels(window.rem_size()) + fixed;

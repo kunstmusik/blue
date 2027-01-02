@@ -5,6 +5,12 @@ belongs to the project as a whole. Open either panel from **Window → Editors**
 Their text is saved in the `.blue` project. For a phrase you want to move or
 repeat on the timeline, use a [SoundObject](soundobjects.qmd) instead.
 
+In these editors and [Tables](tables.qmd), Blue groups typing into undo steps
+after a 500 ms pause or when you leave the editor. **Save** writes your
+latest edits to disk. **Play** includes them in a new performance. To send
+code from Global Orchestra or Global Score to a running session, use
+[Live Code evaluation](blue-live.qmd#live-code).
+
 ## Global Orchestra
 
 Enter Csound orchestra code such as global variables or definitions in

@@ -101,6 +101,7 @@ pub(super) fn test_shortcut(key: &Keystroke) -> bool {
 
 pub(super) enum Request {
     Apply(Scope),
+    Idle(TestScope),
     Test(TestScope),
     Machine(machine::Scope, machine::Action),
     TrackClip(track_clip::Scope, track_clip::Action),
@@ -121,6 +122,8 @@ pub(super) enum Request {
 impl EventEmitter<Request> for SoundObjectEditor {}
 
 struct Draft {
+    // Project publication can synchronously refresh the Score panel.
+    publishing: bool,
     binding: Rc<SoundObjectBinding>,
     code: Entity<EditorState>,
     clean_code: String,
@@ -236,6 +239,7 @@ pub(crate) struct SoundObjectEditor {
     audio_error: Option<String>,
     audio_grant: Option<Arc<AtomicBool>>,
     probe: Option<Task<()>>,
+    idle_edit: Option<Task<()>>,
     _escape: Subscription,
     _project_events: Subscription,
 }
@@ -375,6 +379,7 @@ impl SoundObjectEditor {
             audio_error: None,
             audio_grant: None,
             probe: None,
+            idle_edit: None,
             _escape: escape,
             _project_events: project_events,
         };
@@ -389,6 +394,7 @@ impl SoundObjectEditor {
         cx: &mut Context<Self>,
     ) {
         if host != self.host || visible != self.visible {
+            self.idle_edit.take();
             self.host = host;
             self.visible = visible;
             self.presentation += 1;
@@ -496,6 +502,11 @@ impl SoundObjectEditor {
             }
             return;
         }
+        if draft.publishing && same_target && self.inputs_host == window.window_handle() {
+            // Keep the live editor until finish_text_publication can check
+            // the command result and match the submitted content.
+            return;
+        }
         if draft.composing(cx)
             || draft.changed(cx)
                 && !next
@@ -534,6 +545,7 @@ impl SoundObjectEditor {
     }
 
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>, focus_command: Option<bool>) {
+        self.idle_edit.take();
         // Replacing inputs invalidates their requests even on the same placement.
         self.presentation += 1;
         self.cancel_object_test(cx);
@@ -624,22 +636,26 @@ impl SoundObjectEditor {
                     }
                     cx.notify();
                 })];
-                if matches!(
-                    binding.content,
-                    SoundObjectContent::Script { .. } | SoundObjectContent::External { .. }
-                ) {
-                    let id = code.entity_id();
-                    events.push(cx.subscribe(&code, move |view, _, event: &InputEvent, cx| {
-                        if matches!(event, InputEvent::Change)
+                events.push(super::listeners::listen(
+                    cx,
+                    &code,
+                    window,
+                    |view, input, event: &InputEvent, window, cx| {
+                        if matches!(event, InputEvent::Change | InputEvent::Focus)
                             && view
                                 .draft
                                 .as_ref()
-                                .is_some_and(|draft| draft.code.entity_id() == id)
+                                .is_some_and(|draft| draft.code == *input)
                         {
-                            view.cancel_object_test(cx);
+                            if matches!(event, InputEvent::Change) {
+                                view.cancel_object_test(cx);
+                            } else if !view.has_draft(cx) {
+                                return;
+                            }
+                            view.schedule_edit(window, cx);
                         }
-                    }));
-                }
+                    },
+                ));
                 if let Some(input) = &command {
                     events.push(cx.observe(input, |view, input, cx| {
                         if input.read(cx).is_composing() {
@@ -653,14 +669,19 @@ impl SoundObjectEditor {
                         input,
                         window,
                         move |view, input, event, window, cx| {
-                            if matches!(event, InputEvent::Change)
+                            if matches!(event, InputEvent::Change | InputEvent::Focus)
                                 && view
                                     .draft
                                     .as_ref()
                                     .and_then(|draft| draft.command.as_ref())
                                     .is_some_and(|current| current.entity_id() == id)
                             {
-                                view.cancel_object_test(cx);
+                                if matches!(event, InputEvent::Change) {
+                                    view.cancel_object_test(cx);
+                                } else if !view.has_draft(cx) {
+                                    return;
+                                }
+                                view.schedule_edit(window, cx);
                             }
                             if matches!(event, InputEvent::PressEnter { shift: false, .. })
                                 && !input.read(cx).is_composing()
@@ -686,6 +707,7 @@ impl SoundObjectEditor {
                     None => {}
                 }
                 Draft {
+                    publishing: false,
                     clean_code: code.read(cx).text().to_string(),
                     process_on_load,
                     clean_command: command
@@ -821,6 +843,92 @@ impl SoundObjectEditor {
     fn cancel_object_test(&self, cx: &mut Context<Self>) {
         if self.score_test.cancel_object_unless(|_| false) {
             cx.notify();
+        }
+    }
+
+    // Structured field commits rebuild their inputs. A blur timer must
+    // not steal focus from the next field or retire an active Test.
+    pub(super) fn idle_edit_allowed(&self, window: &Window, cx: &App) -> bool {
+        !self.score_test.object_running()
+            && !self
+                .sequencer
+                .as_ref()
+                .is_some_and(|state| state.field_focused(window, cx))
+            && !self.automation_field_focused(window, cx)
+    }
+
+    // Group a burst of typing into one typed operation. Explicit boundaries
+    // (Save, history and playback) use the same synchronous settlement path.
+    fn schedule_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.idle_edit.take();
+        let scope = if let Some(scope) = self.machine_scope(window, cx) {
+            TestScope::Machine(scope)
+        } else if let Some(scope) = self.scope(window, cx) {
+            TestScope::Content(scope)
+        } else {
+            return;
+        };
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(500));
+        self.idle_edit = Some(cx.spawn_in(window, async move |weak, cx| {
+            timer.await;
+            _ = weak.update_in(cx, |editor, window, cx| {
+                if !window.has_active_dialog(cx)
+                    && editor.idle_edit_allowed(window, cx)
+                    && editor.prepare(cx).is_ok_and(|patch| patch.is_some())
+                {
+                    // Workbench checks the captured frame, binding and presentation.
+                    cx.emit(Request::Idle(scope));
+                }
+            });
+        }));
+    }
+
+    #[cfg(test)]
+    pub(super) fn text_input_id(&self) -> EntityId {
+        self.draft.as_ref().unwrap().code.entity_id()
+    }
+
+    pub(super) fn begin_text_publication(&mut self) {
+        if let Some(draft) = &mut self.draft {
+            draft.publishing = true;
+        }
+    }
+
+    pub(super) fn finish_text_publication(&mut self, accepted: bool, cx: &mut Context<Self>) {
+        if let Some(draft) = &mut self.draft
+            && !std::mem::take(&mut draft.publishing)
+        {
+            return;
+        }
+        if !accepted {
+            return;
+        }
+        self.idle_edit.take();
+        if let Some(draft) = &mut self.draft
+            && let Some(binding) = self.project.read(cx).inspected_sound_object()
+            && binding.document == draft.binding.document
+            && binding.target == draft.binding.target
+            && binding.content == draft.content(cx)
+        {
+            let restart_probe = self.probe.is_some()
+                && !Rc::ptr_eq(&draft.binding, &binding)
+                && self.audio.is_none()
+                && self.audio_error.is_none();
+            draft.binding = binding;
+            draft.clean_code = draft.code.read(cx).text().to_string();
+            draft.clean_command = draft
+                .command
+                .as_ref()
+                .map(|input| input.read(cx).text().to_string());
+            self.notice = None;
+            if restart_probe {
+                self.observe_audio(cx);
+            }
+            cx.notify();
+        } else {
+            self.accept_machine_text(cx);
         }
     }
 

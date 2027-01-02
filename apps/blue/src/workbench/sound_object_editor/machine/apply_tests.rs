@@ -142,6 +142,13 @@ impl Editor {
         })
     }
 
+    fn discard_draft(&mut self) {
+        let editor = self.object_editor();
+        self.view
+            .update(|window, cx| editor.update(cx, |view, cx| view.discard(window, cx)));
+        self.view.run_until_parked();
+    }
+
     fn dirty(&mut self) -> bool {
         let editor = self.object_editor();
         self.view.update(|_, cx| editor.read(cx).machine_dirty(cx))
@@ -166,7 +173,7 @@ fn apply_to_audio_commits_the_draft_and_follows_the_pass(cx: &mut TestAppContext
     assert_eq!(editor.status(), Some(Status::Unavailable));
     assert!(!editor.shows("machine-apply-audio"));
     assert!(editor.dirty());
-    editor.click("machine-cancel");
+    editor.discard_draft();
 
     editor.start_pass();
     assert_eq!(editor.status(), Some(Status::Current));
@@ -302,7 +309,7 @@ fn machine_apply_both_tracks_shared_code_but_not_notes_or_comments(cx: &mut Test
     editor.field_text(MachineTextField::NoteText, "i<MACHINE_ID> 0 1");
     assert_eq!(editor.status(), Some(Status::Current));
     assert!(!editor.shows("machine-apply-audio"));
-    editor.click("machine-cancel");
+    editor.discard_draft();
     editor.field_text(MachineTextField::GlobalOrc, "giExtra = 1");
     assert_eq!(editor.status(), Some(Status::Pending));
     editor.click("machine-apply-audio");
@@ -441,7 +448,13 @@ fn machine_apply_held_keys_cannot_retarget_another_placement(cx: &mut TestAppCon
             assert_eq!(editor.status(), Some(Status::Pending));
             assert!(editor.reply("RESULT 0").is_none());
         }
-        editor.click("machine-apply");
+        let shell = editor.shell.clone();
+        editor.view.update(|window, cx| {
+            assert!(shell.update(cx, |workbench, cx| {
+                workbench.settle_editor_drafts(window, cx)
+            }));
+        });
+        editor.view.run_until_parked();
         assert!(!editor.dirty());
         assert_eq!(editor.status(), Some(Status::Pending));
         assert!(editor.shows("machine-apply-audio"));

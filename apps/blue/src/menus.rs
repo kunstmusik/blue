@@ -138,9 +138,6 @@ fn with_checks(checks: PlaybackChecks, recents: &[PathBuf]) -> [Menu; 9] {
             MenuItem::os_action("Copy", input::Copy, OsAction::Copy),
             MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
             MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
-            MenuItem::separator(),
-            MenuItem::action("Apply Project Edits", crate::ApplyProject),
-            MenuItem::action("Discard Draft", crate::DiscardProject),
         ]),
         Menu::new("View").items([
             MenuItem::action("Zoom In", ZoomIn),

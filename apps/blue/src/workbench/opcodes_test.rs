@@ -191,6 +191,132 @@ fn opcodes_switch_commits_both_buffers_once_and_history_follows_the_overload(
     assert_eq!(workspace.visible(cx), BODY);
 }
 
+fn type_definition(view: &mut VisualTestContext, panel: &Entity<OpcodePanel>, value: &str) {
+    view.update(|window, cx| {
+        window.activate_window();
+        let editor = panel.read(cx).editor().unwrap();
+        editor.update(cx, |e, cx| {
+            e.focus(window, cx);
+            e.set_selected_range(0..e.text().len(), cx);
+        });
+    });
+    view.run_until_parked();
+    view.simulate_input(value);
+    view.run_until_parked();
+}
+
+fn pause_typing(view: &mut VisualTestContext) {
+    view.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn idle_code_and_comments_keep_their_editors_and_undo_separately(cx: &mut TestAppContext) {
+    let (w, mut view) = Workspace::open(cx);
+    let before = w.state(cx);
+    click(&mut view, "opcode-row-1");
+    for (tab, text) in [("opcode-code-tab", BODY), ("opcode-comments-tab", COMMENT)] {
+        click(&mut view, tab);
+        let input = cx.read(|cx| w.panel.read(cx).editor().unwrap());
+        type_definition(&mut view, &w.panel, text);
+        assert!(cx.read(|cx| w.panel.read(cx).dirty(cx)));
+        pause_typing(&mut view);
+        view.update(|window, cx| {
+            assert!(!w.panel.read(cx).dirty(cx));
+            assert_eq!(w.panel.read(cx).editor().unwrap(), input);
+            assert!(input.focus_handle(cx).is_focused(window));
+        });
+    }
+    let after = w.state(cx);
+    assert_eq!(after.revision, before.revision + 2);
+    assert_eq!(after.opcodes[0], before.opcodes[0]);
+    assert_eq!(after.opcodes[1].code, BODY);
+    assert_eq!(after.opcodes[1].comments, COMMENT);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    let code_only = w.state(cx);
+    assert_eq!(code_only.opcodes[1].code, BODY);
+    assert_eq!(code_only.opcodes[1].comments, before.opcodes[1].comments);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(w.state(cx).opcodes, before.opcodes);
+}
+
+#[gpui::test]
+fn unfinished_code_settles_after_a_switch_to_comments_without_more_typing(cx: &mut TestAppContext) {
+    let (w, mut view) = Workspace::open(cx);
+    let before = w.state(cx);
+    click(&mut view, "opcode-row-1");
+    type_definition(&mut view, &w.panel, BODY);
+    click(&mut view, "opcode-comments-tab");
+    assert_eq!(w.state(cx), before);
+    pause_typing(&mut view);
+    let after = w.state(cx);
+    assert_eq!(after.revision, before.revision + 1);
+    assert_eq!(after.opcodes[1].code, BODY);
+    assert_eq!(after.opcodes[1].comments, before.opcodes[1].comments);
+    assert!(!cx.read(|cx| w.panel.read(cx).dirty(cx)));
+    click(&mut view, "opcode-code-tab");
+    assert_eq!(w.visible(cx), BODY);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(w.state(cx).opcodes, before.opcodes);
+}
+
+#[gpui::test]
+fn idle_instrument_comments_do_not_change_the_project_definition(cx: &mut TestAppContext) {
+    let xml = include_str!("../../../../rust/fixtures/instrument-udos.blue");
+    let (_dir, shell, mut view) = open_score(cx, xml, true);
+    view.simulate_keystrokes(PanelKey::Orchestra.shortcut().unwrap());
+    view.run_until_parked();
+    click(&mut view, "orchestra-tab-udo");
+    click(&mut view, "opcode-row-0");
+    click(&mut view, "opcode-comments-tab");
+    let (panel, project) = cx.read(|cx| {
+        let s = shell.read(cx);
+        let Playback::Project(p) = &s.playback else {
+            panic!()
+        };
+        (
+            s.orchestra.as_ref().unwrap().read(cx).opcodes.clone(),
+            p.clone(),
+        )
+    });
+    type_definition(&mut view, &panel, COMMENT);
+    pause_typing(&mut view);
+    cx.read(|cx| {
+        let p = project.read(cx);
+        let document = p.history().unwrap().document();
+        let target = p.selected_instrument().unwrap();
+        assert_eq!(
+            document.instrument_opcode_state(target).unwrap().opcodes[0].comments,
+            COMMENT
+        );
+        assert_ne!(
+            document.project_opcode_state().unwrap().opcodes[0].comments,
+            COMMENT
+        );
+        assert!(!panel.read(cx).dirty(cx));
+    });
+}
+
+#[gpui::test]
+fn idle_udo_rejects_oversize_without_a_reset_prompt_or_losing_the_draft(cx: &mut TestAppContext) {
+    let (w, mut view) = Workspace::open(cx);
+    let before = w.state(cx);
+    click(&mut view, "opcode-row-0");
+    click(&mut view, "opcode-comments-tab");
+    view.update(|_, cx| w.project.update(cx, |p, _| p.set_test_history_limit(256)));
+    let text = "unchanged history ".repeat(100);
+    type_definition(&mut view, &w.panel, &text);
+    pause_typing(&mut view);
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(w.visible(cx), text);
+    assert_eq!(w.state(cx), before);
+    assert!(cx.read(|cx| w.panel.read(cx).dirty(cx)));
+}
+
 #[gpui::test]
 fn opcodes_floating_save_reopens_only_the_selected_definition(cx: &mut TestAppContext) {
     let (workspace, mut main) = Workspace::open(cx);

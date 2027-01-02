@@ -222,9 +222,7 @@ impl Workbench {
         // Play and Render also settle editor fields. Neither may request or
         // consume consent to clear history on the user's behalf.
         if editor.pending(cx) || self.competing_project_draft(cx) || self.timeline_renaming(cx) {
-            return Err(busy(
-                "An editor in Blue has changes that are not applied. Apply or discard them and try again.",
-            ));
+            return Err(busy("Finish the current edit in Blue and try again."));
         }
         Ok(())
     }
@@ -380,9 +378,8 @@ impl Workbench {
         }
         if let Some((run, _)) = self.joinable_run(cx) {
             if self.join_blocked(cx) {
-                return request.respond(Err(busy(
-                    "An editor in Blue has changes that are not applied. Apply or discard them and try again.",
-                )));
+                return request
+                    .respond(Err(busy("Finish the current edit in Blue and try again.")));
             }
             if self.restarts_audio(cx) {
                 if !self.settle_timeline_edits(window, cx) {
@@ -720,9 +717,7 @@ impl Workbench {
                 || self.timeline_renaming(cx)
                 || !self.settle_timeline_edits(window, cx)
             {
-                return Err(busy(
-                    "An editor in Blue has changes that are not applied. Apply or discard them and try again.",
-                ));
+                return Err(busy("Finish the current edit in Blue and try again."));
             }
             // Nobody answers for the client, so scripts run only if allowed.
             if !permitted_unattended(&project, |document| document.render_script_needs(true), cx) {

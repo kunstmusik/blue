@@ -22,6 +22,16 @@ for skipped beats or unavailable instruments.
 The **Live Space** tab is a grid of SoundObject cells. Select an empty
 cell and press **Enter** to add a GenericScore, or right-click to choose
 another type. Select an occupied cell and press **Enter** to edit it.
+
+Blue groups score, script and Live Code text into an undo step after a
+500 ms pause. Leaving the editor, switching cells or tabs, starting Play
+or saving includes valid edits immediately. Finish composing text before
+switching cells. Editing a script never runs it.
+
+If the project changes while an edit is pending, Blue keeps the text for
+you to copy. Choose **Reload project text** to drop the pending edit and
+return to the current project version.
+
 New and replaced cells start disabled. Double-click a cell or use **Enable**
 or **Disable** in its menu to change whether it participates in **Trigger**.
 
@@ -70,8 +80,8 @@ that the running project accepts. Set it on your controller or use
 
 ## Live Code
 
-The **Live Code** tab stores Csound orchestra text with the project. With
-project audio ready, press **Cmd/Ctrl+Enter** in **Live Code**, **Global
+The **Live Code** tab stores Csound orchestra text with the project.
+Saving the text never evaluates it. With Project Audio ready, press **Cmd/Ctrl+Enter** in **Live Code**, **Global
 Orchestra** or **Global Score** to evaluate the selection. With no selection,
 the shortcut evaluates the current line or enclosing instrument or opcode
 block. You can evaluate during shared playback.

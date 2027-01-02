@@ -237,7 +237,6 @@ impl SoundObjectEditor {
         let scope = track_scope(self, window, cx);
         let dirty = self.machine_dirty(cx);
         let editable = scope.is_some();
-        let presentation = self.presentation;
         let mut bar = toolbar()
             .children(
                 Tab::ALL
@@ -254,55 +253,24 @@ impl SoundObjectEditor {
                         let scope = scope.clone();
                         button
                             .debug_selector(move || id.into())
-                            .disabled(!editable || (dirty && tab != state.tab))
+                            .disabled(!editable)
                             .on_click(cx.listener(move |editor, _, window, cx| {
                                 if let Some(scope) = &scope
                                     && editor.machine_scope_current(scope, window, cx)
-                                    && !editor.machine_dirty(cx)
-                                    && let Some(state) = &mut editor.machine
                                 {
-                                    if let Some(draft) = &mut state.automation {
-                                        draft.cancel_drag();
+                                    if editor.machine_dirty(cx) {
+                                        cx.emit(Request::Machine(
+                                            scope.clone(),
+                                            Action::SwitchTab(tab),
+                                        ));
+                                        return;
                                     }
-                                    state.tab = tab;
-                                    editor.presentation += 1;
-                                    editor.cancel_object_test(cx);
-                                    editor.sync_machine_mount(cx);
-                                    editor.sync_machine_opcodes(None, window, cx);
-                                    cx.notify();
+                                    editor.switch_machine_tab(tab, window, cx);
                                 }
                             }))
                     }),
             )
             .child(div().flex_1());
-        if dirty {
-            let apply_scope = scope.clone();
-            bar = bar
-                .child(
-                    button("machine-apply", "Apply")
-                        .debug_selector(|| "machine-apply".into())
-                        .disabled(!editable)
-                        .on_click(cx.listener(move |editor, _, window, cx| {
-                            if let Some(scope) = &apply_scope
-                                && editor.machine_scope_current(scope, window, cx)
-                            {
-                                cx.emit(Request::Machine(scope.clone(), Action::Apply));
-                            }
-                        })),
-                )
-                .child(
-                    button("machine-cancel", "Cancel")
-                        .debug_selector(|| "machine-cancel".into())
-                        .on_click(cx.listener(move |editor, _, window, cx| {
-                            if editor.visible
-                                && editor.host == window.window_handle()
-                                && editor.presentation == presentation
-                            {
-                                editor.reset(window, cx, None);
-                            }
-                        })),
-                );
-        }
         bar = bar
             .child(self.test_button("machine-test", scope.clone().map(TestScope::Machine), cx))
             .child(choices(
@@ -659,6 +627,9 @@ impl SoundObjectEditor {
                                     state.instrument_field = mode;
                                     editor.presentation += 1;
                                     editor.cancel_object_test(cx);
+                                    if editor.machine_dirty(cx) {
+                                        editor.schedule_edit(window, cx);
+                                    }
                                     cx.notify();
                                 }
                             }))

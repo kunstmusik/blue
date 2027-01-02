@@ -233,7 +233,7 @@ impl Workbench {
             return;
         };
         if !project.read(cx).can_set_range(cx) {
-            files::alert("Apply or discard pending project edits first.", window, cx);
+            files::alert("Finish the current edit first.", window, cx);
             return;
         }
         if self.competing_project_draft(cx) || self.timeline_renaming(cx) {

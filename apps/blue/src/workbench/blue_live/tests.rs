@@ -1,4 +1,4 @@
-use super::{document, repeat_interval, space::Grid};
+use super::{Settlement, document, repeat_interval, space::Grid};
 use crate::{
     project::Command,
     test_support::open_score,
@@ -79,13 +79,11 @@ fn blue_live_authors_score_and_code_through_project_history(cx: &mut TestAppCont
     });
     view.simulate_input("i1 0 0.25 440 0.1");
     click(&mut view, "blue-live-cell-0-1");
-    assert!(view.debug_bounds("blue-live-score-editor").is_some());
-    click(&mut view, "blue-live-apply-text");
+    assert!(view.debug_bounds("blue-live-score-editor").is_none());
     assert_eq!(
         cx.read(state).cells[0].score_text.as_deref(),
         Some("i1 0 0.25 440 0.1")
     );
-    click(&mut view, "blue-live-revert-text");
 
     click(&mut view, "blue-live-set-add");
     assert_eq!(cx.read(state).sets[0].name, "Set 1");
@@ -118,9 +116,8 @@ fn blue_live_authors_score_and_code_through_project_history(cx: &mut TestAppCont
             .update(cx, |player, _| player.set_test_input_port(None))
     });
     click(&mut view, "blue-live-tab-Live Space");
-    assert!(cx.read(state).live_code_text.is_empty());
+    assert!(!cx.read(state).live_code_text.is_empty());
     click(&mut view, "blue-live-tab-Live Code");
-    click(&mut view, "blue-live-apply-text");
     assert_eq!(
         cx.read(state).live_code_text,
         "; Live code survives a tab switch"
@@ -150,6 +147,270 @@ fn blue_live_authors_score_and_code_through_project_history(cx: &mut TestAppCont
     assert_eq!(reopened.live_code_text, committed.live_code_text);
     assert_eq!(reopened.cells[0].score_text, committed.cells[0].score_text);
     assert_eq!(reopened.sets[0].name, "Set 1");
+}
+
+#[gpui::test]
+fn floating_live_code_commits_on_idle_and_blur(cx: &mut TestAppContext) {
+    let (_dir, shell, mut main) = open_score(cx, PROJECT, true);
+    let (panel, id) = main.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.activate_panel(PanelKey::BlueLive, window, cx);
+            let pane = shell.pane_for(PanelKey::BlueLive, cx).unwrap();
+            (shell.blue_live.clone().unwrap(), pane.entity_id().into())
+        })
+    });
+    main.run_until_parked();
+    main.update(|window, cx| {
+        shell.update(cx, |shell, cx| shell.float_panels(id, false, window, cx));
+    });
+    main.run_until_parked();
+    let host = cx.read(|cx| shell.read(cx).frames.host(id).unwrap().0);
+    let mut child = VisualTestContext::from_window(host, cx);
+    child.update(|window, _| window.activate_window());
+    child.run_until_parked();
+    click(&mut child, "blue-live-tab-Live Code");
+    let project = cx.read(|cx| panel.read(cx).project.clone());
+    let state = |cx: &App| document(&project, cx).unwrap().blue_live().unwrap();
+    let initial = cx.read(state).revision;
+    child.simulate_input("; idle");
+    child.run_until_parked();
+    assert!(cx.read(|cx| panel.read(cx).has_draft(cx)));
+    child.executor().advance_clock(Duration::from_secs(1));
+    child.run_until_parked();
+    assert_eq!(cx.read(state).live_code_text, "; idle");
+    assert_eq!(cx.read(state).revision, initial + 1);
+
+    child.simulate_input(" and blur");
+    child.run_until_parked();
+    assert!(cx.read(|cx| panel.read(cx).has_draft(cx)));
+    child.update(|window, cx| panel.read(cx).focus.clone().focus(window, cx));
+    child.run_until_parked();
+    assert_eq!(cx.read(state).live_code_text, "; idle and blur");
+    assert_eq!(cx.read(state).revision, initial + 2);
+    assert!(!cx.read(|cx| panel.read(cx).has_draft(cx)));
+    assert!(!cx.has_pending_prompt());
+}
+
+#[gpui::test]
+fn live_code_idle_cannot_prompt_for_or_spend_history_reset(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_score(cx, PROJECT, true);
+    let panel = view.update(|window, cx| {
+        window.activate_window();
+        shell.update(cx, |shell, cx| {
+            shell.activate_panel(PanelKey::BlueLive, window, cx);
+            shell.blue_live.clone().unwrap()
+        })
+    });
+    view.run_until_parked();
+    let project = cx.read(|cx| panel.read(cx).project.clone());
+    project.update(cx, |p, _| p.set_test_history_limit(256));
+    click(&mut view, "blue-live-tab-Live Code");
+    // A single paste exercises the oversized edit without thousands of
+    // separate keyboard events and deferred timers in the test scheduler.
+    view.update(|window, cx| {
+        use gpui::EntityInputHandler as _;
+        let input = panel.read(cx).live_code_input_for_test();
+        input.update(cx, |e, cx| {
+            e.replace_text_in_range(None, &";large change".repeat(300), window, cx)
+        });
+    });
+    view.run_until_parked();
+    view.executor().advance_clock(Duration::from_secs(1));
+    view.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(cx.read(|cx| panel.read(cx).has_draft(cx)));
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    assert!(
+        cx.pending_prompt()
+            .unwrap()
+            .0
+            .contains("reset undo history")
+    );
+    cx.simulate_prompt_answer("Allow Once");
+    view.run_until_parked();
+    view.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            assert!(!s.publish_live_text(Settlement::Automatic, window, cx))
+        });
+    });
+    assert!(!cx.has_pending_prompt());
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    assert!(cx.read(|cx| panel.read(cx).has_draft(cx)));
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert!(!cx.read(|cx| panel.read(cx).has_draft(cx)));
+    assert_eq!(
+        cx.read(|cx| document(&project, cx)
+            .unwrap()
+            .blue_live()
+            .unwrap()
+            .live_code_text),
+        ";large change".repeat(300)
+    );
+}
+
+#[gpui::test]
+fn live_code_save_settles_before_idle_and_protects_marked_text(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let (_dir, shell, mut view) = open_score(cx, PROJECT, true);
+    let panel = view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.activate_panel(PanelKey::BlueLive, window, cx);
+            shell.blue_live.clone().unwrap()
+        })
+    });
+    view.run_until_parked();
+    click(&mut view, "blue-live-tab-Live Code");
+    view.simulate_input("; saved immediately");
+    view.run_until_parked();
+    let (project, input) = cx.read(|cx| {
+        let live = panel.read(cx);
+        assert!(live.has_draft(cx));
+        (live.project.clone(), live.live_code_input_for_test())
+    });
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            assert!(owner.apply_project_command(Command::Save, window, cx));
+        });
+    });
+    view.run_until_parked();
+    let revision = cx.read(|cx| {
+        let doc = document(&project, cx).unwrap();
+        assert_eq!(
+            doc.blue_live().unwrap().live_code_text,
+            "; saved immediately"
+        );
+        assert!(!project.read(cx).history().unwrap().dirty());
+        doc.revision()
+    });
+    view.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "試", None, window, cx);
+        });
+        shell.update(cx, |owner, cx| {
+            assert!(!owner.settle_live_text(window, cx));
+        });
+    });
+    view.run_until_parked();
+    view.executor().advance_clock(Duration::from_secs(1));
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert!(input.read(cx).is_composing());
+        assert_eq!(document(&project, cx).unwrap().revision(), revision);
+        assert!(panel.read(cx).has_draft(cx));
+    });
+}
+
+#[gpui::test]
+fn live_code_delayed_edit_cannot_overwrite_a_newer_revision(cx: &mut TestAppContext) {
+    use blue_data::project::{BlueLiveEdit, ProjectOperation};
+    let (_dir, shell, mut view) = open_score(cx, PROJECT, true);
+    let panel = view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.activate_panel(PanelKey::BlueLive, window, cx);
+            shell.blue_live.clone().unwrap()
+        })
+    });
+    view.run_until_parked();
+    click(&mut view, "blue-live-tab-Live Code");
+    view.simulate_input("; local");
+    view.run_until_parked();
+    let project = cx.read(|cx| panel.read(cx).project.clone());
+    // Simulate another publication after the timer captured its scope.
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            let patch =
+                document(&project, cx)
+                    .unwrap()
+                    .blue_live_patch(BlueLiveEdit::SetLiveCode {
+                        text: "; newer".into(),
+                    });
+            assert!(owner.run_prepared_project_command(
+                ProjectOperation::BlueLive(patch).into(),
+                crate::workbench::EditOwner::BlueLive,
+                window,
+                cx
+            ));
+        });
+    });
+    view.run_until_parked();
+    view.executor().advance_clock(Duration::from_secs(1));
+    view.run_until_parked();
+    click(&mut view, "blue-live-tab-Live Space");
+    cx.read(|cx| {
+        let live = panel.read(cx);
+        assert!(live.code_tab);
+        assert_eq!(
+            live.live_code_input_for_test().read(cx).text().to_string(),
+            "; local"
+        );
+        assert_eq!(
+            document(&project, cx)
+                .unwrap()
+                .blue_live()
+                .unwrap()
+                .live_code_text,
+            "; newer"
+        );
+    });
+    click(&mut view, "blue-live-reload");
+    cx.read(|cx| {
+        let live = panel.read(cx);
+        assert!(!live.has_draft(cx));
+        assert_eq!(
+            live.live_code_input_for_test().read(cx).text().to_string(),
+            "; newer"
+        );
+    });
+    click(&mut view, "blue-live-tab-Live Space");
+    assert!(!cx.read(|cx| panel.read(cx).code_tab));
+}
+
+#[gpui::test]
+fn live_score_settles_before_saving_a_set_and_editing_tempo(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_score(cx, PROJECT, true);
+    let project = view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.activate_panel(PanelKey::BlueLive, window, cx);
+            shell.blue_live.as_ref().unwrap().read(cx).project.clone()
+        })
+    });
+    view.run_until_parked();
+    let state = |cx: &App| document(&project, cx).unwrap().blue_live().unwrap();
+    click(&mut view, "blue-live-cell-0-0");
+    for _ in 0..2 {
+        view.simulate_keystrokes("enter");
+        view.run_until_parked();
+    }
+    view.dispatch_action(gpui::component::input::SelectAll);
+    view.simulate_input("; first");
+    view.run_until_parked();
+    click(&mut view, "blue-live-set-add");
+    assert_eq!(cx.read(state).sets.len(), 1);
+    assert_eq!(
+        cx.read(state).cells[0].score_text.as_deref(),
+        Some("; first")
+    );
+
+    click(&mut view, "blue-live-cell-0-0");
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    view.dispatch_action(gpui::component::input::SelectAll);
+    view.simulate_input("; second");
+    view.run_until_parked();
+    click(&mut view, "blue-live-tempo");
+    assert_eq!(
+        cx.read(state).cells[0].score_text.as_deref(),
+        Some("; second")
+    );
+    view.dispatch_action(gpui::component::input::SelectAll);
+    view.simulate_input("83");
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    assert_eq!(cx.read(state).tempo, 83);
 }
 
 #[gpui::test]
@@ -539,8 +800,13 @@ fn live_script_draft_applies_through_history(cx: &mut TestAppContext) {
             .script_text
             .clone()
     });
-    view.simulate_input("discard this draft");
-    click(&mut view, "blue-live-revert-text");
+    view.simulate_input("notes = []");
+    view.run_until_parked();
+    view.executor().advance_clock(Duration::from_millis(350));
+    view.simulate_input("\n# draft");
+    view.run_until_parked();
+    view.executor().advance_clock(Duration::from_millis(350));
+    view.run_until_parked();
     assert_eq!(
         cx.read(
             |cx| document(&project, cx).unwrap().blue_live().unwrap().cells[0]
@@ -549,16 +815,8 @@ fn live_script_draft_applies_through_history(cx: &mut TestAppContext) {
         ),
         original
     );
-    click(&mut view, "blue-live-cell-0-0");
-    view.simulate_keystrokes("enter");
+    view.executor().advance_clock(Duration::from_millis(151));
     view.run_until_parked();
-    view.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-a"
-    } else {
-        "ctrl-a"
-    });
-    view.simulate_input("notes = []\n# draft");
-    click(&mut view, "blue-live-apply-text");
     assert_eq!(
         cx.read(
             |cx| document(&project, cx).unwrap().blue_live().unwrap().cells[0]
@@ -600,7 +858,7 @@ fn live_script_draft_applies_through_history(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn live_source_draft_actions_fit_and_scroll_at_high_zoom(cx: &mut TestAppContext) {
+fn live_source_editor_fits_and_scrolls_at_high_zoom(cx: &mut TestAppContext) {
     use crate::zoom;
     let (_dir, shell, mut view) = open_score(cx, PROJECT, true);
     view.simulate_resize(size(px(1200.), px(768.)));
@@ -619,26 +877,27 @@ fn live_source_draft_actions_fit_and_scroll_at_high_zoom(cx: &mut TestAppContext
     }
     view.simulate_input("; revised sketch");
     view.run_until_parked();
-    let check_actions = |view: &mut VisualTestContext| {
+    let check_editor = |view: &mut VisualTestContext| {
         let space = view.debug_bounds("blue-live-space").unwrap();
-        for id in ["blue-live-apply-text", "blue-live-revert-text"] {
-            let button = view.debug_bounds(id).unwrap();
-            assert!(
-                button.is_contained_within(&space),
-                "{id}: {button:?} in {space:?}"
-            );
-        }
+        let editor = view.debug_bounds("blue-live-score-editor").unwrap();
+        assert!(
+            editor.is_contained_within(&space),
+            "{editor:?} in {space:?}"
+        );
+        assert!(view.debug_bounds("blue-live-apply-text").is_none());
+        assert!(view.debug_bounds("blue-live-revert-text").is_none());
     };
-    check_actions(&mut view);
+    check_editor(&mut view);
     view.simulate_resize(size(px(900.), px(650.)));
     for _ in 0..2 {
         view.dispatch_action(zoom::ZoomIn);
     }
     view.run_until_parked();
     assert_eq!(cx.read(zoom::percent), 120);
-    check_actions(&mut view);
+    check_editor(&mut view);
     assert!(cx.read(|cx| panel.read(cx).has_draft(cx)));
-    click(&mut view, "blue-live-apply-text");
+    view.update(|window, cx| panel.read(cx).focus.clone().focus(window, cx));
+    view.run_until_parked();
     assert!(!cx.read(|cx| panel.read(cx).has_draft(cx)));
 
     for _ in 0..8 {
@@ -653,9 +912,7 @@ fn live_source_draft_actions_fit_and_scroll_at_high_zoom(cx: &mut TestAppContext
         ..Default::default()
     });
     view.run_until_parked();
-    check_actions(&mut view);
-    click(&mut view, "blue-live-revert-text");
-    assert!(view.debug_bounds("blue-live-score-editor").is_none());
+    check_editor(&mut view);
 }
 
 #[gpui::test]
@@ -692,7 +949,12 @@ fn live_script_keeps_a_visible_source_line_in_a_short_dock_at_half_zoom(cx: &mut
     view.simulate_resize(size(px(900.), chrome + px(120.)));
     view.run_until_parked();
     let space = view.debug_bounds("blue-live-space").unwrap();
-    assert!(view.debug_bounds("blue-live-revert-text").unwrap().bottom() > space.bottom());
+    assert!(
+        view.debug_bounds("blue-live-score-editor")
+            .unwrap()
+            .bottom()
+            > space.bottom()
+    );
     view.simulate_event(gpui::ScrollEvent {
         position: space.origin + point(px(2.), px(2.)),
         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-400.))),

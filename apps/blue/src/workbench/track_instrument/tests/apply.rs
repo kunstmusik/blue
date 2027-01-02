@@ -57,10 +57,11 @@ fn dismiss_completion_before_apply(
             .clone()
     });
     let before = xml(study, cx);
+    let prior_status = status(study, cx);
     let draft = text(study, cx, InstrumentTab::Body);
     assert!(cx.read(|cx| input.read(cx).completion_menu_state().open));
     shortcut(child);
-    assert_eq!(status(study, cx), Status::Current);
+    assert_eq!(status(study, cx), prior_status);
     assert_eq!(xml(study, cx), before);
     child.simulate_keystrokes("escape");
     assert!(!cx.read(|cx| input.read(cx).completion_menu_state().open));
@@ -684,6 +685,7 @@ fn track_apply_sounds_only_on_later_notes_in_the_requesting_project(cx: &mut Tes
     click(&mut child, "track-apply");
     until(&mut main, |s, _| matches!(s, Status::Failed(_)));
     type_body(&mut child, &original.replace(", p4", ", p4 + 550"));
+    dismiss_completion_before_apply(&study, &mut child, cx);
     shortcut(&mut child);
     until(&mut main, |s, _| *s == Status::Applied);
     assert!(cx.read(|cx| player.read(cx).elapsed().unwrap()) < 4.9);
@@ -776,6 +778,7 @@ fn track_apply_pause_close_then_reopen_and_confirm_once(cx: &mut TestAppContext)
     until(&mut main, |_, _, paused| paused);
     let changed = text(&study, cx, InstrumentTab::Body).replace(", p4", ", p4 + 110");
     type_body(&mut child, &changed);
+    dismiss_completion_before_apply(&study, &mut child, cx);
     shortcut(&mut child);
     assert_eq!(status(&study, cx), Status::Applying);
     child.dispatch_action(crate::CloseWindow);

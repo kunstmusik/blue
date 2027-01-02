@@ -6,6 +6,10 @@ The [SoundObjects overview](soundobjects.qmd) explains placement, shared
 properties, Note Processors, and Time Behavior. A **Test** button in an
 object editor previews generated score text; it does not audition audio.
 
+Blue groups typing in inline source editors after a 500 ms pause. Leaving
+the field or selecting another object keeps valid edits. If Blue reports an
+invalid value, correct it in the editor before continuing.
+
 ## Text and generated notes
 
 **Comment** stores notes for the composer and emits no Csound score
@@ -32,8 +36,7 @@ score text and check file paths before sharing the project.
 ## Machine
 
 Add a **Machine** and open the **Score Object Editor**. The **Interface** tab
-holds the shared widgets and presets. Click the gear beside **Test** to open
-**Machine Configuration**. Choose an output mode and click **Apply**.
+holds the shared widgets and presets. Choose an output mode in the editor.
 
 | Output | What the Machine plays |
 |---|---|
@@ -57,11 +60,12 @@ and Both. **Score** is available in Score and Both. Switching output modes
 preserves your score text, scripts, instrument code, and automation settings.
 **Edit code** controls editing in the Score, Instrument, and UDO toolbars.
 
-With compatible Project Audio running, use **Apply to Audio** to make pending
+During supported Score playback, use **Apply to Audio** to make pending
 Machine instrument edits available to future notes. Already sounding notes keep
-their instrument version. If Apply reports a problem, follow the recovery
-message and apply again. During playback, compatible interface controls can
-change the sound immediately. Enabled automation governs its assigned controls.
+their instrument version. If **Apply to Audio** reports a problem, follow
+the recovery message before trying again. During playback, compatible
+interface controls can change the sound immediately. Enabled automation
+governs its assigned controls.
 
 With **Edit Mode** off, the controls of a Machine placed directly on the
 timeline follow its automation during playback. The **Automation** tab shows
@@ -99,16 +103,15 @@ and press **Test** to inspect the resulting score. Enable
 **Seed** and set a value when you need repeatable random output. An
 unseeded pattern may change on each generation.
 
-The **Mode 1** or **Mode 2** button beside **Test** opens the generation
-settings for this object. **Mode 1 (Legacy)** keeps whole-number instrument IDs
+Use the **Mode 1** or **Mode 2** menu to choose how to generate events.
+**Mode 1 (Legacy)** keeps whole-number instrument IDs
 and the timing used by earlier versions of Blue. **Mode 2 (Corrected)** keeps
 fractional instrument IDs and stops the generator before the object's end.
 Oscillator frequency tables in Mode 2 sweep across the full object duration.
 Note processors and time behavior can still shift the resulting events.
 Existing JMask objects without a saved mode open in Mode 1. New JMask objects
-start in Mode 2. Use **Apply** to save the choice on the object, then use
-**Test** to inspect the result. Changing the mode can affect instrument choice
-and timing, including when **Scale** is enabled.
+start in Mode 2. Choose **Test** to inspect the result. Changing the mode can
+affect instrument choice and timing, including when **Scale** is enabled.
 
 ### TrackerObject
 

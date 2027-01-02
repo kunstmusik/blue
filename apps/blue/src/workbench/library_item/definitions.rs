@@ -206,7 +206,7 @@ impl Workbench {
             }
             if !project.read(cx).can_set_range(cx) {
                 crate::workbench::files::alert(
-                    "Apply or discard pending project text before saving a shared definition. Your library edits are still open.",
+                    "Finish editing the pending project text before saving a shared definition. Your library edits are still open.",
                     window,
                     cx,
                 );

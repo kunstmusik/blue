@@ -1,6 +1,6 @@
 //! Workbench owns text publication and the native AudioFile chooser.
 use super::super::{
-    Playback, ProjectOperation, Workbench,
+    EditOwner, Playback, ProjectOperation, Workbench,
     bsb::{BsbSurface, MachineOperation},
     drafts::report_draft_error,
     orchestra::FinishField,
@@ -58,6 +58,15 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.publish_sound_object(false, window, cx)
+    }
+
+    fn publish_sound_object(
+        &mut self,
+        automatic: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(panel) = self.score_panel() else {
             return true;
         };
@@ -81,7 +90,15 @@ impl Workbench {
                 return false;
             }
         };
-        if !self.run_project_command(ProjectOperation::SoundObject(patch).into(), window, cx) {
+        let command = ProjectOperation::SoundObject(patch).into();
+        view.update(cx, |view, _| view.begin_text_publication());
+        let accepted = if automatic {
+            self.run_automatic_project_command(command, EditOwner::Project, window, cx)
+        } else {
+            self.run_project_command(command, window, cx)
+        };
+        view.update(cx, |view, cx| view.finish_text_publication(accepted, cx));
+        if !accepted {
             return false;
         }
         // Canonical decimals and numeric no-ops can leave raw field text
@@ -177,6 +194,20 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Request::Idle(scope) = request {
+            if !self.picking
+                && !window.has_active_dialog(cx)
+                && view.read(cx).idle_edit_allowed(window, cx)
+                && self.score_panel_in(window, cx)
+                && self
+                    .score_panel()
+                    .is_some_and(|panel| panel.sound_object == *view)
+                && scope.current(view.read(cx), window, cx)
+            {
+                self.publish_sound_object(true, window, cx);
+            }
+            return;
+        }
         if let Request::Test(scope) = request {
             if !self.picking
                 && self
@@ -204,6 +235,18 @@ impl Workbench {
             match action {
                 Action::Apply => {
                     self.settle_sound_object(window, cx);
+                }
+                Action::SwitchTab(tab) => {
+                    if self.settle_sound_object(window, cx) {
+                        view.update(cx, |view, cx| view.switch_machine_tab(*tab, window, cx));
+                    }
+                }
+                Action::SelectOpcode(rows) => {
+                    if self.settle_sound_object(window, cx) {
+                        view.update(cx, |view, cx| {
+                            view.select_machine_opcode_rows(rows, window, cx)
+                        });
+                    }
                 }
                 Action::ApplyAudio(press) => {
                     if window.has_active_dialog(cx)
@@ -360,6 +403,7 @@ impl Workbench {
         let scope = match request {
             Request::Machine(..)
             | Request::TrackClip(..)
+            | Request::Idle(_)
             | Request::Test(_)
             | Request::CommitTrackerColumns { .. } => {
                 unreachable!("handled separately")
@@ -413,10 +457,7 @@ impl Workbench {
         }
         if view.read(cx).has_draft(cx) {
             view.update(cx, |view, cx| {
-                view.report(
-                    "Apply or cancel Csound edits before choosing a file.".into(),
-                    cx,
-                )
+                view.report("Finish the Csound edit before choosing a file.".into(), cx)
             });
             return;
         }

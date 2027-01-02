@@ -109,6 +109,35 @@ impl BlueLive {
             .children(self.score_view(window, cx))
     }
 
+    // Only a source edit may advance the revision between a saved-set
+    // press and publication. It cannot change set order or membership.
+    fn set_action(
+        cx: &Context<Self>,
+        scope: &Scope,
+        action: impl Fn(&mut Self, &Scope, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let panel = cx.weak_entity();
+        let scope = scope.clone();
+        move |_, window, cx| {
+            let Some(panel) = panel.upgrade() else { return };
+            if !panel.read(cx).current(&scope, window, cx)
+                || !Self::settle_from_host(&panel, Settlement::Explicit, window, cx)
+            {
+                return;
+            }
+            panel.update(cx, |live, cx| {
+                let Some(doc) = document(&live.project, cx) else {
+                    return;
+                };
+                let mut settled = scope.clone();
+                settled.revision = doc.revision();
+                if live.current(&settled, window, cx) {
+                    action(live, &settled, window, cx);
+                }
+            });
+        }
+    }
+
     fn sets(
         &self,
         view: &Projection,
@@ -119,10 +148,7 @@ impl BlueLive {
         let selected = self.selected_set;
         let move_up = selected.filter(|&index| index > 0);
         let move_down = selected.filter(|&index| index + 1 < total);
-        let scope_up = scope.clone();
-        let scope_down = scope.clone();
-        let scope_add = scope.clone();
-        let scope_remove = scope.clone();
+
         let set_controls = |icon, id| {
             controls::button_frame(id)
                 .child(crate::style::action_icon(icon))
@@ -168,7 +194,6 @@ impl BlueLive {
                         )
                     })
                     .children(view.data.sets.iter().enumerate().map(|(index, set)| {
-                        let scope = scope.clone();
                         div()
                             .id(("blue-live-set", index))
                             .debug_selector(move || format!("blue-live-set-{index}"))
@@ -184,13 +209,21 @@ impl BlueLive {
                                     .text_color(rgb(palette::EMPHASIS))
                             })
                             .child(set.name.clone())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.apply(&scope, BlueLiveEdit::ApplySet { index }, window, cx)
-                                {
-                                    this.selected_set = Some(index);
-                                    cx.notify();
-                                }
-                            }))
+                            .on_click(Self::set_action(
+                                cx,
+                                scope,
+                                move |this, scope, window, cx| {
+                                    if this.apply(
+                                        scope,
+                                        BlueLiveEdit::ApplySet { index },
+                                        window,
+                                        cx,
+                                    ) {
+                                        this.selected_set = Some(index);
+                                        cx.notify();
+                                    }
+                                },
+                            ))
                     })),
             )
             .child(
@@ -205,67 +238,79 @@ impl BlueLive {
                         set_controls(IconName::ArrowUp, "blue-live-set-up")
                             .accessibility_label("Move set up")
                             .disabled(move_up.is_none())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(from) = move_up
-                                    && this.apply(
-                                        &scope_up,
-                                        BlueLiveEdit::MoveSet { from, to: from - 1 },
-                                        window,
-                                        cx,
-                                    )
-                                {
-                                    this.selected_set = Some(from - 1);
-                                }
-                            })),
+                            .on_click(Self::set_action(
+                                cx,
+                                scope,
+                                move |this, scope, window, cx| {
+                                    if let Some(from) = move_up
+                                        && this.apply(
+                                            scope,
+                                            BlueLiveEdit::MoveSet { from, to: from - 1 },
+                                            window,
+                                            cx,
+                                        )
+                                    {
+                                        this.selected_set = Some(from - 1);
+                                    }
+                                },
+                            )),
                     )
                     .child(
                         set_controls(IconName::ArrowDown, "blue-live-set-down")
                             .accessibility_label("Move set down")
                             .disabled(move_down.is_none())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(from) = move_down
-                                    && this.apply(
-                                        &scope_down,
-                                        BlueLiveEdit::MoveSet { from, to: from + 1 },
-                                        window,
-                                        cx,
-                                    )
-                                {
-                                    this.selected_set = Some(from + 1);
-                                }
-                            })),
+                            .on_click(Self::set_action(
+                                cx,
+                                scope,
+                                move |this, scope, window, cx| {
+                                    if let Some(from) = move_down
+                                        && this.apply(
+                                            scope,
+                                            BlueLiveEdit::MoveSet { from, to: from + 1 },
+                                            window,
+                                            cx,
+                                        )
+                                    {
+                                        this.selected_set = Some(from + 1);
+                                    }
+                                },
+                            )),
                     )
                     .child(
                         set_controls(IconName::Plus, "blue-live-set-add")
                             .accessibility_label("Capture current enabled state")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let name = format!("Set {}", total + 1);
-                                if this.apply(
-                                    &scope_add,
-                                    BlueLiveEdit::SaveSet { name },
-                                    window,
-                                    cx,
-                                ) {
-                                    this.selected_set = Some(total);
-                                }
-                            })),
+                            .on_click(Self::set_action(
+                                cx,
+                                scope,
+                                move |this, scope, window, cx| {
+                                    let name = format!("Set {}", total + 1);
+                                    if this.apply(scope, BlueLiveEdit::SaveSet { name }, window, cx)
+                                    {
+                                        this.selected_set = Some(total);
+                                    }
+                                },
+                            )),
                     )
                     .child(
                         set_controls(IconName::Minus, "blue-live-set-remove")
                             .accessibility_label("Remove selected set")
                             .disabled(selected.is_none())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(index) = selected
-                                    && this.apply(
-                                        &scope_remove,
-                                        BlueLiveEdit::RemoveSet { index },
-                                        window,
-                                        cx,
-                                    )
-                                {
-                                    this.selected_set = None;
-                                }
-                            })),
+                            .on_click(Self::set_action(
+                                cx,
+                                scope,
+                                move |this, scope, window, cx| {
+                                    if let Some(index) = selected
+                                        && this.apply(
+                                            scope,
+                                            BlueLiveEdit::RemoveSet { index },
+                                            window,
+                                            cx,
+                                        )
+                                    {
+                                        this.selected_set = None;
+                                    }
+                                },
+                            )),
                     ),
             )
     }
@@ -530,15 +575,10 @@ impl BlueLive {
             return false;
         }
         let switching = live.target.as_ref() != Some(target);
-        if switching && live.score.as_ref().is_some_and(|draft| draft.dirty(cx)) {
-            panel.update(cx, |live, cx| {
-                live.report(
-                    "Apply or revert the current Live source before selecting another cell.",
-                    cx,
-                )
-            });
+        if !Self::settle_from_host(panel, Settlement::Explicit, window, cx) {
             return false;
         }
+        let live = panel.read(cx);
         let project = live.project.clone();
         if let Some((_, id)) = project.read(cx).inspected_live_cell() {
             // Even a press on the current cell moves focus. Settle before

@@ -401,7 +401,7 @@ impl Render for ScratchPad {
                         .child(if buffer.dirty(cx) {
                             "Both drafts are pending. Copy your notes or press Escape here before applying the other edit."
                         } else {
-                            "Apply or discard the project text edit before editing notes."
+                            "Finish editing project text before editing notes."
                         }),
                 )
             })

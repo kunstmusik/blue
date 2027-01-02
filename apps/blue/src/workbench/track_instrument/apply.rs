@@ -627,7 +627,7 @@ impl Workbench {
                         || project.read(cx).pending_except_track_body(Some(&track), cx)
                     {
                         super::super::files::alert(
-                            "Apply or discard the other pending edits before applying this Track body to audio.",
+                            "Finish the other pending edits before applying this Track body to audio.",
                             window,
                             cx,
                         );

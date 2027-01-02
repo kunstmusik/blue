@@ -45,6 +45,7 @@ fn field(view: &mut VisualTestContext, selector: &'static str, value: &'static s
 }
 
 fn instruments(view: &mut VisualTestContext, project: &Entity<ProjectEditor>) {
+    view.update(|window, _| window.activate_window());
     for (selector, code) in [("instrument-0", HARMONY), ("instrument-1", PULSE)] {
         shortcut(view, "2");
         click(view, "orchestra-add");
@@ -57,12 +58,13 @@ fn instruments(view: &mut VisualTestContext, project: &Entity<ProjectEditor>) {
         );
         view.run_until_parked();
         replace(view, "instrument-body", code);
-        // Transfer focus before Apply so the multiline input cannot consume Enter.
+        view.executor()
+            .advance_clock(std::time::Duration::from_millis(510));
+        view.run_until_parked();
         shortcut(view, "1");
-        shortcut(view, "enter");
         view.read(|cx| {
             let editor = project.read(cx);
-            assert!(!editor.pending(cx), "Apply {selector}");
+            assert!(!editor.pending(cx), "settle {selector}");
             assert_eq!(
                 editor.instruments().last().unwrap().text.as_deref(),
                 Some(code)
@@ -347,9 +349,8 @@ fn rhythm(view: &mut VisualTestContext) {
     click(view, "pattern-row-add");
     replace(view, "pattern-row-score", RHYTHM);
     // Paint settles a pending row instead of changing a step on that press.
-    // Move focus to the editor tab and explicitly apply before painting.
+    // Transfer focus so the row settles before painting.
     shortcut(view, "shift-e");
-    shortcut(view, "enter");
     for step in [12., 14.] {
         // Pattern cells measure 20 units at actual size.
         let grid = view.debug_bounds("pattern-grid").unwrap();

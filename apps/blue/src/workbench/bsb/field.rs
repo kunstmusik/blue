@@ -472,9 +472,9 @@ impl BsbSurface {
             if !self.project.read(cx).prompt_active() {
                 crate::workbench::files::alert(
                     if self.source.is_effect() {
-                        "Apply or discard pending project edits before changing the effect."
+                        "Finish the current edit before changing the effect."
                     } else {
-                        "Apply or discard pending project edits before changing the instrument."
+                        "Finish the current edit before changing the instrument."
                     },
                     window,
                     cx,

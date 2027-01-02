@@ -657,12 +657,13 @@ impl ProjectEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.command_with_playback(cmd, |cx, _| stop(cx), window, cx)
+        self.command_with_playback(cmd, false, |cx, _| stop(cx), window, cx)
     }
 
     pub fn command_with_playback(
         &mut self,
         cmd: Command<'_>,
+        preserve_history: bool,
         mut reconcile: impl FnMut(
             &mut App,
             Option<(
@@ -676,9 +677,16 @@ impl ProjectEditor {
         if matches!(cmd, Command::Operation(..) | Command::Tool(_)) && !self.can_set_range(cx) {
             return false;
         }
-        let request = history_reset::Request::for_command(&cmd);
+        // A background edit must never consume a one-shot confirmation
+        // or ask to erase undo history. Only a repeated user action may.
         let idle = matches!(cmd, Command::SettleText);
-        let permission = if idle {
+        let preserve_history = preserve_history || idle;
+        let request = if preserve_history {
+            None
+        } else {
+            history_reset::Request::for_command(&cmd)
+        };
+        let permission = if preserve_history {
             None
         } else {
             self.take_reset(&request, window, cx)
@@ -693,7 +701,11 @@ impl ProjectEditor {
             self.message = "Finish composing text in the project code editor first.".into();
             return false;
         }
-        self.revision += 1;
+        // A failed automatic retry leaves both the editor version and
+        // any explicit, revision-bound permission unchanged.
+        if !preserve_history {
+            self.revision += 1;
+        }
         self.media_repaired = false;
         if matches!(cmd, Command::Discard) {
             self.reset_draft(window, cx);
@@ -808,6 +820,9 @@ impl ProjectEditor {
                 return false;
             }
         };
+        if preserve_history {
+            self.revision += 1;
+        }
         if outcome.change.is_some()
             || matches!(
                 outcome.publication,

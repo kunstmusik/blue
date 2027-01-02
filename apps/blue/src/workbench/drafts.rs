@@ -577,9 +577,15 @@ impl Workbench {
                 | Command::Redo
                 | Command::Apply
                 | Command::Discard
-        ) && !self.settle_timeline_edits(window, cx)
-        {
-            return false;
+        ) {
+            // Panel settlement can issue one or more typed operations.
+            // None may redeem permission to clear the stack during Undo.
+            self.settling_for_undo = matches!(cmd, Command::Undo);
+            let settled = self.settle_timeline_edits(window, cx);
+            self.settling_for_undo = false;
+            if !settled {
+                return false;
+            }
         }
         // Undo may only publish a group it can immediately reverse. In
         // particular, never redeem an outstanding Apply permission from Play.
@@ -608,11 +614,24 @@ impl Workbench {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
+        let conflict = self.publication_conflict(owner, cx);
+        if let Some(message) = conflict {
+            files::alert(message, window, cx);
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn publication_conflict(
+        &self,
+        owner: EditOwner<'_>,
+        cx: &App,
+    ) -> Option<&'static str> {
         let effect = match owner {
             EditOwner::Effect(target) => Some(target),
             _ => None,
         };
-        let conflict = if self.manager_rename_pending(cx) {
+        if self.manager_rename_pending(cx) {
             Some(MANAGER_PENDING)
         } else if self.other_effect_dirty(effect, cx) {
             Some(
@@ -621,7 +640,7 @@ impl Workbench {
         } else if !matches!(owner, EditOwner::Opcode) && self.opcode_draft(cx) {
             Some(super::opcode_drafts::PENDING)
         } else if !matches!(owner, EditOwner::BlueLive) && self.live_dirty(cx) {
-            Some("Apply or discard the text in Blue Live first.")
+            Some("Finish editing the current Blue Live field first.")
         } else if !matches!(owner, EditOwner::MidiInput) && self.midi_dirty(cx) {
             Some("Finish the MIDI Mapping edit or press Escape in its field first.")
         } else if !matches!(owner, EditOwner::Markers) && self.markers_dirty(cx) {
@@ -642,12 +661,7 @@ impl Workbench {
             Some("Finish the pending score edit or press Escape in its field first.")
         } else {
             None
-        };
-        if let Some(message) = conflict {
-            files::alert(message, window, cx);
-            return false;
         }
-        true
     }
 
     pub(super) fn project_accepts_editor_edits(&self, window: &mut Window, cx: &mut App) -> bool {
@@ -691,8 +705,15 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.settle_live_text(window, cx) {
+            return false;
+        }
         if self.live_dirty(cx) {
-            files::alert("Apply or discard the text in Blue Live first.", window, cx);
+            files::alert(
+                "Finish the current Blue Live field or press Escape.",
+                window,
+                cx,
+            );
             return false;
         }
         if (self.markers_dirty(cx) || self.scratch_pad_dirty(cx))

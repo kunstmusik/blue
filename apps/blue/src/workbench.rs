@@ -316,6 +316,7 @@ pub struct Workbench {
     active_inspection: Option<(Arc<std::sync::atomic::AtomicBool>, [bool; 4])>,
     audio_recovered: Option<(u64, Task<()>)>,
     text_group: Option<drafts::TextGroup>,
+    settling_for_undo: bool,
     /// What the last tool edit could not apply to the running pass.
     tool_notice: Option<&'static str>,
     focus: FocusHandle,
@@ -923,6 +924,7 @@ impl Workbench {
             active_inspection: None,
             audio_recovered: None,
             text_group: None,
+            settling_for_undo: false,
             tool_notice: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -1290,15 +1292,52 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.execute_prepared_command(cmd, owner, false, window, cx)
+    }
+
+    fn run_automatic_project_command(
+        &mut self,
+        cmd: Command<'_>,
+        owner: EditOwner<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.owns_project_window(window, cx)
+            || self.retired
+            || window.has_active_prompt()
+            || self.frame_prompt_active(cx)
+            || self.project_has_modal(window, cx)
+            || !matches!(cmd, Command::Operation(..))
+        {
+            return false;
+        }
+        self.execute_prepared_command(cmd, owner, true, window, cx)
+    }
+
+    fn execute_prepared_command(
+        &mut self,
+        cmd: Command<'_>,
+        owner: EditOwner<'_>,
+        automatic: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Playback::Project(preview) = &self.playback else {
             return false;
         };
         if let Some(message) = self.clips_form_conflict(&cmd) {
-            files::alert(message, window, cx);
+            if !automatic {
+                files::alert(message, window, cx);
+            }
             return false;
         }
         if matches!(cmd, Command::Operation(..))
-            && (!preview.read(cx).can_set_range(cx) || !self.allow_publication(owner, window, cx))
+            && (!preview.read(cx).can_set_range(cx)
+                || if automatic {
+                    self.publication_conflict(owner, cx).is_some()
+                } else {
+                    !self.allow_publication(owner, window, cx)
+                })
         {
             return false;
         }
@@ -1331,6 +1370,7 @@ impl Workbench {
         let changed = preview.update(cx, |p, cx| {
             p.command_with_playback(
                 cmd,
+                automatic || self.settling_for_undo,
                 |cx, edit| {
                     self.player.update(cx, |player, cx| {
                         // A stale failure must not reopen Output on the next edit.
@@ -1366,7 +1406,7 @@ impl Workbench {
         }
         self.restore_draft_focus(focused, window, cx);
         let success = preview.read(cx).message.is_empty();
-        if alert_on_error && !success && !preview.read(cx).prompt_active() {
+        if !automatic && alert_on_error && !success && !preview.read(cx).prompt_active() {
             let message = preview.read(cx).message.clone();
             files::alert(&message, window, cx);
         }

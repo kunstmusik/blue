@@ -29,7 +29,7 @@ pub(super) use folder::{FolderUse, audio_folder_consent, choose_audio_folder, on
 mod tests;
 
 const STALE: &str = "The project changed. Reopen Missing Audio Assets to scan again.";
-const PENDING_DRAFT: &str = "Apply or discard pending project edits before relinking audio.";
+const PENDING_DRAFT: &str = "Finish the current edit before relinking audio.";
 
 #[derive(Clone)]
 struct Scope {

@@ -232,9 +232,9 @@ impl Workbench {
             {
                 super::files::alert(
                     if is_clip {
-                        "Apply or discard pending edits before previewing the AudioClip."
+                        "Finish the current edit before previewing the AudioClip."
                     } else {
-                        "Apply or discard pending edits before auditioning with Project Audio."
+                        "Finish the current edit before auditioning with Project Audio."
                     },
                     window,
                     cx,

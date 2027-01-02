@@ -181,7 +181,7 @@ impl Workbench {
     fn freeze_drafts_ready(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.competing_project_draft(cx) || self.timeline_renaming(cx) {
             files::alert(
-                "Apply or discard pending edits before freezing or unfreezing.",
+                "Finish the current edit before freezing or unfreezing.",
                 window,
                 cx,
             );

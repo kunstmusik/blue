@@ -238,7 +238,7 @@ impl Midi {
         let project = self.project.read(cx);
         if project.pending(cx) {
             self.report(
-                "Apply or discard the pending project edit before changing MIDI Mapping.".into(),
+                "Finish the current field before changing MIDI Mapping.".into(),
                 cx,
             );
             return false;

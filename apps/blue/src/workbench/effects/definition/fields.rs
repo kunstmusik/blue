@@ -576,6 +576,7 @@ impl Fields {
                         .border_t_1(),
                 ),
             Tab::Udo => body
+                .key_context("EffectOpcode")
                 .debug_selector(|| "effect-definition-udo".into())
                 .child(self.opcodes.clone()),
             Tab::Comments => body.child(editor(

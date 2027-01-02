@@ -21,7 +21,7 @@ impl BlueLive {
         cx: &mut Context<Self>,
     ) {
         if self.has_draft(cx) {
-            self.report("Apply or revert the pending Blue Live edit first.", cx);
+            self.report("Finish the pending Blue Live edit first.", cx);
             return;
         }
         let Some(name) = self

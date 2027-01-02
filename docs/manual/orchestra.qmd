@@ -68,15 +68,17 @@ keeps playing. Choose **Show Output** in the error notification for details.
 In a detached Track instrument editor, choose **Open Csound Output** to see
 the compiler message in the main window.
 Typing still changes the project. Save and disk rendering use the project text,
-including unapplied edits. **Cmd/Ctrl+Enter** in **Global Orchestra** sends the
+including changes you have yet to send to audio.
+**Cmd/Ctrl+Enter** in **Global Orchestra** sends the
 selected text, line or block to the current Csound instance while audio is
 ready. That action can affect the whole performance. **Apply to Audio** uses
 the selected instrument editor and updates future notes after validation. See
 [Live Code](blue-live.qmd#live-code).
 
-The refresh icon appears in every project Orchestra editor. If it is
-unavailable, hover over it to see why. The tooltip also shows the project
-and sounding versions while an edit is pending. Blue can apply Generic and
+The refresh icon appears when your edits differ from the instrument
+confirmed by the running engine. Returning to that version clears the
+difference. Hover over the icon to check the project and sounding versions.
+Blue can apply Generic and
 BlueSynthBuilder instrument code ending in `blueMixerOut`. With the Mixer
 disabled, you can also use Csound output statements such as `outc` or `outch`.
 
@@ -186,5 +188,5 @@ tables.
 Use the Mixer output selector to route the instrument through a
 [shared return](mixer.qmd#room-send). This changes the path for sounding
 notes too. If the instrument names a return directly in `blueMixerOut`,
-change that name in the instrument and apply the edit before removing the
+change that name and choose **Apply to Audio** before removing the
 old destination. Check the running mix before saving a performance setup.

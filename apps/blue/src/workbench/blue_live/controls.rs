@@ -118,6 +118,29 @@ impl Controls {
 }
 
 impl BlueLive {
+    // Focus can reach a number before the previous editor's deferred blur.
+    // Carry only an untouched field across our own source publication.
+    pub(super) fn advance_number_scope(&mut self, cx: &App) {
+        let Some(view) = self.projection.as_ref() else {
+            return;
+        };
+        let Some(doc) = document(&self.project, cx) else {
+            return;
+        };
+        for number in [Number::Tempo, Number::Repeat] {
+            let index = number as usize;
+            let input = self.controls.fields[index].read(cx);
+            if let Some(scope) = &mut self.controls.scopes[index]
+                && scope.document == view.data.document
+                && scope.revision == view.data.revision
+                && !input.is_composing()
+                && input.value().as_ref() == number.value(&view.data).to_string()
+            {
+                scope.revision = doc.revision();
+            }
+        }
+    }
+
     pub(super) fn number_dirty(&self, cx: &App) -> bool {
         self.projection.as_ref().is_some_and(|view| {
             [Number::Tempo, Number::Repeat].into_iter().any(|n| {
@@ -235,13 +258,28 @@ impl BlueLive {
                                 .border_b_2()
                                 .border_color(rgb(palette::FOCUS))
                         })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if this.owns_frame(window, cx) {
-                                this.switch_tab(code, window, cx);
-                            }
+                        .on_click(Self::after_source_edit(cx, move |live, window, cx| {
+                            live.switch_tab(code, window, cx);
                         }))
                 }),
             )
+    }
+
+    // A Kit button can leave the source editor focused. Settle before
+    // taking any snapshot for a user-requested performance.
+    fn after_source_edit(
+        cx: &Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let panel = cx.weak_entity();
+        move |_, window, cx| {
+            if let Some(panel) = panel.upgrade()
+                && panel.read(cx).owns_frame(window, cx)
+                && Self::settle_from_host(&panel, Settlement::Explicit, window, cx)
+            {
+                panel.update(cx, |live, cx| action(live, window, cx));
+            }
+        }
     }
 
     pub(super) fn toolbar(
@@ -286,13 +324,25 @@ impl BlueLive {
                             .bg(rgba(palette::ACCENT))
                             .text_color(rgb(palette::EMPHASIS))
                     })
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_repeat(window, cx))),
+                    // Publishing an edit cancels Repeat. A Stop click must
+                    // never turn into a request to arm a new run.
+                    .when_else(
+                        self.repeat_active(),
+                        |button| {
+                            button.on_click(cx.listener(|live, _, window, cx| {
+                                if live.repeat_active() {
+                                    live.toggle_repeat(window, cx);
+                                }
+                            }))
+                        },
+                        |button| button.on_click(Self::after_source_edit(cx, Self::toggle_repeat)),
+                    ),
             )
             .child(
                 button("blue-live-trigger-selected", "Trigger Selected")
                     .disabled(!ready || selected.is_none())
                     .when(!ready || selected.is_none(), |button| button.opacity(0.5))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(Self::after_source_edit(cx, move |this, window, cx| {
                         if let Some(id) = &selected
                             && this.selected_id().as_ref() == Some(id)
                         {
@@ -304,7 +354,7 @@ impl BlueLive {
                 button("blue-live-trigger", "Trigger")
                     .disabled(!ready)
                     .when(!ready, |button| button.opacity(0.5))
-                    .on_click(cx.listener(|this, _, window, cx| {
+                    .on_click(Self::after_source_edit(cx, |this, window, cx| {
                         this.trigger(BlueLiveTrigger::Enabled, window, cx)
                     })),
             )

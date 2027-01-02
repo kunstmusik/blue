@@ -318,7 +318,7 @@ browser. It is disabled when Blue knows no page for that word. Set the manual
 address under **Settings → General**. It accepts `https:` and `file:`
 addresses. The default is `https://csound.com/manual`.
 
-Use **Project → Generate CSD to Screen** (Cmd/Ctrl+Shift+G) for the disk profile or **Generate Realtime CSD to Screen** for playback settings. Both open a read-only dialog. Press Escape to return to the project. Resolve pending editor drafts when prompted. **Render to Disk and Play** (Shift+F9) starts the Audio Player after a successful render. **Render to Disk and Open** runs the Render and Open Command from **Settings → Disk Render**, or reveals the completed file in the system file manager when none is set.
+Use **Project → Generate CSD to Screen** (Cmd/Ctrl+Shift+G) for the disk profile or **Generate Realtime CSD to Screen** for playback settings. Both open a read-only dialog. Press Escape to return to the project. **Render to Disk and Play** (Shift+F9) starts the Audio Player after a successful render. **Render to Disk and Open** runs the Render and Open Command from **Settings → Disk Render**, or reveals the completed file in the system file manager when none is set.
 
 Use **Project → Generate CSD to File** (Cmd/Ctrl+G) to save the disk CSD.
 **File → Render to Disk** (Cmd/Ctrl+Shift+F9) runs Blue Engine on a snapshot
@@ -454,16 +454,16 @@ The editor also scans the current code buffer for definitions up to 128 KiB.
 Overloads appear separately. Escape closes suggestions first. Use **F1** for
 help on a known name. In a Generic or BlueSynthBuilder instrument body,
 right-click and choose **Insert Code Repository Snippet…** to replace the
-selection with saved text. Undo in the editor before applying the draft.
+selection with saved text. Use Undo in the editor to reverse the insertion.
 
 Select by signature when two definitions share a name. The name, output,
-inputs, Code and Comments form one draft. Press Enter in a signature field,
-choose **Edit → Apply Project Edits**, switch rows or save to commit the draft.
-Escape in the editor cancels it. With multiple cursors, the first Escape
+inputs, Code and Comments form one definition. A 500 ms typing pause, Enter
+in a signature field, changing rows or saving commits a valid definition.
+Escape in the editor cancels an unfinished edit. With multiple cursors, the first Escape
 returns to one cursor. Undo and redo follow project history after publication.
 Play again to hear a changed definition.
 
-Apply or discard pending edits before changing the list or **Style**. If Blue cannot
+Correct signature errors before changing the list or **Style**. If Blue cannot
 convert a declaration safely, edit it manually. **Test Opcode** previews
 the current draft as read-only Csound source. It does not start playback.
 
@@ -520,22 +520,24 @@ Use **Window → Editors**, **Properties** and **Output** to bring a tab forward
 
 Use **Project Properties** (Cmd/Ctrl+7) for Project Information, Realtime,
 Disk Render, Media and Clojure. F3 still opens Score Object Properties.
-Apply or save to commit a field. Escape cancels an edit. Render rates,
+Leave a field or save to commit a valid value. Escape cancels an edit. Render rates,
 channel counts and enabled 0dBFS settings affect generated CSD. Stored
 command flags, media preferences and Clojure dependencies do not grant
 access, start a runtime or change machine-wide preferences.
 
 Use **Tables**, **Global Orchestra** and **Global Score** to edit project-wide
-Csound text. Save commits each changed section as a separate undo step. Global
-Orchestra offers project UDO completion. Instrument globals stay independent.
+Csound text. Blue groups typing into undo steps after a 500 ms pause or when
+you leave the editor. **Play** and **Save** include valid edits immediately.
+Only **Save** writes the project file. Global Orchestra offers project UDO
+completion. Instrument globals stay independent.
 
 With **Project Audio** on, press **Cmd+Enter** on macOS or **Ctrl+Enter**
 in Global Orchestra, Global Score or Blue Live’s Live Code to evaluate code.
 A selection takes priority. Otherwise Blue uses an enclosing instrument or
 opcode definition in orchestra code, or the current line. Check **Output**
 for errors. Evaluation can change the running performance without changing
-the project. Undo cannot take back a submitted command. Use **Edit → Apply
-Project Edits** or save to commit the draft separately.
+the project. Undo cannot take back a submitted command. Editing and saving
+text never submit it for evaluation.
 
 Use **Float** or **Float Group** on a project tab to move its live view into a native window. **Dock** returns one tab and **Dock Group** returns the group. The Window menu and panel shortcuts find an existing floating tab even when another tab covers it. A floating frame’s close button or Cmd/Ctrl+W closes its panels. Reopen them from **Window**. A pending project decision or invalid field can prevent a transfer. The project window still owns playback and the save-before-close prompt. Standalone Source stays in its document window.
 
@@ -641,7 +643,7 @@ Toggle **Follow playback by scrolling score** with Cmd+Shift+F on Mac or Ctrl+Sh
 
 ### Test or audition a Score Object
 
-Choose **Test** in GenericScore, PianoRoll, PatternObject, PolyObject, Machine, JMask or Tracker to inspect generated score text without starting playback. GenericScore and JMask also accept **Cmd/Ctrl+T**. Tracker keeps its Tie shortcut. Scripted objects need their authorized runtimes. For External objects, apply changes to the command or input text before choosing **Test**. Review the [separate command permission](#allow-project-scripts) first.
+Choose **Test** in GenericScore, PianoRoll, PatternObject, PolyObject, Machine, JMask or Tracker to inspect generated score text without starting playback. GenericScore and JMask also accept **Cmd/Ctrl+T**. Tracker keeps its Tie shortcut. Scripted objects need their authorized runtimes. For External objects, review the command and input text before choosing **Test**. Review the [separate command permission](#allow-project-scripts) first.
 
 Select SoundObjects in the Score and choose **Project → Audition ScoreObjects** or **Cmd/Ctrl+Shift+A**. This plays a temporary selection once. Press a Score object or the empty canvas to stop an active standalone audition and start editing with the same press. The ruler and popups do not interrupt it. A selection inside a scaled or repeated parent keeps its timeline timing. Stop active playback and release live input first. If Project Audio is idle, you can choose **Render separately** to let audition use the device. Project Audio resumes after the audition finishes if the project is still current. **Stop** keeps it off. A single Track AudioClip can also be auditioned with an authorized recording. Pattern layer sources remain unavailable for this command.
 
@@ -649,7 +651,7 @@ For individual notes, turn on **Project Audio** and press a pitch in the Piano R
 
 ### Basic sound objects
 
-Choose **Add SoundObject** on a Score layer and select Comment, External or AudioFile. Click an existing block to edit it. Apply or discard pending text before browsing for audio. AudioFile links a mono or stereo WAV under the approved audio root. For a saved project, turn off Copy Imported Media before linking. The Csound tab edits post-processing code. External stores command and score text without launching it.
+Choose **Add SoundObject** on a Score layer and select Comment, External or AudioFile. Click an existing block to edit it. AudioFile links a mono or stereo WAV under the approved audio root. For a saved project, turn off Copy Imported Media before linking. The Csound tab edits post-processing code. External stores command and score text without launching it.
 
 ### Score lines
 
@@ -657,7 +659,7 @@ Add a LineObject or ZakLineObject, then use **+** in the line list. Click to add
 
 ### JMask and Tracker
 
-Add JMask or TrackerObject from a SoundObject layer. Select the object to edit parameters or the Tracker grid. JMask offers Constant, Random, Oscillator, Segment, Item List and Probability. Select **Seed** before using random draws. Edit the generator and its mask, quantizer or accumulator, then choose **Test** to preview the draft. **Apply** keeps it as one change and **Cancel** discards it. Lists and tables show 16 entries at a time. Heap produces repeatable permutations whose order may differ from Electron. Hover over a graph point to read its time in beats and value. The label follows the constrained point during a drag. Escape cancels the drag.
+Add JMask or TrackerObject from a SoundObject layer. Select the object to edit parameters or the Tracker grid. JMask offers Constant, Random, Oscillator, Segment, Item List and Probability. Select **Seed** before using random draws. Edit the generator and its mask, quantizer or accumulator, then choose **Test** to preview the resulting notes. Use Undo to reverse a completed edit. Lists and tables show 16 entries at a time. Heap produces repeatable permutations whose order may differ from Electron. Hover over a graph point to read its time in beats and value. The label follows the constrained point during a drag. Escape cancels the drag.
 
 In Tracker, right-click a track header and choose **Edit Track Properties** to add, reorder or configure columns. Select a column type to edit its scale or number range. Save the column settings and then save the track. Enable **Use Keyboard Notes** and focus a pitch cell to play in notes with the Z and Q rows. Use Cmd/Ctrl+Shift+Up or Down to change the octave and **?** for shortcuts. Keyboard Notes follows the typed letter on the current layout. Note entry and Delete stop advancing one step before the end. Move down explicitly to edit the last row. Press Enter to submit a text cell or Escape to discard it. **Test** shows the generated score.
 
@@ -665,7 +667,7 @@ In Tracker, right-click a track header and choose **Edit Track Properties** to a
 
 Choose Machine from Add SoundObject. Select Audio, Score or Both to switch the visible tabs. Changing output retains inactive code. **Interface** uses the same designer and presets as a BSB instrument. **Edit Mode** changes the layout. Turn it off to perform. **Edit Code** separately unlocks source and private UDO editing.
 
-On **Automation**, choose the parameter and enable it. Click to add a point or Alt-click to insert on the curve. Drag points to move them. Escape cancels a drag. For precise entry use one normalized position and value per line, separated by a comma, then **Apply**. The other enabled lines show behind the selected line. During playback a cursor shows the position within a top-level placement. In performance mode a gesture writes at the playhead or render start.
+On **Automation**, choose the parameter and enable it. Click to add a point or Alt-click to insert on the curve. Drag points to move them. Escape cancels a drag. For precise entry use one normalized position and value per line, separated by a comma. Leave the field to commit valid points. The other enabled lines show behind the selected line. During playback a cursor shows the position within a top-level placement. In performance mode a gesture writes at the playhead or render start.
 
 Machine knobs, presets, undo, redo and automation curves are heard while Play runs, including on a held note. Removing or disabling a curve hands the sound back to the knob at once. Each placement keeps its own controls, so editing a copy leaves the original unchanged. Adding, moving or deleting objects is heard on the next Play. Changes to Machine code or UDOs, the widget layout, output mode or language, Score text that uses a control, or a Machine that was not part of the pass when Play started are saved, and a notice says that they are heard on the next Play. A loop keeps the code it started with, unless it was applied. If a repeat cannot start with applied code, it repeats the previous instrument and the editor shows why. Edit Mode, the code lock, comments and stored presets are only saved.
 
@@ -679,7 +681,7 @@ A project with a pattern row that holds a Machine with controls does not play, w
 
 Blue highlights Python and JavaScript as you type, even before you grant permission to run a script. The same colors appear in instrument bodies, library drafts, Blue Live cells, Machine Script mode and Python note processors. External source follows its syntax setting. Older files without that setting use Python. Commands, comments in separate fields, console input and transcripts stay plain.
 
-Use Add SoundObject for Python or JavaScript, or select an existing Clojure placement. Edit the source and Process on Load together. Apply commits both values. Escape discards the draft. **Test** (Cmd/Ctrl+T) evaluates the current Python or Clojure draft in a fresh helper. Only the selected script’s enabled Process on Load runs before its score. Cancel stops the request. Test leaves project history and playback unchanged. If scripts are not allowed yet, Blue [asks first](#allow-project-scripts).
+Use Add SoundObject for Python or JavaScript, or select an existing Clojure placement. Edit the source and Process on Load in the object editor. Blue groups source edits after a 500 ms pause or when you leave the field. **Test** (Cmd/Ctrl+T) evaluates the current Python or Clojure draft in a fresh helper. Only the selected script’s enabled Process on Load runs before its score. Cancel stops the request. Test leaves project history and playback unchanged. If scripts are not allowed yet, Blue [asks first](#allow-project-scripts).
 
 ### Note processors
 
@@ -879,8 +881,7 @@ including from a floating panel. Cmd/Ctrl+W closes the current window.
   At narrower widths the displays move above the controls. In the smallest
   windows, hover over Playhead for the selection details.
 
-Apply or discard draft text before changing the range or Loop. These changes
-are undoable and saved with the project. The current pass keeps its range
+Changes to the range or Loop are undoable and saved with the project. The current pass keeps its range
 and loop settings. The next Play uses the new settings.
 The server reports processed audio frames. The device buffer can delay
 audible output relative to the playhead. See [engine setup](#play-audio)
@@ -1067,8 +1068,8 @@ closing to hear it on a supported pass, or start playback again.
 ### Use Scratch Pad and Undo History
 
 Open **Window → Properties → Scratch Pad** with F5 for multiline project notes.
-Word Wrap is saved in the project. Apply, Save or leaving the field commits the text.
-Escape cancels an unfinished edit. Apply or discard pending code edits before typing notes.
+Word Wrap is saved in the project. Save or leave the field to commit the text.
+Escape cancels an unfinished edit.
 
 **Window → Properties → Undo History** lists the latest edits first, with UTC times,
 the saved edit if it remains in history and a **Current** divider after Undo.
@@ -1158,8 +1159,7 @@ the time precision saved in the project. Double-click a PolyObject to edit its l
 layers. Hover over a bar to inspect its type, start and duration.
 
 Release inside the score to apply one undoable edit. **Escape** cancels the
-preview. Apply or discard a pending text draft before dragging. Pattern sources,
-including their children, do not support placement edits.
+preview. Pattern sources, including their children, do not support placement edits.
 
 ### Paint a Pattern Layer Group
 
@@ -1226,7 +1226,7 @@ or before the pointer. It lasts four beats and inherits the layer color.
 Right-click a GenericScore and choose **Duplicate** to place an independent copy
 at its end in the same layer. Choose **Remove** to delete the clicked phrase.
 Undo restores the original phrase, position and identity. These commands work
-inside PolyObjects. Apply or discard pending text before opening the menu.
+inside PolyObjects.
 Removing the last phrase leaves the editor empty until a phrase is added or restored.
 
 If an edit grows the project beyond the XML reader's limits, Save leaves the
@@ -1240,8 +1240,10 @@ horizontally to keep Csound note columns aligned. Select the block or its
 row again to reveal the editor after hiding or moving its tab. The pane stays
 in its dock when the project has no phrases.
 
-Apply or Save keeps the selection in the score. Use project undo to go
-back across a committed change. Local text undo covers the current draft.
+Blue groups typing into one undo step after a 500 ms pause. Switching
+objects keeps valid edits with the original object. You can edit its name or
+timing while working on the score text. Use Undo in the focused editor for
+local text changes or project Undo to reverse a committed change.
 
 ### Edit an instrument
 
@@ -1252,8 +1254,7 @@ of a small pane when zoomed in.
 
 For a GenericInstrument, choose **Instrument**, **Global Orc**, **Global Sco**
 or **Comments**. The **UDO** tab edits this instrument’s embedded opcodes.
-In `samples/Untitled.blue`, change `aTone poscil aEnv, p4` to `aTone poscil aEnv, p4 * 0.5`
-and apply. **Project → Generate Realtime CSD to Screen** shows the updated body. The next playback
+In `samples/Untitled.blue`, change `aTone poscil aEnv, p4` to `aTone poscil aEnv, p4 * 0.5`. **Project → Generate Realtime CSD to Screen** shows the updated body. The next playback
 sounds an octave lower. Editing does not replace code in a running engine.
 
 Choose **+ Add → Python Instrument** or **JavaScript Instrument** to author
@@ -1264,7 +1265,7 @@ not run its code. For a trusted Python instrument, see [Test and Java playback](
 
 Use **+ Add → BlueX7** to create a DX7 voice. Choose **Voice & Global** for the
 algorithm and operator switches, **Operators** or **Pitch Envelope** for envelopes,
-and **Csound** for post-processing. Apply pending text before importing a voice.
+and **Csound** for post-processing.
 **Import SysEx…** accepts a 163-byte single dump or a 4,104-byte bank. Confirm
 the single voice or select a bank slot to replace the voice and its post code.
 Bank selection keeps the current output switches. A single dump enables all six.
@@ -1328,8 +1329,9 @@ or press F2 to rename and right-click for commands. Export a preset or folder
 as a `.preset` file. Import it on a folder to create an independent copy.
 
 Under **Code**, choose **Instrument**, **Always On**, **Global Orc** or
-**Global Sco**. Apply or discard pending changes before adjusting controls.
-**Comments** shares the same draft. **UDO** edits local definitions. The property sheet also edits bank counts, dropdown items and line definitions. These change the code or the design and
+**Global Sco**. **Comments** shares the same editor. **UDO** edits local
+definitions. The property sheet also edits bank counts, dropdown items and
+line definitions. These change the code or the design and
 are heard on the next Play.
 Other instrument classes keep their data.
 
@@ -1343,8 +1345,7 @@ Click **Instr ID** or **Instr Name** to edit. Press Enter or leave the field
 to commit, or Escape to cancel. Choose an unused positive number or a name
 that starts with an ASCII letter and contains only ASCII letters, digits and
 underscores. The table trims surrounding whitespace and keeps the same
-assignment selected when the order changes. Apply or discard pending project
-text before changing the arrangement.
+assignment selected when the order changes.
 
 Right-click a row to **Copy**, **Paste** or **Remove**. Copy takes an
 independent snapshot of a GenericInstrument, BlueSynthBuilder or BlueX7.
@@ -1905,7 +1906,7 @@ within a loop. Ordinary Score playback also supports bounded excerpts and
 fades. Missing or changed files can prevent playback. Review **Output** for
 details. Mixer panning supports one or two project outputs.
 
-Click a Track clip to open the lower Score Object Editor. With audio folder access, it shows the full recording and the portion in use. Use **Preview** to hear the selected placement with project-wide setup, and the transport Stop control to finish early. Apply or discard pending edits first. Use the timing fields for precise values and the Score handles for fades.
+Click a Track clip to open the lower Score Object Editor. With audio folder access, it shows the full recording and the portion in use. Use **Preview** to hear the selected placement with project-wide setup, and the transport Stop control to finish early. Use the timing fields for precise values and the Score handles for fades.
 
 To stretch a WAV added with **Add AudioClip…**, right-click the clip,
 choose **Fit to Beats…**, enter a positive beat count and choose **Fit**.
@@ -1981,7 +1982,8 @@ pnpm rust:ui --java-jar "$PWD/packages/blue-java/target/distribution/blue-java.j
 
 Omit `--edit-project` for a read-only project. Jython and Clojure scripts have your user permissions, including filesystem and network access. This option is never saved. The [Java runtime](../../rust/README.md#trusted-java-projects) is separate from the app bundle.
 
-Apply pending edits before generating CSD or playing the project. Play compiles the committed snapshot in the background
+Generating CSD and starting Play include valid project edits automatically.
+Play compiles the committed snapshot in the background
 and starts an owned engine session with the prepared Score and controls.
 Stop, committing a change, undo, redo or closing the app cancels pending
 generation. A failed attempt leaves a diagnostic in the project and
@@ -1995,7 +1997,7 @@ helper and discards its result.
 
 ## Perform with Blue Live
 
-Choose **Window → Blue Live** or press Cmd/Ctrl+8. Select an empty Live Space cell and press Enter to add a GenericScore. Press Enter again to edit it. Right-click for the nine Add SoundObject choices, Rename, Cut, Copy, Paste and Remove. Use Cmd/Ctrl+C, X or V for a single object within the project. New or replaced cells start disabled. A copied or cut cell also pastes into a Clips bin as a one-shot clip. Apply or revert text in its editor before saving. The cell menu controls whether it participates in **Trigger**. **Trigger Selected** plays one cell. Turn on Project Audio before playing. **Repeat** schedules the enabled cells according to Live tempo and beat count. All Notes Off cancels the current repeat.
+Choose **Window → Blue Live** or press Cmd/Ctrl+8. Select an empty Live Space cell and press Enter to add a GenericScore. Press Enter again to edit it. Right-click for the nine Add SoundObject choices, Rename, Cut, Copy, Paste and Remove. Use Cmd/Ctrl+C, X or V for a single object within the project. New or replaced cells start disabled. A copied or cut cell also pastes into a Clips bin as a one-shot clip. Blue groups cell score, script and Live Code edits after a 500 ms pause. Leaving the field, switching cells or tabs, starting Play or saving includes valid edits immediately. The cell menu controls whether it participates in **Trigger**. **Trigger Selected** plays one cell. Turn on Project Audio before playing. **Repeat** schedules the enabled cells according to Live tempo and beat count. All Notes Off cancels the current repeat.
 
 Click a PianoRoll or PatternObject cell to select it for performance. Press Enter or Space, or choose Edit Piano Roll or Edit Pattern from its context menu, to work on notes or pattern rows in Score Object Editor. You can edit a disabled cell without enabling or playing it. Double-click still toggles the cell. Edits enter project history and affect the next explicit trigger. At high zoom, scroll Live Space to reach the grid.
 
@@ -2003,7 +2005,7 @@ In a small Pattern editor, Tab and Shift-Tab scroll the focused field or its car
 
 A trigger accepts any cell that generates notes, including PatternObject, PianoRoll, JMask, Tracker, PolyObject and Instance cells with note processors. Unseeded random processors and JMask draws get a new seed for every batch. Preparation runs in the background. A newer trigger replaces one still being prepared. Wait for a pending trigger or playback start to finish before starting a separate selection audition. If Blue is handing audio over to that audition, wait before triggering cells or changing Repeat. Stop cancels the handoff. A batch already running its scripts finishes first, each within its time limit, and its notes are dropped. Escape cancels it at once. Stop, All Notes Off, Escape and turning off Project Audio discard it silently. Editing the project discards it and Blue says that the project changed, except when the edit only saves the Repeat setting. One failing cell rejects the whole batch. A batch holds up to 64 notes with up to 64 p-fields after p3, and a quoted string holds up to 1,024 bytes. The engine rejects a whole batch that names an instrument it does not have and reports it in the playback messages. A Machine placed directly in a cell can use **Score** output with literal Csound notes. Use an enabled, nonempty numbered Orchestra instrument from 1 to 32767. Keep scripts out of that batch, including in sibling cells and processors. Nested Machines and private Machine voices cannot join it. Audio, Frozen, Line and Zak objects and external Scala tuning files remain unsupported. External commands need separate permission. Repeat prepares each batch ahead of its beat. If one is not ready, Blue reports the skipped beat and uses the batch on a later beat.
 
-Script cells and script note processors run only after you [allow scripts](#allow-project-scripts). Trigger and turning on **Repeat** ask. Repeat beats and OSC never ask. One script session lasts while Project Audio stays on. On Load runs once in it and script variables carry over between triggers and beats. In a JavaScript cell, top-level `let`, `const` and `class` names last for that run only. Use `var`, `function` or `globalThis` to keep a value, or declare it in On Load. A cell that starts with `"use strict"` keeps only `globalThis` properties. A new session starts after Project Audio is turned off, after On Load code changes, and after a script is cancelled, times out, leaves asynchronous jobs queued or fills the JavaScript heap. Saved sets recall enabled cells. Live Code is stored with the project. Use Cmd/Ctrl+Enter to explicitly evaluate Csound in the current Project Audio run. Evaluation leaves the draft uncommitted.
+Script cells and script note processors run only after you [allow scripts](#allow-project-scripts). Trigger and turning on **Repeat** ask. Repeat beats and OSC never ask. One script session lasts while Project Audio stays on. On Load runs once in it and script variables carry over between triggers and beats. In a JavaScript cell, top-level `let`, `const` and `class` names last for that run only. Use `var`, `function` or `globalThis` to keep a value, or declare it in On Load. A cell that starts with `"use strict"` keeps only `globalThis` properties. A new session starts after Project Audio is turned off, after On Load code changes, and after a script is cancelled, times out, leaves asynchronous jobs queued or fills the JavaScript heap. Saved sets recall enabled cells. Live Code is stored with the project. Use Cmd/Ctrl+Enter to explicitly evaluate Csound in the current Project Audio run. Typing or saving alone never evaluates Live Code.
 
 ## Import a MIDI file
 

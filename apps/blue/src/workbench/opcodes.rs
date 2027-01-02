@@ -22,7 +22,7 @@ use blue_data::project::{
 };
 use gpui_kit::{
     base::input::{InputBaseState, InputModeKind},
-    component::input::{EditorState, Rope, TabSize, TextareaState},
+    component::input::{EditorState, InputEvent, Rope, TabSize, TextareaState},
     *,
 };
 use std::{cell::Cell, rc::Rc};
@@ -53,6 +53,8 @@ pub(super) enum OpcodeEvent {
         from: Box<OpcodeSelection>,
     },
     Changed,
+    Typing(FocusHandle),
+    ContinueTyping(Box<OpcodeSelection>),
 }
 
 #[derive(Clone)]
@@ -163,6 +165,7 @@ pub(super) struct OpcodePanel {
     // Invalidate queued selection across cancellation, rebasing and entity replacement.
     epoch: u64,
     reported_dirty: bool,
+    pub(super) typing: Option<Task<()>>,
     _keys: Subscription,
 }
 
@@ -171,7 +174,7 @@ struct Buffers {
     code: Entity<EditorState>,
     comments: Entity<EditorState>,
     signature: [Entity<TextareaState>; 3],
-    _events: [Subscription; 5],
+    _events: [(Subscription, Subscription); 5],
 }
 
 impl EventEmitter<OpcodeEvent> for OpcodePanel {}
@@ -302,6 +305,7 @@ impl OpcodePanel {
             global_completions: Cache::default(),
             epoch: 0,
             reported_dirty: false,
+            typing: None,
             _keys: keys,
         }
     }
@@ -610,7 +614,7 @@ impl OpcodePanel {
         })
     }
 
-    fn accepts_scope(&self, from: &OpcodeSelection, window: &Window, cx: &App) -> bool {
+    pub(super) fn accepts_scope(&self, from: &OpcodeSelection, window: &Window, cx: &App) -> bool {
         // Delayed menu and confirmation events belong to their original
         // owner, tab activation, window root, revision and exact draft.
         window.window_handle() == from.host
@@ -753,6 +757,7 @@ impl OpcodePanel {
             self.table_scroll.scroll_to_item(index);
         }
         if self.rows != rows {
+            self.typing.take();
             self.dismiss_completions(cx);
             self.dismiss_preview(window, cx);
             self.rows = rows;
@@ -804,6 +809,14 @@ impl OpcodePanel {
         self.epoch += 1;
         if transfer_focus && let Some(editor) = self.editor() {
             editor.update(cx, |editor, cx| editor.focus(window, cx));
+        }
+        // The tab can take focus before the new editor mounts. Only resume
+        // an actual typing group, bound to the new tab and the same buffers.
+        if self.typing.take().is_some()
+            && self.dirty(cx)
+            && let Some(from) = self.command_scope(window, cx)
+        {
+            cx.emit(OpcodeEvent::ContinueTyping(Box::new(from)));
         }
         cx.notify();
         true
@@ -859,11 +872,12 @@ impl OpcodePanel {
     pub(super) fn finish(
         &mut self,
         patch: &ProjectOpcodeDefinitionPatch,
+        automatic: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let state = Self::load(self.project.read(cx), &self.owner);
-        self.finish_patch(patch, state, window, cx);
+        self.finish_patch(patch, state, !automatic, window, cx);
     }
 
     pub(super) fn finish_effect(
@@ -873,13 +887,14 @@ impl OpcodePanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.finish_patch(patch, Some(state), window, cx);
+        self.finish_patch(patch, Some(state), true, window, cx);
     }
 
     fn finish_patch(
         &mut self,
         patch: &ProjectOpcodeDefinitionPatch,
         state: Option<ProjectOpcodeState>,
+        clear_history: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -900,7 +915,7 @@ impl OpcodePanel {
                     .is_some_and(|id| state.opcodes.iter().any(|row| row.id == id))
         });
         if applied {
-            self.rebase(state, true, window, cx);
+            self.rebase(state, clear_history, window, cx);
             self.draft_changed(cx);
         }
     }
@@ -943,6 +958,7 @@ impl OpcodePanel {
     // A menu or confirmation from a previous activation cannot regain
     // authority just because the user returned to this tab.
     pub(super) fn deactivate(&mut self, cx: &mut Context<Self>) {
+        self.typing.take();
         self.epoch += 1;
         self.dismiss_completions(cx);
         self.cancel_split(cx);
@@ -1035,6 +1051,7 @@ impl OpcodePanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.typing.take();
         self.dismiss_completions(cx);
         self.dismiss_preview(window, cx);
         self.state = state;
@@ -1172,10 +1189,25 @@ fn canonical_values(row: &ProjectOpcodeSnapshot) -> [&str; 5] {
 fn observe_buffer<M: InputModeKind>(
     buffer: &Entity<InputBaseState<M>>,
     cx: &mut Context<OpcodePanel>,
-) -> Subscription {
+) -> (Subscription, Subscription) {
+    let typing = cx.subscribe(buffer, |panel, source, event: &InputEvent, cx| {
+        if matches!(event, InputEvent::Change)
+            && matches!(
+                panel.owner,
+                OpcodeOwner::Project | OpcodeOwner::Instrument(_)
+            )
+            && panel
+                .buffers
+                .as_ref()
+                .is_some_and(|b| b.contains(source.entity_id()))
+        {
+            panel.typing.take();
+            cx.emit(OpcodeEvent::Typing(source.focus_handle(cx)));
+        }
+    });
     // IME preedit and programmatic changes can notify the entity without a
     // Kit Change event. Detached buffers cannot dirty a new selection.
-    cx.observe(buffer, |panel, source, cx| {
+    let observer = cx.observe(buffer, |panel, source, cx| {
         if panel
             .buffers
             .as_ref()
@@ -1190,7 +1222,8 @@ fn observe_buffer<M: InputModeKind>(
             }
             panel.draft_changed(cx);
         }
-    })
+    });
+    (observer, typing)
 }
 
 fn sync_buffer<M: InputModeKind>(

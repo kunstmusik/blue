@@ -997,7 +997,7 @@ impl Clips {
                 }))
         {
             files::alert(
-                "Apply or discard pending project edits before starting playback.",
+                "Finish the current edit before starting playback.",
                 window,
                 cx,
             );

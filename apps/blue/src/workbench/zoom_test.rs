@@ -345,11 +345,17 @@ fn zoom_scales_score_targets_and_preserves_project_edits(cx: &mut TestAppContext
     view.simulate_resize(size(px(780.), px(640.)));
     let text = "i1 0 2 660 0.2";
     view.update(|window, cx| {
+        window.activate_window();
         score(cx).update(cx, |editor, cx| {
-            editor.set_value(text, window, cx);
             editor.focus(window, cx);
         })
     });
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    view.simulate_input(text);
     view.run_until_parked();
     view.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-- cmd-+"
@@ -367,21 +373,27 @@ fn zoom_scales_score_targets_and_preserves_project_edits(cx: &mut TestAppContext
         assert!(p.csd().unwrap().contains("550"));
     });
     let menus = cx.read(|cx| cx.get_menus().unwrap());
-    let apply = menus[2]
-        .items
-        .iter()
-        .find_map(|entry| match entry {
-            OwnedMenuItem::Action { name, action, .. } if name == "Apply Project Edits" => {
-                Some(action)
-            }
-            _ => None,
-        })
-        .unwrap();
-    view.update(|window, cx| window.dispatch_action(apply.boxed_clone(), cx));
+    assert!(!menus[2].items.iter().any(|entry| matches!(
+        entry, OwnedMenuItem::Action { name, .. }
+            if name == "Apply Project Edits" || name == "Discard Draft"
+    )));
+    let input = view.update(|window, cx| {
+        let input = score(cx);
+        assert!(
+            window
+                .bindings_for_action_in(&crate::ApplyProject, &input.focus_handle(cx))
+                .is_empty()
+        );
+        input
+    });
+    view.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
     view.run_until_parked();
     let dirty = |cx: &gpui::App| preview.read(cx).history().unwrap().dirty();
-    view.update(|_, cx| {
-        assert!(dirty(cx), "Apply from Edit should commit the draft");
+    view.update(|window, cx| {
+        assert!(dirty(cx));
+        assert_eq!(score(cx), input);
+        assert!(input.focus_handle(cx).is_focused(window));
         assert!(preview.read(cx).csd().unwrap().contains("660"));
     });
     view.dispatch_action(ActualSize);

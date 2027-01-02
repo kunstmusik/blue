@@ -63,6 +63,12 @@ impl State {
         self.jmask_focus.is_focused(window) && self.jmask_drag.is_some()
     }
 
+    pub(super) fn field_focused(&self, window: &Window, cx: &App) -> bool {
+        self.fields
+            .iter()
+            .any(|field| field.input.focus_handle(cx).is_focused(window))
+    }
+
     pub(super) fn changed(&self, cx: &App) -> bool {
         self.jmask.as_ref().is_some_and(|draft| draft.changed)
             || self.fields.iter().any(|field| field.changed(cx))
@@ -235,6 +241,19 @@ impl SoundObjectEditor {
                         .is_some_and(|field| field.input.entity_id() == id)
                 {
                     view.cancel_object_test(cx);
+                    view.idle_edit.take();
+                }
+                // A previous field may be waiting for focus to leave the
+                // sequencer, even if this particular field never changed.
+                if matches!(event, InputEvent::Blur)
+                    && view.sequencer.as_ref().is_some_and(|state| {
+                        state
+                            .field(key)
+                            .is_some_and(|field| field.input.entity_id() == id)
+                            && state.changed(cx)
+                    })
+                {
+                    view.schedule_edit(window, cx);
                 }
                 if matches!(event, InputEvent::PressEnter { shift: false, .. })
                     && !input.read(cx).is_composing()
@@ -351,7 +370,7 @@ impl SoundObjectEditor {
             .as_ref()
             .is_some_and(|scope| self.current(scope, window, cx));
         let dirty = state.changed(cx);
-        let changes = self.sequence_controls(&scope, editable, dirty, cx);
+        let changes = self.sequence_controls(&scope, editable, cx);
         match &state.binding.content {
             SoundObjectContent::JMask { .. } => {
                 let test = scope.clone().map(TestScope::Content);
@@ -372,46 +391,12 @@ impl SoundObjectEditor {
         }
     }
 
-    fn sequence_controls(
-        &self,
-        scope: &Option<Scope>,
-        editable: bool,
-        dirty: bool,
-        cx: &Context<Self>,
-    ) -> Div {
-        let apply = scope.clone();
+    fn sequence_controls(&self, scope: &Option<Scope>, editable: bool, cx: &Context<Self>) -> Div {
         let test = scope.clone().filter(|_| editable).map(TestScope::Content);
-        let presentation = self.presentation;
         div()
             .flex()
             .items_center()
             .gap(unit(4.))
-            .when(dirty, |row| {
-                row.child(
-                    button("sequencer-apply", "Apply")
-                        .debug_selector(|| "sequencer-apply".into())
-                        .disabled(!editable)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            if let Some(scope) = &apply
-                                && view.current(scope, window, cx)
-                            {
-                                cx.emit(Request::Apply(scope.clone()));
-                            }
-                        })),
-                )
-                .child(
-                    button("sequencer-cancel", "Cancel")
-                        .debug_selector(|| "sequencer-cancel".into())
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            if view.visible
-                                && view.host == window.window_handle()
-                                && view.presentation == presentation
-                            {
-                                view.reset(window, cx, None);
-                            }
-                        })),
-                )
-            })
             .child(self.test_button("sequencer-test", test, cx))
     }
 }

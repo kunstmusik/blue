@@ -56,6 +56,7 @@ impl SoundObjectEditor {
                 draft.code.focus_handle(cx).focus(window, cx);
                 view.notice = None;
                 view.cancel_object_test(cx);
+                view.schedule_edit(window, cx);
                 cx.notify();
             }));
         let test = self.test_button(

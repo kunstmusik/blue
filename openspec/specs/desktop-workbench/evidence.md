@@ -4599,3 +4599,68 @@ passed 3,060 cases with 300 ignored. Two simulated pending-input cases
 needed the change event suppressed by programmatic field setup. All three
 affected Piano Roll and tempo tests passed after the fixture correction.
 A real display and keyboard comparison remains open.
+
+### Phase 428 — Inline editing and commands
+
+Ordinary UDO, SoundObject and Blue Live edits use project history. The
+owning panel cancels or replaces its typing task when its editor changes.
+A delayed update must still refer to the same project, visible owner,
+revision and input. A UDO Code to Comments switch transfers the pending
+group within the same definition. A later row selection invalidates it.
+Explicit Save, Play and editor transitions settle pending valid input.
+Automatic updates and project Undo cannot ask to erase history or use
+a reset confirmation given to another command.
+
+Independent review found four cases involving history reset, a detached
+Blue Live window, a UDO tab change and returning from External Test.
+Rechecked all four after corrections. The first UDO fix still depended
+on a focused editor while the tab mounted. The regression now verifies
+a single revision after switching tabs and pausing, followed by Undo.
+The global Apply Project Edits and Discard Draft menu actions are gone.
+Effect dialogs, independent library actions and live code evaluation
+retain their own decisions. There are no new dependencies, assets,
+third-party sources, Node helpers or license inventory changes.
+
+Compared the historical Electron renderer in isolated Chromium and the
+offscreen GPUI desktop on macOS arm64, dark at 2×. Both used 1200 × 768
+at 100% and 900 × 650 at 120%. Each showed the scheduled Piano Roll
+instrument before and after multiplying the oscillator amplitude by 0.5.
+Electron kept a dim refresh icon. GPUI left the header clear in both
+stopped states. The narrow Electron editor wrapped the envelope and GPUI
+kept horizontal scrolling. The GPUI capture includes the transport and
+docks. The historical capture isolates the Orchestra panel.
+
+The second comparison used `rust/fixtures/sine.blue` at both sizes.
+A disposable GPUI capture harness opened the two panels, selected Sine
+Phrase and replaced 440 with 441 in the focused score buffer. It checked
+that the edit was pending at capture. The isolated Electron panels used
+the same selection and an in-memory project document with the editor
+snapshot API. In both views Name, Start Time, Subjective Duration and Color
+remained visible. GPUI retains the compact processor controls below the
+properties and scrolls the lower fields in the constrained dock.
+These 16 screenshots cover two representative stopped workflows. The
+interaction tests cover the remaining editors, including live status and
+the immediate rename. Native keyboard and display checks remain separate.
+
+Nine additional macOS tests used the rebuilt local Blue Engine and
+Csound 7.1.0 with paced null audio. An older engine lacked the required
+startup capability. Two Track tests also needed to dismiss completion
+before sending the shortcut. They check that the shortcut does nothing
+to the project or engine while completion owns Return. The Track edit
+kept the held tone at 0.1197 and measured 0.1198 for the replacement
+and 0.0005 for the original pitch on a later note. The companion project
+kept the original at 0.1200. The Orchestra test covered refusal and retry.
+Six Machine tests covered rejection, held notes, silent probes, new
+attacks, loop restart and rollback. No hardware or other platform result
+is inferred.
+
+The final run in a disposable checkout with the tracked example catalog
+passed 3,074 ordinary tests with 300 ignored. This kept additional local
+compositions outside the catalog test. The shared library save warning
+still identifies pending project text and no longer directs anyone to a
+removed action.
+
+All nine opt-in audio cases passed together on the final test binary.
+Desktop verification passed formatting, both Clippy checks and the debug
+build. The test-only unused rfd and macOS debug linker unwind-size
+warnings remain. OpenSpec passed all 725 items and delivery validation.

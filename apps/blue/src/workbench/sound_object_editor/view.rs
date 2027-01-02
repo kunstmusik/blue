@@ -47,9 +47,7 @@ impl Render for SoundObjectEditor {
         };
         let binding = draft.binding.clone();
         let presentation = self.presentation;
-        let input = draft.code.entity_id();
         let readonly = self.readonly(cx);
-        let dirty = self.has_draft(cx);
         let mut header = div()
             .flex()
             .flex_none()
@@ -63,7 +61,7 @@ impl Render for SoundObjectEditor {
         let mut audio_file = None;
         let (selector, label) = match &draft.binding.content {
             SoundObjectContent::Comment { .. } => {
-                if !dirty && self.notice.is_none() {
+                if self.notice.is_none() {
                     return base.child(
                         self.viewport
                             .element_with(&draft.code, "Comment", |input| input.readonly(readonly))
@@ -161,41 +159,7 @@ impl Render for SoundObjectEditor {
                 }
             }))
         })
-        .child(header.when(dirty, |header| {
-            header
-                .child(
-                    div().debug_selector(|| "sound-object-apply".into()).child(
-                        Button::new("sound-object-apply")
-                            .with_size(Size::Small)
-                            .outline()
-                            .blue_label("Apply")
-                            .disabled(readonly)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                if let Some(scope) =
-                                    view.rendered_scope(&binding, presentation, window, cx)
-                                {
-                                    cx.emit(Request::Apply(scope));
-                                }
-                            })),
-                    ),
-                )
-                .child(
-                    Button::new("sound-object-cancel")
-                        .with_size(Size::Small)
-                        .ghost()
-                        .blue_label("Cancel")
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            if view.presentation == presentation
-                                && view
-                                    .draft
-                                    .as_ref()
-                                    .is_some_and(|draft| draft.code.entity_id() == input)
-                            {
-                                view.reset(window, cx, None);
-                            }
-                        })),
-                )
-        }))
+        .child(header)
         .when_some(self.notice.as_ref(), |base, notice| {
             base.child(
                 div()
@@ -327,10 +291,15 @@ impl SoundObjectEditor {
         };
         div()
             .debug_selector(move || id.into())
-            .child(button.on_click(cx.listener(move |view, _, _, cx| {
+            .child(button.on_click(cx.listener(move |view, _, window, cx| {
                 if view.code_tab != code {
                     view.code_tab = code;
                     view.presentation += 1;
+                    if view.has_draft(cx)
+                        && let Some(scope) = view.scope(window, cx)
+                    {
+                        cx.emit(Request::Apply(scope));
+                    }
                     cx.notify();
                 }
             })))

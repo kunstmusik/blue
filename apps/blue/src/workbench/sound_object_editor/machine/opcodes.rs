@@ -155,7 +155,7 @@ impl SoundObjectEditor {
                 if inspector.accepts_selection(rows, from, window, cx) =>
             {
                 if inspector.dirty(cx) {
-                    self.report("Apply or cancel the pending UDO edit first.".into(), cx);
+                    cx.emit(Request::Machine(scope, Action::SelectOpcode(rows.clone())));
                 } else {
                     panel.update(cx, |panel, cx| panel.select_rows(rows, window, cx));
                 }
@@ -167,7 +167,7 @@ impl SoundObjectEditor {
                 if inspector.accepts_command(action, from, window, cx) =>
             {
                 if self.machine_dirty(cx) {
-                    self.report("Apply or cancel the pending UDO edit first.".into(), cx);
+                    self.report("Finish the UDO edit or press Escape first.".into(), cx);
                     return;
                 }
                 let Some((state, document)) = inspector.state().zip(inspector.document(cx)) else {
@@ -197,6 +197,23 @@ impl SoundObjectEditor {
                 }
             }
             _ => {}
+        }
+    }
+
+    pub(in crate::workbench) fn select_machine_opcode_rows(
+        &self,
+        rows: &OpcodeRows,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(mount) = self
+            .machine
+            .as_ref()
+            .and_then(|state| state.opcodes.as_ref())
+        {
+            mount
+                .panel
+                .update(cx, |panel, cx| panel.select_rows(rows, window, cx));
         }
     }
 
@@ -342,7 +359,7 @@ xout kIn</codeBody><comments/></udo></opcodeList>
             });
         });
         view.run_until_parked();
-        assert!(view.debug_bounds("machine-apply").is_some());
+        assert!(view.debug_bounds("machine-apply").is_none());
         let group = |view: &mut VisualTestContext| {
             let first = view.debug_bounds("opcode-row-0").unwrap().center();
             view.simulate_click(
@@ -354,12 +371,6 @@ xout kIn</codeBody><comments/></udo></opcodeList>
             );
             view.run_until_parked();
         };
-        group(&mut view);
-        assert!(view.debug_bounds("opcode-code-editor").is_some());
-        assert!(view.debug_bounds("machine-apply").is_some());
-        assert!(cx.read(rows)[1].code.is_empty());
-        click(&mut view, "machine-tab-interface");
-        assert!(view.debug_bounds("machine-udo-editor").is_some());
         assert!(cx.read(rows)[1].code.is_empty());
         let pane = cx.read(|cx| shell.read(cx).score_panel().unwrap().sound_object.clone());
         let panel = cx.read(|cx| {
@@ -386,12 +397,11 @@ xout kIn</codeBody><comments/></udo></opcodeList>
             assert!(panel.read(cx).projection_epoch() > epoch);
             assert!(panel.read(cx).command_scope(window, cx).is_some());
         });
-        click(&mut view, "machine-apply");
+        group(&mut view);
         assert_eq!(cx.read(rows)[1].code, "; private source");
         assert_eq!(cx.read(rows)[1].id, fresh_id);
         assert_eq!(cx.read(rows)[0], original);
         assert!(view.debug_bounds("machine-apply").is_none());
-        group(&mut view);
         assert!(view.debug_bounds("opcode-code-editor").is_none());
         assert_eq!(cx.read(rows)[1].code, "; private source");
 

@@ -127,6 +127,14 @@ impl Workbench {
             return;
         }
         match event {
+            OpcodeEvent::Typing(focus) if focus.is_focused(window) => {
+                if let Some(from) = view.read(cx).command_scope(window, cx) {
+                    self.schedule_opcode_edit(host, view, from, window, cx);
+                }
+            }
+            OpcodeEvent::ContinueTyping(from) if view.read(cx).accepts_scope(from, window, cx) => {
+                self.schedule_opcode_edit(host, view, from.as_ref().clone(), window, cx);
+            }
             OpcodeEvent::Select { rows, from }
                 if view.read(cx).accepts_selection(rows, from, window, cx)
                     && self.settle_opcode_view(view, window, cx)
@@ -151,6 +159,63 @@ impl Workbench {
             }
             _ => {}
         }
+    }
+
+    fn schedule_opcode_edit(
+        &self,
+        host: &OpcodeHost,
+        view: &Entity<OpcodePanel>,
+        from: OpcodeSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Playback::Project(project) = &self.playback else {
+            return;
+        };
+        let epoch = project.read(cx).prompt_epoch();
+        let source = view.downgrade();
+        let host = host.clone();
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(500));
+        let task = cx.spawn_in(window, async move |weak, cx| {
+            timer.await;
+            _ = weak.update_in(cx, |owner, window, cx| {
+                let Some(view) = source.upgrade() else { return };
+                let Playback::Project(project) = &owner.playback else {
+                    return;
+                };
+                if cx.active_window() != Some(window.window_handle())
+                    || !owner.opcode_host_ready(&host, window, cx)
+                    || owner.opcode_panel(&host, cx).as_ref() != Some(&view)
+                    || project.read(cx).prompt_epoch() != epoch
+                    || !project.read(cx).can_set_range(cx)
+                    || view.read(cx).preview_visible()
+                    || !view.read(cx).accepts_scope(&from, window, cx)
+                    || owner
+                        .opcode_views(cx)
+                        .iter()
+                        .any(|(_, other)| other != &view && other.read(cx).dirty(cx))
+                {
+                    return;
+                }
+                let Ok(Some(patch)) = view.read(cx).prepare_draft(cx) else {
+                    return;
+                };
+                let Some(operation) = owner.opcode_operation(&view, patch.clone(), cx) else {
+                    return;
+                };
+                if owner.run_automatic_project_command(
+                    operation.into(),
+                    EditOwner::Opcode,
+                    window,
+                    cx,
+                ) {
+                    view.update(cx, |panel, cx| panel.finish(&patch, true, window, cx));
+                }
+            });
+        });
+        view.update(cx, |panel, _| panel.typing = Some(task));
     }
 
     fn opcode_changed(
@@ -188,11 +253,7 @@ impl Workbench {
             return;
         };
         if self.opcode_draft(cx) {
-            files::alert(
-                "Apply or discard the pending UDO edit before removing a definition.",
-                window,
-                cx,
-            );
+            files::alert(PENDING, window, cx);
             return;
         }
         let Some(state) = view.read(cx).state() else {
@@ -257,11 +318,7 @@ impl Workbench {
         // A rejected list operation must not publish a pending text edit or
         // consume the redo branch before the command has been validated.
         if self.opcode_draft(cx) {
-            files::alert(
-                "Apply or discard the pending UDO edit before changing the list or style.",
-                window,
-                cx,
-            );
+            files::alert(PENDING, window, cx);
             return;
         }
         let Some(state) = view.read(cx).state() else {
@@ -450,7 +507,7 @@ impl Workbench {
             return false;
         }
         self.in_opcode_host(&key, window, cx, |window, cx| {
-            view.update(cx, |view, cx| view.finish(&patch, window, cx));
+            view.update(cx, |view, cx| view.finish(&patch, false, window, cx));
         })
         .is_some()
     }

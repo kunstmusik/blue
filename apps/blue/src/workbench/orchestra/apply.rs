@@ -227,7 +227,7 @@ impl Orchestra {
         {
             Some("Finish composing text or dismiss code completion first.")
         } else if self.opcodes.read(cx).retaining_draft(cx) {
-            Some("Apply or discard the pending opcode edits first.")
+            Some("Finish editing the opcode first.")
         } else {
             None
         };
@@ -478,7 +478,7 @@ impl Workbench {
                     || editor.pending_except_orchestra_body(cx)
                 {
                     files::alert(
-                        "Apply or discard other pending edits before applying this instrument body to audio.",
+                        "Finish other pending edits before applying this instrument body to audio.",
                         window,
                         cx,
                     );

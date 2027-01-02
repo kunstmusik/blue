@@ -462,7 +462,7 @@ impl Workbench {
                     != snapshot.script_source(ScriptKind::External)
                 {
                     show(
-                        Err("Apply changes to this External object before testing it.".into()),
+                        Err("Return to the edited field and pause or save the project, then test the External object again.".into()),
                         state,
                         window,
                         cx,

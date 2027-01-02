@@ -138,6 +138,67 @@ fn document<'a>(project: &'a Entity<ProjectEditor>, cx: &'a App) -> Option<&'a P
     Some(project.read(cx).history()?.document())
 }
 
+#[derive(Clone, Copy)]
+enum Settlement {
+    Automatic,
+    Explicit,
+}
+
+impl Workbench {
+    pub(super) fn settle_live_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.publish_live_text(Settlement::Explicit, window, cx)
+    }
+
+    fn publish_live_text(
+        &mut self,
+        settlement: Settlement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(panel) = self.blue_live.clone() else {
+            return true;
+        };
+        let live = panel.read(cx);
+        let (source, text, edit) = match live.prepare_text(cx) {
+            Ok(Some(edit)) => edit,
+            Ok(None) => return true,
+            Err(reason) => {
+                panel.update(cx, |live, cx| live.report(reason, cx));
+                return false;
+            }
+        };
+        if self.retired
+            || !self.owns_project_window(window, cx)
+            || !matches!(&self.playback, super::Playback::Project(project) if project == &live.project)
+            || live.project.read(cx).prompt_active()
+        {
+            return false;
+        }
+        let Some(doc) = document(&live.project, cx) else {
+            return false;
+        };
+        let command = ProjectOperation::BlueLive(doc.blue_live_patch(edit)).into();
+        let committed = match settlement {
+            Settlement::Automatic => {
+                self.run_automatic_project_command(command, super::EditOwner::BlueLive, window, cx)
+            }
+            Settlement::Explicit => {
+                self.run_prepared_project_command(command, super::EditOwner::BlueLive, window, cx)
+            }
+        };
+        if !committed {
+            return false;
+        }
+        panel.update(cx, |live, cx| {
+            live.finish_text(source, text, cx);
+            live.advance_number_scope(cx);
+            // A tab switch can synchronize the editor before the project observer runs.
+            live.refresh_project(cx);
+        });
+        true
+    }
+}
+
 impl BlueLive {
     pub(super) fn new(
         project: Entity<ProjectEditor>,
@@ -362,7 +423,7 @@ impl BlueLive {
                 self.apply_at(scope, edit, target_slot, window, cx);
                 self.focus.focus(window, cx);
             }
-            Action::EditScore(id) => self.open_score(scope.clone(), id, window, cx),
+            Action::EditScore(id) => self.open_score(id, window, cx),
             Action::Copy(id) => self.copy_object(scope, &id, false, window, cx),
             Action::Cut(id) => self.copy_object(scope, &id, true, window, cx),
             Action::Paste {
@@ -421,7 +482,7 @@ impl BlueLive {
         cx: &mut Context<Self>,
     ) {
         if self.has_draft(cx) {
-            self.report("Apply or revert the pending Blue Live edit first.", cx);
+            self.report("Finish the pending Blue Live edit first.", cx);
             return;
         }
         let Some(cell) = self.projection.as_ref().and_then(|view| view.by_id(id)) else {
@@ -505,14 +566,10 @@ impl BlueLive {
         if self.has_draft(cx)
             && !matches!(
                 &edit,
-                BlueLiveEdit::SetScoreText { .. }
-                    | BlueLiveEdit::SetScriptText { .. }
-                    | BlueLiveEdit::SetLiveCode { .. }
-                    | BlueLiveEdit::SetTempo { .. }
-                    | BlueLiveEdit::SetRepeat { .. }
+                BlueLiveEdit::SetTempo { .. } | BlueLiveEdit::SetRepeat { .. }
             )
         {
-            self.report("Apply or revert the pending Blue Live edit first.", cx);
+            self.report("Finish the pending Blue Live edit first.", cx);
             return false;
         }
         let patch = doc.blue_live_patch(edit);

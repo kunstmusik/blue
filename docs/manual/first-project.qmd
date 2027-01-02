@@ -25,9 +25,13 @@ and `0dbfs` set to `1`.
    blueMixerOut aTone, aTone
    ```
 
-4. Choose **Edit → Apply Project Edits**. The first line makes a sine
-   tone using `p4` for amplitude and `p5` for frequency. The second sends it
-   through the mixer on both channels.
+The first line makes a sine tone using `p4` for amplitude and `p5` for
+frequency. The second sends it through the mixer on both channels.
+
+Blue groups typing into an undo step after a 500 ms pause or when you
+leave the editor. You can switch instruments or Score objects immediately.
+Blue keeps valid changes with the item you edited. **Play** and **Save**
+include your latest edits even before the pause. Save writes the project file.
 
 ## Add a score event
 
@@ -39,7 +43,7 @@ and `0dbfs` set to `1`.
    i1 0 4 0.15 440
    ```
 
-3. Choose **Edit → Apply Project Edits**, then **File → Save**.
+3. Choose **File → Save**.
    The event calls instrument `1` at the start of the block for four beats,
    with amplitude `0.15` and frequency `440` Hz.
 

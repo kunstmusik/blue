@@ -414,6 +414,7 @@ impl SoundObjectEditor {
         self.presentation += 1;
         self.notice = None;
         self.cancel_object_test(cx);
+        self.schedule_edit(window, cx);
         cx.notify();
     }
 }

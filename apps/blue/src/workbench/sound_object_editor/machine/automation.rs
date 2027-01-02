@@ -41,8 +41,36 @@ impl Draft {
             cx.new(|cx| InputState::new(window, cx).default_value(parameter.resolution.clone()));
         let points = cx.new(|cx| TextareaState::new(window, cx).rows(5).default_value(text));
         let clean_points = points.read(cx).text().to_string();
-        let resolution_changed = cx.observe(&resolution, |_, _, cx| cx.notify());
-        let points_changed = cx.observe(&points, |_, _, cx| cx.notify());
+        let resolution_changed = crate::workbench::listeners::listen(
+            cx,
+            &resolution,
+            window,
+            |editor, input, event: &InputEvent, window, cx| {
+                if editor
+                    .machine
+                    .as_ref()
+                    .and_then(|state| state.automation.as_ref())
+                    .is_some_and(|draft| draft.resolution == *input)
+                {
+                    editor.automation_input(event, window, cx);
+                }
+            },
+        );
+        let points_changed = crate::workbench::listeners::listen(
+            cx,
+            &points,
+            window,
+            |editor, input, event: &InputEvent, window, cx| {
+                if editor
+                    .machine
+                    .as_ref()
+                    .and_then(|state| state.automation.as_ref())
+                    .is_some_and(|draft| draft.points == *input)
+                {
+                    editor.automation_input(event, window, cx);
+                }
+            },
+        );
         Self {
             enabled: parameter.enabled,
             graph_focus: cx.focus_handle().tab_stop(true),
@@ -125,6 +153,22 @@ fn parse(text: &str) -> Result<Vec<ScoreLinePoint>, String> {
 }
 
 impl SoundObjectEditor {
+    fn automation_input(
+        &mut self,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => {
+                self.idle_edit.take();
+            }
+            InputEvent::Blur => self.schedule_edit(window, cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
     /// Where playback is within the open automation graph's placement.
     pub(in crate::workbench::sound_object_editor) fn machine_cursor(
         &self,
@@ -212,6 +256,7 @@ impl SoundObjectEditor {
                         .and_then(|state| state.automation.as_mut())
                 {
                     draft.enabled = *enabled;
+                    editor.schedule_edit(window, cx);
                     cx.notify();
                 }
             }));
@@ -241,6 +286,7 @@ impl SoundObjectEditor {
                                                     .and_then(|state| state.automation.as_mut())
                                             {
                                                 draft.curve = curve.into();
+                                                editor.schedule_edit(window, cx);
                                                 cx.notify();
                                             }
                                         });

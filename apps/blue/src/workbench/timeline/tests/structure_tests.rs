@@ -9,6 +9,12 @@ fn right_click(view: &mut VisualTestContext, point: Point<Pixels>) {
     view.run_until_parked();
 }
 
+fn settle_typing(view: &mut VisualTestContext) {
+    view.executor()
+        .advance_clock(std::time::Duration::from_millis(550));
+    view.run_until_parked();
+}
+
 fn choose(view: &mut VisualTestContext, keys: &str) {
     view.simulate_keystrokes(keys);
     view.run_until_parked();
@@ -947,6 +953,70 @@ fn selected_content(
 }
 
 #[gpui::test]
+fn undo_cannot_redeem_save_consent_for_an_oversized_comment(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, EMPTY);
+    insert(&mut view, "down enter down down down down enter");
+    project.update(cx, |p, _| p.set_test_history_limit(256));
+    let before = cx.read(|cx| project.read(cx).history().unwrap().position());
+    replace_field(&mut view, "sound-object-comment", "an oversized note");
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    assert!(
+        cx.pending_prompt()
+            .unwrap()
+            .0
+            .contains("reset undo history")
+    );
+    cx.simulate_prompt_answer("Allow Once");
+    view.run_until_parked();
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert!(
+        cx.pending_prompt()
+            .unwrap()
+            .1
+            .contains("exceeds this project's undo limit")
+    );
+    cx.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    assert!(cx.read(|cx| project.read(cx).history().unwrap().position() == before));
+    assert!(cx.read(|cx| shell.read(cx).score_editor_draft(cx)));
+}
+
+#[gpui::test]
+fn comment_idle_publication_keeps_the_editor_and_insertion_point(cx: &mut TestAppContext) {
+    use blue_data::project::SoundObjectContent;
+    let (_dir, shell, project, mut view) = setup(cx, EMPTY);
+    view.update(|window, _| window.activate_window());
+    insert(&mut view, "down enter down down down down enter");
+    let input = |cx: &App| {
+        shell
+            .read(cx)
+            .score_panel()
+            .unwrap()
+            .sound_object
+            .read(cx)
+            .text_input_id()
+    };
+    let original = cx.read(input);
+    replace_field(&mut view, "sound-object-comment", "ad");
+    view.simulate_keystrokes("left");
+    for (letter, expected) in [("b", "abd"), ("c", "abcd")] {
+        view.simulate_input(letter);
+        view.run_until_parked();
+        settle_typing(&mut view);
+        assert_eq!(cx.read(input), original);
+        assert_eq!(
+            cx.read(|cx| selected_content(&project, cx)).content,
+            SoundObjectContent::Comment {
+                text: expected.into()
+            },
+        );
+        assert!(!cx.read(|cx| shell.read(cx).score_editor_draft(cx)));
+    }
+}
+
+#[gpui::test]
 fn comment_created_from_score_menu_keeps_draft_until_save_and_replays_by_identity(
     cx: &mut TestAppContext,
 ) {
@@ -995,7 +1065,7 @@ fn comment_created_from_score_menu_keeps_draft_until_save_and_replays_by_identit
 }
 
 #[gpui::test]
-fn external_command_and_code_apply_together_and_escape_discards_followup_draft(
+fn external_command_and_code_settle_together_and_escape_discards_followup_draft(
     cx: &mut TestAppContext,
 ) {
     use blue_data::project::SoundObjectContent;
@@ -1006,7 +1076,8 @@ fn external_command_and_code_apply_together_and_escape_discards_followup_draft(
     replace_field(&mut view, "sound-object-command", "python notes.py");
     replace_field(&mut view, "sound-object-external", "# Score description");
     assert_eq!(cx.read(|cx| selected_content(&project, cx)), created);
-    click(&mut view, "sound-object-apply");
+    assert!(view.debug_bounds("sound-object-apply").is_none());
+    settle_typing(&mut view);
     let edited = cx.read(|cx| selected_content(&project, cx));
     assert_eq!(edited.revision, created.revision + 1);
     assert_eq!(edited.target, created.target);
@@ -1122,12 +1193,11 @@ fn audio_file_chooser_replaces_name_and_path_then_post_code_has_its_own_history_
         "outs aChannel1, aChannel2",
     );
     click(&mut view, "sound-object-audio-file-tab");
+    assert!(!cx.read(|cx| shell.read(cx).score_editor_draft(cx)));
     click(&mut view, "sound-object-audio-browse");
-    assert!(!cx.did_prompt_for_paths());
-    assert_eq!(cx.read(|cx| selected_content(&project, cx)), linked);
-    assert!(cx.read(|cx| shell.read(cx).score_editor_draft(cx)));
-    click(&mut view, "sound-object-audio-code-tab");
-    click(&mut view, "sound-object-apply");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+    view.run_until_parked();
     let code = cx.read(|cx| selected_content(&project, cx));
     assert_eq!(
         code.content,
@@ -1513,7 +1583,8 @@ fn jmask_creation_and_existing_block_reopen_a_scoped_draft(cx: &mut TestAppConte
     );
     cx.simulate_prompt_answer("OK");
     view.run_until_parked();
-    click(&mut view, "sequencer-cancel");
+    click(&mut view, "jmask-value-0");
+    choose(&mut view, "escape");
     view.dispatch_action(crate::RedoProject);
     view.run_until_parked();
     assert_eq!(
@@ -1557,7 +1628,8 @@ fn jmask_generator_and_modifier_controls_stage_one_reversible_draft(cx: &mut Tes
     assert!(view.debug_bounds("generated-score-preview").is_some());
     assert_eq!(cx.read(|cx| selected_content(&project, cx)), initial);
     choose(&mut view, "escape");
-    click(&mut view, "sequencer-cancel");
+    click(&mut view, "jmask-seed");
+    choose(&mut view, "escape");
     assert!(view.debug_bounds("jmask-seed").is_none());
 
     switch(&mut view);
@@ -1582,13 +1654,14 @@ fn jmask_generator_and_modifier_controls_stage_one_reversible_draft(cx: &mut Tes
     );
     assert_eq!(cx.read(|cx| selected_content(&project, cx)), initial);
     choose(&mut view, "escape");
-    click(&mut view, "sequencer-cancel");
+    click(&mut view, "jmask-generator-items-item-0-0");
+    choose(&mut view, "escape");
     assert!(view.debug_bounds("jmask-value-0").is_some());
 
     switch(&mut view);
     replace_field(&mut view, "jmask-generator-items-item-0-0", "2");
     click(&mut view, "jmask-accumulator-accumulator-0");
-    click(&mut view, "sequencer-apply");
+    settle_typing(&mut view);
     let applied = cx.read(|cx| selected_content(&project, cx));
     assert_eq!(applied.revision, initial.revision + 1);
     assert_eq!(applied.target, initial.target);
@@ -1609,7 +1682,8 @@ fn jmask_generator_and_modifier_controls_stage_one_reversible_draft(cx: &mut Tes
     );
 
     switch(&mut view);
-    click(&mut view, "sequencer-cancel");
+    replace_field(&mut view, "jmask-generator-items-item-0-0", "4");
+    choose(&mut view, "escape");
     view.dispatch_action(crate::RedoProject);
     view.run_until_parked();
     assert_eq!(
@@ -1635,6 +1709,15 @@ fn tracker_grid_retains_prior_cells_through_undo_and_reopen(cx: &mut TestAppCont
     ));
 
     replace_field(&mut view, "tracker-steps", "8");
+    click(&mut view, "tracker-steps-per-beat");
+    settle_typing(&mut view);
+    assert_eq!(cx.read(|cx| selected_content(&project, cx)), initial);
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    view.simulate_input("2");
     choose(&mut view, "enter");
     click(&mut view, "tracker-add");
     let with_track = cx.read(|cx| selected_content(&project, cx));
@@ -1649,6 +1732,7 @@ fn tracker_grid_retains_prior_cells_through_undo_and_reopen(cx: &mut TestAppCont
         panic!("Tracker")
     };
     assert_eq!(grid.steps, 8);
+    assert_eq!(grid.steps_per_beat, 2);
     assert_eq!(grid.tracks[0].notes[0].cells, ["8.00", ""]);
 
     click(&mut view, "sequencer-test");
@@ -1748,7 +1832,8 @@ fn machine_creation_edits_output_and_retains_inactive_notes(cx: &mut TestAppCont
         click(&mut view, "machine-edit-code");
     }
     replace_field(&mut view, "machine-note-text", "i1 0 1");
-    click(&mut view, "machine-apply");
+    assert!(view.debug_bounds("machine-apply").is_none());
+    settle_typing(&mut view);
     let edited = cx.read(selected);
     assert_eq!(edited.sound.note_text, "i1 0 1");
 
@@ -1817,10 +1902,11 @@ fn machine_private_automation_keeps_same_parameter_id_in_sibling_untouched(
     view.run_until_parked();
     replace_field(&mut view, "machine-automation-points", "0, 0.5\n1, 0.25");
     assert_eq!(cx.read(pair), original);
-    click(&mut view, "machine-cancel");
+    choose(&mut view, "escape");
     assert_eq!(cx.read(pair), original);
     replace_field(&mut view, "machine-automation-points", "0, 0.5\n1, 0.25");
-    click(&mut view, "machine-apply");
+    click(&mut view, "machine-tab-interface");
+    assert!(view.debug_bounds("machine-private-interface").is_some());
 
     let changed = cx.read(pair);
     assert_eq!(changed.0.parameters[0].points[1].y, 0.25);
@@ -1856,7 +1942,7 @@ fn jmask_graph_cancels_and_commits_one_undoable_edit(cx: &mut TestAppContext) {
     );
     click(&mut view, "jmask-generator-0");
     click(&mut view, "jmask-generator-0-Segment");
-    click(&mut view, "sequencer-apply");
+    settle_typing(&mut view);
     let initial = cx.read(|cx| selected_content(&project, cx));
     let plot = view.debug_bounds("jmask-generator-table-0-graph").unwrap();
     let start = plot.center();

@@ -95,6 +95,7 @@ fn named_writer_keeps_its_subchannel_until_playing_the_reopened_correction(
                 let mut reconciled = false;
                 assert!(project.command_with_playback(
                     command,
+                    false,
                     |_, change| {
                         if stage == 2 {
                             assert!(matches!(

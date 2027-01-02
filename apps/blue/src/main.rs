@@ -207,7 +207,7 @@ fn alert_active_or_log(message: &str, cx: &mut App) {
 }
 
 fn bind_actions(cx: &mut App) {
-    let [new, open, close, save, save_as, apply, undo, redo] = if cfg!(target_os = "macos") {
+    let [new, open, close, save, save_as, stage_opcode, undo, redo] = if cfg!(target_os = "macos") {
         [
             "cmd-n",
             "cmd-o",
@@ -284,7 +284,7 @@ fn bind_actions(cx: &mut App) {
         ),
         KeyBinding::new(save, SaveProject, None),
         KeyBinding::new(save_as, SaveAsProject, None),
-        KeyBinding::new(apply, ApplyProject, None),
+        KeyBinding::new(stage_opcode, ApplyProject, Some("EffectOpcode")),
         KeyBinding::new(
             "ctrl-enter",
             EvaluateCsound,

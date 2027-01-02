@@ -1205,10 +1205,10 @@ mod tests {
 
         click(&mut view, "tracker-cell-0-1-1");
         keys(&mut view, "z");
-        assert!(view.debug_bounds("sequencer-cancel").is_some());
+        assert!(cx.read(|cx| shell.read(cx).sound_object_draft(cx)));
         assert_eq!(cx.read(notes), entered);
         keys(&mut view, "escape");
-        assert!(view.debug_bounds("sequencer-cancel").is_none());
+        assert!(!cx.read(|cx| shell.read(cx).sound_object_draft(cx)));
         assert_eq!(cx.read(notes), entered);
     }
 }

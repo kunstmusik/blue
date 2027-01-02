@@ -364,10 +364,8 @@ fn live_roll_switch_respects_source_and_properties_drafts(cx: &mut TestAppContex
     view.simulate_input("i1 0 1 880 0.1");
     view.run_until_parked();
     click(&mut view, ONE);
-    assert!(view.debug_bounds("blue-live-score-editor").is_some());
+    assert!(view.debug_bounds("blue-live-score-editor").is_none());
     assert!(cx.read(|cx| project.read(cx).inspected_piano_roll().is_none()));
-    click(&mut view, "blue-live-apply-text");
-    click(&mut view, "blue-live-revert-text");
     enter(&mut view, ONE);
     let read = |cx: &App| binding(&project, cx);
     let before = cx.read(read);

@@ -25,6 +25,8 @@ pub(in crate::workbench) struct Scope {
 
 pub(in crate::workbench) enum Action {
     Apply,
+    SwitchTab(Tab),
+    SelectOpcode(crate::workbench::opcodes::OpcodeRows),
     /// Send the committed Machine, with any open draft, to the running pass.
     ApplyAudio(Box<AudioPress>),
     Commit(MachineEdit),
@@ -36,7 +38,7 @@ pub(in crate::workbench) enum Action {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
+pub(in crate::workbench) enum Tab {
     Interface,
     Score,
     Instrument,
@@ -278,6 +280,13 @@ impl SoundObjectEditor {
         self.machine_bsb_scope(&state.binding, self.presentation, window, cx)
     }
 
+    pub(super) fn automation_field_focused(&self, window: &Window, cx: &App) -> bool {
+        self.machine
+            .as_ref()
+            .and_then(|state| state.automation.as_ref())
+            .is_some_and(|draft| draft.focused(window, cx))
+    }
+
     pub(super) fn sync_machine(
         &mut self,
         editable_changed: bool,
@@ -382,16 +391,26 @@ impl SoundObjectEditor {
                 });
                 let clean = input.read(cx).text().to_string();
                 let id = input.entity_id();
-                let change = cx.subscribe(&input, move |editor, _, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change)
-                        && editor
-                            .machine
-                            .as_ref()
-                            .is_some_and(|state| state.field(key).input.entity_id() == id)
-                    {
-                        editor.cancel_object_test(cx);
-                    }
-                });
+                let change = crate::workbench::listeners::listen(
+                    cx,
+                    &input,
+                    window,
+                    move |editor, _, event: &InputEvent, window, cx| {
+                        if matches!(event, InputEvent::Change | InputEvent::Focus)
+                            && editor
+                                .machine
+                                .as_ref()
+                                .is_some_and(|state| state.field(key).input.entity_id() == id)
+                        {
+                            if matches!(event, InputEvent::Change) {
+                                editor.cancel_object_test(cx);
+                            } else if !editor.has_draft(cx) {
+                                return;
+                            }
+                            editor.schedule_edit(window, cx);
+                        }
+                    },
+                );
                 let observe = cx.observe(&input, move |editor, input, cx| {
                     editor.observe_machine_audio_text(key, id, cx);
                     if input.read(cx).is_composing() {
@@ -520,6 +539,60 @@ impl SoundObjectEditor {
                     .eq(press.inputs.iter().copied())
                     && self.prepare_machine(state, cx) == press.draft
             })
+    }
+
+    // Only acknowledge the synchronous SetTexts publication for this placement.
+    // Rebuilding the editors here would lose local undo, focus and selections.
+    pub(super) fn accept_machine_text(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.machine.as_mut() else {
+            return;
+        };
+        let Some(binding) = self.project.read(cx).inspected_machine() else {
+            return;
+        };
+        if binding.document != state.binding.document
+            || binding.target != state.binding.target
+            || !state.code.iter().any(|field| field.changed(cx))
+        {
+            return;
+        }
+        for field in &mut state.code {
+            if field.changed(cx) {
+                field.clean = field.input.read(cx).text().to_string();
+            }
+        }
+        state.binding = binding;
+        state.press = None;
+        state.audio_text.clear();
+        state.audio_source = self
+            .project
+            .read(cx)
+            .document()
+            .filter(|_| state.binding.sound.output != MachineOutput::Score)
+            .and_then(|doc| doc.machine_audio_source(&state.binding.target, &[]));
+        self.notice = None;
+        self.sync_machine_mount(cx);
+        cx.notify();
+    }
+
+    pub(in crate::workbench) fn switch_machine_tab(
+        &mut self,
+        tab: Tab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = &mut self.machine else {
+            return;
+        };
+        if let Some(draft) = &mut state.automation {
+            draft.cancel_drag();
+        }
+        state.tab = tab;
+        self.presentation += 1;
+        self.cancel_object_test(cx);
+        self.sync_machine_mount(cx);
+        self.sync_machine_opcodes(None, window, cx);
+        cx.notify();
     }
 
     pub(super) fn prepare_machine(
